@@ -4,6 +4,18 @@
 
 `vcpkg.json` pins the public registry and tool checkout to a specific baseline. For normal local builds, run `scripts/bootstrap_dependencies.ps1` once, then configure CMake; installed packages and binary archives are reused. Hosted CI instead restores version/ABI-keyed compiled products, partitioned by `.ci/dependencies.yaml`. Component consumers use their bundled CMake helpers with manifest installation disabled. See the [CI product contracts](ci_and_delivery.md). No machine-specific paths or downloaded SDK sources belong in Git.
 
+The bootstrap requires Python and `scripts/ci/requirements.txt`. The Windows x64
+tool's release, byte size and SHA-256 are pinned in `.ci/vcpkg_tool.yaml`; its
+release must match the checked-out registry's `vcpkg-tool-metadata.txt`. Updating
+the registry to a different tool release requires updating this pin from the
+official `microsoft/vcpkg-tool` release asset metadata. Existing executables are
+reused only after validation. Downloads use fresh request URLs and bounded
+backoff for transport failures, transient HTTP errors and HTTP 618; permanent
+HTTP failures and invalid payloads fail explicitly. A verified download replaces
+the executable atomically, preserving the previous file on failure. Tool metrics
+remain disabled. The retry policy does not change dependency versions or weaken
+compiled-product identity checks.
+
 The manifest uses vcpkg's required JSON format, an exception for tool-owned configuration. Application content remains XML and application configuration remains YAML.
 
 | Capability | Dependency / CMake target |

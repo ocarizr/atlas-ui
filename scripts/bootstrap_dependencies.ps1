@@ -20,6 +20,14 @@ git -C $task_vcpkg fetch --depth 1 origin $task_baseline
 if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch the pinned vcpkg revision.' }
 git -C $task_vcpkg checkout --detach $task_baseline
 if ($LASTEXITCODE -ne 0) { throw 'Cannot select the pinned vcpkg revision.' }
-& (Join-Path $task_vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
-if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed.' }
+Push-Location -LiteralPath $task_root
+try {
+    python -m scripts.dev.setup_vcpkg
+    if ($LASTEXITCODE -ne 0) { throw 'Pinned vcpkg tool installation failed.' }
+} finally {
+    Pop-Location
+}
+Set-Content -LiteralPath (Join-Path $task_vcpkg 'vcpkg.disable-metrics') -Value ''
+& (Join-Path $task_vcpkg 'vcpkg.exe') version --disable-metrics
+if ($LASTEXITCODE -ne 0) { throw 'Pinned vcpkg tool execution failed.' }
 Write-Host 'Pinned vcpkg is ready; CMake will install the manifest dependencies.'
