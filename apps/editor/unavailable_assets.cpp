@@ -3,6 +3,23 @@
 
 namespace atlas::editor
 {
+/// @brief SDK-free applications retain the same fixed contract without native persistence.
+palette_authoring_services
+make_project_palette_services(asset_repository&, const std::filesystem::path&, jobs::job_system&,
+                              const diagnostics::services&, const palette_activation&)
+{
+    throw std::runtime_error("Project palette storage is unavailable in this build");
+}
+
+/// @brief Configuration loading requires a native storage implementation.
+std::shared_ptr<const ui::palette> restore_project_palette(const asset_repository&,
+                                                           const std::filesystem::path&,
+                                                           jobs::job_system&,
+                                                           const diagnostics::services&)
+{
+    throw std::runtime_error("Project palette configuration is unavailable in this build");
+}
+
 /// @brief Native source and write infrastructure are selected only for supported platforms.
 std::unique_ptr<asset_repository>
 open_asset_repository(const std::filesystem::path&, jobs::job_system&, const diagnostics::services&)

@@ -1,6 +1,7 @@
 /** @file @brief The native editor composes an isolated Atlas Flow preview from a typed mount. */
 #include "../../../editor_flow/fixture.hpp"
 #include "flow_panel.hpp"
+#include "palette_authoring.hpp"
 #include <chrono>
 #include <gtest/gtest.h>
 #include <thread>
@@ -13,8 +14,8 @@ TEST(flow_editor_preview, AppliesGraphThroughSharedStreamerAndKeepsUiAuthoringIn
     jobs::job_system jobs{1};
     auto source = editor_flow::tests::example();
     const auto reference = source.graph.screens.front().asset;
-    const std::string xml =
-        "<ui version='2' kind='menu'><element id='root'><paint fill='true'/></element></ui>";
+    const std::string xml = "<ui version='2' kind='menu'><element id='root'><paint fill='true' "
+                            "color-key='accent'/></element></ui>";
     assets::catalog_document catalog{reference.id.space};
     (void)assets::allocate_id(catalog);
     catalog.records.push_back({reference, {"fixture", "home.xml"}, 1, xml.size()});
@@ -32,6 +33,8 @@ TEST(flow_editor_preview, AppliesGraphThroughSharedStreamerAndKeepsUiAuthoringIn
     flow_panel panel{graph, {}};
     panel.visible = true;
     panel.bind_preview(jobs.dispatcher(), storage);
+    const auto colors = std::make_shared<ui::palette_context>(default_project_palette());
+    panel.bind_preview_palette(colors);
     ui::layout_engine layout{jobs.dispatcher()};
     ui::paint_engine paint{jobs.dispatcher()};
     ASSERT_TRUE(panel.execute({control_kind::flow, "preview:apply"}, ui));
@@ -51,9 +54,28 @@ TEST(flow_editor_preview, AppliesGraphThroughSharedStreamerAndKeepsUiAuthoringIn
     const auto quads = plan.flow_preview.value_or(std::vector<ui::paint_quad>{});
     ASSERT_FALSE(quads.empty()) << panel.status();
     EXPECT_EQ(quads.front().clip, (ui::layout_rect{4, 54, 704, 420}));
+    auto changed = colors->snapshot()->definition();
+    for (auto& swatch : changed.colors)
+    {
+        swatch.value = {1, 0, 0, 1};
+    }
+
+    colors->select(ui::palette::compile(changed));
+    (void)panel.pump_preview({}, 1);
+    plan = {};
+    plan.preview = {0, 0, 960, 500};
+    panel.append(plan, layout, paint, ui);
+    const auto recolored = plan.flow_preview.value_or(std::vector<ui::paint_quad>{});
+    ASSERT_FALSE(recolored.empty());
+    EXPECT_EQ(recolored.front().vertices.front().color, (ui::rgba{1, 0, 0, 1}));
+    changed.contract = "another.project";
+    const auto incompatible = ui::palette::compile(changed);
+    EXPECT_THROW(panel.require_preview_palette(*incompatible), std::logic_error);
     EXPECT_EQ(ui_content::write_xml(ui.document()), original);
     EXPECT_TRUE(files.files.empty());
     ASSERT_TRUE(panel.execute({control_kind::flow, "preview:stop"}, ui));
+    EXPECT_NO_THROW(
+        panel.bind_preview_palette(std::make_shared<ui::palette_context>(incompatible)));
     plan = {};
     plan.preview = {0, 0, 960, 500};
     panel.append(plan, layout, paint, ui);

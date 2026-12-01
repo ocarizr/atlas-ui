@@ -4,6 +4,7 @@
 #include "asset_panel.hpp"
 #include "editor_view.hpp"
 #include "flow_panel.hpp"
+#include "palette_panel.hpp"
 #include "panel_scene.hpp"
 #include "theme_panel.hpp"
 #include "tool_panel.hpp"
@@ -62,6 +63,8 @@ class editor_view::impl
                        ui::accessibility_frame* accessibility); ///< Window-domain dispatch/cleanup.
     accessibility_inspector accessibility_fields; ///< Private staged inspector transaction.
     theme_panel theme_fields; ///< Chrome preferences, independent from the selected UI document.
+    std::unique_ptr<palette_panel>
+        project_palettes; ///< Project-owned assets and preview selection.
     std::shared_ptr<accessibility::channel>
         accessibility_channel;                          ///< Active window endpoint, not native UI.
     ui::accessibility_view accessibility_coordinates{}; ///< Captured client-to-screen transform.
@@ -81,6 +84,8 @@ class editor_view::impl
     }
 
     bool execute_document(control_kind kind); ///< Handle document lifecycle commands.
+    bool execute_inspector(
+        const control_action& action); ///< Dispatch dedicated color/accessibility inspectors.
     void new_session(); ///< Create a collision-checked source target beside the active document.
 
     document_session* legacy_session;        ///< Compatibility owner when no workspace is supplied.

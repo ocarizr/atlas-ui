@@ -59,6 +59,9 @@ class document_workspace
     /// @brief Rebind each preview to the current immutable source snapshot.
     void refresh_assets(const std::shared_ptr<streaming::catalog_streamer>& mount);
     bool references_asset(assets::asset_ref reference) const; ///< Check every live history.
+    /// @brief Validate every preview before saving selection and publishing any replacement.
+    void select_palette(std::shared_ptr<const ui::palette> candidate,
+                        const std::function<void()>& persist = {});
 
   private:
     /// @brief One stable owner of authoring, preview and persistence state.

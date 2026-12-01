@@ -48,7 +48,8 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     }
 
     auto* frame = accessibility ? &*accessibility : nullptr;
-    const bool editing = impl_->theme_fields.input(events) ||
+    const bool editing = (impl_->project_palettes && impl_->project_palettes->input(events)) ||
+                         impl_->theme_fields.input(events) ||
                          impl_->accessibility_fields.input(events, impl_->session());
     std::vector<input::event> filtered;
     if (editing)

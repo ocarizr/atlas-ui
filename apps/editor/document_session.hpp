@@ -45,6 +45,11 @@ class document_session
     bool set_color_key(std::string key,
                        bool material = false);   ///< One validated tint-reference edit.
     std::vector<std::string> color_keys() const; ///< Available keys in the preview's own context.
+    [[nodiscard]] const std::shared_ptr<ui::palette_context>&
+    palette_context() const noexcept; ///< Project context, never the editor chrome context.
+    /// @brief Preflight a new contract before persistence; compatible colors retain the tree.
+    void select_palette(std::shared_ptr<const ui::palette> candidate,
+                        const std::function<void()>& persist = {});
     ///< Validate a selected element's semantics and commit one undoable source revision.
     void replace(ui_content::document source, bool saved); ///< Publish valid replacement only.
     void restore(ui_content::document source); ///< Restore recovery as an undoable dirty edit.
@@ -59,6 +64,8 @@ class document_session
     references_asset(assets::asset_ref reference) const; ///< Include retained undo/redo states.
 
   private:
+    friend class document_workspace; ///< Workspace-wide palette changes preflight every document.
+
     /// @brief A history entry owns authored values independently from the runtime state.
     struct revision
     {
@@ -70,7 +77,8 @@ class document_session
     /// @brief Validate a private candidate without changing active state.
     [[nodiscard]] std::unique_ptr<ui_content::instance>
     make_preview(const ui_content::document& source,
-                 const std::shared_ptr<streaming::catalog_streamer>& mount = {});
+                 const std::shared_ptr<streaming::catalog_streamer>& mount = {},
+                 std::shared_ptr<ui::palette_context> palette = {});
     [[nodiscard]] std::uint64_t allocate_revision(); ///< Allocate a fresh persistence identity.
     ui_content::construction options_; ///< Stable streamer reference and retained services.
     revision current_;                 ///< Current authoring and selection.

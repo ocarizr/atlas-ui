@@ -99,7 +99,8 @@ void editor_view::impl::rebuild(ui::layout_rect bounds, float scale)
         try
         {
             shell->region_visible("inspector_controls",
-                                  !accessibility_fields.visible && !theme_fields.visible);
+                                  !accessibility_fields.visible && !theme_fields.visible &&
+                                      !(project_palettes && project_palettes->visible));
             shell_paint = shell->paint(bounds, layout, paint);
             areas = shell_areas{shell->area("hierarchy"), shell->area("inspector"),
                                 shell->area("preview")};
@@ -166,6 +167,11 @@ void editor_view::impl::rebuild(ui::layout_rect bounds, float scale)
     }
 
     compose_flow(plan, bounds);
+    if (project_palettes && !(flow && flow->visible) && !accessibility_fields.visible &&
+        !theme_fields.visible)
+    {
+        project_palettes->append(plan);
+    }
 
     const auto focus = chrome ? chrome->focused_action() : std::nullopt;
     const auto old_owner = chrome ? chrome->input().session_id() : 0;
@@ -205,6 +211,31 @@ void editor_view::bind_assets(asset_repository& repository, std::filesystem::pat
     {
         return mount_editor_assets(repository.snapshot(), root, *workers, sinks);
     };
+    impl_->project_palettes = std::make_unique<palette_panel>(
+        make_project_palette_services(
+            repository, root, impl_->jobs, impl_->sinks,
+            [state = impl_.get()](auto value, const auto& persist)
+            {
+                if (state->flow)
+                {
+                    state->flow->require_preview_palette(*value);
+                }
+
+                if (state->workspace)
+                {
+                    state->workspace->select_palette(std::move(value), persist);
+                }
+                else
+                {
+                    state->session().select_palette(std::move(value), persist);
+                }
+
+                if (state->flow)
+                {
+                    state->flow->bind_preview_palette(state->session().palette_context());
+                }
+            }),
+        impl_->sinks);
     impl_->assets = std::make_unique<asset_panel>(repository, std::move(root));
     impl_->chrome.reset();
 }
@@ -242,6 +273,12 @@ void editor_view::bind_flow_preview(std::shared_ptr<streaming::catalog_streamer>
     }
 
     impl_->flow->bind_preview(impl_->jobs.dispatcher(), std::move(storage), std::move(memory));
+    if (!impl_->session().palette_context())
+    {
+        impl_->session().select_palette(default_project_palette());
+    }
+
+    impl_->flow->bind_preview_palette(impl_->session().palette_context());
     impl_->flow->preview_mount_factory(impl_->flow_mount);
 }
 

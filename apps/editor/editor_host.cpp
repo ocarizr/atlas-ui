@@ -196,12 +196,13 @@ void present_editor(editor_view& view, jobs::job_system& workers, const launch_o
 /// @brief Mount the editor's preview catalog and compose one application-owned worker pool.
 ui_content::construction preview_options(streaming::catalog_streamer& storage,
                                          std::shared_ptr<std::pmr::memory_resource> memory,
-                                         const diagnostics::services& sinks)
+                                         const diagnostics::services& sinks,
+                                         std::shared_ptr<const ui::palette> colors)
 {
     ui_content::construction result{storage};
     result.memory = std::move(memory);
     result.diagnostics = sinks;
-    result.palette = std::make_shared<ui::palette_context>(editor_preset("dark"));
+    result.palette = std::make_shared<ui::palette_context>(std::move(colors), sinks);
     return result;
 }
 
@@ -251,7 +252,10 @@ void run(const launch_options& options, const diagnostics::services& sinks)
         };
     }
 
-    document_workspace workspace{preview_options(*preview_sources, memory, sinks),
+    const auto colors = repository
+                            ? restore_project_palette(*repository, asset_root, workers, sinks)
+                            : default_project_palette();
+    document_workspace workspace{preview_options(*preview_sources, memory, sinks, colors),
                                  std::move(storage)};
     for (const auto& file : options.files)
     {

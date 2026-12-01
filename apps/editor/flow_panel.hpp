@@ -28,6 +28,10 @@ class flow_panel
     bool input(std::span<const input::event> events, float scale); ///< Owner input, no native SDK.
     bool execute(const control_action& command, document_session& ui); ///< Apply after callbacks.
     void checkpoint(); ///< Preserve the graph independently from UI documents.
+    void require_preview_palette(const ui::palette& candidate)
+        const; ///< Reject incompatible swaps while a preview is active.
+    void bind_preview_palette(std::shared_ptr<ui::palette_context>
+                                  colors); ///< Share the project context, never editor chrome.
     /// @brief Retain an immutable typed mount; explicit apply snapshots callable registrations.
     void bind_preview(const jobs::job_dispatcher& jobs,
                       std::shared_ptr<streaming::catalog_streamer> storage,
@@ -125,7 +129,9 @@ class flow_panel
     std::shared_ptr<streaming::catalog_streamer>
         preview_storage_;                                       ///< Retained exact catalog mount.
     std::shared_ptr<std::pmr::memory_resource> preview_memory_; ///< Shared project allocator.
-    std::unique_ptr<editor_flow::preview> preview_;             ///< Independent running snapshot.
+    std::shared_ptr<ui::palette_context>
+        preview_palette_; ///< Retained through loading and running frames.
+    std::unique_ptr<editor_flow::preview> preview_; ///< Independent running snapshot.
     std::vector<scripting::source_asset>
         preview_sources_; ///< Latest explicitly discovered sources.
     std::vector<scripting::callable_module> preview_modules_; ///< Frozen on apply, not per frame.
