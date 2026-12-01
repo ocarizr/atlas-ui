@@ -1,5 +1,7 @@
 """Validate parallel workflow scheduling and artifact retention contracts."""
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -103,3 +105,50 @@ def test_only_third_party_products_can_be_looked_up_between_runs():
         and step.get("name") == "Store compiled dependency product"
     )
     assert upload["with"]["retention-days"] == 14
+
+
+def test_verified_vendor_products_are_published_before_exposing_current_run():
+    """A cache hit must be copied into this run before any downstream consumer can start."""
+    steps = read_yaml(ROOT / ".github/workflows/reusable_dependencies.yml")["jobs"]["dependencies"][
+        "steps"
+    ]
+    verify = next(
+        step for step in steps if step.get("name") == "Verify dependency product identity"
+    )
+    upload = next(step for step in steps if step.get("name") == "Store compiled dependency product")
+    source = next(step for step in steps if step.get("id") == "source")
+    assert upload.get("if", "success()") == "success()"
+    assert source.get("if", "success()") == "success()"
+    assert steps.index(verify) < steps.index(upload) < steps.index(source)
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["overwrite"] is True
+
+
+@pytest.mark.parametrize(
+    "restored",
+    ["success", "failure", "skipped"],
+    ids=["cache-hit", "recovery-failed", "cold-build"],
+)
+def test_vendor_source_run_is_always_the_current_run(tmp_path, restored):
+    """Execute the published-output command with an older cache source, including cache hits."""
+    steps = read_yaml(ROOT / ".github/workflows/reusable_dependencies.yml")["jobs"]["dependencies"][
+        "steps"
+    ]
+    source = next(step for step in steps if step.get("id") == "source")
+    output = tmp_path / "github-output.txt"
+    environment = dict(
+        os.environ,
+        RESTORED=restored,
+        SOURCE_RUN="older-main-run",
+        GITHUB_RUN_ID="current-run",
+        GITHUB_OUTPUT=str(output),
+    )
+    subprocess.run(
+        ["pwsh", "-NoProfile", "-Command", source["run"]],
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert output.read_text(encoding="utf-8").strip() == "run-id=current-run"

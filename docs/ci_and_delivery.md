@@ -137,7 +137,14 @@ in a **main push** of `delivery.yml` in this repository. It never trusts product
 from another PR/fork. A main producer can be reused while unrelated validation is
 still running. Lookup paginates artifacts; unavailable/expired products are rebuilt
 only for that group. Cross-run downloads use the read-only workflow token and run ID.
-A hit is consumed directly from its source run, without uploading another large copy.
+A producer verifies either the recovered product or the fresh build, then uploads
+it into the **current workflow run** before publishing its run ID. Every downstream
+consumer downloads this current-run copy, with a fresh 14-day retention period.
+This prevents an older main artifact expiring or disappearing between successful
+recovery and a later consumer's restore step. Reuse still avoids recompilation;
+each workflow pays the upload/storage cost of its verified dependency copies.
+An unsuccessful verification or upload prevents the producer from publishing an
+output and keeps its consumers skipped.
 
 ### Cold-build cost and cache recovery
 
