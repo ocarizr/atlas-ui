@@ -9,10 +9,10 @@ view_model::impl::impl(const schema& source, runtime_limits policy,
                        std::shared_ptr<std::pmr::memory_resource> resource,
                        diagnostics::services services)
     : description(source), layout(description.data_), limits(policy), memory(std::move(resource)),
-      destinations(std::move(services)), booleans(0, memory.get()), integers(0, memory.get()),
-      numbers(0, memory.get()), texts(0, memory.get()), queue(0, memory.get()),
-      staged(0, memory.get()), arguments(0, memory.get()), latest(0, memory.get()),
-      buckets(0, memory.get()), listeners(0, memory.get())
+      collections(0, memory.get()), destinations(std::move(services)), booleans(0, memory.get()),
+      integers(0, memory.get()), numbers(0, memory.get()), texts(0, memory.get()),
+      queue(0, memory.get()), staged(0, memory.get()), arguments(0, memory.get()),
+      latest(0, memory.get()), buckets(0, memory.get()), listeners(0, memory.get())
 {
     booleans.resize(layout->counts[0]);
     integers.resize(layout->counts[1]);
@@ -27,9 +27,10 @@ view_model::impl::impl(const schema& source, runtime_limits policy,
     queue.reserve(limits.max_commands);
     arguments.reserve(limits.max_arguments);
     buckets.resize(layout->source.fields.size() + layout->source.actions.size() +
-                   layout->source.events.size());
+                   layout->source.events.size() + layout->source.collections.size());
     listeners.reserve(limits.max_subscriptions);
     latest.resize(layout->source.fields.size());
+    initialize_collections();
     for (std::size_t i = 0; i < layout->source.fields.size(); ++i)
     {
         commit(static_cast<std::uint32_t>(i), layout->source.fields[i].initial);

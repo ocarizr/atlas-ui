@@ -8,6 +8,12 @@
     <Field name="enabled" type="boolean" value="true" />
     <Field name="title" type="text" value="HUD &amp; &quot;status&quot; &#10; café \123" />
   </Fields>
+  <Collections>
+    <Collection name="items">
+      <Fields><Field name="count" type="integer" value="0" /><Field name="label" type="text" value="" /></Fields>
+      <Items><Item key="18446744073709551615"><Value type="integer" value="7" /><Value type="text" value="book" /></Item></Items>
+    </Collection>
+  </Collections>
   <Actions><Action name="gain"><Param name="amount" type="integer" /></Action></Actions>
   <Events><Event name="closed" /></Events>
 </ViewModel>

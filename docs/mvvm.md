@@ -36,8 +36,8 @@ each namespace. Identifiers use 1–128 ASCII bytes, start with a letter/undersc
 and contain letters, digits, underscores, dots or hyphens. Parameter names are
 unique within a signature. Dots are literal name characters, not nested-object
 traversal. Current scalar types are boolean, signed 64-bit integer, finite double
-and UTF-8 text. Collections, nested models, computed properties and nullable types
-are not implemented.
+and UTF-8 text. Typed collections use those same scalar field types. Nested models,
+computed properties and nullable types are not implemented.
 
 `parse_xml` consumes borrowed UTF-8 bytes provided by the streamer/caller. It never
 opens a path. `write_xml` returns canonical UTF-8 for an editor persistence service;
@@ -123,6 +123,113 @@ rolled back. Retire a faulty observer, reset, then begin a newer frame; exhauste
 frame budgets are not reset by recovery. Subscription tokens belong to one model
 instance and remain invalid in another instance even with a shared schema.
 
+## Typed observable collections
+
+A `collection_definition` declares an independent named collection, an ordered
+fixed item-field layout and initial `item_record` values. Each record supplies
+all fields in layout order with exact types. Field defaults declare types and
+provide authoring defaults; omitted record values are rejected. Empty layouts
+and empty collections are valid. Resolve `schema.collection(name)` and
+`schema.item_field(collection, name)` once during wiring; `item_type` validates
+an item-field handle independently of scalar fields.
+
+```xml
+<Collections>
+  <Collection name="inventory">
+    <Fields>
+      <Field name="count" type="integer" value="0" />
+      <Field name="label" type="text" value="" />
+    </Fields>
+    <Items>
+      <Item key="42"><Value type="integer" value="3" /><Value type="text" value="Book" /></Item>
+    </Items>
+  </Collection>
+</Collections>
+```
+
+`Collections` is an optional group in ViewModel XML version 1. Collection names
+and each collection's field names have separate namespaces. Item keys are nonzero
+unsigned 64-bit application identities, unique within one collection. They are
+serialized exactly and never converted through double. Runtime `item_handle`
+also carries model instance, schema/collection and insertion generation. Moving,
+replacing or changing fields preserves identity. Removing and reinserting the
+same key creates a new generation; old handles cannot address the new item.
+
+`capture(collection)` returns a cheap shared immutable `collection_view`. Ordered
+`item(position)` is O(1); `find(key)` uses a sorted numeric index. Typed reads
+validate full identity and layout; incorrect scalar access throws
+`std::bad_variant_access`, while foreign/stale identities throw
+`std::invalid_argument`. A retained view owns its schema, record values and shared
+PMR lifetime independently of the model. It may be safely published to workers;
+mutable model access remains owner-only. The final capture release deallocates
+through its injected PMR: use a thread-safe resource for cross-thread last release,
+or join worker captures before releasing the owner's retained version. Borrowed
+values/text live as long as the capture retaining them. Old snapshots retain
+removed items and previous values.
+
+```cpp
+const auto inventory = schema.collection("inventory");
+const auto count = schema.item_field(inventory, "count");
+const auto before = model.capture(inventory);
+const auto book = before.find(42);
+model.begin_frame(frame);
+const std::array edits{
+    atlas::mvvm::collection_edit::set(book, count, std::int64_t{4}),
+    atlas::mvvm::collection_edit::move(book, 0)};
+model.submit(inventory, edits);
+model.flush();
+```
+
+`submit(collection, edits)` admits one atomic transaction into the existing owner
+queue. Edits execute in input order against a private candidate, including pending
+transactions for the same collection. Insertion takes a complete keyed record;
+remove/move/replace/set take a live item generation. Move positions are final
+positions, insertion permits the end position, and invalid positions/keys/types
+reject the entire transaction. Replacement preserves key and generation. The
+API uses separate scalar-command and collection-edit batches; it does not promise
+atomic publication across those two batch types or across several collections.
+
+All validation, candidate allocation and event allocation happen before admission.
+Failure preserves previously queued work, committed state and frame counters;
+insertion generations are never reused, including after rejected/cancelled work.
+Successful admission counts every edit against the existing frame command budget,
+every supplied value against the argument budget and supplied text against the
+payload budget. Equality suppression still consumes admission budgets. Collection
+transactions also separate scalar coalescing segments. `reset` cancels pending
+transactions without notifications or budget replenishment.
+
+`subscribe(collection, observer)` shares the scalar subscription limits, tokens,
+owner affinity and teardown rules. On flush, the complete snapshot is published
+before the first callback. One `notification_kind::collection` notification has
+empty scalar arguments and a borrowed `collection_notification` pointer containing
+before/after captures and ordered inserted/removed/moved/replaced/field-changed
+records. Payload reads use the whole-transaction captures. Positions describe
+the intermediate state before/after each edit; an
+absent insertion/removal position is `size_t` max. The field handle is meaningful
+only for field changes. Equal writes, equal replacements and unchanged moves
+produce no change record. An entirely unchanged transaction has no notification.
+Callbacks may copy either capture and enqueue later work. They may unsubscribe,
+but cannot subscribe, reset, begin a frame or recursively flush during delivery.
+
+A callback failure follows the existing bounded dispatch contract: attempt healthy
+observers within the callback budget, retain the complete committed transaction,
+discard later work and require explicit reset. Snapshots do not roll back arbitrary
+observer effects. The model owns no private scheduler and has no UI dependency;
+repeated widgets are a separate consumer.
+
+Schema defaults permit 256 collections, 4096 items and 65536 scalar values per
+collection snapshot. Hard ceilings are 4096, 65536 and 1048576 respectively.
+Scalar and all collection-field declarations together share `max_fields`; text
+values retain the scalar text limit. Retained snapshots are consumer-owned memory,
+so retaining many versions multiplies that bounded per-version cost. Each admitted
+transaction currently copies its collection, then rebuilds the sorted key index;
+this is O(items * fields + items log items), plus O(items) identity lookup and up
+to O(items * fields) movement per edit. It allocates PMR identity/value/index/change
+storage. Shared control blocks,
+schema metadata and boundary strings use standard allocation. Capturing and reading
+an existing snapshot do not allocate. This implementation favors explicit ownership
+and atomicity; it does not claim constant-time mutation or allocation-free updates.
+
 ## UI adapters
 
 `binding_session` retains a model, borrows a live owner tree and owns its field
@@ -163,8 +270,10 @@ uses this runtime; visual authoring belongs to
 
 The standalone `<atlas/mvvm_content/prepared.hpp>` API encodes authored definitions
 and decodes immutable schemas with the same validation used by XML. The `AVMP`
-v1 envelope carries typed defaults and ordered action/event protocols. Runtime
-instances built from the same decoded schema share its metadata and own their
+v1 envelope carries typed defaults and ordered action/event protocols; records with
+collections use AVMP v2. Decoding retains v1 compatibility. Embedded UI models
+with collections use AUIP v12, while previous UI records retain their versions.
+Runtime instances built from the same decoded schema share its metadata and own their
 state. The prepared UI format embeds these definitions and checks their typed
 asset IDs and revisions through the runtime catalog.
 
@@ -206,7 +315,10 @@ typed reads have no per-read logging/profiling. Profiling follows the common
 `ATLAS_PROFILING=auto|on|off` policy.
 
 `atlas_mvvm_benchmark` reports cached-slot/name lookup time, numeric update/notify
-time and PMR peak bytes for a fixed 64-field workload. `--verify` checks semantics,
-bounded memory and cleanup without timing gates. It does not measure whole-process
-memory, arbitrary callbacks/text workloads, renderer performance or parity with a
-handwritten native struct. Measurements are descriptive and hardware-dependent.
+time and PMR peak bytes for a fixed 64-field workload. Additional JSON records
+measure collection transaction latency, PMR allocations per transaction and peak
+bytes for 1, 64, 1024 and 4096 items, retaining an older snapshot throughout.
+`--verify` checks semantics, bounded memory and cleanup without timing gates. It
+does not measure whole-process memory, arbitrary callbacks/text workloads, total
+retained-version growth, renderer performance or parity with a handwritten native
+struct. Measurements are descriptive and hardware-dependent.

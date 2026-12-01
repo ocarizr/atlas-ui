@@ -44,7 +44,8 @@ inline constexpr auto prepared_scalar = [](auto& format, mvvm::value& value)
 };
 
 /// @brief Preserve schema order and typed action/event protocols without native handles.
-template <class Archive> void prepared_definition(Archive& format, mvvm::definition& source)
+template <class Archive>
+void prepared_definition(Archive& format, mvvm::definition& source, bool collections = false)
 {
     format.field(source.name);
     format.sequence(source.fields, prepared_schema_limits.max_fields,
@@ -65,5 +66,27 @@ template <class Archive> void prepared_definition(Archive& format, mvvm::definit
     };
     format.sequence(source.actions, prepared_schema_limits.max_signals, signal);
     format.sequence(source.events, prepared_schema_limits.max_signals, signal);
+    if (collections)
+    {
+        format.sequence(source.collections, prepared_schema_limits.max_collections,
+                        [](auto& archive, mvvm::collection_definition& collection)
+                        {
+                            archive.field(collection.name);
+                            archive.sequence(collection.fields, prepared_schema_limits.max_fields,
+                                             [](auto& fields, mvvm::field_definition& field)
+                                             {
+                                                 fields.field(field.name);
+                                                 prepared_scalar(fields, field.initial);
+                                             });
+                            archive.sequence(
+                                collection.items, prepared_schema_limits.max_collection_items,
+                                [](auto& items, mvvm::item_record& item)
+                                {
+                                    items.field(item.key);
+                                    items.sequence(item.fields, prepared_schema_limits.max_fields,
+                                                   prepared_scalar);
+                                });
+                        });
+    }
 }
 } // namespace atlas::mvvm_content::detail

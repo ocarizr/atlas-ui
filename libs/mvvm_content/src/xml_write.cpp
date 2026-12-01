@@ -70,6 +70,7 @@ std::string write_xml(const mvvm::definition& source, content_limits limits,
         node.append_attribute("value").set_value(detail::value_text(field.initial).c_str());
     }
 
+    detail::write_collections(root, source);
     write_signals(root.append_child("Actions"), "Action", source.actions);
     write_signals(root.append_child("Events"), "Event", source.events);
     writer output{limits.max_bytes};

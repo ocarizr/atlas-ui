@@ -19,12 +19,23 @@ constexpr mvvm_content::detail::signature magic{std::byte{'A'}, std::byte{'U'}, 
                                                 std::byte{'P'}};
 constexpr std::uint16_t wire_version = 2; ///< Add the embedded ViewModel definition table.
 
+/// @brief Collection-bearing models select the v12 table and preceding extension fields.
+bool has_collection_models(const prepared_view& source)
+{
+    return std::ranges::any_of(source.models,
+                               [](const auto& model)
+                               {
+                                   return model.value &&
+                                          !model.value->describe().collections.empty();
+                               });
+}
+
 /// @brief Retain exact typed ViewModel schema construction in all prepared versions.
 template <bool Reading>
-void serialize_models(detail::binary<Reading>& format, prepared_view& source)
+void serialize_models(detail::binary<Reading>& format, prepared_view& source, bool collections)
 {
     format.sequence(source.models, detail::max_models,
-                    [](auto& archive, prepared_model_record& record)
+                    [collections](auto& archive, prepared_model_record& record)
                     {
                         detail::reference(archive, record.source);
                         mvvm::definition definition;
@@ -38,7 +49,7 @@ void serialize_models(detail::binary<Reading>& format, prepared_view& source)
                             definition = record.value->describe();
                         }
 
-                        mvvm_content::detail::prepared_definition(archive, definition);
+                        mvvm_content::detail::prepared_definition(archive, definition, collections);
                         if constexpr (Reading)
                         {
                             record.value = mvvm::compile(definition);
@@ -50,7 +61,7 @@ void serialize_models(detail::binary<Reading>& format, prepared_view& source)
 template <bool Reading>
 void serialize(detail::binary<Reading>& format, prepared_view& source, bool presentation,
                bool events, bool scrollbars, bool grids, bool navigation, bool accessibility,
-               bool drag)
+               bool drag, bool collections)
 {
     detail::reference(format, source.source);
     format.sequence(source.dependencies, detail::max_prepared_dependencies,
@@ -61,7 +72,7 @@ void serialize(detail::binary<Reading>& format, prepared_view& source, bool pres
                     });
     format.sequence(source.materials, detail::max_prepared_materials,
                     detail::material_record_fields);
-    serialize_models(format, source);
+    serialize_models(format, source, collections);
     format.sequence(source.view.models, detail::max_models,
                     [](auto& archive, model_context& model)
                     {
@@ -173,12 +184,14 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
         {
             return std::holds_alternative<ui::grid_layout>(node.panel) || node.grid.has_value();
         });
+    const bool collections = has_collection_models(source);
     const bool palettes =
-        std::ranges::any_of(source.view.elements,
-                            [](const auto& node)
-                            {
-                                return !node.color_key.empty() || !node.material_color_key.empty();
-                            });
+        collections || std::ranges::any_of(source.view.elements,
+                                           [](const auto& node)
+                                           {
+                                               return !node.color_key.empty() ||
+                                                      !node.material_color_key.empty();
+                                           });
     const bool drag =
         palettes ||
         std::ranges::any_of(source.view.elements,
@@ -215,14 +228,15 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
     serialize(payload, copy, presentation || events || scroll || scrollbars || grids || navigation,
               events || scroll || scrollbars || grids || navigation,
               scrollbars || grids || navigation, grids || navigation, navigation, accessibility,
-              drag);
+              drag, collections);
     if (palettes)
     {
         detail::palette_fields(payload, copy.view);
     }
 
     return mvvm_content::detail::seal_prepared(payload, magic,
-                                               palettes        ? std::uint16_t{11}
+                                               collections     ? std::uint16_t{12}
+                                               : palettes      ? std::uint16_t{11}
                                                : drag          ? std::uint16_t{10}
                                                : accessibility ? std::uint16_t{9}
                                                : navigation    ? std::uint16_t{8}
@@ -239,7 +253,8 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
 {
     const auto version = detail::prepared_version(bytes);
     if (version != wire_version && version != 3 && version != 4 && version != 5 && version != 6 &&
-        version != 7 && version != 8 && version != 9 && version != 10 && version != 11)
+        version != 7 && version != 8 && version != 9 && version != 10 && version != 11 &&
+        version != 12)
     {
         throw std::invalid_argument("Unsupported prepared UI version");
     }
@@ -247,7 +262,7 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
     detail::binary<true> archive{mvvm_content::detail::open_prepared(bytes, magic, version)};
     prepared_view result;
     serialize(archive, result, version >= 3, version >= 4, version >= 6, version >= 7, version >= 8,
-              version >= 9, version >= 10);
+              version >= 9, version >= 10, version >= 12);
     if (version >= 11)
     {
         detail::palette_fields(archive, result.view);

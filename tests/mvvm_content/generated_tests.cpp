@@ -54,6 +54,16 @@ TEST(mvvm_codegen, CompiledFactoryMatchesInterpretedModelAndSharesItsSchema)
                   prepared.read(prepared.description().field(field.name)));
     }
 
+    for (auto* model : {&interpreted, &prepared, generated.get()})
+    {
+        const auto slot = model->description().collection("items");
+        const auto view = model->capture(slot);
+        ASSERT_EQ(view.size(), 1);
+        EXPECT_EQ(view.item(0).key, std::numeric_limits<std::uint64_t>::max());
+        EXPECT_EQ(view.integer(view.item(0), model->description().item_field(slot, "count")), 7);
+        EXPECT_EQ(view.text(view.item(0), model->description().item_field(slot, "label")), "book");
+    }
+
     EXPECT_EQ(generated->description().identity(), another->description().identity());
     EXPECT_EQ(write_xml(interpreted.description().describe()),
               write_xml(prepared.description().describe()));

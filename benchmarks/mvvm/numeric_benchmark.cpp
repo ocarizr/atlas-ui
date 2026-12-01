@@ -6,6 +6,12 @@
 #include <iostream>
 #include <stdexcept>
 
+namespace atlas::mvvm::benchmarks
+{
+/// @brief Collection workload shares the benchmark executable and verification entry point.
+void collection_probe(bool verify);
+} // namespace atlas::mvvm::benchmarks
+
 namespace
 {
 /// @brief Shared subscriber counts actual event-driven delivery, not polling iterations.
@@ -131,7 +137,9 @@ int main(int argc, char** argv)
             throw std::invalid_argument("expected --verify or no arguments");
         }
 
-        return probe(verify);
+        const auto result = probe(verify);
+        atlas::mvvm::benchmarks::collection_probe(verify);
+        return result;
     }
     catch (const std::exception& error)
     {

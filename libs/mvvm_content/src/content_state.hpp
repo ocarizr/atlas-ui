@@ -5,7 +5,11 @@
 
 namespace atlas::mvvm_content::detail
 {
-void check_limits(content_limits limits); ///< Reject unsupported processing budgets.
+void read_collections(pugi::xml_node group, mvvm::definition& result,
+                      content_limits limits); ///< Strict collection XML.
+void write_collections(pugi::xml_node root,
+                       const mvvm::definition& source); ///< Canonical collections.
+void check_limits(content_limits limits);               ///< Reject unsupported processing budgets.
 void check_definition(const mvvm::definition& source,
                       content_limits limits);       ///< Bound before copying metadata.
 std::string_view type_name(mvvm::value_type type);  ///< Canonical XML/C++ scalar spelling.

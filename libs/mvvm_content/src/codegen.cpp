@@ -124,6 +124,32 @@ std::string generate_factory_cpp(const mvvm::definition& source, std::string_vie
         append("}});\n");
     }
 
+    for (const auto& collection : source.collections)
+    {
+        append("{ mvvm::collection_definition collection; collection.name = ");
+        append(literal(collection.name));
+        append(";\n");
+        for (const auto& field : collection.fields)
+        {
+            append("collection.fields.push_back({" + literal(field.name) + ", mvvm::value{" +
+                   constant(field.initial) + "}});\n");
+        }
+
+        for (const auto& item : collection.items)
+        {
+            append("collection.items.push_back({std::uint64_t{" + std::to_string(item.key) +
+                   "ULL}, {");
+            for (const auto& field : item.fields)
+            {
+                append("mvvm::value{" + constant(field) + "},");
+            }
+
+            append("}});\n");
+        }
+
+        append("data.collections.push_back(std::move(collection)); }\n");
+    }
+
     for (const auto pair :
          {std::pair{"actions", &source.actions}, std::pair{"events", &source.events}})
     {
@@ -151,7 +177,10 @@ std::string generate_factory_cpp(const mvvm::definition& source, std::string_vie
            std::to_string(limits.schema.max_fields) + "," +
            std::to_string(limits.schema.max_signals) + "," +
            std::to_string(limits.schema.max_parameters) + "," +
-           std::to_string(limits.schema.max_text_bytes) +
+           std::to_string(limits.schema.max_text_bytes) + "," +
+           std::to_string(limits.schema.max_collections) + "," +
+           std::to_string(limits.schema.max_collection_items) + "," +
+           std::to_string(limits.schema.max_collection_values) +
            "}); }();\nreturn std::make_unique<mvvm::view_model>(description, limits, "
            "std::move(memory), destinations);\n}\n}\n");
     return output;

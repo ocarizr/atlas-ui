@@ -46,22 +46,56 @@ struct signal_definition
     std::vector<parameter_definition> parameters{}; ///< Ordered arguments.
 };
 
+/// @brief Complete typed item payload in declaration order; keys are nonzero and unique.
+struct item_record
+{
+    std::uint64_t key = 0;       ///< Stable application identity, independent of position.
+    std::vector<value> fields{}; ///< Exact schema field count and types.
+};
+
+/// @brief Independent collection namespace with a fixed typed item layout.
+struct collection_definition
+{
+    std::string name;                       ///< Resolved once during wiring.
+    std::vector<field_definition> fields{}; ///< Item defaults also declare field types.
+    std::vector<item_record> items{};       ///< Initial ordered records, possibly empty.
+};
+
+/// @brief Checked collection slot shared by instances of one schema.
+struct collection_handle
+{
+    std::uint64_t schema = 0;                                  ///< Compiled schema generation.
+    std::uint32_t index = 0;                                   ///< Collection declaration index.
+    bool operator==(const collection_handle&) const = default; ///< Full identity.
+};
+
+/// @brief Item field resolved within exactly one collection layout.
+struct item_field_handle
+{
+    collection_handle collection; ///< Owning layout identity.
+    std::uint32_t index = 0;      ///< Typed field declaration index.
+};
+
 /// @brief Serializable editor data, independent of widgets, renderer and native types.
 struct definition
 {
-    std::string name;                         ///< ViewModel definition identity/name.
-    std::vector<field_definition> fields{};   ///< Editable typed default values.
-    std::vector<signal_definition> actions{}; ///< Invocable input protocol.
-    std::vector<signal_definition> events{};  ///< Explicit output protocol.
+    std::string name;                                 ///< ViewModel definition identity/name.
+    std::vector<field_definition> fields{};           ///< Editable typed default values.
+    std::vector<signal_definition> actions{};         ///< Invocable input protocol.
+    std::vector<signal_definition> events{};          ///< Explicit output protocol.
+    std::vector<collection_definition> collections{}; ///< Typed ordered item state.
 };
 
 /// @brief Work and content limits applied before publishing immutable metadata.
 struct schema_limits
 {
-    std::size_t max_fields = 4096;      ///< At most 65536 fields.
-    std::size_t max_signals = 1024;     ///< At most 4096 in each signal namespace.
-    std::size_t max_parameters = 32;    ///< At most 256 parameters per message.
-    std::size_t max_text_bytes = 65536; ///< At most 1048576 per text value.
+    std::size_t max_fields = 4096;             ///< At most 65536 fields.
+    std::size_t max_signals = 1024;            ///< At most 4096 in each signal namespace.
+    std::size_t max_parameters = 32;           ///< At most 256 parameters per message.
+    std::size_t max_text_bytes = 65536;        ///< At most 1048576 per text value.
+    std::size_t max_collections = 256;         ///< At most 4096 collections.
+    std::size_t max_collection_items = 4096;   ///< At most 65536 items per snapshot.
+    std::size_t max_collection_values = 65536; ///< At most 1048576 values per snapshot.
 };
 
 /// @brief Checked slot identity shared by instances of one immutable schema.
@@ -100,9 +134,14 @@ class schema
   public:
     schema(const schema&) = default; ///< Share immutable metadata, including rvalue arguments.
     schema& operator=(const schema&) = default; ///< Retain validated identity through value copies.
-    field_handle field(std::string_view name) const;   ///< Checked named field resolution.
-    action_handle action(std::string_view name) const; ///< Checked named action resolution.
-    event_handle event(std::string_view name) const;   ///< Checked named event resolution.
+    collection_handle collection(std::string_view name) const; ///< Resolve collection once.
+    item_field_handle item_field(collection_handle slot,
+                                 std::string_view name) const;           ///< Resolve item field.
+    const collection_definition& describe(collection_handle slot) const; ///< Validate collection.
+    value_type item_type(item_field_handle slot) const; ///< Validate item field identity and type.
+    field_handle field(std::string_view name) const;    ///< Checked named field resolution.
+    action_handle action(std::string_view name) const;  ///< Checked named action resolution.
+    event_handle event(std::string_view name) const;    ///< Checked named event resolution.
     void
     validate(action_handle slot,
              std::span<const value> arguments) const; ///< Validate an immutable action protocol.

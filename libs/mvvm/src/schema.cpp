@@ -102,7 +102,10 @@ schema compile(const definition& source, schema_limits limits,
     const diagnostics::operation_scope scope{destinations, {"mvvm.compile", "mvvm.cpu"}};
     if (!limits.max_fields || limits.max_fields > 65536 || !limits.max_signals ||
         limits.max_signals > 4096 || !limits.max_parameters || limits.max_parameters > 256 ||
-        !limits.max_text_bytes || limits.max_text_bytes > 1048576)
+        !limits.max_collections || limits.max_collections > 4096 || !limits.max_collection_items ||
+        limits.max_collection_items > 65536 || !limits.max_collection_values ||
+        limits.max_collection_values > 1048576 || !limits.max_text_bytes ||
+        limits.max_text_bytes > 1048576)
     {
         throw std::invalid_argument("invalid MVVM schema limits");
     }
@@ -123,7 +126,29 @@ schema compile(const definition& source, schema_limits limits,
         detail::validate_value(field.initial, limits.max_text_bytes);
     }
 
+    if (source.collections.size() > limits.max_collections)
+    {
+        throw std::overflow_error("MVVM collection limit exhausted");
+    }
+
+    auto collections = names(source.collections);
+    std::vector<std::vector<std::pair<std::string, std::uint32_t>>> item_fields;
+    std::size_t total_fields = source.fields.size();
+    for (const auto& collection : source.collections)
+    {
+        if (collection.fields.size() > limits.max_fields - total_fields)
+        {
+            throw std::overflow_error("MVVM item field limit exhausted");
+        }
+
+        total_fields += collection.fields.size();
+        item_fields.push_back(names(collection.fields));
+        detail::validate_collection(collection, limits);
+    }
+
     auto data = std::make_shared<detail::schema_data>();
+    data->collections = std::move(collections);
+    data->item_fields = std::move(item_fields);
     data->source = source;
     data->limits = limits;
     data->max_arguments = maximum_arguments;
@@ -139,6 +164,42 @@ schema compile(const definition& source, schema_limits limits,
     }
 
     return detail::schema_builder::publish(std::move(data));
+}
+
+/// @brief Resolve collection names only at setup.
+collection_handle schema::collection(std::string_view name) const
+{
+    return {data_->id, lookup(data_->collections, name)};
+}
+
+/// @brief Reject foreign schemas before indexing collection metadata.
+const collection_definition& schema::describe(collection_handle slot) const
+{
+    if (slot.schema != data_->id || slot.index >= data_->source.collections.size())
+    {
+        throw std::invalid_argument("foreign or invalid MVVM collection slot");
+    }
+
+    return data_->source.collections[slot.index];
+}
+
+/// @brief Resolve an item field in its independent collection layout.
+item_field_handle schema::item_field(collection_handle slot, std::string_view name) const
+{
+    (void)describe(slot);
+    return {slot, lookup(data_->item_fields[slot.index], name)};
+}
+
+/// @brief Item fields never alias scalar slots or another collection.
+value_type schema::item_type(item_field_handle slot) const
+{
+    const auto& fields = describe(slot.collection).fields;
+    if (slot.index >= fields.size())
+    {
+        throw std::invalid_argument("invalid MVVM item field slot");
+    }
+
+    return type_of(fields[slot.index].initial);
 }
 
 /// @brief Repeated reads use the resolved handle rather than repeating this lookup.
