@@ -1,0 +1,313 @@
+# Homogeneous widget generation design
+
+Design proposal for [issue 184](https://github.com/ocarizr/atlas-ui/issues/184).
+The first proposed delivery generates a bounded set of widget entries from a
+typed collection, shared by vertical stacks, horizontal stacks and grids.
+Virtualized generation is a separate integration step. This proposal does not
+describe an implemented XML schema or runtime API.
+
+## Existing integration points
+
+[Typed collections](mvvm.md#typed-observable-collections) provide immutable
+captures, stable `mvvm::item_handle` identities and atomic owner notifications.
+An item handle includes the model instance, collection, key and insertion
+generation. A field update or move preserves identity; removal and reinsertion
+with the same key creates a new identity.
+
+[UI authoring](ui_authoring.md) provides typed widget assets, a private candidate
+construction path and prepared descriptors. It currently builds one document
+tree; widget asset typing alone does not supply subtree instantiation with an
+item context. `ui_mvvm::binding_session` currently binds scalar model fields,
+so collection item bindings need an explicit adapter.
+
+[Virtual lists](ui_virtual_lists.md) provide private tree/input transactions,
+bounded realization and completion tickets. Their geometry contract is vertical
+and requires exact row extents. Generation must neither infer equal sizes from a
+shared template nor route horizontal stacks and grids through this API.
+
+## Responsibility boundaries
+
+| Owner | Responsibility |
+| --- | --- |
+| `mvvm` | Collection schema, immutable values, item identity, edits and notifications. |
+| `ui_mvvm` | Compile typed item-field bindings; stage property values and explicit reverse writes. |
+| `ui_content` | Resolve widget assets, instantiate scoped subtrees and coordinate collection publication. |
+| `ui` | Tree/input transaction primitives, existing stack/grid geometry and focus routing. |
+| Editor | Author generation settings, retain undo/recovery state and construct an independent preview. |
+
+No new library is required. Any added targets, dependencies or labels must be
+registered in `.ci/components.yaml`. The `ui` library must remain independent of
+MVVM, content, storage and editor implementations. Generalize its private
+tree/input staging behind a bounded subtree transaction API; content code must
+not include `ui/src` headers or reach into EnTT.
+
+A generator exclusively owns the host's direct child sequence. Authored children
+remain available in the existing heterogeneous mode. Mixing authored children
+with generated entries in one host is rejected; authors can place a header and
+the generated host in an outer panel. The existing panel determines geometry.
+
+## Capacity and empty cells
+
+Let `S` be the captured source count and `N` the fixed capacity.
+
+| Capacity | Empty policy | Logical cells | Present records |
+| --- | --- | ---: | ---: |
+| Dynamic | Available only | `S` | `S` |
+| Fixed `N` | Available only | `min(S, N)` | `min(S, N)` |
+| Fixed `N` | Explicit cells | `N` | `min(S, N)` |
+
+Dynamic capacity with explicit empty cells is invalid because it has no empty
+target count. Fixed zero always produces zero cells. Fixed capacity never
+displays records after the first `N`. A source with zero records therefore
+produces zero cells or exactly `N` empty cells, according to this table.
+For `N=10` and five records, explicit mode produces ten cells with five absent
+records; available-only mode produces five cells.
+
+Dynamic count is still bounded by admission limits. Reject an update exceeding
+the limits and preserve the last publication; do not silently truncate it.
+An entry can measure differently from another entry using the same template.
+Uniform extents require a separately validated geometry contract.
+
+An empty cell uses the same template with `present=false`, no item handle and no
+readable item fields. It never fabricates an application key or substitutes field
+defaults as a missing record. A present record whose text is empty still has
+`present=true`. Each item-field binding supplies a typed absent value, validated
+even if the initial collection is full. This permits deterministic disabled or
+blank presentation without evaluating a nonexistent record.
+
+## Proposed authoring schema
+
+Use document-local template aliases and one generation declaration on the host.
+The following syntax is proposed for a new UI XML version, with the presentation
+kind explicit, including legacy `ui`. Existing v1/v2 sources retain their readers
+and encoding behavior.
+
+```xml
+<ui version="3" kind="menu">
+  <model name="inventory" asset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001"/>
+  <entry-template name="card" asset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000002"/>
+  <element id="items" panel="vertical">
+    <generate template="card" model="inventory" collection="records"
+              capacity="fixed" count="10" empty="explicit"/>
+  </element>
+</ui>
+```
+
+The selected asset must have catalog type `widget`. Its proposed item contract
+declares the required field names/types without a live source instance:
+
+```xml
+<ui version="3" kind="widget">
+  <item-context name="entry">
+    <field name="width" type="number"/>
+    <field name="shown" type="boolean"/>
+  </item-context>
+  <element id="card" panel="overlay">
+    <bind-item context="entry" field="width" property="width"
+               mode="one-way" absent="0"/>
+    <bind-item context="entry" field="shown" property="visible"
+               mode="two-way" absent="false"/>
+  </element>
+  <element id="decoration" parent="card" panel="leaf"/>
+</ui>
+```
+
+`capacity="dynamic"` forbids `count` and requires `empty="available"`.
+Fixed capacity requires an unsigned count and an explicit empty policy. Unknown
+attributes, duplicate declarations and incompatible field/property types fail
+validation. Each required field must resolve in the source collection; extra
+source fields are permitted. Resolve names once to collection/item-field handles.
+
+Model names, template aliases, template-local element IDs and item-context names
+are separate case-sensitive namespaces, using existing authored name limits.
+`bind-item` cannot accidentally resolve a scalar model field of the same name.
+Add an explicit `bind-present` boolean binding for the presence state; it cannot
+be two-way. Regular model bindings retain their current explicit model context.
+Selection and focus are owner state, not implicit writable collection fields.
+The first widget item contract has exactly one named item context. Item binding
+supports the same property conversions as the scalar adapter; this proposal does
+not add text rendering, expression evaluation or asset-reference field types.
+
+Template descendants can contain ordinary nested panels and controls. Local
+boundary, focus and scrollbar references resolve within that entry. Named models
+declared by a widget create independent instances per entry; dependencies and
+immutable schemas can be shared. No implicit lookup into the enclosing screen's
+models is allowed. Future host-context imports require explicit declarations.
+Recursive widget inclusion and nested generators are rejected in the first
+delivery. An entry's compiled subtree can contain nested children of arbitrary
+supported panel kinds, subject to aggregate node and ancestry limits.
+
+Public native descriptors represent the same template aliases, generation policy,
+item contract and absent values. Prepared records embed the validated widget
+dependency closure and its revisions. Introduce a new AUIP version after current
+v12, selected only when required by the new descriptors; retain previous readers.
+Native/prepared construction must use the same validator and entry compiler,
+without interpreting runtime XML or serializing descriptors through XML.
+Native construction also accepts an immutable `collection_view` plus its schema
+contract as a read-only source, without an observer or reverse-write target.
+Replacing that capture uses the same staging path. Observable XML sources resolve
+the named model/collection and capture it at each dirty publication. Two-way
+bindings against an immutable-only source fail during wiring.
+
+## Entry context and identity
+
+Retain one immutable collection capture per published generator, rather than one
+capture per field binding. An entry context borrows that publication's capture
+and carries an optional full item handle. Explicit reverse writes submit
+`collection_edit::set` to the original model. They validate the complete current
+handle, field type and active binding generation; an absent or retired context
+rejects the write without enqueuing a collection edit.
+
+Logical cell identity is a tagged union:
+
+- Present: generator instance plus full `mvvm::item_handle`.
+- Empty: generator instance plus fixed slot ordinal in a separate empty namespace.
+
+Reordering preserves present identity regardless of position. A still-empty slot
+keeps its identity across updates. Transitioning between present and absent
+retires the old entry and constructs fresh local state. Empty slots never appear
+in selected-item results or expose an `item_handle`.
+
+Each entry also has a monotonic binding generation and physical root handle.
+Generated descendants are addressed through `(cell identity, template-local ID)`,
+using a scoped lookup API. Do not concatenate unbounded runtime IDs into the
+document's authored ID namespace or make `instance::find` ambiguously return one
+of several template copies.
+
+Retain an unchanged entry's physical subtree, handlers and local model instances
+through reorder and item-field updates. Field updates prepare new property values
+against the new capture. A template revision change replaces affected subtrees.
+Retirement drops local state; the generator has no unbounded cache of removed
+items. Durable application state belongs in the source model.
+
+## Owner publication and failure
+
+Collection callbacks only mark their generator dirty. They must not construct
+widgets, subscribe again or mutate tree/input state during model dispatch.
+After all relevant model flushes, capture the latest source once. Several source
+transactions before this boundary may coalesce into one UI update. MVVM
+publication is already committed and is not rolled back by a UI failure.
+
+Add an explicit generated-content synchronization boundary after prior UI
+commands have been applied and input has ended, before the next snapshot/layout
+and input frame. It is separate from today's `instance::synchronize`, which
+queues scalar binding commands in an open frame. At this boundary:
+
+1. Capture dirty sources, resolve capacities and preflight combined limits.
+2. Stage structural differences, entry contexts, converted properties, resource
+   leases and input registrations in a private candidate.
+3. Preserve retained handles; stage exact sibling order and resolve local links.
+   Reserve all retirement and notification storage before publication.
+4. Recheck cancellation and mount/template revisions. Join any admitted jobs.
+5. Publish tree, binding tables, contexts, input registrations and focus intent
+   through an allocation-free commit with no user callbacks.
+6. Deliver deferred lifecycle cleanup at the normal input boundary. Release
+   retired subscriptions and leases only after their last cleanup use.
+
+Stage all dirty generators in the owning instance together, so a failed host
+cannot leave another host showing half of that synchronization. This does not
+promise a cross-model MVVM transaction. Scalar writes already applied at the
+preceding boundary are outside this generated-content transaction.
+
+Allocation, conversion, asset resolution, admission or cancellation failure leaves
+the previous generated publication intact and the generator dirty for retry.
+Burn attempted element/binding generations even when staging fails. Diagnostics
+identify the host, template, field and failure category with bounded details.
+Host teardown unsubscribes observers, invalidates tickets and cancels/joins work
+before destroying borrowed tree/input or allocator state. No implicit user
+callbacks run from destructors.
+
+## Focus selection and delayed resources
+
+Track focused item and template-local descendant ID as a logical bookmark.
+Retained entries keep physical focus during reorder. When the focused item is
+removed or excluded by fixed capacity, choose the present entry at its old index,
+or the last present entry if that index is past the end. With no present entries,
+return focus to the host; explicit empty cells are noninteractive in this first
+delivery. Restore focus after the next input frame begins and before routing.
+
+Keep selected full item handles in a bounded owner set, independent of focus.
+Reorder and field updates preserve selection. Source removal or replacement of
+the collection instance removes selection; a same-key reinsertion is not selected
+automatically. Fixed-capacity exclusion can retain selection while the item still
+exists, subject to the selection budget. Report visible and source selection
+separately so hidden selections are explicit.
+
+An async completion carries generator identity, cell identity, binding generation,
+physical target generation and asset mount/revision stamp. Validate all fields
+and apply on the owner in one non-reentrant operation. A field update that changes
+an asset dependency also invalidates that dependency's request generation.
+Cancellation alone does not establish freshness. Late results for removed,
+recycled, failed-stage or superseded-asset entries must release their resources
+without changing the live entry. Storage continues through the streamer.
+
+## Budgets and scheduling
+
+Construction accepts explicit aggregate limits for cells, nodes, bindings, local
+models, subscriptions, pending resource requests, retained bytes, selected items
+and staging scratch. Include authored nodes and pending input retirements when
+checking the host's existing tree/input budgets. Check multiplication and sums
+for overflow before allocating. Account for old and new publications coexisting.
+
+Use one source subscription per generator and compiled per-entry binding tables,
+rather than a subscription per item field. Keep at most the published capture
+and one candidate capture per generator; consumers retaining other captures have
+separate MVVM storage costs. Shared immutable schemas/templates do not eliminate
+the cost of per-entry local model instances, text or resource leases.
+
+Mutable state and VM callbacks stay on the owner. Initially prepare entries
+serially; use the injected dispatcher only after measurement establishes a
+crossover for coarse immutable conversion/metadata work. No private worker pool
+or per-item job/thread is introduced. PMR and diagnostics follow the existing
+shared service contracts; account separately for allocations outside PMR.
+
+## Editor controls
+
+Add an authored/generated mode choice to compatible stack/grid hosts. Generated
+mode exposes widget asset, model, typed collection, dynamic/fixed capacity, fixed
+count and empty policy. Show the resulting logical count and budget failures in
+preview. Resolve the collection's item schema when listing compatible templates.
+Changing settings is one undoable authoring transaction.
+
+Generated descendants are inspectable preview instances. Editing their template
+opens the widget source; editing one copy must not persist per-instance children
+into the host document. Save/reopen, undo/redo and recovery preserve descriptors.
+Preview compilation and failure preserve the previous valid running view.
+
+## Delivery and acceptance
+
+This delivery is the design review; production code and measurements follow it.
+The proposed first implementation includes bounded nonvirtualized generation,
+item adapters, XML/prepared/native parity and editor settings. Virtualization
+requires a follow-up using the same entry identity/context and cleanup rules;
+the current vertical list can be integrated only with validated exact extents.
+Horizontal/grid virtualization and heterogeneous template selectors need their
+own geometry and selection contracts. This staging must not close issue 184 as
+fully accepted while required acceptance evidence remains outstanding.
+
+Write failing tests before each production behavior. Use parameter tables for
+capacity/empty-policy combinations and XML fixtures for larger authored trees.
+
+| Context | Required evidence |
+| --- | --- |
+| Capacity | Source sizes zero, below/equal/above `N`; `N=0`; dynamic overflow; first `N` only. |
+| Empty state | Missing record versus empty text; typed absent values; present/empty transitions. |
+| Composition | Nested children/local references; independent local models; invalid imports/cycles. |
+| Updates | Insert/remove/move/replace/field change; identical writes; several notifications coalesced. |
+| Identity | Same key after reinsertion; instance replacement; scoped descendant lookup; no state leakage. |
+| Interaction | Focused child retained on reorder; removal fallback; hidden selection; stale reverse writes. |
+| Resources | Delayed completion after reuse, failed staging, asset field change and mount replacement. |
+| Atomicity | Failure at each observed allocation/admission point; conversion failure; cancellation and retry. |
+| Cleanup | Subscriptions, input retirements, pending jobs and leases released after shutdown/failure. |
+| Persistence | XML round trip, prepared decode, compiled native construction and editor undo/recovery parity. |
+| Geometry | Generated and explicitly authored equivalents in vertical/horizontal stacks and grids, with unequal entry extents. |
+
+Measure Release workloads at 0, 5, 10, 128 and the admitted maximum records,
+including nested templates, reorder and complete replacement. Compare against
+equivalent authored trees with the same input, layout and paint work. Report
+logical/realized/live node counts, subscriptions, leases, PMR live/peak bytes,
+global allocation requests and P50/P95/P99 CPU latency from source flush through
+generation, capture, layout, paint and input preparation. Separate setup from
+steady updates and failed-update cleanup. GPU/storage latency and process memory
+require separate measurements. Publish actual results without a speedup claim
+based solely on homogeneous mode.
