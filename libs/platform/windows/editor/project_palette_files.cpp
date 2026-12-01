@@ -1,0 +1,164 @@
+/** @file @brief Authorized project palette sources and atomic project-owned selection
+ * configuration. */
+#include "asset_acquisition.hpp"
+#include "asset_files.hpp"
+#include "document_file.hpp"
+#include <algorithm>
+#include <yaml-cpp/yaml.h>
+
+namespace atlas::editor
+{
+namespace
+{
+/// @brief Configuration belongs to the supplied project root; junctions cannot escape it.
+std::filesystem::path configuration(const std::filesystem::path& root)
+{
+    const auto canonical = std::filesystem::canonical(root);
+    const auto path = std::filesystem::weakly_canonical(canonical / "editor-preview.yaml");
+    if (path.parent_path() != canonical)
+    {
+        throw std::invalid_argument("Project palette configuration escapes its root");
+    }
+
+    return path;
+}
+
+/// @brief Persistent selection references an identity rather than a source path or display name.
+assets::asset_ref parse_selection(std::string_view source)
+{
+    if (source.size() > 4096)
+    {
+        throw std::length_error("Project preview configuration exceeds budget");
+    }
+
+    const auto document = YAML::Load(std::string{source});
+    if (!document.IsMap() || document.size() != 2)
+    {
+        throw std::invalid_argument("Project preview configuration requires version and palette");
+    }
+
+    bool version = false, palette = false;
+    for (const auto& entry : document)
+    {
+        const auto key = entry.first.as<std::string>();
+        auto* seen = key == "version" ? &version : key == "palette" ? &palette : nullptr;
+        if (!seen || *seen || !entry.second.IsScalar())
+        {
+            throw std::invalid_argument(
+                "Unknown, duplicate or nonscalar preview configuration field");
+        }
+
+        *seen = true;
+    }
+
+    if (!version || !palette || document["version"].as<unsigned>() != 1)
+    {
+        throw std::invalid_argument("Unsupported project preview configuration version");
+    }
+
+    return {assets::parse_id(document["palette"].as<std::string>()), assets::asset_type::palette};
+}
+
+/// @brief Every read retains a fresh exact catalog mount through the synchronous owner bootstrap.
+std::shared_ptr<const ui::palette>
+read_palette(const asset_repository& repository, const std::filesystem::path& root,
+             jobs::job_system& jobs, const diagnostics::services& sinks, assets::asset_ref source)
+{
+    const auto mount = mount_editor_assets(repository.snapshot(), root, jobs, sinks);
+    return ui_content::load_palette(source, {.storage = *mount, .diagnostics = sinks}).value;
+}
+
+/// @brief A new source locator preserves every prior revision's bytes for catalog undo/redo.
+assets::asset_ref save_palette(asset_repository& repository, const std::filesystem::path& root,
+                               std::string_view name, const ui::palette& value,
+                               std::optional<assets::asset_ref> reference)
+{
+    const auto xml = ui_content::write_palette_xml(value);
+    if (xml.size() > ui_content::max_palette_bytes || !ui::valid_palette_key(name))
+    {
+        throw std::invalid_argument("Invalid or oversized authored palette");
+    }
+
+    assets::source_locator locator{"palette", std::string{name} + ".xml"};
+    if (reference)
+    {
+        const auto info = repository.snapshot().resolve(*reference);
+        auto id = assets::format_id(reference->id);
+        std::ranges::replace(id, ':', '_');
+        locator.path = "revisions/" + id + "_" + std::to_string(info.revision) + ".xml";
+        for (unsigned suffix = 0; suffix < 32 && document_exists(root / "palette" / locator.path);
+             ++suffix)
+        {
+            locator.path = "revisions/" + id + "_" + std::to_string(info.revision) + "_" +
+                           std::to_string(suffix) + ".xml";
+        }
+    }
+
+    const auto bytes = std::make_shared<const streaming::asset_bytes>(xml.begin(), xml.end());
+    return repository.write_authored(locator, assets::asset_type::palette,
+                                     {bytes, {}, asset_source_hash(*bytes)}, reference);
+}
+} // namespace
+
+/// @brief Errors at restart are visible diagnostics; no invalid snapshot is installed.
+std::shared_ptr<const ui::palette> restore_project_palette(const asset_repository& repository,
+                                                           const std::filesystem::path& root,
+                                                           jobs::job_system& jobs,
+                                                           const diagnostics::services& sinks)
+{
+    try
+    {
+        const auto path = configuration(root);
+        if (document_exists(path))
+        {
+            return read_palette(repository, root, jobs, sinks,
+                                parse_selection(read_editor_source(path, jobs, sinks)));
+        }
+    }
+    catch (const std::exception& error)
+    {
+        diagnostics::write(sinks, diagnostics::log_level::warning, "editor.palette", error.what());
+    }
+
+    return default_project_palette();
+}
+
+/// @brief The repository and job pool outlive the returned owner-only callbacks.
+palette_authoring_services make_project_palette_services(asset_repository& repository,
+                                                         const std::filesystem::path& root,
+                                                         jobs::job_system& jobs,
+                                                         const diagnostics::services& sinks,
+                                                         const palette_activation& activate)
+{
+    const auto canonical = std::filesystem::canonical(root);
+    return {[&repository]
+            {
+                std::vector<palette_choice> choices;
+                for (const auto& row : repository.browse(assets::asset_type::palette))
+                {
+                    choices.push_back({row.record.reference, row.record.source.path});
+                }
+
+                return choices;
+            },
+            [&repository, canonical = canonical, &jobs, sinks](auto source)
+            {
+                return read_palette(repository, canonical, jobs, sinks, source);
+            },
+            [&repository, canonical = canonical](std::string_view name, const auto& value,
+                                                 auto reference)
+            {
+                return save_palette(repository, canonical, name, value, reference);
+            },
+            [canonical = canonical, activate](auto reference, auto value)
+            {
+                const auto text =
+                    "version: 1\npalette: '" + assets::format_id(reference.id) + "'\n";
+                activate(std::move(value),
+                         [&]
+                         {
+                             write_editor_source(configuration(canonical), text);
+                         });
+            }};
+}
+} // namespace atlas::editor

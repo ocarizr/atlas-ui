@@ -34,12 +34,14 @@ class tool_panel
     void region_visible(std::string_view id, bool visible); ///< Host-owned authored region policy.
 
   private:
-    class mailbox;                                ///< Scoped C++ editor capability exposed to Lua.
-    std::shared_ptr<mailbox> mailbox_;            ///< Outlives the behavior instance.
-    std::unique_ptr<ui_content::instance> view_;  ///< The independent live tool.
-    ui::element_snapshot source_;                 ///< Input source matching geometry.
-    ui::layout_snapshot geometry_;                ///< Frozen geometry for hit testing.
-    application::ui_input_batch bridge_{nullptr}; ///< Shared input adapter.
+    class mailbox;                                 ///< Scoped C++ editor capability exposed to Lua.
+    std::shared_ptr<mailbox> mailbox_;             ///< Outlives the behavior instance.
+    std::unique_ptr<ui_content::instance> view_;   ///< The independent live tool.
+    std::shared_ptr<ui::palette_context> palette_; ///< Host-owned editor chrome colors.
+    std::uint64_t palette_revision_ = 0;           ///< Last scrollbar chrome normalization.
+    ui::element_snapshot source_;                  ///< Input source matching geometry.
+    ui::layout_snapshot geometry_;                 ///< Frozen geometry for hit testing.
+    application::ui_input_batch bridge_{nullptr};  ///< Shared input adapter.
     std::uint64_t frame_ = 1; ///< The content runtime reserves bootstrap frame one.
     std::vector<std::pair<ui::element_handle, std::string>> labels_; ///< Authored captions.
 };

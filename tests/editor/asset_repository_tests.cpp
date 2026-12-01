@@ -212,4 +212,44 @@ TEST_F(asset_repository_test, RejectsMissingFingerprintBeforeSourceCreation)
     EXPECT_FALSE(store->files.contains("texture/bad.bin"));
     EXPECT_EQ(repository.snapshot().document().records.size(), 1U);
 }
+
+/// @brief Authored revisions keep IDs and old bytes, with atomic catalog rollback.
+TEST_F(asset_repository_test, AuthoredRevisionPreservesIdentityAndRollsBackFailedPublication)
+{
+    asset_payload payload{
+        std::make_shared<const streaming::asset_bytes>(4, 42), {}, std::string(64, 'b')};
+    const auto ref =
+        repository.write_authored({"texture", "first.bin"}, assets::asset_type::texture, payload);
+    const auto first = repository.snapshot();
+    store->fail = true;
+    EXPECT_THROW((void)repository.write_authored({"texture", "second.bin"}, ref.type, payload, ref),
+                 std::runtime_error);
+    EXPECT_FALSE(store->files.contains("texture/second.bin"));
+    EXPECT_TRUE(store->files.contains("texture/first.bin"));
+    EXPECT_EQ(repository.snapshot().resolve(ref).revision, first.resolve(ref).revision);
+    store->fail = false;
+    EXPECT_EQ(repository.write_authored({"texture", "second.bin"}, ref.type, payload, ref), ref);
+    EXPECT_GT(repository.snapshot().resolve(ref).revision, first.resolve(ref).revision);
+    EXPECT_TRUE(repository.undo());
+    EXPECT_EQ(repository.snapshot().document().records.front().source.path, "first.bin");
+    EXPECT_TRUE(repository.redo());
+    EXPECT_EQ(repository.snapshot().document().records.front().source.path, "second.bin");
+}
+
+/// @brief Invalid sources and incomplete fingerprints have no durable side effects.
+TEST_F(asset_repository_test, AuthoredPublicationValidatesBeforeCreatingSources)
+{
+    auto& payload = store->delivery->payload;
+    payload.bytes = std::make_shared<const streaming::asset_bytes>(4, 42);
+    payload.digest = "bad";
+    EXPECT_THROW((void)repository.write_authored({"texture", "first.bin"},
+                                                 assets::asset_type::texture, payload),
+                 std::invalid_argument);
+    payload.digest = std::string(64, 'c');
+    EXPECT_THROW((void)repository.write_authored({"audio", "wrong.bin"},
+                                                 assets::asset_type::texture, payload),
+                 std::invalid_argument);
+    EXPECT_TRUE(store->files.empty());
+    EXPECT_TRUE(repository.snapshot().document().records.empty());
+}
 } // namespace atlas::editor::tests

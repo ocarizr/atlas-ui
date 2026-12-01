@@ -8,7 +8,8 @@ namespace atlas::editor
 /// @brief A retained catalog snapshot provides source bytes throughout preview and history edits.
 std::unique_ptr<ui_content::instance>
 document_session::make_preview(const ui_content::document& source,
-                               const std::shared_ptr<streaming::catalog_streamer>& mount)
+                               const std::shared_ptr<streaming::catalog_streamer>& mount,
+                               std::shared_ptr<ui::palette_context> palette)
 {
     const diagnostics::operation_scope scope{options_.diagnostics,
                                              {"editor.preview.build", "editor"}};
@@ -31,7 +32,7 @@ document_session::make_preview(const ui_content::document& source,
                                              options_.navigation,
                                              options_.navigate,
                                              options_.dispatch_event,
-                                             options_.palette};
+                                             palette ? std::move(palette) : options_.palette};
     try
     {
         return ui_content::instance::build(source, effective);

@@ -48,6 +48,7 @@ enum class control_kind : std::uint8_t
     accessibility,    ///< Stage or apply a dedicated accessibility inspector edit.
     theme,            ///< Edit chrome theme preferences independently from project UI.
     color_source,     ///< Select a literal or preview-contract semantic tint.
+    project_palette,  ///< Author and explicitly select project palette assets.
     flow              ///< Typed graph/inspector command, applied after Atlas input dispatch.
 };
 

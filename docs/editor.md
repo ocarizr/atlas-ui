@@ -243,4 +243,9 @@ history, runtime-candidate and recovery contracts.
 
 [Semantic palettes and editor themes](ui_palettes.md) describe independent
 chrome/preview contexts, user YAML overrides, preset/reset controls and
-literal versus semantic tint authoring.
+literal versus semantic tint authoring. **Project palettes...** in the UI-view
+inspector creates, edits and saves typed project palette assets. **Use saved
+palette in previews** applies the saved selection to open documents and the Flow
+preview and records its stable ID in project-owned `editor-preview.yaml`.
+Editor extensions require semantic chrome colors from the editor palette;
+project previews use their separate context.

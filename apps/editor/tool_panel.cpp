@@ -1,6 +1,7 @@
 /** @file @brief Compose XML and Lua using the shared UI runtime and explicit owner phases. */
 #include "tool_panel.hpp"
 #include "editor_theme.hpp"
+#include "tool_palette.hpp"
 #include <algorithm>
 #include <limits>
 #include <utility>
@@ -84,6 +85,8 @@ tool_panel::tool_panel(const tool_entry& source, bool shell, const diagnostics::
         .palette = palette ? std::move(palette)
                            : std::make_shared<ui::palette_context>(editor_preset("dark"))};
     const auto document = ui_content::load(source.reference, options);
+    validate_tool_palette(document, *options.palette->snapshot());
+    palette_ = options.palette;
     if (document.elements.size() > 256)
     {
         throw std::invalid_argument("Editor tool panels support at most 256 elements");
@@ -98,6 +101,16 @@ tool_panel::tool_panel(const tool_entry& source, bool shell, const diagnostics::
     }
 
     view_ = ui_content::instance::build(document, options);
+    for (const auto& element : document.elements)
+    {
+        const auto& material = view_->tree().paint(view_->find(element.id)).material;
+        if (material && material->shader != 0)
+        {
+            throw std::invalid_argument(
+                "Editor tool materials must use built-in palette-aware programs");
+        }
+    }
+
     view_->input().configure_keyboard_activation();
     if (!document.focus_input)
     {
@@ -198,6 +211,20 @@ ui::paint_snapshot tool_panel::paint(ui::layout_rect bounds, ui::layout_engine& 
 {
     view_->refresh_palette();
     auto& tree = view_->tree();
+    if (palette_revision_ != palette_->revision())
+    {
+        const auto snapshot = tree.snapshot();
+        for (const auto& link : snapshot.scrollbars())
+        {
+            auto style = link.style;
+            const auto colors = palette_->snapshot();
+            style.color = colors->color(colors->find("control"));
+            tree.set_scrollbar(link.target, style);
+        }
+
+        palette_revision_ = palette_->revision();
+    }
+
     geometry_ = layout.update(tree, bounds);
     source_ = tree.snapshot();
     if (frame_ == 1 && dispatch({}, 1).changed)
@@ -258,7 +285,9 @@ tool_input_result tool_panel::finish_input()
         input.end_frame();
         view_->synchronize();
         const bool changed = tree.commands().pending() != 0;
-        tree.apply(tree.commands().seal());
+        const auto batch = tree.commands().seal();
+        validate_tool_palette_commands(batch);
+        tree.apply(batch);
         mailbox_->accepting = false;
         return {std::exchange(mailbox_->commands, {}), changed};
     }

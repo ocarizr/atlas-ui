@@ -28,12 +28,14 @@ function(atlas_add_application target source output label argument)
             DESTINATION bin/content)
     elseif(label STREQUAL "editor")
         target_sources(${target} PRIVATE apps/editor/editor_theme.cpp apps/editor/theme_yaml.cpp
+            apps/editor/project_palette_context.cpp apps/editor/palette_authoring.cpp
+            apps/editor/tool_palette.cpp apps/editor/palette_panel.cpp apps/editor/palette_panel_commands.cpp
             apps/editor/theme_panel.cpp apps/editor/theme_storage.cpp apps/editor/panel_theme.cpp
             apps/editor/editor_theme_view.cpp apps/editor/document_colors.cpp apps/editor/color_inspector.cpp)
         target_link_libraries(${target} PRIVATE yaml-cpp::yaml-cpp)
         target_sources(${target} PRIVATE ${atlas_flow_panel_sources} apps/editor/flow_project.cpp apps/editor/flow_file.cpp apps/editor/document_session.cpp apps/editor/document_accessibility.cpp apps/editor/document_drag.cpp apps/editor/document_workspace.cpp
             apps/editor/document_recovery.cpp apps/editor/editor_host.cpp
-            apps/editor/asset_repository.cpp apps/editor/asset_transactions.cpp apps/editor/asset_analysis.cpp
+            apps/editor/asset_repository.cpp apps/editor/asset_transactions.cpp apps/editor/asset_analysis.cpp apps/editor/authored_asset.cpp
             apps/editor/asset_document.cpp apps/editor/asset_panel.cpp apps/editor/asset_panel_commands.cpp
             apps/editor/accessibility_inspector.cpp apps/editor/accessibility_fields.cpp apps/editor/editor_accessibility.cpp apps/editor/editor_view.cpp apps/editor/editor_input.cpp apps/editor/editor_graphics.cpp apps/editor/panel_scene.cpp
             apps/editor/panels.cpp apps/editor/tool_registry.cpp apps/editor/tool_panel.cpp apps/editor/editor_commands.cpp)
@@ -59,6 +61,7 @@ function(atlas_add_application target source output label argument)
         if(ATLAS_BUILD_WINDOWS_INTEGRATION)
             target_sources(${target} PRIVATE libs/platform/windows/editor/document_file.cpp
                 libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp
+                libs/platform/windows/editor/project_palette_files.cpp
                 libs/platform/windows/editor/asset_dialog.cpp)
             target_link_libraries(${target} PRIVATE bcrypt comdlg32)
             target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
@@ -101,7 +104,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         atlas::ui atlas::accessibility_host)
     atlas_configure_target(atlas_editor_accessibility_walkthrough)
     add_executable(atlas_editor_tests "${PROJECT_SOURCE_DIR}/tests/editor/session_tests.cpp"
-        apps/editor/editor_theme.cpp apps/editor/theme_yaml.cpp apps/editor/document_colors.cpp tests/editor/theme_tests.cpp
+        apps/editor/editor_theme.cpp apps/editor/theme_yaml.cpp apps/editor/document_colors.cpp apps/editor/authored_asset.cpp tests/editor/theme_tests.cpp
         "${PROJECT_SOURCE_DIR}/apps/editor/document_session.cpp"
         "${PROJECT_SOURCE_DIR}/apps/editor/document_accessibility.cpp"
         "${PROJECT_SOURCE_DIR}/tests/editor/accessibility_document_tests.cpp"
@@ -112,6 +115,9 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         "${PROJECT_SOURCE_DIR}/tests/editor/workspace_tests.cpp"
         "${PROJECT_SOURCE_DIR}/tests/editor/flow_value_tests.cpp")
     target_sources(atlas_editor_tests PRIVATE apps/editor/accessibility_inspector.cpp apps/editor/accessibility_fields.cpp)
+    target_sources(atlas_editor_tests PRIVATE tests/editor/project_palette_tests.cpp
+        apps/editor/project_palette_context.cpp tests/editor/palette_authoring_tests.cpp
+        tests/editor/tool_palette_tests.cpp apps/editor/palette_authoring.cpp apps/editor/tool_palette.cpp)
     target_sources(atlas_editor_tests PRIVATE apps/editor/asset_repository.cpp
         apps/editor/asset_transactions.cpp apps/editor/asset_analysis.cpp apps/editor/asset_document.cpp
         tests/editor/asset_repository_tests.cpp)
@@ -126,9 +132,13 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
             tests/platform/windows/editor/recovery_tests.cpp tests/platform/windows/editor/asset_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE apps/editor/asset_panel.cpp apps/editor/asset_panel_commands.cpp
             libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp
+            libs/platform/windows/editor/project_palette_files.cpp
             libs/platform/windows/editor/asset_dialog.cpp)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/accessibility_tests.cpp)
-        target_sources(atlas_editor_tests PRIVATE apps/editor/theme_panel.cpp apps/editor/panel_theme.cpp
+        target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/project_palette_tests.cpp
+            tests/platform/windows/editor/palette_panel_tests.cpp)
+        target_sources(atlas_editor_tests PRIVATE apps/editor/theme_panel.cpp apps/editor/palette_panel.cpp
+            apps/editor/palette_panel_commands.cpp apps/editor/panel_theme.cpp
             apps/editor/editor_theme_view.cpp apps/editor/color_inspector.cpp tests/platform/windows/editor/theme_tests.cpp)
         target_link_libraries(atlas_editor_tests PRIVATE bcrypt comdlg32)
         add_dependencies(atlas_editor_tests atlas_editor_tools)

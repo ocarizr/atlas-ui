@@ -73,6 +73,10 @@ class asset_repository
     /// @brief Return direct required and derived references.
     [[nodiscard]] std::vector<assets::asset_ref> dependents(assets::asset_ref asset) const;
     void begin(asset_transfer request); ///< Admit at most one bounded preparation.
+    /// @brief Persist validated authored bytes at a fresh locator; preserve prior sources for undo.
+    [[nodiscard]] assets::asset_ref write_authored(const assets::source_locator& target,
+                                                   assets::asset_type type, asset_payload payload,
+                                                   std::optional<assets::asset_ref> asset = {});
     bool poll();   ///< Publish a current successful result, or propagate failure without mutation.
     void cancel(); ///< Invalidate the pending generation before requesting cancellation.
     [[nodiscard]] bool busy() const noexcept; ///< Ready acquisition still needs owner polling.

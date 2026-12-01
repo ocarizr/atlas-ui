@@ -1,5 +1,6 @@
 /** @file @brief Exercise authored shell commands, project registration and recovery. */
 #include "../../../streaming/temporary_assets.hpp"
+#include "editor_theme.hpp"
 #include "tool_panel.hpp"
 #include <algorithm>
 #include <fstream>
@@ -209,4 +210,39 @@ INSTANTIATE_TEST_SUITE_P(InvalidAuthoring, editor_tool_recovery, testing::Bool()
                          {
                              return scenario.param ? "InvalidShell" : "InvalidCatalog";
                          });
+
+/// @brief Origin does not grant project tools permission to bypass the chrome palette contract.
+TEST(editor_tools, EnforcesPalettePolicyForInstalledAndProjectTools)
+{
+    streaming::tests::temporary_assets files;
+    const auto project = files.path().parent_path() / "editor_tools";
+    jobs::job_system jobs{1};
+    project_catalog(project, jobs);
+    auto source = open_document(project / "project_width.xml", jobs, {});
+    source.elements.back().color_key.clear();
+    save_document(project / "project_width.xml", source, {});
+    auto catalog =
+        assets::read_xml({read_editor_source(project / "catalog.xml", jobs, {})}).document();
+    for (auto& entry : catalog.records)
+    {
+        if (entry.source.path == "project_width.xml")
+        {
+            entry.byte_size = read_editor_source(project / entry.source.path, jobs, {}).size();
+        }
+    }
+
+    write_fixture(project / "catalog.xml", assets::write_xml(assets::catalog::compile(catalog)));
+    const tool_registry registry{{installed_tools_root(), project}, jobs, {}};
+    ASSERT_EQ(registry.tools().size(), 2);
+    const auto colors = std::make_shared<ui::palette_context>(editor_preset("dark"));
+    EXPECT_NO_THROW((tool_panel{registry.tools()[0], false, {}, colors}));
+    EXPECT_THROW((tool_panel{registry.tools()[1], false, {}, colors}), std::invalid_argument);
+    auto wrong = editor_preset("dark")->definition();
+    wrong.contract = "project";
+    EXPECT_THROW((tool_panel{registry.tools()[0],
+                             false,
+                             {},
+                             std::make_shared<ui::palette_context>(ui::palette::compile(wrong))}),
+                 std::invalid_argument);
+}
 } // namespace atlas::editor::tests

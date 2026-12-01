@@ -1,10 +1,32 @@
 /** @file @brief Explicit Atlas Flow preview controls, isolated runtime and owned diagnostics. */
-#include "editor_theme.hpp"
 #include "flow_panel.hpp"
+#include "palette_authoring.hpp"
 #include <algorithm>
 
 namespace atlas::editor
 {
+/// @brief Existing running instances retain their contract until explicitly stopped.
+void flow_panel::require_preview_palette(const ui::palette& candidate) const
+{
+    if (preview_palette_ && !preview_palette_->snapshot()->compatible(candidate) && preview_ &&
+        (preview_->running() || preview_->applying()))
+    {
+        throw std::logic_error("Stop the Flow preview before changing its palette contract");
+    }
+}
+
+/// @brief Compatible selections reuse the context held by every loaded screen.
+void flow_panel::bind_preview_palette(std::shared_ptr<ui::palette_context> colors)
+{
+    if (!colors)
+    {
+        throw std::invalid_argument("Flow preview palette is empty");
+    }
+
+    require_preview_palette(*colors->snapshot());
+    preview_palette_ = std::move(colors);
+}
+
 /// @brief Typed acquisition uses the application mount and shared allocator, never direct files.
 void flow_panel::bind_preview(const jobs::job_dispatcher& jobs,
                               std::shared_ptr<streaming::catalog_streamer> storage,
@@ -107,11 +129,15 @@ void flow_panel::apply_preview()
                 return false;
             }
         });
-    const auto factory = ui_content::make_flow_loader(
-        {.storage = *mount,
-         .memory = preview_memory_,
-         .diagnostics = sinks_,
-         .palette = std::make_shared<ui::palette_context>(editor_preset("dark"))});
+    if (!preview_palette_)
+    {
+        preview_palette_ = std::make_shared<ui::palette_context>(default_project_palette());
+    }
+
+    const auto factory = ui_content::make_flow_loader({.storage = *mount,
+                                                       .memory = preview_memory_,
+                                                       .diagnostics = sinks_,
+                                                       .palette = preview_palette_});
     ui_content::flow_loader loader = [mount, factory](auto request)
     {
         return factory(std::move(request));
