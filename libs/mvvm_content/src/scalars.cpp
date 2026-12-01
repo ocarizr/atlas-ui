@@ -41,6 +41,30 @@ void check_definition(const mvvm::definition& source, content_limits limits)
         }
     }
 
+    for (const auto& collection : source.collections)
+    {
+        account(collection.name);
+        for (const auto& field : collection.fields)
+        {
+            account(field.name);
+            if (const auto* text = std::get_if<std::string>(&field.initial))
+            {
+                account(*text);
+            }
+        }
+
+        for (const auto& item : collection.items)
+        {
+            for (const auto& field : item.fields)
+            {
+                if (const auto* text = std::get_if<std::string>(&field))
+                {
+                    account(*text);
+                }
+            }
+        }
+    }
+
     for (const auto* signals : {&source.actions, &source.events})
     {
         for (const auto& signal : *signals)

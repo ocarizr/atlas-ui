@@ -93,7 +93,7 @@ mvvm::definition parse_xml(std::string_view bytes, content_limits limits,
     }
 
     mvvm::definition result{detail::required(root, "name")};
-    bool fields = false, actions = false, events = false;
+    bool fields = false, actions = false, events = false, collections = false;
     for (const auto group : detail::children(root))
     {
         const std::string_view name = group.name();
@@ -116,6 +116,11 @@ mvvm::definition parse_xml(std::string_view bytes, content_limits limits,
                      detail::parse_value(detail::parse_type(detail::required(node, "type")),
                                          detail::required(node, "value"))});
             }
+        }
+        else if (name == "Collections" && !collections)
+        {
+            collections = true;
+            detail::read_collections(group, result, limits);
         }
         else if (name == "Actions" && !actions)
         {

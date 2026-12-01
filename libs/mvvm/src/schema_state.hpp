@@ -9,6 +9,9 @@ namespace atlas::mvvm::detail
 /// @brief Immutable copied metadata plus offsets into per-type instance arrays.
 struct schema_data
 {
+    std::vector<std::pair<std::string, std::uint32_t>> collections; ///< Sorted collection names.
+    std::vector<std::vector<std::pair<std::string, std::uint32_t>>>
+        item_fields;   ///< Sorted field names.
     definition source; ///< Editor/generated metadata copy.
     std::size_t max_arguments =
         0;                ///< Actual largest signal, avoiding unused per-instance scratch capacity.
@@ -36,6 +39,8 @@ struct flag_guard
     } ///< Always release the operation guard.
 };
 
+void validate_collection(const collection_definition& source,
+                         schema_limits limits); ///< Bound typed default items.
 std::uint64_t next_identity();             ///< Nonwrapping schema/model owner identity allocator.
 void validate_name(std::string_view name); ///< Bounded portable authoring identifier.
 void validate_value(const value& data,

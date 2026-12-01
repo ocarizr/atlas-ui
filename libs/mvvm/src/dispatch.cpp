@@ -73,7 +73,7 @@ void view_model::impl::deliver(const queued_command& command)
         {
             listener->on_notify({command.kind, command.index,
                                  std::span{arguments}.subspan(command.offset, command.count),
-                                 stats.frame},
+                                 stats.frame, command.collection.get()},
                                 *facade);
         }
         catch (...)
@@ -119,6 +119,11 @@ void view_model::flush()
                 }
 
                 impl_->commit(command.index, data);
+            }
+
+            if (command.collection)
+            {
+                impl_->collections[command.index] = command.collection->after.data_;
             }
 
             impl_->deliver(command);

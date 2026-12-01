@@ -7,3 +7,5 @@ target_include_directories(atlas_mvvm PUBLIC
 target_link_libraries(atlas_mvvm PUBLIC atlas::diagnostics)
 atlas_configure_target(atlas_mvvm)
 atlas_export_library(atlas_mvvm mvvm mvvm)
+
+target_sources(atlas_mvvm PRIVATE src/collection_view.cpp src/collection_edits.cpp src/collections.cpp src/collection_mutation.cpp src/collection_schema.cpp)

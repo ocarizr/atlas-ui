@@ -7,3 +7,5 @@ target_include_directories(atlas_mvvm_content PUBLIC
 target_link_libraries(atlas_mvvm_content PUBLIC atlas::mvvm PRIVATE pugixml::pugixml)
 atlas_configure_target(atlas_mvvm_content)
 atlas_export_library(atlas_mvvm_content mvvm_content mvvm_content)
+
+target_sources(atlas_mvvm_content PRIVATE src/collection_xml.cpp)

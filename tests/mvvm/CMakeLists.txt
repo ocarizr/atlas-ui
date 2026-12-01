@@ -11,3 +11,7 @@ target_include_directories(atlas_mvvm_tests PRIVATE "${PROJECT_SOURCE_DIR}/bench
 target_sources(atlas_mvvm_tests PRIVATE relative_tests.cpp)
 target_sources(atlas_mvvm_tests PRIVATE diagnostics_tests.cpp)
 target_sources(atlas_mvvm_tests PRIVATE batch_tests.cpp)
+target_sources(atlas_mvvm_tests PRIVATE collection_tests.cpp)
+target_sources(atlas_mvvm_tests PRIVATE collection_failure_tests.cpp)
+target_sources(atlas_mvvm_tests PRIVATE collection_dispatch_tests.cpp)
+target_sources(atlas_mvvm_tests PRIVATE collection_resource_tests.cpp)

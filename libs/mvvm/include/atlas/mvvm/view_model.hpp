@@ -2,16 +2,17 @@
  * @file
  * @brief Owner-affine typed state, bounded queued actions/events and observable changes. */
 #pragma once
-#include <atlas/mvvm/schema.hpp>
+#include <atlas/mvvm/collection.hpp>
 
 namespace atlas::mvvm
 {
 /// @brief Notifications use independent action/event namespaces.
 enum class notification_kind : std::uint8_t
 {
-    changed, ///< Distinct committed field value.
-    action,  ///< Invoked action, including repeated identical invocations.
-    event    ///< Explicit emitted event, including repeated identical emissions.
+    changed,   ///< Distinct committed field value.
+    action,    ///< Invoked action, including repeated identical invocations.
+    event,     ///< Explicit emitted event, including repeated identical emissions.
+    collection ///< Atomic ordered collection transaction.
 };
 
 /// @brief Borrowed only during one synchronous owner callback.
@@ -21,6 +22,7 @@ struct notification
     std::uint32_t index;              ///< Definition-order slot in that namespace.
     std::span<const value> arguments; ///< One committed new value for a field, ordered signal args.
     std::uint64_t frame;              ///< Current increasing frame/transaction identity.
+    const collection_notification* collection = nullptr; ///< Borrowed collection transaction.
 };
 class view_model; ///< Unique serial mutation owner.
 
@@ -113,6 +115,11 @@ class view_model
                            std::shared_ptr<observer> listener); ///< Between flushes.
     void unsubscribe(subscription token); ///< Idempotent; safe from the current callback.
     void flush(); ///< Iterative owner dispatch; callback demands append to the same bounded queue.
+    collection_view capture(collection_handle slot) const; ///< Retain committed immutable state.
+    void submit(collection_handle slot,
+                std::span<const collection_edit> edits); ///< Atomic admission/publication.
+    subscription subscribe(collection_handle slot,
+                           std::shared_ptr<observer> listener); ///< Ordered owner delivery.
     void submit(std::span<const command> commands); ///< Admit all demands or preserve prior queue.
     void reset(); ///< Discard pending demands/failure; preserve already committed values.
     statistics inspect() const; ///< Current owner statistics.

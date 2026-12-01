@@ -13,6 +13,12 @@ std::size_t view_model::impl::bucket(notification_kind kind, std::uint32_t index
         return index;
     }
 
+    if (kind == notification_kind::collection)
+    {
+        return layout->source.fields.size() + layout->source.actions.size() +
+               layout->source.events.size() + index;
+    }
+
     return layout->source.fields.size() + index +
            (kind == notification_kind::event ? layout->source.actions.size() : 0);
 }

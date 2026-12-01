@@ -1,5 +1,6 @@
 /** @file @brief Typed instance columns and bounded serial demand/subscription metadata. */
 #pragma once
+#include "collection_state.hpp"
 #include "schema_state.hpp"
 #include <atlas/mvvm/view_model.hpp>
 #include <limits>
@@ -23,6 +24,8 @@ struct queued_command
     std::size_t offset, count; ///< Reserved argument range.
     mutation_kind mutation =
         mutation_kind::assign; ///< Relative operations are never coalesced as replacements.
+    std::shared_ptr<const collection_notification>
+        collection{}; ///< Optional immutable transaction.
 };
 
 /// @brief Per-field coalescing index, valid only in one pending write segment.
@@ -77,18 +80,22 @@ class view_model::impl
     subscription add(notification_kind kind, std::uint32_t index,
                      std::shared_ptr<observer> listener);
     ///< Reserve/reuse one observer entry outside flush.
-    void deliver(const queued_command& command);       ///< Stable owner callback traversal.
-    void admit(const command& demand);                 ///< Checked atomic-batch producer routing.
-    schema description;                                ///< Shared immutable offsets/defaults.
+    void deliver(const queued_command& command); ///< Stable owner callback traversal.
+    void admit(const command& demand);           ///< Checked atomic-batch producer routing.
+    void initialize_collections();               ///< Build initial owned immutable views.
+    std::uint64_t item_sequence = 0;             ///< Never reused, including cancelled insertions.
+    schema description;                          ///< Shared immutable offsets/defaults.
     std::shared_ptr<const detail::schema_data> layout; ///< Direct validated metadata.
     runtime_limits limits;                             ///< Frame and lifetime budgets.
     std::shared_ptr<std::pmr::memory_resource> memory; ///< Outlives PMR storage.
-    diagnostics::services destinations;                ///< Optional diagnostics.
-    std::pmr::vector<std::uint8_t> booleans;           ///< Dense logical values, not bit proxies.
-    std::pmr::vector<std::int64_t> integers;           ///< Dense signed integers.
-    std::pmr::vector<double> numbers;                  ///< Dense finite doubles.
-    std::pmr::vector<std::pmr::string> texts;          ///< Resource-aware variable-length strings.
-    std::pmr::vector<queued_command> queue;            ///< Reserved command metadata.
+    std::pmr::vector<std::shared_ptr<const detail::collection_data>>
+        collections;                          ///< Committed snapshots.
+    diagnostics::services destinations;       ///< Optional diagnostics.
+    std::pmr::vector<std::uint8_t> booleans;  ///< Dense logical values, not bit proxies.
+    std::pmr::vector<std::int64_t> integers;  ///< Dense signed integers.
+    std::pmr::vector<double> numbers;         ///< Dense finite doubles.
+    std::pmr::vector<std::pmr::string> texts; ///< Resource-aware variable-length strings.
+    std::pmr::vector<queued_command> queue;   ///< Reserved command metadata.
     std::pmr::vector<value>
         staged; ///< Bounded argument copy scratch; supports forwarding callback spans.
     std::pmr::vector<value> arguments;      ///< Stable storage through callback-produced appends.

@@ -20,6 +20,67 @@ TEST_F(composition_fixture, ComposesTheSameViewFromPreparedBytes)
     EXPECT_EQ(view->texture("sibling"), instance::build(cooked.view, options)->texture("sibling"));
 }
 
+/// @brief Embedded collection schemas require v12 and survive prepared runtime construction.
+TEST_F(composition_fixture, PreparedModelsRetainTypedCollections)
+{
+    auto cooked = prepare_view(ui_asset, {*storage});
+    ASSERT_EQ(cooked.models.size(), 1);
+    const auto& schema = cooked.models[0].value;
+    if (!schema.has_value())
+    {
+        ADD_FAILURE() << "Missing prepared model schema";
+        return;
+    }
+
+    auto definition = schema->describe();
+    definition.collections.push_back(
+        {"prepared_items", {{"count", std::int64_t{0}}}, {{42, {std::int64_t{7}}}}});
+    cooked.models[0].value = mvvm::compile(definition);
+    const auto bytes = encode_prepared(cooked);
+    EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 12U);
+    const auto rebuilt = decode_prepared(bytes);
+    EXPECT_EQ(encode_prepared(rebuilt), bytes);
+    auto view = build_prepared(rebuilt, {*storage});
+    const auto& model = view->model("hud");
+    const auto slot = model.description().collection("prepared_items");
+    const auto captured = model.capture(slot);
+    ASSERT_EQ(captured.size(), 1);
+    EXPECT_EQ(captured.item(0).key, 42);
+    EXPECT_EQ(captured.integer(captured.item(0), model.description().item_field(slot, "count")), 7);
+}
+
+/// @brief Scalar-only models retain the v2 layout and decode without a collection table.
+TEST_F(composition_fixture, ScalarPreparedModelsRetainVersionTwoCompatibility)
+{
+    auto cooked = prepare_view(ui_asset, {*storage});
+    ASSERT_EQ(cooked.models.size(), 1);
+    const auto& schema = cooked.models[0].value;
+    if (!schema.has_value())
+    {
+        ADD_FAILURE() << "Missing prepared model schema";
+        return;
+    }
+
+    auto definition = schema->describe();
+    definition.collections.clear();
+    cooked.models[0].value = mvvm::compile(definition);
+    const auto bytes = encode_prepared(cooked);
+    EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 2U);
+    const auto rebuilt = decode_prepared(bytes);
+    ASSERT_EQ(rebuilt.models.size(), 1);
+    const auto& rebuilt_schema = rebuilt.models[0].value;
+    if (!rebuilt_schema.has_value())
+    {
+        ADD_FAILURE() << "Missing decoded model schema";
+        return;
+    }
+
+    EXPECT_TRUE(rebuilt_schema->describe().collections.empty());
+    EXPECT_EQ(encode_prepared(rebuilt), bytes);
+    auto view = build_prepared(rebuilt, {*storage});
+    EXPECT_EQ(view->model("hud").integer(view->model("hud").description().field("xp")), 7);
+}
+
 /// @brief Corruption and unsupported envelopes never reach the runtime constructor.
 TEST_F(composition_fixture, PreparedBytesRejectCorruptionAndUnsupportedVersion)
 {
