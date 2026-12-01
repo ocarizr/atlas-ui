@@ -1,4 +1,6 @@
-/** @file @brief Immutable keyed collection views and atomic edit vocabulary. */
+/**
+ * @file
+ * @brief Immutable keyed collection views and atomic edit vocabulary. */
 #pragma once
 #include <atlas/mvvm/schema.hpp>
 
@@ -77,14 +79,16 @@ struct collection_change
 {
     collection_change_kind kind; ///< Structural or typed event.
     item_handle item;            ///< Affected stable identity.
-    std::size_t before, after;   ///< Removal/insertion use size_t max for the absent position.
+    std::size_t before;          ///< Previous position; size_t max for insertion.
+    std::size_t after;           ///< Resulting position; size_t max for removal.
     item_field_handle field{};   ///< Valid only for field_changed.
 };
 
 /// @brief One atomic publication; callbacks may retain either snapshot by copying it.
 struct collection_notification
 {
-    collection_view before, after; ///< All edits commit before the first callback.
+    collection_view before; ///< Immutable state before the transaction.
+    collection_view after;  ///< Complete committed state visible before the first callback.
 
     /// @brief Construct allocator storage in place using a throwing size constructor for debug
     /// proxies.
