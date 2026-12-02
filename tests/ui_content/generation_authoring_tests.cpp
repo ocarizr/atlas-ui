@@ -4,6 +4,7 @@
 #include <fstream>
 #include <gtest/gtest.h>
 #include <iterator>
+#include <utility>
 
 namespace atlas::ui_content::tests
 {
@@ -79,7 +80,10 @@ std::vector<invalid_generation_case> invalid_generation_cases()
         {"AuthoredChildren", false,
          [](document& source)
          {
-             source.elements.push_back({.id = "child", .parent = "items"});
+             element child;
+             child.id = "child";
+             child.parent = "items";
+             source.elements.push_back(std::move(child));
          }},
         {"WrongPanel", false,
          [](document& source)
