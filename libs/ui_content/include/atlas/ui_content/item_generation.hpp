@@ -1,4 +1,7 @@
-/** @file @brief Bounded transactional item realization independent of stack/grid geometry. */
+/**
+ * @file
+ * @brief Bounded transactional item realization independent of stack/grid geometry.
+ */
 #pragma once
 #include <atlas/mvvm/view_model.hpp>
 #include <atlas/ui/subtree_transaction.hpp>

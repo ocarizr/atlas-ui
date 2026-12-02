@@ -1,4 +1,7 @@
-/** @file @brief Owner-only atomic staging shared by content generators and bounded subtrees. */
+/**
+ * @file
+ * @brief Owner-only atomic staging shared by content generators and bounded subtrees.
+ */
 #pragma once
 #include <atlas/ui/input_session.hpp>
 

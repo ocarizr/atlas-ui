@@ -1,4 +1,7 @@
-/** @file @brief Compiled typed item-field conversion independent of widget realization. */
+/**
+ * @file
+ * @brief Compiled typed item-field conversion independent of widget realization.
+ */
 #pragma once
 #include <atlas/ui_mvvm/binding_session.hpp>
 #include <optional>

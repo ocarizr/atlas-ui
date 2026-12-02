@@ -1,5 +1,7 @@
-/** @file @brief Authored generation policy and typed widget item contracts shared by XML/native
- * data. */
+/**
+ * @file
+ * @brief Authored generation policy and typed widget item contracts shared by XML/native data.
+ */
 #pragma once
 #include <atlas/assets/catalog.hpp>
 #include <atlas/ui_content/item_generation.hpp>
