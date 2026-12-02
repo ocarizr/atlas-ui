@@ -16,6 +16,7 @@ if(BUILD_TESTING)
 endif()
 
 add_executable(atlas_ui_generation_benchmark generation_benchmark.cpp
+    virtual_generation_benchmark.cpp
     ../jobs/allocation_counter.cpp ../jobs/allocation_counter_check.cpp)
 target_link_libraries(atlas_ui_generation_benchmark PRIVATE atlas::ui_content)
 atlas_configure_target(atlas_ui_generation_benchmark)

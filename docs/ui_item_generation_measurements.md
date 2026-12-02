@@ -87,3 +87,57 @@ label. The output includes setup time, P50/P95/P99, logical/realized cells, live
 nodes, source subscriptions, leases, requested PMR bytes and C++ allocation
 requests for fields, reorder and complete replacement at 0, 5, 10, 128 and 256
 records. The source width sequence is deterministic and uses no random seed.
+
+## Vertical virtualization delivery
+
+A second Release run on 2026-12-02 used the same Windows x64 processor, MSVC
+toolchain and four injected workers described above. No build or analysis job
+ran during measurement. The executable completed 42 cases with 100 measured
+frames after five warmup frames: the original 30 generated/explicit cases and
+12 new virtual cases. All parity, admission and complete PMR teardown checks passed.
+
+The virtual viewport is 100 by 400 layout units, with two overscan cells per
+edge and a fixed 256-node physical admission. Each widget has three nested
+nodes plus one clipped outer cell. Fixed cells have height 20; variable cells
+read a typed height of 20 through 26 from the collection. Every frame scrolls;
+every fifth frame changes one height and every seventh frame reorders a record.
+The table reports the final realized/node counts, which vary with intersection.
+Each virtual host has one source subscription and no external resource leases.
+PMR peak accounting includes warmup frames after setup.
+
+| Logical records | Extents | Realized / nodes | Setup (us) | P50 / P95 / P99 (us) | PMR live / peak (KiB) | C++ requests / bytes per frame |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | fixed | 0 / 2 | 165.6 | 2.7 / 3.8 / 4.3 | 271.3 / 272.8 | 5.0 / 808 |
+| 0 | variable | 0 / 2 | 46.9 | 2.7 / 2.8 / 2.9 | 271.3 / 272.8 | 5.0 / 808 |
+| 5 | fixed | 5 / 22 | 79.0 | 61.5 / 72.0 / 75.9 | 289.3 / 400.7 | 77.5 / 497675 |
+| 5 | variable | 5 / 22 | 78.5 | 60.7 / 73.1 / 81.2 | 289.5 / 401.1 | 77.7 / 497707 |
+| 10 | fixed | 10 / 42 | 73.0 | 79.4 / 90.7 / 97.6 | 307.3 / 420.0 | 83.5 / 498287 |
+| 10 | variable | 10 / 42 | 79.3 | 61.0 / 77.1 / 81.8 | 307.7 / 420.8 | 83.7 / 498322 |
+| 1000 | fixed | 25 / 102 | 237.0 | 163.7 / 250.0 / 273.0 | 451.3 / 663.6 | 130.4 / 504768 |
+| 1000 | variable | 23 / 94 | 329.9 | 147.1 / 297.7 / 347.8 | 483.4 / 731.0 | 123.9 / 503232 |
+| 4096 | fixed | 25 / 102 | 867.1 | 152.2 / 362.1 / 490.1 | 741.5 / 1509.7 | 130.4 / 504768 |
+| 4096 | variable | 23 / 94 | 1472.7 | 149.8 / 687.1 / 745.7 | 894.6 / 1662.8 | 123.9 / 503232 |
+| 65536 | fixed | 25 / 102 | 14901.6 | 137.8 / 3055.2 / 5796.8 | 6501.5 / 18789.7 | 130.4 / 504768 |
+| 65536 | variable | 23 / 94 | 19154.6 | 159.8 / 9099.8 / 11668.6 | 9054.6 / 21372.3 | 123.9 / 503232 |
+
+Virtual setup includes source/schema construction, exact geometry indexing and
+the first window publication. Timed updates include source edits/flush, generation,
+capture, layout, CPU paint and input lifecycle. The independent serial prefix
+reference checks all logical heights, realized positions and node counts after
+timing. Separate fixed/variable unit tests compare virtual geometry and scroll
+extents against a fully realized ordinary tree. A full 65,536-widget reference
+would exceed the bounded tree admission and is not constructed by this benchmark.
+
+Realization stayed at or below 25 widgets (102 nodes), independent from the
+large logical count. Source captures and variable geometry remain O(N) metadata;
+the growing PMR footprint and high update percentiles at 65,536 records make
+that cost explicit. Source changes rebuild numeric geometry, while scroll-only
+updates reuse it. These observations establish bounded physical realization,
+not constant total memory, constant source-update latency, a speedup against
+fully authored trees, or a justified crossover for parallel preparation.
+
+Requested PMR bytes include source/model and UI storage; standard-heap request
+counts include setup-independent frame allocations outside PMR. They are not
+retained bytes or process RSS. The benchmark owns no local models, Lua behaviors,
+external resource leases, storage requests or GPU work. Failure/retry allocation
+coverage belongs to the deterministic tests rather than these success timings.
