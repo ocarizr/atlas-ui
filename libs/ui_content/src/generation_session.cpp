@@ -78,8 +78,8 @@ detail::generation_host& generation_session::impl::host(std::size_t id) const
 /// @brief Validate host exclusivity and source layout before registering a new owner route.
 std::size_t generation_session::impl::add(ui::element_handle target, const mvvm::schema& schema,
                                           mvvm::collection_handle collection,
-                                          mvvm::collection_view source, entry_factory factory,
-                                          generation_policy policy)
+                                          const mvvm::collection_view& source,
+                                          entry_factory factory, generation_policy policy)
 {
     check();
     (void)schema.describe(collection);
@@ -104,7 +104,7 @@ std::size_t generation_session::impl::add(ui::element_handle target, const mvvm:
     }
 
     hosts.push_back(std::make_unique<detail::generation_host>(
-        target, schema, collection, std::move(source), std::move(factory), policy, memory.get()));
+        target, schema, collection, source, std::move(factory), policy, memory.get()));
     return hosts.size() - 1;
 }
 
@@ -167,14 +167,14 @@ std::size_t generation_session::add(ui::element_handle host,
 /// @brief Immutable source mode installs no subscriptions or reverse-write target.
 std::size_t generation_session::add(ui::element_handle host, const mvvm::schema& schema,
                                     mvvm::collection_handle collection,
-                                    mvvm::collection_view source, entry_factory factory,
+                                    const mvvm::collection_view& source, entry_factory factory,
                                     generation_policy policy)
 {
-    return impl_->add(host, schema, collection, std::move(source), std::move(factory), policy);
+    return impl_->add(host, schema, collection, source, std::move(factory), policy);
 }
 
 /// @brief Replacement retains only one pending immutable source.
-void generation_session::replace(std::size_t id, mvvm::collection_view source)
+void generation_session::replace(std::size_t id, const mvvm::collection_view& source)
 {
     auto& host = impl_->host(id);
     if (host.model || source.collection() != host.collection)
@@ -182,7 +182,7 @@ void generation_session::replace(std::size_t id, mvvm::collection_view source)
         throw std::invalid_argument("invalid immutable generation replacement");
     }
 
-    host.pending = std::move(source);
+    host.pending = source;
     host.dirty->value = true;
 }
 

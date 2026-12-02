@@ -53,9 +53,10 @@ TEST_P(generation_capacity_test, RealizesExactLogicalCountAndExplicitPresence)
     for (std::size_t i = 0; i < entries.size(); ++i)
     {
         EXPECT_EQ(entries[i].item.has_value(), i < test.source);
-        if (entries[i].item)
+        const auto& item = entries[i].item;
+        if (item)
         {
-            EXPECT_EQ(entries[i].item->key, i + 1);
+            EXPECT_EQ(item->key, i + 1);
         }
     }
 }

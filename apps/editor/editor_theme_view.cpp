@@ -4,15 +4,37 @@
 
 namespace atlas::editor
 {
+/// @brief The active dedicated page replaces ordinary launchers inside the inspector region.
+void editor_view::impl::compose_inspectors(panel_plan& plan)
+{
+    append_color_controls(plan, session());
+    accessibility_fields.append(plan, session());
+    plan.palette = theme.context()->snapshot();
+    theme_fields.append(plan, theme);
+    if (!accessibility_fields.visible && !theme_fields.visible &&
+        !(project_palettes && project_palettes->visible))
+    {
+        generation_fields.append(plan, session());
+    }
+}
+
 /// @brief Dedicated inspectors own their commands and are mutually exclusive.
 bool editor_view::impl::execute_inspector(const control_action& action)
 {
     switch (action.kind)
     {
+        case control_kind::generation:
+            if (project_palettes)
+            {
+                project_palettes->visible = false;
+            }
+            theme_fields.visible = accessibility_fields.visible = false;
+            return generation_fields.execute(action.target, session());
         case control_kind::project_palette:
             if (project_palettes)
             {
-                theme_fields.visible = accessibility_fields.visible = false;
+                generation_fields.visible = theme_fields.visible = accessibility_fields.visible =
+                    false;
                 project_palettes->execute(action.target);
             }
             break;
@@ -20,6 +42,7 @@ bool editor_view::impl::execute_inspector(const control_action& action)
             cycle_color_source(session(), action.target == "material");
             break;
         case control_kind::theme:
+            generation_fields.visible = false;
             if (project_palettes)
             {
                 project_palettes->visible = false;
@@ -31,6 +54,7 @@ bool editor_view::impl::execute_inspector(const control_action& action)
             }
             break;
         case control_kind::accessibility:
+            generation_fields.visible = false;
             if (project_palettes)
             {
                 project_palettes->visible = false;

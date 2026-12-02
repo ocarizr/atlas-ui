@@ -179,28 +179,24 @@ template <class Archive> void serialize_widgets(Archive& format, prepared_view& 
                         }
                     });
 }
-} // namespace
 
-/// @brief Write a deterministic envelope around the validated prepared descriptors.
-std::vector<std::byte> encode_prepared(const prepared_view& source)
+/// @brief Preserve the legacy wire feature ladder independently from newer content extensions.
+std::uint16_t base_encoding_version(const document& source)
 {
-    detail::validate_prepared(source);
-    auto copy = source;
-    detail::binary<false> payload;
-    const bool presentation = source.view.presentation.type != assets::asset_type::ui;
-    const bool events = std::ranges::any_of(source.view.elements,
+    const bool presentation = source.presentation.type != assets::asset_type::ui;
+    const bool events = std::ranges::any_of(source.elements,
                                             [](const auto& v)
                                             {
                                                 return !v.events.empty();
                                             });
     const bool scroll =
-        std::ranges::any_of(source.view.elements,
+        std::ranges::any_of(source.elements,
                             [](const auto& node)
                             {
                                 return std::holds_alternative<ui::scroll_layout>(node.panel);
                             });
     const bool scrollbars = std::ranges::any_of(
-        source.view.elements,
+        source.elements,
         [](const auto& node)
         {
             return node.scrollbar.has_value() ||
@@ -212,11 +208,32 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
                                        });
         });
     const bool grids = std::ranges::any_of(
-        source.view.elements,
+        source.elements,
         [](const auto& node)
         {
             return std::holds_alternative<ui::grid_layout>(node.panel) || node.grid.has_value();
         });
+    return grids          ? std::uint16_t{7}
+           : scrollbars   ? std::uint16_t{6}
+           : scroll       ? std::uint16_t{5}
+           : events       ? std::uint16_t{4}
+           : presentation ? std::uint16_t{3}
+                          : wire_version;
+}
+} // namespace
+
+/// @brief Write a deterministic envelope around the validated prepared descriptors.
+std::vector<std::byte> encode_prepared(const prepared_view& source)
+{
+    detail::validate_prepared(source);
+    auto copy = source;
+    detail::binary<false> payload;
+    const auto base = base_encoding_version(source.view);
+    const bool presentation = base >= 3;
+    const bool events = base >= 4;
+    const bool scroll = base >= 5;
+    const bool scrollbars = base >= 6;
+    const bool grids = base >= 7;
     const bool generation = detail::has_generation(source.view) || !source.widgets.empty();
     const bool collections = generation || has_collection_models(source);
     const bool palettes =

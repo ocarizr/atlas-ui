@@ -47,7 +47,7 @@ generation_runtime::generation_runtime(ui::element_tree& tree, ui::input_session
             continue;
         }
 
-        const auto model = models.at(host.generation->model);
+        const auto& model = models.at(host.generation->model);
         const auto collection = model->description().collection(host.generation->collection);
         auto compiled = compiler.compile(host, model->description(), collection);
         const source_key key{host.generation->model, host.generation->collection};

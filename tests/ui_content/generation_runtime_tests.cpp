@@ -94,6 +94,12 @@ TEST_F(generation_content_fixture, LocalModelsRemainIsolatedAndReinsertionStarts
     view->synchronize_generated();
     EXPECT_EQ(view->generated().entries(host)[1], first);
     EXPECT_EQ(view->model(first, "local_state").integer(local.description().field("counter")), 7);
+    if (!first.item)
+    {
+        FAIL() << "Expected present source entry";
+        return;
+    }
+
     const std::array replace{mvvm::collection_edit::remove(*first.item),
                              mvvm::collection_edit::insert(1, {first.item->key, {12.0, true}})};
     source.submit(collection, replace);
@@ -229,6 +235,12 @@ TEST_F(generation_content_fixture, ImmutableCaptureOverrideRejectsReverseBinding
     view->generated().replace(view->generation_host("items"), source.capture(collection));
     view->synchronize_generated();
     const auto entry = view->generated().entries(view->generation_host("items"))[0];
+    if (!entry.item)
+    {
+        FAIL() << "Expected present immutable entry";
+        return;
+    }
+
     EXPECT_EQ(entry.item->key, 8);
     EXPECT_THROW(view->write_back(entry, "card", ui::property::width, 30.f), std::invalid_argument);
     EXPECT_EQ(source.capture(collection)

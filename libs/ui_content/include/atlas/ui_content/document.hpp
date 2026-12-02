@@ -180,6 +180,9 @@ struct xml_source
     std::string_view name = "UI document"; ///< Diagnostic label.
 };
 
+/// @brief Validate native authoring data without serializing or loading dependencies.
+void validate_document(const document& source);
+
 /// @brief Parse bounded, strict XML and validate document-local names and relationships.
 [[nodiscard]] document parse_xml(xml_source source, const diagnostics::services& sinks = {});
 /// @brief Write canonical XML to bytes for the host's persistence boundary.

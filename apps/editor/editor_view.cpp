@@ -1,6 +1,5 @@
 /** @file @brief Editor owner loop for transactional commands and cached panel presentation. */
 #include "asset_files.hpp"
-#include "color_inspector.hpp"
 #include "editor_view_state.hpp"
 #include <algorithm>
 
@@ -99,7 +98,8 @@ void editor_view::impl::rebuild(ui::layout_rect bounds, float scale)
         try
         {
             shell->region_visible("inspector_controls",
-                                  !accessibility_fields.visible && !theme_fields.visible &&
+                                  !generation_fields.visible && !accessibility_fields.visible &&
+                                      !theme_fields.visible &&
                                       !(project_palettes && project_palettes->visible));
             shell_paint = shell->paint(bounds, layout, paint);
             areas = shell_areas{shell->area("hierarchy"), shell->area("inspector"),
@@ -123,10 +123,7 @@ void editor_view::impl::rebuild(ui::layout_rect bounds, float scale)
 
     auto plan = make_panels(session(), {bounds.width, bounds.height}, page, status,
                             areas ? &*areas : nullptr);
-    append_color_controls(plan, session());
-    accessibility_fields.append(plan, session());
-    plan.palette = theme.context()->snapshot();
-    theme_fields.append(plan, theme);
+    compose_inspectors(plan);
     plan.shell = std::move(shell_paint);
     compose_workspace(plan, bounds);
 
@@ -167,8 +164,8 @@ void editor_view::impl::rebuild(ui::layout_rect bounds, float scale)
     }
 
     compose_flow(plan, bounds);
-    if (project_palettes && !(flow && flow->visible) && !accessibility_fields.visible &&
-        !theme_fields.visible)
+    if (project_palettes && !(flow && flow->visible) && !generation_fields.visible &&
+        !accessibility_fields.visible && !theme_fields.visible)
     {
         project_palettes->append(plan);
     }

@@ -29,6 +29,7 @@ class document_session
     [[nodiscard]] std::string_view selected() const noexcept; ///< Stable selected element ID.
     [[nodiscard]] ui::element_tree& preview(); ///< The isolated runtime tree used for presentation.
     [[nodiscard]] bool dirty() const noexcept; ///< Current revision differs from the last save.
+    [[nodiscard]] std::uint64_t identity() const noexcept;    ///< Nonreused owner across documents.
     [[nodiscard]] std::uint64_t revision_id() const noexcept; ///< Current immutable revision ID.
     [[nodiscard]] bool can_undo() const noexcept; ///< Whether an earlier edit remains retained.
     [[nodiscard]] bool can_redo() const noexcept; ///< Whether an undone edit remains retained.
@@ -42,6 +43,12 @@ class document_session
     bool redo(); ///< Reapply a retained authored revision and rebuild preview.
     /// @brief Validate selected semantics and commit one undoable source revision.
     bool set_accessibility(std::optional<ui::accessible_element> descriptor, bool decorative);
+    /// @brief Commit one validated generator edit; realized entries never enter authored history.
+    bool set_generation(std::optional<ui_content::generation_definition> definition);
+    /// @brief Available typed model/collection routes in this preview.
+    std::vector<std::pair<std::string, std::string>> generation_sources() const;
+    /// @brief Read-only realization of the selected authored host.
+    std::vector<ui_content::entry_ticket> generation_entries() const;
     bool set_color_key(std::string key,
                        bool material = false);   ///< One validated tint-reference edit.
     std::vector<std::string> color_keys() const; ///< Available keys in the preview's own context.
@@ -80,6 +87,7 @@ class document_session
                  const std::shared_ptr<streaming::catalog_streamer>& mount = {},
                  std::shared_ptr<ui::palette_context> palette = {});
     [[nodiscard]] std::uint64_t allocate_revision(); ///< Allocate a fresh persistence identity.
+    const std::uint64_t identity_;     ///< Stable owner identity independent of local revisions.
     ui_content::construction options_; ///< Stable streamer reference and retained services.
     revision current_;                 ///< Current authoring and selection.
     std::shared_ptr<streaming::catalog_streamer> asset_mount_; ///< Outlives the composed preview.

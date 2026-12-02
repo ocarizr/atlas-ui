@@ -70,6 +70,7 @@ components:
     - atlas_ui_content_tests
     - atlas_ui_prepared_benchmark
     - atlas_ui_readiness_benchmark
+    - atlas_ui_generation_benchmark
     test_labels: [ui-content]
     build_requires: [streaming, mvvm-content, ui-mvvm, ui-scripting]
     vendors: [testing, content]

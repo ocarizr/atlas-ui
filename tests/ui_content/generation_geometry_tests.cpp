@@ -81,9 +81,13 @@ TEST_P(generation_geometry_test, MatchesAuthoredHeterogeneousGeometry)
     {
         const auto a = actual.find(session.entries(host)[i].root);
         const auto b = expected.find(reference[i]);
-        ASSERT_TRUE(a);
-        ASSERT_TRUE(b);
-        EXPECT_EQ(a->bounds, b->bounds);
+        if (!a || !b)
+        {
+            FAIL() << "Missing cell geometry";
+            return;
+        }
+
+        EXPECT_EQ(a.value().bounds, b.value().bounds);
     }
 }
 

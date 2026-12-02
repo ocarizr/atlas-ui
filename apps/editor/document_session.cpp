@@ -1,6 +1,7 @@
 /** @file @brief Transactional editor commands and bounded history over authored UI values. */
 #include "document_session.hpp"
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <set>
 
@@ -10,6 +11,22 @@ namespace
 {
 constexpr std::size_t max_history = 32;   ///< Retained undo or redo revisions.
 constexpr std::size_t max_elements = 256; ///< Bootstrap hierarchy capacity.
+
+/// @brief Draft owners distinguish documents even after allocator address reuse.
+std::uint64_t session_identity()
+{
+    static std::atomic<std::uint64_t> next{1};
+    auto value = next.load();
+    do
+    {
+        if (value == std::numeric_limits<std::uint64_t>::max())
+        {
+            throw std::overflow_error("Editor session identities exhausted");
+        }
+    } while (!next.compare_exchange_weak(value, value + 1));
+
+    return value;
+}
 
 /// @brief Compare stable IDs without retaining iterators across vector mutations.
 auto find_element(const ui_content::document& source, std::string_view id)
@@ -92,7 +109,7 @@ ui_content::document new_document()
 document_session::document_session(ui_content::document source,
                                    const ui_content::construction& options,
                                    std::shared_ptr<streaming::catalog_streamer> assets)
-    : options_{options}, asset_mount_{std::move(assets)}
+    : identity_{session_identity()}, options_{options}, asset_mount_{std::move(assets)}
 {
     undo_.reserve(max_history);
     redo_.reserve(max_history);
@@ -121,6 +138,12 @@ ui::element_tree& document_session::preview()
 bool document_session::dirty() const noexcept
 {
     return current_.id != saved_;
+}
+
+/// @brief A local revision counter is scoped to this nonreused document owner.
+std::uint64_t document_session::identity() const noexcept
+{
+    return identity_;
 }
 
 /// @brief Repeated checkpoints can recognize the same authoring state without serializing it.
@@ -174,7 +197,7 @@ bool document_session::apply(edit_kind command)
     switch (command)
     {
         case edit_kind::add_child:
-            if (std::holds_alternative<ui::leaf_layout>(element.panel) ||
+            if (element.generation || std::holds_alternative<ui::leaf_layout>(element.panel) ||
                 candidate.elements.size() == max_elements)
             {
                 return false;

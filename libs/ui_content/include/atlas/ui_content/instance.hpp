@@ -108,9 +108,9 @@ class instance
     std::uint64_t
     generated_revision() const; ///< Successful publication revision, or zero without generation.
     std::size_t generation_host(std::string_view id) const; ///< Resolve an authored generated host.
-    void
-    synchronize_generated(std::stop_token cancellation = {}); ///< Between input/command frames.
-    void restore_generated_focus(); ///< After input begin_frame, before routing.
+    void synchronize_generated(
+        const std::stop_token& cancellation = {}); ///< Between input/command frames.
+    void restore_generated_focus();                ///< After input begin_frame, before routing.
     mvvm::view_model& model(const entry_ticket& entry,
                             std::string_view context); ///< Entry-local model.
     void write_back(const entry_ticket& entry, std::string_view id, ui::property property,

@@ -31,7 +31,7 @@ function(atlas_add_application target source output label argument)
             apps/editor/project_palette_context.cpp apps/editor/palette_authoring.cpp
             apps/editor/tool_palette.cpp apps/editor/palette_panel.cpp apps/editor/palette_panel_commands.cpp
             apps/editor/theme_panel.cpp apps/editor/theme_storage.cpp apps/editor/panel_theme.cpp
-            apps/editor/editor_theme_view.cpp apps/editor/document_colors.cpp apps/editor/color_inspector.cpp)
+            apps/editor/editor_theme_view.cpp apps/editor/document_generation.cpp apps/editor/generation_inspector.cpp apps/editor/document_colors.cpp apps/editor/color_inspector.cpp)
         target_link_libraries(${target} PRIVATE yaml-cpp::yaml-cpp)
         target_sources(${target} PRIVATE ${atlas_flow_panel_sources} apps/editor/flow_project.cpp apps/editor/flow_file.cpp apps/editor/document_session.cpp apps/editor/document_accessibility.cpp apps/editor/document_drag.cpp apps/editor/document_workspace.cpp
             apps/editor/document_recovery.cpp apps/editor/editor_host.cpp
@@ -104,7 +104,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         atlas::ui atlas::accessibility_host)
     atlas_configure_target(atlas_editor_accessibility_walkthrough)
     add_executable(atlas_editor_tests "${PROJECT_SOURCE_DIR}/tests/editor/session_tests.cpp"
-        apps/editor/editor_theme.cpp apps/editor/theme_yaml.cpp apps/editor/document_colors.cpp apps/editor/authored_asset.cpp tests/editor/theme_tests.cpp
+        apps/editor/editor_theme.cpp apps/editor/theme_yaml.cpp apps/editor/document_generation.cpp apps/editor/generation_inspector.cpp apps/editor/document_colors.cpp apps/editor/authored_asset.cpp tests/editor/theme_tests.cpp tests/editor/generation_tests.cpp
         "${PROJECT_SOURCE_DIR}/apps/editor/document_session.cpp"
         "${PROJECT_SOURCE_DIR}/apps/editor/document_accessibility.cpp"
         "${PROJECT_SOURCE_DIR}/tests/editor/accessibility_document_tests.cpp"
@@ -114,6 +114,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         "${PROJECT_SOURCE_DIR}/apps/editor/document_recovery.cpp"
         "${PROJECT_SOURCE_DIR}/tests/editor/workspace_tests.cpp"
         "${PROJECT_SOURCE_DIR}/tests/editor/flow_value_tests.cpp")
+    target_compile_definitions(atlas_editor_tests PRIVATE ATLAS_GENERATION_DATA="${PROJECT_SOURCE_DIR}/tests/ui_content/data")
     target_sources(atlas_editor_tests PRIVATE apps/editor/accessibility_inspector.cpp apps/editor/accessibility_fields.cpp)
     target_sources(atlas_editor_tests PRIVATE tests/editor/project_palette_tests.cpp
         apps/editor/project_palette_context.cpp tests/editor/palette_authoring_tests.cpp
@@ -134,7 +135,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
             libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp
             libs/platform/windows/editor/project_palette_files.cpp
             libs/platform/windows/editor/asset_dialog.cpp)
-        target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/accessibility_tests.cpp)
+        target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/accessibility_tests.cpp tests/platform/windows/editor/generation_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/project_palette_tests.cpp
             tests/platform/windows/editor/palette_panel_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE apps/editor/theme_panel.cpp apps/editor/palette_panel.cpp

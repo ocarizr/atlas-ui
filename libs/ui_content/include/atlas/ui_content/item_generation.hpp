@@ -103,12 +103,13 @@ class generation_session
                     mvvm::collection_handle collection, entry_factory factory = {},
                     generation_policy policy = {}); ///< Compile an observable source route.
     std::size_t add(ui::element_handle host, const mvvm::schema& schema,
-                    mvvm::collection_handle collection, mvvm::collection_view source,
+                    mvvm::collection_handle collection, const mvvm::collection_view& source,
                     entry_factory factory = {},
-                    generation_policy policy = {});               ///< Read-only source.
-    void replace(std::size_t host, mvvm::collection_view source); ///< Immutable source replacement.
-    void
-    synchronize(std::stop_token cancellation = {}); ///< Between frames, atomic all-host update.
+                    generation_policy policy = {}); ///< Read-only source.
+    void replace(std::size_t host,
+                 const mvvm::collection_view& source); ///< Immutable source replacement.
+    void synchronize(
+        const std::stop_token& cancellation = {}); ///< Between frames, atomic all-host update.
     void invalidate(std::size_t host); ///< Mark externally changed entry-local values dirty.
     std::uint64_t
     revision() const; ///< Successful publication count, unchanged by no-ops or failures.

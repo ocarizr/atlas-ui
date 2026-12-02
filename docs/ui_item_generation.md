@@ -1,11 +1,13 @@
-# Homogeneous widget generation design
+# Homogeneous widget generation
 
 Implementation contract for [issue 184](https://github.com/ocarizr/atlas-ui/issues/184).
 The first delivery generates a bounded set of widget entries from a
 typed collection, shared by vertical stacks, horizontal stacks and grids.
 Virtualized generation is a separate integration step. Native realization,
 XML/prepared descriptors and instance composition share the contracts below.
-Editor controls and generation measurements follow this runtime layer.
+The editor exposes transactional settings and read-only realized entries;
+[Release measurements](ui_item_generation_measurements.md) compare the native
+realization layer with explicitly constructed nested cells.
 
 ## Native realization layer
 
@@ -308,11 +310,18 @@ without changing the live entry. Storage continues through the streamer.
 
 ## Budgets and scheduling
 
-Construction accepts explicit aggregate limits for cells, nodes, bindings, local
-models, subscriptions, pending resource requests, retained bytes, selected items
-and staging scratch. Include authored nodes and pending input retirements when
-checking the host's existing tree/input budgets. Check multiplication and sums
-for overflow before allocating. Account for old and new publications coexisting.
+`construction::generation` defaults to 64 hosts, 256 aggregate cells, 32 nodes,
+32 input bindings and 32 resource leases per cell, 512 simultaneously retained
+local models, 64 event declarations per cell and 256 selected identities.
+Tree/input admission also includes authored nodes and pending retirements. Local
+model and Lua limits account for old and new publications coexisting. Checked
+multiplication rejects oversized tree reservations before construction.
+
+These count limits are not a retained-byte, staging-byte or whole-process memory
+quota. PMR staging uses the supplied allocator; a host needing a strict byte cap
+must supply a bounded resource and separately budget factory resources, Lua,
+standard-heap metadata and streamer requests. Generation itself admits no
+per-entry storage reads or background jobs.
 
 Use one source subscription per generator and compiled per-entry binding tables,
 rather than a subscription per item field. Keep at most the published capture
@@ -328,16 +337,25 @@ shared service contracts; account separately for allocations outside PMR.
 
 ## Editor controls
 
-Add an authored/generated mode choice to compatible stack/grid hosts. Generated
-mode exposes widget asset, model, typed collection, dynamic/fixed capacity, fixed
-count and empty policy. Show the resulting logical count and budget failures in
-preview. Resolve the collection's item schema when listing compatible templates.
-Changing settings is one undoable authoring transaction.
+Select **Item generation...** in the inspector. Add a widget alias and a typed
+ViewModel through the asset panel's **Assign** command, then select the alias and
+model/collection route in the generator settings. Choose authored/generated mode,
+dynamic/fixed capacity, fixed count and the empty policy. Controls paginate within
+the panel. **Apply** validates the template's required fields against the selected
+collection and publishes one undoable revision. A rejected setting leaves the
+previous source and preview intact and appears in the editor status.
 
-Generated descendants are inspectable preview instances. Editing their template
-opens the widget source; editing one copy must not persist per-instance children
-into the host document. Save/reopen, undo/redo and recovery preserve descriptors.
-Preview compilation and failure preserve the previous valid running view.
+Remove authored children before enabling generation. Generated hosts reject
+ordinary Add child and hierarchy reparent operations. The inspector lists realized
+cell ordinals and present application keys or explicit absence; these copies are
+read-only and never become persisted host children. **Open widget template** opens
+the reusable widget source as a separate document. Its standalone preview uses
+explicit absent values without altering the original item-context descriptor.
+
+Save/reopen, undo/redo and recovery preserve generation descriptors. Preview trees
+and local models are independently constructed from authored values. Template
+assignment is a no-op for an existing reference; undo/redo references remain
+protected against asset deletion.
 
 ## Delivery and acceptance
 

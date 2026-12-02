@@ -268,6 +268,7 @@ void tool_panel::begin_input(bool accepting)
     auto& input = view_->input();
     view_->begin_models(++frame_);
     input.begin_frame(frame_, source_, geometry_);
+    view_->restore_generated_focus();
     view_->synchronize();
     mailbox_->accepting = accepting;
     input.process({});
@@ -284,10 +285,13 @@ tool_input_result tool_panel::finish_input()
         input.late_tick();
         input.end_frame();
         view_->synchronize();
-        const bool changed = tree.commands().pending() != 0;
+        const auto generated = view_->generated_revision();
+        bool changed = tree.commands().pending() != 0;
         const auto batch = tree.commands().seal();
         validate_tool_palette_commands(batch);
         tree.apply(batch);
+        view_->synchronize_generated();
+        changed |= generated != view_->generated_revision();
         mailbox_->accepting = false;
         return {std::exchange(mailbox_->commands, {}), changed};
     }

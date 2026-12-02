@@ -159,6 +159,23 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
             break;
         case control_kind::assets_open:
         {
+            if (!action.target.empty())
+            {
+                const auto id = assets::parse_id(action.target);
+                const auto& records = repository_.snapshot().document().records;
+                const auto found = std::ranges::find_if(records,
+                                                        [&](const auto& record)
+                                                        {
+                                                            return record.reference.id == id;
+                                                        });
+                if (found == records.end())
+                {
+                    throw std::out_of_range("Widget asset is unavailable");
+                }
+
+                selected_ = found->reference;
+            }
+
             if (!documents || !assets::is_ui(selected().type))
             {
                 throw std::invalid_argument("Open requires a UI asset and document workspace");

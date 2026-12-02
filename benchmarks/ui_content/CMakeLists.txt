@@ -14,3 +14,12 @@ if(BUILD_TESTING)
     add_test(NAME ui_readiness_smoke COMMAND atlas_ui_readiness_benchmark --smoke)
     set_tests_properties(ui_readiness_smoke PROPERTIES LABELS ui-content TIMEOUT 30)
 endif()
+
+add_executable(atlas_ui_generation_benchmark generation_benchmark.cpp
+    ../jobs/allocation_counter.cpp ../jobs/allocation_counter_check.cpp)
+target_link_libraries(atlas_ui_generation_benchmark PRIVATE atlas::ui_content)
+atlas_configure_target(atlas_ui_generation_benchmark)
+if(BUILD_TESTING)
+    add_test(NAME ui_generation_benchmark_smoke COMMAND atlas_ui_generation_benchmark --smoke)
+    set_tests_properties(ui_generation_benchmark_smoke PROPERTIES LABELS ui-content TIMEOUT 30)
+endif()

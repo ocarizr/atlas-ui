@@ -81,7 +81,7 @@ void validate_item_properties(const element& node, const document& source,
     for (const auto& property : node.item_properties)
     {
         const auto& binding = property.binding;
-        if (!schema || property.context != source.item_context->name ||
+        if (!schema || !source.item_context || property.context != source.item_context->name ||
             !targets.insert(binding.target).second)
         {
             throw std::invalid_argument("unknown or duplicate widget item property context");

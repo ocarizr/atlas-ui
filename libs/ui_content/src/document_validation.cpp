@@ -305,3 +305,12 @@ void validate(const document& source)
     validate_generation(source);
 }
 } // namespace atlas::ui_content::detail
+
+namespace atlas::ui_content
+{
+/// @brief Reuse descriptor validation for native authoring tools without XML transport.
+void validate_document(const document& source)
+{
+    detail::validate(source);
+}
+} // namespace atlas::ui_content

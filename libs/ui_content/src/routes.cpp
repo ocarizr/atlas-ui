@@ -116,7 +116,7 @@ scripting::instance_handle make_behavior(const behavior& spec, scripting::domain
 std::shared_ptr<ui::input_handler> make_entry_handler(
     const element& node, const model_map& models, const std::shared_ptr<scripting::domain>& domain,
     std::optional<scripting::instance_handle> script, std::span<const event_action> events,
-    std::function<void(const event_action&)> dispatch, diagnostics::services destinations)
+    std::function<void(const event_action&)> dispatch, const diagnostics::services& destinations)
 {
     auto handler = std::make_shared<composite_handler>();
     handler->events.assign(events.begin(), events.end());

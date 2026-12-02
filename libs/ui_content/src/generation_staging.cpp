@@ -25,25 +25,13 @@ bool same_cell(const entry_ticket& ticket, std::optional<mvvm::item_handle> item
     return ticket.item == item && (item.has_value() || ticket.empty_slot == slot);
 }
 
-/// @brief Prepare complete entry state, scoped bindings and source order before publication.
-std::optional<ui::element_handle>
-stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
-                 const generation_limits& limits, std::uint64_t session, std::uint64_t& serial,
-                 std::span<const ui::element_handle> focused_ancestors)
+/// @brief Retire complete old subtrees and remember the removed logical focus index.
+std::optional<std::size_t> retire_generation(generation_candidate& candidate,
+                                             ui::subtree_transaction& edit,
+                                             std::span<const ui::element_handle> focused_ancestors,
+                                             std::size_t count)
 {
     auto& host = candidate.host;
-    const auto count = generation_count(host, candidate.source);
-    candidate.entries.reserve(count);
-    candidate.tickets.reserve(count);
-    candidate.selection.reserve(host.selection.size());
-    for (const auto item : host.selection)
-    {
-        if (detail::generation_contains(candidate.source, item))
-        {
-            candidate.selection.push_back(item);
-        }
-    }
-
     std::optional<std::size_t> removed_focus;
     for (std::size_t old_index = 0; old_index < host.entries.size(); ++old_index)
     {
@@ -74,6 +62,30 @@ stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
 
         edit.tree().remove(edit.staged(old->ticket.root));
     }
+
+    return removed_focus;
+}
+
+/// @brief Prepare complete entry state, scoped bindings and source order before publication.
+std::optional<ui::element_handle>
+stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
+                 const generation_limits& limits, std::uint64_t session, std::uint64_t& serial,
+                 std::span<const ui::element_handle> focused_ancestors)
+{
+    auto& host = candidate.host;
+    const auto count = generation_count(host, candidate.source);
+    candidate.entries.reserve(count);
+    candidate.tickets.reserve(count);
+    candidate.selection.reserve(host.selection.size());
+    for (const auto item : host.selection)
+    {
+        if (detail::generation_contains(candidate.source, item))
+        {
+            candidate.selection.push_back(item);
+        }
+    }
+
+    const auto removed_focus = retire_generation(candidate, edit, focused_ancestors, count);
 
     std::pmr::vector<ui::element_handle> ordered(0, candidate.entries.get_allocator().resource());
     ordered.reserve(count);

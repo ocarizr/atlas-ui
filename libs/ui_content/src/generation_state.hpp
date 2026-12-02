@@ -76,10 +76,10 @@ struct generation_host
     std::pmr::vector<mvvm::item_handle> selection; ///< Durable source selections within budget.
 
     generation_host(ui::element_handle host, const mvvm::schema& layout,
-                    mvvm::collection_handle slot, mvvm::collection_view capture,
+                    mvvm::collection_handle slot, const mvvm::collection_view& capture,
                     entry_factory create, generation_policy capacity,
                     std::pmr::memory_resource* memory)
-        : target(host), schema(layout), collection(slot), source(std::move(capture)),
+        : target(host), schema(layout), collection(slot), source(capture),
           factory(std::move(create)), policy(capacity), entries(0, memory), tickets(0, memory),
           selection(0, memory)
     {
@@ -110,10 +110,10 @@ class generation_session::impl
     void check() const; ///< Affinity/reentry checks precede mutable owner observations.
     detail::generation_host& host(std::size_t id) const; ///< Bounds-checked owner lookup.
     std::size_t add(ui::element_handle target, const mvvm::schema& schema,
-                    mvvm::collection_handle collection, mvvm::collection_view source,
+                    mvvm::collection_handle collection, const mvvm::collection_view& source,
                     entry_factory factory,
                     generation_policy policy);         ///< Stage source registration.
-    void publish(std::stop_token cancellation);        ///< All dirty hosts share one commit.
+    void publish(const std::stop_token& cancellation); ///< All dirty hosts share one commit.
     ui::element_tree& tree;                            ///< Borrowed live owner.
     ui::input_session& input;                          ///< Borrowed live routing owner.
     generation_limits limits;                          ///< Validated aggregate policy.

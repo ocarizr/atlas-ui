@@ -101,7 +101,7 @@ ui::element_handle instance::find(const entry_ticket& entry, std::string_view id
 
 /// @brief Structural realization occurs after input end and prior command application, before
 /// capture.
-void instance::synchronize_generated(std::stop_token cancellation)
+void instance::synchronize_generated(const std::stop_token& cancellation)
 {
     if (impl_->generated)
     {

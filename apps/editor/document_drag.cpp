@@ -12,7 +12,8 @@ bool document_session::can_reparent(std::string_view source, std::string_view de
     const auto from = std::ranges::find(nodes, source, &ui_content::element::id);
     const auto to = std::ranges::find(nodes, destination, &ui_content::element::id);
     if (from == nodes.end() || to == nodes.end() || from->parent.empty() || source == destination ||
-        from->parent == destination || std::holds_alternative<ui::leaf_layout>(to->panel))
+        from->parent == destination || to->generation ||
+        std::holds_alternative<ui::leaf_layout>(to->panel))
     {
         return false;
     }

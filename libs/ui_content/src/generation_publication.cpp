@@ -22,10 +22,31 @@ struct generation_guard
         busy = false;
     } ///< Restore on every failure and success.
 };
+
+/// @brief All storage and conversions are complete before publishing candidate state.
+void commit_generation(detail::generation_candidate& candidate)
+{
+    auto& host = candidate.host;
+    for (const auto& old : host.entries)
+    {
+        if (std::find(candidate.entries.begin(), candidate.entries.end(), old) ==
+            candidate.entries.end())
+        {
+            old->active = false;
+        }
+    }
+
+    host.entries.swap(candidate.entries);
+    host.tickets.swap(candidate.tickets);
+    host.selection.swap(candidate.selection);
+    host.source = candidate.source;
+    host.pending.reset();
+    host.dirty->value = false;
+}
 } // namespace
 
 /// @brief Stage every dirty host before publishing any of them.
-void generation_session::impl::publish(std::stop_token cancellation)
+void generation_session::impl::publish(const std::stop_token& cancellation)
 {
     if (cancellation.stop_requested())
     {
@@ -41,7 +62,9 @@ void generation_session::impl::publish(std::stop_token cancellation)
         return;
     }
 
-    std::pmr::vector<detail::generation_candidate> candidates{memory.get()};
+    // The initializer-list overload lets debug iterator proxy allocation failures unwind.
+    std::pmr::vector<detail::generation_candidate> candidates(
+        std::initializer_list<detail::generation_candidate>{}, memory.get());
     if (publication == std::numeric_limits<std::uint64_t>::max())
     {
         throw std::overflow_error("generated publication identities exhausted");
@@ -108,22 +131,7 @@ void generation_session::impl::publish(std::stop_token cancellation)
     edit.commit();
     for (auto& candidate : candidates)
     {
-        auto& host = candidate.host;
-        for (const auto& old : host.entries)
-        {
-            if (std::find(candidate.entries.begin(), candidate.entries.end(), old) ==
-                candidate.entries.end())
-            {
-                old->active = false;
-            }
-        }
-
-        host.entries.swap(candidate.entries);
-        host.tickets.swap(candidate.tickets);
-        host.selection.swap(candidate.selection);
-        host.source = candidate.source;
-        host.pending.reset();
-        host.dirty->value = false;
+        commit_generation(candidate);
     }
 
     pending_focus = next_focus;
@@ -132,7 +140,7 @@ void generation_session::impl::publish(std::stop_token cancellation)
 }
 
 /// @brief Synchronization is explicit and occurs between normal scalar/input frame boundaries.
-void generation_session::synchronize(std::stop_token cancellation)
+void generation_session::synchronize(const std::stop_token& cancellation)
 {
     impl_->check();
     const generation_guard guard{impl_->busy};
