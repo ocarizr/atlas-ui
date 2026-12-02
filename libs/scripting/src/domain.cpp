@@ -1,5 +1,6 @@
 /** @file @brief Domain ownership and monotonic source/context registration. */
 #include "domain_state.hpp"
+#include <algorithm>
 #include <atomic>
 #include <limits>
 #include <stdexcept>
@@ -89,6 +90,49 @@ void domain::bind_context(std::string name, std::shared_ptr<mvvm::view_model> mo
 
     (void)model->description();
     impl_->contexts.emplace(std::move(name), std::move(model));
+}
+
+/// @brief Context retirement keeps repeated widget replacement within live registration bounds.
+void domain::release_context(std::string_view name)
+{
+    if (impl_->owner != std::this_thread::get_id() || impl_->busy ||
+        (impl_->interpreter && (impl_->interpreter->executing || impl_->interpreter->dispatching)))
+    {
+        throw std::logic_error("invalid script context retirement owner/reentry");
+    }
+
+    if (impl_->closed)
+    {
+        return;
+    }
+
+    const detail::busy_guard guard{impl_->busy};
+    std::erase_if(impl_->entries,
+                  [name](auto& entry)
+                  {
+                      if (entry.spec.context != name)
+                      {
+                          return false;
+                      }
+
+                      entry.behavior->shutdown();
+                      return true;
+                  });
+    std::erase_if(impl_->callables.contexts,
+                  [name](const auto& entry)
+                  {
+                      if (entry.second->name != name)
+                      {
+                          return false;
+                      }
+
+                      entry.second->mail->close();
+                      return true;
+                  });
+    if (const auto found = impl_->contexts.find(name); found != impl_->contexts.end())
+    {
+        impl_->contexts.erase(found);
+    }
 }
 
 /// @brief Publishing bytes does not reload live instances or perform storage access.

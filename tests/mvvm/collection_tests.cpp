@@ -17,6 +17,7 @@ TEST(mvvm_collections, CapturesRetainValuesAndIdentityAcrossReorderAndRemoval)
     const auto count = schema.item_field(slot, "count");
     view_model model{schema};
     const auto before = model.capture(slot);
+    EXPECT_EQ(before.collection(), slot);
     const auto first = before.item(0);
     model.begin_frame(1);
     const std::vector edits{collection_edit::move(first, 1),

@@ -1,5 +1,6 @@
 /** @file @brief Lifetime order and per-context subscriptions for the authored UI owner. */
 #pragma once
+#include "generation_runtime.hpp"
 #include "model_sources.hpp"
 #include "tree_build.hpp"
 #include <set>
@@ -145,6 +146,8 @@ class instance::impl
         palette; ///< Explicit owner selection, retained by instance.
     std::vector<palette_binding> palette_bindings;       ///< Bounded by authored element capacity.
     std::shared_ptr<const ui::palette> palette_snapshot; ///< Last applied immutable colors.
+    std::unique_ptr<detail::generation_runtime>
+        generated; ///< Dies before input/model/tree borrowers.
 
   private:
     void bind_elements(const document& source, const construction& options); ///< Wire each ID.

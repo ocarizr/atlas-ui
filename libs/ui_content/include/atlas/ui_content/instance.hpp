@@ -41,6 +41,22 @@ struct prepared_model_schema
     const mvvm::schema* value = nullptr; ///< Immutable schema used for independent instances.
 };
 
+/// @brief Typed widget descriptor compiled at the exact mounted revision without runtime XML.
+struct prepared_widget
+{
+    assets::asset_ref source;        ///< Widget catalog identity.
+    std::uint64_t revision = 0;      ///< Exact authored source revision.
+    const document* value = nullptr; ///< Borrowed only while building the private composition.
+};
+
+/// @brief Native read-only replacement for one named collection route; capture is copied at build.
+struct immutable_collection_source
+{
+    std::string_view model;                       ///< Document-local model namespace.
+    std::string_view collection;                  ///< Resolved collection name.
+    const mvvm::collection_view* value = nullptr; ///< Borrow only during construction.
+};
+
 /// @brief Explicit startup services borrowed or retained by a composed UI instance.
 struct construction
 {
@@ -59,6 +75,13 @@ struct construction
     std::function<void(const event_action&)>
         dispatch_event{};                           ///< Optional owner Flow/registry bridge.
     std::shared_ptr<ui::palette_context> palette{}; ///< Owner palette; preview/chrome may differ.
+    std::span<const prepared_widget>
+        widgets{};                  ///< Optional prepared/native entry template sources.
+    generation_limits generation{}; ///< Explicit aggregate entry admission and cleanup budgets.
+    std::function<void(const entry_ticket&, const event_action&)>
+        dispatch_entry_event{}; ///< Scoped owner bridge.
+    std::span<const immutable_collection_source>
+        immutable_collections{}; ///< Read-only source captures.
 };
 
 /// @brief Acquire an authored UI document through a typed catalog mount.
@@ -79,10 +102,31 @@ class instance
     [[nodiscard]] presentation_options presentation() const;
     [[nodiscard]] ui::element_handle
     find(std::string_view id) const; ///< Resolve a live authored ID.
+    ui::element_handle find(const entry_ticket& entry,
+                            std::string_view id) const; ///< Scoped descendant.
+    generation_session& generated();                    ///< Borrow the owner realization session.
+    std::uint64_t
+    generated_revision() const; ///< Successful publication revision, or zero without generation.
+    std::size_t generation_host(std::string_view id) const; ///< Resolve an authored generated host.
+    void synchronize_generated(
+        const std::stop_token& cancellation = {}); ///< Between input/command frames.
+    void restore_generated_focus();                ///< After input begin_frame, before routing.
+    mvvm::view_model& model(const entry_ticket& entry,
+                            std::string_view context); ///< Entry-local model.
+    void write_back(const entry_ticket& entry, std::string_view id, ui::property property,
+                    ui::property_value value); ///< Generation-checked item/local reverse demand.
     /// @brief Resolve a live focus handle to a durable ID for reconstructing a view.
     [[nodiscard]] std::string authored_id(ui::element_handle element) const;
     [[nodiscard]] std::optional<assets::asset_ref>
     texture(std::string_view id) const; ///< Image ref.
+    std::optional<assets::asset_ref> texture(const entry_ticket& entry,
+                                             std::string_view id) const; ///< Scoped image ref.
+    std::span<const element> entry_elements(
+        const entry_ticket& entry) const; ///< Immutable template metadata for host presentation.
+    bool accepts_texture(const entry_ticket& entry, std::string_view id,
+                         streaming::read_stamp stamp,
+                         const streaming::catalog_streamer& active)
+        const; ///< Validate ticket, target asset and exact mount before owner application.
     [[nodiscard]] std::span<const material_shader_source>
     material_shaders() const; ///< Borrow custom source for graphics-coordinator registration.
     /// @brief Test material, template, shader and image dependency stamps against the active mount.

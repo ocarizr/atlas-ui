@@ -1,0 +1,16 @@
+<ui version="3" kind="widget">
+  <item-context name="entry">
+    <field name="width" type="number"/>
+    <field name="shown" type="boolean"/>
+  </item-context>
+  <element id="card" panel="overlay" height="20">
+    <bind-item context="entry" field="width" property="width" mode="two-way" absent="20"/>
+  </element>
+  <element id="frame" parent="card" panel="overlay">
+    <bind-present context="entry" property="visible"/>
+  </element>
+  <element id="icon" parent="frame" panel="leaf">
+    <paint fill="true"/>
+    <bind-item context="entry" field="shown" property="visible" absent="false"/>
+  </element>
+</ui>

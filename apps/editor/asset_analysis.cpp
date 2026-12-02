@@ -18,6 +18,11 @@ std::vector<assets::asset_ref> asset_references(const ui_content::document& sour
         refs.push_back(model.source);
     }
 
+    for (const auto& entry : source.entry_templates)
+    {
+        refs.push_back(entry.source);
+    }
+
     for (const auto& element : source.elements)
     {
         if (element.texture)

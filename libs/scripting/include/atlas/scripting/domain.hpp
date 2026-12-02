@@ -94,6 +94,9 @@ class domain
     void bind_context(
         std::string name,
         std::shared_ptr<mvvm::view_model> model); ///< Register before creating dependent instances.
+    /// @brief Retire this context's behaviors/work and model ownership without callbacks;
+    /// idempotent after shutdown.
+    void release_context(std::string_view name);
     void register_source(source_asset source); ///< Admit immutable monotonically versioned bytes.
     void register_service(service_definition service); ///< Register a typed project capability.
     /// @brief Register a bounded native producer; duplicate IDs never override another origin.

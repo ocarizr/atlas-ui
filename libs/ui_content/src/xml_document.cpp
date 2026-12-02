@@ -1,5 +1,6 @@
 /** @file @brief Parse and save versioned viewport UI without opening files. */
 #include "document_validation.hpp"
+#include "generation_xml.hpp"
 #include "navigation_content.hpp"
 #include "presentation_xml.hpp"
 #include "xml_fields.hpp"
@@ -115,6 +116,7 @@ document read_document(pugi::xml_node root)
 {
     document result;
     result.presentation = detail::read_presentation(root);
+    detail::read_generation_document(root, result);
     for (auto node : root.children())
     {
         if (node.type() == pugi::node_comment)
@@ -125,6 +127,12 @@ document read_document(pugi::xml_node root)
         try
         {
             const std::string_view name = node.name();
+            if (node.type() == pugi::node_element &&
+                (name == "entry-template" || name == "item-context"))
+            {
+                continue;
+            }
+
             if (node.type() == pugi::node_element && name == "navigation-input" &&
                 !result.focus_input)
             {
@@ -144,7 +152,8 @@ document read_document(pugi::xml_node root)
             else if (node.type() == pugi::node_element && name == "element" &&
                      result.elements.size() < detail::max_elements)
             {
-                detail::read_element(node, result.elements.emplace_back());
+                detail::read_element(node, result.elements.emplace_back(),
+                                     result.item_context ? &*result.item_context : nullptr);
             }
             else
             {
@@ -156,6 +165,12 @@ document read_document(pugi::xml_node root)
             throw std::invalid_argument("UI declaration at byte " +
                                         std::to_string(node.offset_debug()) + ": " + error.what());
         }
+    }
+
+    if (detail::has_generation(result) &&
+        std::string_view{root.attribute("version").value()} != "3")
+    {
+        throw std::invalid_argument("generation descriptors require UI XML version 3");
     }
 
     detail::validate(result);
@@ -231,6 +246,16 @@ std::string write_xml(const document& source, const diagnostics::services& sinks
     pugi::xml_document xml;
     auto root = xml.append_child("ui");
     detail::write_presentation(root, source.presentation);
+    if (detail::has_generation(source))
+    {
+        root.attribute("version").set_value("3");
+        if (!root.attribute("kind"))
+        {
+            root.append_attribute("kind").set_value("ui");
+        }
+    }
+
+    detail::write_generation_document(root, source);
     if (source.focus_input)
     {
         auto value = *source.focus_input;

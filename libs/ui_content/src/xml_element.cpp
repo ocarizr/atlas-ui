@@ -1,6 +1,7 @@
 /** @file @brief Order-preserving XML element declarations. */
 #include "accessibility_content.hpp"
 #include "drag_content.hpp"
+#include "generation_xml.hpp"
 #include "navigation_content.hpp"
 #include "xml_layout.hpp"
 #include <set>
@@ -31,7 +32,11 @@ void write_section(pugi::xml_node node, const char* name, const T& source, Codec
 bool read_metadata(pugi::xml_node node, element& target)
 {
     const std::string_view kind = node.name();
-    if (kind == "drag-source")
+    if (kind == "generate")
+    {
+        read_section(node, target.generation.emplace(), generation_fields);
+    }
+    else if (kind == "drag-source")
     {
         read_section(node, target.drag_source.emplace(), drag_source_fields);
     }
@@ -101,7 +106,7 @@ bool read_metadata(pugi::xml_node node, element& target)
 } // namespace
 
 /// @brief Identify source line context via the caller's node wrapper.
-void read_element(pugi::xml_node node, element& target)
+void read_element(pugi::xml_node node, element& target, const item_context_definition* context)
 {
     fields xml{node, true};
     element_fields(xml, target);
@@ -128,7 +133,10 @@ void read_element(pugi::xml_node node, element& target)
         }
         else
         {
-            read_binding(child, target);
+            if (!read_item_binding(child, target, context))
+            {
+                read_binding(child, target);
+            }
         }
     }
 }
@@ -145,6 +153,12 @@ void write_element(pugi::xml_node node, const element& source)
     attributes.requested = source.requested;
     fields xml{node, false};
     element_fields(xml, attributes);
+    if (source.generation)
+    {
+        write_section(node, "generate", *source.generation, generation_fields);
+    }
+
+    write_item_bindings(node, source);
     if (const auto* grid = std::get_if<ui::grid_layout>(&source.panel))
     {
         write_grid(node, *grid);

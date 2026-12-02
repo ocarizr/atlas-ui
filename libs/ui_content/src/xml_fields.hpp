@@ -168,7 +168,9 @@ void expect_empty(pugi::xml_node node); ///< Reject content in attribute-only XM
 [[nodiscard]] pugi::xml_node read_root(pugi::xml_document& xml, std::string_view source,
                                        std::size_t maximum); ///< Read one strict UTF-8 XML root.
 void validate(const document& source); ///< Validate document-local identities and references.
-void read_element(pugi::xml_node node, element& target); ///< Decode one element and its sections.
+void read_element(
+    pugi::xml_node node, element& target,
+    const item_context_definition* context = nullptr);           ///< Decode typed element sections.
 void write_element(pugi::xml_node node, const element& source);  ///< Encode one element.
 void read_binding(pugi::xml_node node, element& target);         ///< Decode a descriptor child.
 void write_bindings(pugi::xml_node node, const element& source); ///< Encode ordered descriptors.

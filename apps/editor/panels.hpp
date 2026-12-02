@@ -45,6 +45,7 @@ enum class control_kind : std::uint8_t
     assets_settings,  ///< Advance importer settings.
     flow_toggle,      ///< Switch between the graph workspace and ordinary UI authoring.
     drop_asset,       ///< Assign a dragged stable asset reference.
+    generation,       ///< Stage or apply homogeneous entry generation.
     accessibility,    ///< Stage or apply a dedicated accessibility inspector edit.
     theme,            ///< Edit chrome theme preferences independently from project UI.
     color_source,     ///< Select a literal or preview-contract semantic tint.

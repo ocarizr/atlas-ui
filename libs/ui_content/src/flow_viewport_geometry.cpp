@@ -78,6 +78,7 @@ void flow_viewport::impl::arrange(ui::layout_rect bounds)
             }
         }
 
+        item.view->synchronize_generated();
         auto geometry = layout.update(item.view->tree(), area);
         auto source = item.view->tree().snapshot();
         auto hit = clip;

@@ -13,12 +13,36 @@ namespace atlas::ui_content
 namespace
 {
 /// @brief Size initial capacities to the bounded authored hierarchy and binding counts.
-ui::tree_limits tree_limits(const document& source)
+std::size_t element_capacity(const document& source, const construction& options)
+{
+    if (std::ranges::none_of(source.elements,
+                             [](const auto& node)
+                             {
+                                 return node.generation.has_value();
+                             }))
+    {
+        return source.elements.size();
+    }
+
+    const auto& limits = options.generation;
+    if (!limits.max_cells || limits.max_cells > 4096 || !limits.max_nodes_per_cell ||
+        limits.max_nodes_per_cell > 4096 ||
+        limits.max_cells > (65536 - source.elements.size()) / limits.max_nodes_per_cell)
+    {
+        throw std::invalid_argument("generated tree capacity exceeds bounded UI admission");
+    }
+
+    return source.elements.size() + limits.max_cells * limits.max_nodes_per_cell;
+}
+
+/// @brief Reserve authored nodes plus the explicitly bounded generated subtree capacity.
+ui::tree_limits tree_limits(const document& source, const construction& options)
 {
     ui::tree_limits limits;
-    limits.max_elements = static_cast<std::uint32_t>(source.elements.size());
+    limits.max_elements = static_cast<std::uint32_t>(element_capacity(source, options));
     limits.commands.max_commands =
-        std::max(limits.commands.max_commands, source.elements.size() * 4);
+        std::min(std::max(limits.commands.max_commands, std::size_t{limits.max_elements} * 4),
+                 std::size_t{65536});
     return limits;
 }
 
@@ -40,13 +64,14 @@ auto binding_counts(const document& source)
 
 /// @brief Install subscriptions and handlers only inside the private candidate.
 instance::impl::impl(const document& source, const construction& options)
-    : tree{tree_limits(source), options.memory, options.diagnostics},
+    : tree{tree_limits(source, options), options.memory, options.diagnostics},
       elements{detail::build_tree(tree, source)}, models{detail::make_models(source, options)},
       domain{std::make_shared<scripting::domain>(scripting::session_limits{}, options.memory,
                                                  options.diagnostics, options.script_diagnostics)},
       events{options.memory ? options.memory.get() : std::pmr::get_default_resource()},
       input{tree,
-            {.max_nodes = source.elements.size(), .max_bindings = source.elements.size()},
+            {.max_nodes = element_capacity(source, options),
+             .max_bindings = element_capacity(source, options)},
             options.memory,
             options.diagnostics},
       diagnostics{options.diagnostics}, presentation{source.presentation}
@@ -74,6 +99,20 @@ instance::impl::impl(const document& source, const construction& options)
 
     bind_elements(source, options);
     bind_palette(source, options.palette);
+    if (std::ranges::any_of(source.elements,
+                            [](const auto& node)
+                            {
+                                return node.generation.has_value();
+                            }))
+    {
+        generated = std::make_unique<detail::generation_runtime>(tree, input, source, elements,
+                                                                 options, models, domain);
+        material_dependencies.insert(generated->dependencies.begin(),
+                                     generated->dependencies.end());
+        material_shaders.insert(material_shaders.end(), generated->shaders.begin(),
+                                generated->shaders.end());
+        events.insert(events.end(), generated->events.begin(), generated->events.end());
+    }
 }
 
 /// @brief Resolve binding targets once, retaining their runtime reverse-write handles privately.
@@ -164,6 +203,11 @@ std::unique_ptr<instance> instance::build(const document& source, const construc
     const diagnostics::operation_scope scope{options.diagnostics,
                                              {"ui.content.build", "ui.content"}};
     detail::validate(source);
+    if (source.item_context)
+    {
+        throw std::invalid_argument("widget item context requires generated entry construction");
+    }
+
     if (options.reads.cancellation.stop_requested())
     {
         throw jobs::job_cancelled{};

@@ -16,6 +16,13 @@ target_sources(atlas_ui_content_tests PRIVATE scrollbar_tests.cpp)
 target_sources(atlas_ui_content_tests PRIVATE palette_tests.cpp)
 target_sources(atlas_ui_content_tests PRIVATE palette_storage_tests.cpp)
 target_sources(atlas_ui_content_tests PRIVATE grid_tests.cpp)
+target_sources(atlas_ui_content_tests PRIVATE item_generation_tests.cpp)
+target_sources(atlas_ui_content_tests PRIVATE generation_capacity_tests.cpp)
+target_sources(atlas_ui_content_tests PRIVATE generation_resource_tests.cpp)
+target_sources(atlas_ui_content_tests PRIVATE generation_geometry_tests.cpp)
+target_sources(atlas_ui_content_tests PRIVATE generation_authoring_tests.cpp)
+target_sources(atlas_ui_content_tests PRIVATE generation_runtime_tests.cpp)
+target_compile_definitions(atlas_ui_content_tests PRIVATE ATLAS_GENERATION_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 target_compile_definitions(atlas_ui_content_tests PRIVATE
     ATLAS_UI_DOCUMENT="${CMAKE_CURRENT_SOURCE_DIR}/data/dashboard.xml"
     ATLAS_UI_MODEL="${model_fixture}")

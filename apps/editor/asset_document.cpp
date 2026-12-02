@@ -1,10 +1,49 @@
 /** @file @brief Document references and previews retain immutable catalog service lifetimes. */
 #include "asset_analysis.hpp"
 #include "document_workspace.hpp"
+#include "widget_preview.hpp"
 #include <algorithm>
 
 namespace atlas::editor
 {
+namespace
+{
+/// @brief Reuse assigned references and allocate one bounded collision-free local alias.
+template <class Entries>
+bool register_reference(Entries& entries, assets::asset_ref reference, std::string_view prefix)
+{
+    if (std::ranges::any_of(entries,
+                            [&](const auto& value)
+                            {
+                                return value.source == reference;
+                            }))
+    {
+        return false;
+    }
+
+    if (entries.size() >= 64)
+    {
+        throw std::length_error("Document reference limit exceeded");
+    }
+
+    for (std::size_t i = 0; i < 65; ++i)
+    {
+        auto name = std::string{prefix} + std::to_string(i);
+        if (std::ranges::none_of(entries,
+                                 [&](const auto& value)
+                                 {
+                                     return value.name == name;
+                                 }))
+        {
+            entries.push_back({std::move(name), reference});
+            return true;
+        }
+    }
+
+    throw std::length_error("Document reference aliases exhausted");
+}
+} // namespace
+
 /// @brief A retained catalog snapshot provides source bytes throughout preview and history edits.
 std::unique_ptr<ui_content::instance>
 document_session::make_preview(const ui_content::document& source,
@@ -32,10 +71,14 @@ document_session::make_preview(const ui_content::document& source,
                                              options_.navigation,
                                              options_.navigate,
                                              options_.dispatch_event,
-                                             palette ? std::move(palette) : options_.palette};
+                                             palette ? std::move(palette) : options_.palette,
+                                             options_.widgets,
+                                             options_.generation,
+                                             options_.dispatch_entry_event,
+                                             options_.immutable_collections};
     try
     {
-        return ui_content::instance::build(source, effective);
+        return ui_content::instance::build(widget_preview(source), effective);
     }
     catch (const std::out_of_range&)
     {
@@ -101,10 +144,23 @@ void document_session::assign_asset(assets::asset_ref reference,
         node.paint.material.reset();
         node.paint.fill = true;
     }
+    else if (reference.type == assets::asset_type::widget)
+    {
+        if (!register_reference(candidate.entry_templates, reference, "entry_"))
+        {
+            return;
+        }
+    }
+    else if (reference.type == assets::asset_type::view_model)
+    {
+        if (!register_reference(candidate.models, reference, "model_"))
+        {
+            return;
+        }
+    }
     else
     {
-        throw std::invalid_argument(
-            "Selected elements accept texture or material asset references");
+        throw std::invalid_argument("Assignment requires a texture, material, widget or ViewModel");
     }
 
     auto ready = make_preview(candidate, mount);

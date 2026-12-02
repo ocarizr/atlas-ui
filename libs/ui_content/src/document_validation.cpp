@@ -1,6 +1,7 @@
 #include "drag_content.hpp"
 /** @file @brief Validate stable IDs, hierarchy, and document-local references. */
 #include "document_validation.hpp"
+#include "generation_xml.hpp"
 #include "navigation_content.hpp"
 #include <atlas/ui/palette.hpp>
 #include <cmath>
@@ -301,5 +302,15 @@ void validate(const document& source)
 
     validate_grids(source);
     validate_navigation(source);
+    validate_generation(source);
 }
 } // namespace atlas::ui_content::detail
+
+namespace atlas::ui_content
+{
+/// @brief Reuse descriptor validation for native authoring tools without XML transport.
+void validate_document(const document& source)
+{
+    detail::validate(source);
+}
+} // namespace atlas::ui_content

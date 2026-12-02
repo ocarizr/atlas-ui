@@ -76,36 +76,71 @@ template <class Lookup> dependency_set collect(const prepared_view& source, cons
     detail::validate(source.view);
     validate_presentation(source.view.presentation, source.source.type);
     dependency_set closure{source.source};
-    for (const auto& model : source.view.models)
+    std::vector<const document*> documents{&source.view};
+    std::set<assets::asset_ref> templates;
+    for (const auto& entry : source.view.entry_templates)
     {
-        closure.insert(model.source);
+        templates.insert(entry.source);
     }
 
-    for (const auto& node : source.view.elements)
+    if (templates.size() != source.widgets.size())
     {
-        if (node.script)
+        throw std::invalid_argument("prepared widget table does not match template aliases");
+    }
+
+    auto expected = templates.begin();
+    for (const auto& widget : source.widgets)
+    {
+        if (expected == templates.end() || widget.source != *expected++)
         {
-            closure.insert(node.script->source);
+            throw std::invalid_argument("prepared widgets must be unique, sorted and referenced");
         }
 
-        if (node.texture)
+        require_type(widget.source, assets::asset_type::widget);
+        detail::validate(widget.value);
+        validate_presentation(widget.value.presentation, widget.source.type);
+        if (!widget.value.entry_templates.empty())
         {
-            closure.insert(*node.texture);
+            throw std::invalid_argument("nested prepared widget inclusion is unsupported");
         }
 
-        if (node.paint.material)
+        closure.insert(widget.source);
+        documents.push_back(&widget.value);
+    }
+
+    for (const auto* view : documents)
+    {
+        for (const auto& model : view->models)
         {
-            ui::validate_material(*node.paint.material);
-            if ((node.paint.material->kind == ui::material_kind::texture) !=
-                node.texture.has_value())
+            closure.insert(model.source);
+        }
+
+        for (const auto& node : view->elements)
+        {
+            if (node.script)
             {
-                throw std::invalid_argument("Invalid prepared inline material and texture");
+                closure.insert(node.script->source);
             }
-        }
 
-        if (node.material)
-        {
-            collect_material(closure, *node.material, material);
+            if (node.texture)
+            {
+                closure.insert(*node.texture);
+            }
+
+            if (node.paint.material)
+            {
+                ui::validate_material(*node.paint.material);
+                if ((node.paint.material->kind == ui::material_kind::texture) !=
+                    node.texture.has_value())
+                {
+                    throw std::invalid_argument("invalid prepared inline material and texture");
+                }
+            }
+
+            if (node.material)
+            {
+                collect_material(closure, *node.material, material);
+            }
         }
     }
 
@@ -204,6 +239,17 @@ prepared_view prepare_view(assets::asset_ref source, const construction& options
     prepared_view result{};
     result.source = source;
     result.view = load(source, options);
+    std::set<assets::asset_ref> widgets;
+    for (const auto& alias : result.view.entry_templates)
+    {
+        widgets.insert(alias.source);
+    }
+
+    for (const auto widget : widgets)
+    {
+        result.widgets.push_back({widget, load(widget, options)});
+    }
+
     std::map<assets::asset_ref, material_document> materials;
     const auto closure =
         collect(result,
@@ -269,7 +315,7 @@ std::unique_ptr<instance> build_prepared(const prepared_view& source, const cons
                                              {"ui.prepared.build", "ui.content"}};
     detail::validate_prepared(source);
     detail::validate_prepared_mount(source.dependencies, options);
-    if (!options.materials.empty() || !options.model_schemas.empty())
+    if (!options.materials.empty() || !options.model_schemas.empty() || !options.widgets.empty())
     {
         throw std::invalid_argument("Prepared UI already owns its materials and model schemas");
     }
@@ -298,6 +344,16 @@ std::unique_ptr<instance> build_prepared(const prepared_view& source, const cons
     auto resolved = options;
     resolved.materials = materials;
     resolved.model_schemas = models;
+    std::vector<prepared_widget> widgets;
+    widgets.reserve(source.widgets.size());
+    for (const auto& record : source.widgets)
+    {
+        const auto match = std::ranges::lower_bound(source.dependencies, record.source, {},
+                                                    &prepared_dependency::source);
+        widgets.push_back({record.source, match->revision, &record.value});
+    }
+
+    resolved.widgets = widgets;
     return instance::build(source.view, resolved);
 }
 } // namespace atlas::ui_content

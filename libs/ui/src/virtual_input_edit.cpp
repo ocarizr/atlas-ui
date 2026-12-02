@@ -47,6 +47,19 @@ void input_edit::retire(element_handle target)
             binding.retiring = true;
         }
     }
+
+    if (configuration_)
+    {
+        auto translated = target;
+        translated.session = configuration_->impl_->session;
+        for (auto& binding : configuration_->impl_->bindings)
+        {
+            if (binding.target == translated)
+            {
+                binding.retiring = true;
+            }
+        }
+    }
 }
 
 /// @brief Virtual source rebasing replaces only this domain's physical focused-anchor compensation.
@@ -83,11 +96,32 @@ void input_edit::add(element_handle target, std::shared_ptr<input_handler> handl
     }
 
     bindings_.push_back({target, std::move(handler), options});
+    if (configuration_)
+    {
+        auto translated = target;
+        translated.session = configuration_->impl_->session;
+        configuration_->bind(translated, bindings_.back().handler, options);
+    }
 }
 
 /// @brief Publish completely prepared state without allocating or invoking user callbacks.
 void input_edit::commit() noexcept
 {
+    if (configuration_)
+    {
+        rebase(*configuration_, input_.impl_->session);
+        auto& candidate = *configuration_->impl_;
+        bindings_.swap(candidate.bindings);
+        input_.impl_->focus_nodes.swap(candidate.focus_nodes);
+        input_.impl_->focus_scopes.swap(candidate.focus_scopes);
+        input_.impl_->accessible.swap(candidate.accessible);
+        input_.impl_->drag_sources.swap(candidate.drag_sources);
+        input_.impl_->drop_targets.swap(candidate.drop_targets);
+        input_.impl_->focus_actions = candidate.focus_actions;
+        input_.impl_->focus_keyboard = candidate.focus_keyboard;
+        input_.impl_->keyboard_activation = candidate.keyboard_activation;
+    }
+
     std::sort(bindings_.begin(), bindings_.end(),
               [](const auto& a, const auto& b)
               {

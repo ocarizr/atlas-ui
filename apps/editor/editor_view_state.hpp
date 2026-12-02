@@ -4,6 +4,7 @@
 #include "asset_panel.hpp"
 #include "editor_view.hpp"
 #include "flow_panel.hpp"
+#include "generation_inspector.hpp"
 #include "palette_panel.hpp"
 #include "panel_scene.hpp"
 #include "theme_panel.hpp"
@@ -61,6 +62,7 @@ class editor_view::impl
     bool route_packets(std::span<const ui::input_event> packets,
                        std::span<ui::input_session* const> views,
                        ui::accessibility_frame* accessibility); ///< Window-domain dispatch/cleanup.
+    generation_inspector generation_fields;       ///< Staged homogeneous generation settings.
     accessibility_inspector accessibility_fields; ///< Private staged inspector transaction.
     theme_panel theme_fields; ///< Chrome preferences, independent from the selected UI document.
     std::unique_ptr<palette_panel>
@@ -83,7 +85,8 @@ class editor_view::impl
         return workspace ? workspace->path() : file;
     }
 
-    bool execute_document(control_kind kind); ///< Handle document lifecycle commands.
+    bool execute_document(control_kind kind);  ///< Handle document lifecycle commands.
+    void compose_inspectors(panel_plan& plan); ///< Compose one mutually exclusive inspector page.
     bool execute_inspector(
         const control_action& action); ///< Dispatch dedicated color/accessibility inspectors.
     void new_session(); ///< Create a collision-checked source target beside the active document.

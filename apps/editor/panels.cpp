@@ -112,7 +112,7 @@ void inspector(panel_plan& result, const document_session& session, ui::layout_r
            control_kind::wider);
     button(result, {x, bounds.y + 132, w, 25}, selected->requested.visible ? "Visible" : "Hidden",
            control_kind::toggle_visible);
-    if (!std::holds_alternative<ui::leaf_layout>(selected->panel))
+    if (!selected->generation && !std::holds_alternative<ui::leaf_layout>(selected->panel))
     {
         button(result, {x, bounds.y + 167, w, 25}, "Add child", control_kind::add_child);
     }

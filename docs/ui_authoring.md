@@ -2,7 +2,12 @@
 
 [Grid authoring](ui_grid.md#authoring) describes nested track declarations, cell slots and prepared UI version 7.
 
-`atlas::ui_content` reads and writes viewport UI XML v1/v2 and constructs an
+[Homogeneous widget generation](ui_item_generation.md) describes typed collection
+entries, explicit empty cells and transactional publication for stacks and grids.
+Generation descriptors use XML v3 and prepared AUIP v13; existing source and
+prepared versions retain their readers and encoding behavior.
+
+`atlas::ui_content` reads and writes viewport UI XML v1/v2/v3 and constructs an
 owner-thread UI instance from a typed asset catalog. `parse_xml` returns
 editable data. `instance::build` validates the native layout rules and
 compiles bindings and behaviors into a private candidate. `write_xml` returns

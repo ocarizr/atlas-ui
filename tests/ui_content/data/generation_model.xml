@@ -1,0 +1,18 @@
+<ViewModel version="1" name="inventory">
+  <Fields>
+    <Field name="alpha" type="number" value="1"/>
+    <Field name="counter" type="integer" value="0"/>
+  </Fields>
+  <Collections>
+    <Collection name="records">
+      <Fields>
+        <Field name="width" type="number" value="0"/>
+        <Field name="shown" type="boolean" value="false"/>
+      </Fields>
+      <Items>
+        <Item key="7"><Value type="number" value="12"/><Value type="boolean" value="true"/></Item>
+        <Item key="8"><Value type="number" value="24"/><Value type="boolean" value="true"/></Item>
+      </Items>
+    </Collection>
+  </Collections>
+</ViewModel>

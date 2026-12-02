@@ -35,7 +35,13 @@ std::int64_t integer(float number)
 ui::property_value to_ui(const mvvm::view_model& model, mvvm::field_handle field,
                          ui::property property)
 {
-    const auto type = model.description().type(field);
+    return to_ui(model.read(field), property);
+}
+
+/// @brief Captured item values and scalar model values share conversion and domain validation.
+ui::property_value to_ui(const mvvm::value& value, ui::property property)
+{
+    const auto type = mvvm::type_of(value);
     if (property == ui::property::visible)
     {
         if (type != mvvm::value_type::boolean)
@@ -43,7 +49,7 @@ ui::property_value to_ui(const mvvm::view_model& model, mvvm::field_handle field
             throw std::invalid_argument("UI visibility requires an MVVM boolean");
         }
 
-        return model.boolean(field);
+        return std::get<bool>(value);
     }
 
     if (property > ui::property::visible)
@@ -54,7 +60,7 @@ ui::property_value to_ui(const mvvm::view_model& model, mvvm::field_handle field
     float result{};
     if (type == mvvm::value_type::integer)
     {
-        const auto source = model.integer(field);
+        const auto source = std::get<std::int64_t>(value);
         result = static_cast<float>(source);
         if (integer(result) != source)
         {
@@ -63,7 +69,7 @@ ui::property_value to_ui(const mvvm::view_model& model, mvvm::field_handle field
     }
     else if (type == mvvm::value_type::number)
     {
-        const auto source = model.number(field);
+        const auto source = std::get<double>(value);
         if (std::abs(source) > std::numeric_limits<float>::max())
         {
             throw std::invalid_argument("MVVM number overflows UI float");
