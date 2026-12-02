@@ -5,3 +5,4 @@ gtest_discover_tests(atlas_ui_mvvm_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEO
     PROPERTIES LABELS ui-mvvm TIMEOUT 30)
 target_sources(atlas_ui_mvvm_tests PRIVATE failure_tests.cpp)
 target_sources(atlas_ui_mvvm_tests PRIVATE diagnostics_tests.cpp)
+target_sources(atlas_ui_mvvm_tests PRIVATE item_binding_tests.cpp)

@@ -15,6 +15,12 @@ std::size_t collection_view::size() const noexcept
     return data_->rows.size();
 }
 
+/// @brief Empty snapshots retain the same checked collection layout identity as populated ones.
+collection_handle collection_view::collection() const noexcept
+{
+    return data_->slot;
+}
+
 /// @brief Reject positions outside this captured version of the collection.
 item_handle collection_view::item(std::size_t position) const
 {

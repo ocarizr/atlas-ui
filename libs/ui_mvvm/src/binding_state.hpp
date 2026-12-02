@@ -85,6 +85,8 @@ class dirty_observer final : public mvvm::observer
 /// @brief Checked model-to-property conversion.
 ui::property_value to_ui(const mvvm::view_model& model, mvvm::field_handle field,
                          ui::property property);
+/// @brief Convert an already captured scalar using the same property-domain checks.
+ui::property_value to_ui(const mvvm::value& value, ui::property property);
 ///< Checked scalar conversion and UI domain validation.
 /// @brief Explicit reverse conversion without silent truncation.
 mvvm::value to_model(ui::property_value value, mvvm::value_type type, ui::property property);

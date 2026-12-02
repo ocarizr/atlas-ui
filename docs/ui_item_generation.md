@@ -3,8 +3,48 @@
 Design proposal for [issue 184](https://github.com/ocarizr/atlas-ui/issues/184).
 The first proposed delivery generates a bounded set of widget entries from a
 typed collection, shared by vertical stacks, horizontal stacks and grids.
-Virtualized generation is a separate integration step. This proposal does not
-describe an implemented XML schema or runtime API.
+Virtualized generation is a separate integration step. The native realization
+layer below is implemented; the authoring schema and instance/editor integration
+remain proposed until their implementation is delivered.
+
+## Native realization layer
+
+`<atlas/ui_content/item_generation.hpp>` provides `generation_session` over a
+borrowed idle tree and input session. Register empty vertical/horizontal stack or
+grid hosts with a model, resolved collection, factory and capacity policy. One
+session publishes every dirty host atomically. An overload accepts a schema and
+immutable capture without retaining a mutable model or installing a subscription.
+`replace` admits the next immutable capture. Even an empty capture retains its
+collection layout identity and must match the declared source.
+
+`entry_factory::create` constructs a fresh subtree and bounded resources on the
+owner. `refresh` converts captured values into the private draft without changing
+retained entry state or other owners. Use `entry_context::name` and `find` for
+scoped descendant IDs, `bind` for input handlers and `retain` for cleanup leases.
+The factory must modify only its own subtree and must not retain the context or
+draft tree. Arbitrary external effects cannot be rolled back.
+
+`<atlas/ui_mvvm/item_binding.hpp>` compiles an item-field binding with an explicit
+typed absent value. `read` uses either a full item identity or absence; explicit
+`write_back` checks the current source insertion before admitting a collection
+edit. The owner must also validate the active entry ticket before reverse use.
+
+Call `synchronize` after model flushes, input end and application of prior scalar
+commands, before the next layout/input capture. Call `restore_focus` after that
+input frame begins and before routing events. Unchanged source publications keep
+their entry handles; removal, reinsertion and present/absent transitions retire
+state. Completion handling must check `accepts(ticket)` and any independent asset
+mount/request stamps in the same non-reentrant owner operation as application.
+Physical handles alone do not validate speculative or recycled entry bindings.
+
+Limits bound aggregate hosts, cells and selections, and per-cell nodes, input
+bindings and leases. Tree/input limits additionally bound the complete host tree
+and pending retirements. PMR owns candidate transport and UI staging; scoped names,
+shared ownership control blocks and factory resources also allocate outside PMR.
+Factory-owned resource bytes require a separate host budget. Candidate and retired
+leases can coexist until input lifecycle cleanup. Destruction makes handlers
+inert, invalidates the session and unsubscribes its sources without callbacks;
+the tree/input must outlive the session and complete their own orderly cleanup.
 
 ## Existing integration points
 
@@ -17,8 +57,8 @@ with the same key creates a new identity.
 [UI authoring](ui_authoring.md) provides typed widget assets, a private candidate
 construction path and prepared descriptors. It currently builds one document
 tree; widget asset typing alone does not supply subtree instantiation with an
-item context. `ui_mvvm::binding_session` currently binds scalar model fields,
-so collection item bindings need an explicit adapter.
+item context. `ui_mvvm::binding_session` binds scalar model fields; the separate
+`item_binding` adapter compiles collection-field conversion and reverse demands.
 
 [Virtual lists](ui_virtual_lists.md) provide private tree/input transactions,
 bounded realization and completion tickets. Their geometry contract is vertical

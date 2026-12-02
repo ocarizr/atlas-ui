@@ -29,8 +29,10 @@ class collection_view
     collection_view(const collection_view&) = default;            ///< Retain immutable storage.
     collection_view& operator=(const collection_view&) = default; ///< Retain immutable storage.
     std::size_t size() const noexcept;                            ///< Ordered item count.
-    item_handle item(std::size_t position) const;                 ///< Checked ordered identity.
-    item_handle find(std::uint64_t key) const; ///< Checked key lookup, no string wiring.
+    collection_handle
+    collection() const noexcept; ///< Exact layout identity, including empty captures.
+    item_handle item(std::size_t position) const; ///< Checked ordered identity.
+    item_handle find(std::uint64_t key) const;    ///< Checked key lookup, no string wiring.
     const value& read(item_handle item,
                       item_field_handle field) const;              ///< Borrow while view lives.
     bool boolean(item_handle item, item_field_handle field) const; ///< Checked logical read.

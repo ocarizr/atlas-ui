@@ -5,6 +5,7 @@ target_sources(atlas_ui PRIVATE src/grid_placement.cpp)
 target_sources(atlas_ui PRIVATE src/layout_grid_prepare.cpp src/layout_grid_measure.cpp src/layout_grid_arrange.cpp)
 target_sources(atlas_ui PRIVATE src/virtual_source.cpp)
 target_sources(atlas_ui PRIVATE src/virtual_tree_edit.cpp src/virtual_input_edit.cpp)
+target_sources(atlas_ui PRIVATE src/subtree_transaction.cpp)
 target_sources(atlas_ui PRIVATE src/virtual_list.cpp src/virtual_list_plan.cpp src/virtual_list_stage.cpp src/virtual_row.cpp src/virtual_navigation.cpp)
 
 target_sources(atlas_ui PRIVATE src/input_session.cpp src/input_frames.cpp src/input_lifecycle.cpp src/input_routing.cpp src/input_shutdown.cpp)
