@@ -168,9 +168,16 @@ document read_document(pugi::xml_node root)
     }
 
     if (detail::has_generation(result) &&
-        std::string_view{root.attribute("version").value()} != "3")
+        std::string_view{root.attribute("version").value()} != "3" &&
+        std::string_view{root.attribute("version").value()} != "4")
     {
         throw std::invalid_argument("generation descriptors require UI XML version 3");
+    }
+
+    if (detail::has_virtual_generation(result) &&
+        std::string_view{root.attribute("version").value()} != "4")
+    {
+        throw std::invalid_argument("virtual generation requires UI XML version 4");
     }
 
     detail::validate(result);
@@ -248,7 +255,7 @@ std::string write_xml(const document& source, const diagnostics::services& sinks
     detail::write_presentation(root, source.presentation);
     if (detail::has_generation(source))
     {
-        root.attribute("version").set_value("3");
+        root.attribute("version").set_value(detail::has_virtual_generation(source) ? "4" : "3");
         if (!root.attribute("kind"))
         {
             root.append_attribute("kind").set_value("ui");

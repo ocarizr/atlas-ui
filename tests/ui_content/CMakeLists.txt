@@ -35,3 +35,7 @@ target_sources(atlas_ui_content_tests PRIVATE accessibility_tests.cpp)
 target_sources(atlas_ui_content_tests PRIVATE flow_accessibility_tests.cpp)
 
 target_sources(atlas_ui_content_tests PRIVATE drag_authoring_tests.cpp)
+
+target_sources(atlas_ui_content_tests PRIVATE virtual_generation_tests.cpp)
+target_sources(atlas_ui_content_tests PRIVATE virtual_generation_focus_tests.cpp)
+target_sources(atlas_ui_content_tests PRIVATE virtual_generation_geometry_tests.cpp)

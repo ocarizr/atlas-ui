@@ -6,6 +6,42 @@
 
 namespace atlas::ui_content::tests
 {
+/// @brief Layout measurement realizes a bounded window identically through prepared/native data.
+TEST_F(generation_content_fixture, VirtualViewportMeasurementPublishesVisibleWidgetInstances)
+{
+    auto cooked = prepare_view(menu_asset, {*storage});
+    auto& host = cooked.view.elements[0];
+    if (!host.generation)
+    {
+        FAIL() << "Missing generated host";
+        return;
+    }
+
+    if (!host.generation)
+    {
+        FAIL() << "Missing generated host";
+        return;
+    }
+
+    host.panel = ui::scroll_layout{};
+    host.generation->policy.count = 1000;
+    host.generation->policy.virtualization = generation_virtualization{.height = 20, .overscan = 1};
+    cooked = decode_prepared(encode_prepared(cooked));
+    auto view = build_prepared(cooked, {*storage});
+    const auto id = view->generation_host("items");
+    EXPECT_TRUE(view->generated().entries(id).empty());
+    jobs::job_system workers{2};
+    ui::layout_engine layout{workers.dispatcher()};
+    auto geometry = layout.update(view->tree(), {0, 0, 100, 40});
+    EXPECT_TRUE(view->measure_generated(geometry));
+    EXPECT_EQ(view->generated().entries(id).size(), 3);
+    EXPECT_EQ(view->generated().statistics(id).logical, 1000);
+    EXPECT_EQ(view->generated().statistics(id).extent, 20000);
+    geometry = layout.update(view->tree(), {0, 0, 100, 40});
+    EXPECT_FALSE(view->measure_generated(geometry));
+    EXPECT_EQ(view->tree().size(), 14);
+}
+
 namespace
 {
 /// @brief Observe nested generated subtrees without relying on physical slot numbers.

@@ -80,11 +80,27 @@ void generation_inspector::append(panel_plan& plan, const document_session& sess
              ? "Empty: available records"
              : "Empty: explicit cells",
          "empty"},
+        {draft_.policy.virtualization ? "Virtual: vertical" : "Virtual: off", "virtual"},
         {"Apply | " + status_, "apply"},
+        {"Logical cells: " + std::to_string(session.generation_statistics().logical), "inspect"},
         {"Realized entries: " + std::to_string(session.generation_entries().size()), "inspect"},
         {"Open widget template", "open"},
         {"Preview entries are read-only", "inspect"}};
     const auto entries = session.generation_entries();
+    if (draft_.policy.virtualization)
+    {
+        const auto& options = *draft_.policy.virtualization;
+        rows.emplace_back(
+            "Extent: " + (options.height_field.empty() ? "fixed" : options.height_field), "extent");
+        rows.emplace_back("Row height: " + std::to_string(options.height) + " | +1", "height-up");
+        rows.emplace_back("Row height -1", "height-down");
+        rows.emplace_back("Empty height: " + std::to_string(options.empty_height) + " | +1",
+                          "empty-height-up");
+        rows.emplace_back("Empty height -1", "empty-height-down");
+        rows.emplace_back("Overscan: " + std::to_string(options.overscan) + " | +1", "overscan-up");
+        rows.emplace_back("Overscan -1", "overscan-down");
+    }
+
     for (std::size_t i = 0; i < entries.size(); ++i)
     {
         const auto& item = entries[i].item;
@@ -129,6 +145,11 @@ void generation_inspector::append(panel_plan& plan, const document_session& sess
 bool generation_inspector::execute(std::string_view command, document_session& session)
 {
     synchronize(session);
+    if (execute_virtual(command, session))
+    {
+        return true;
+    }
+
     if (command == "toggle")
     {
         visible = !visible;
@@ -184,7 +205,9 @@ bool generation_inspector::execute(std::string_view command, document_session& s
     }
     else if (command == "count-up")
     {
-        draft_.policy.count = std::min(std::size_t{4096}, draft_.policy.count + 1);
+        draft_.policy.count =
+            std::min(draft_.policy.virtualization ? std::size_t{65536} : std::size_t{4096},
+                     draft_.policy.count + 1);
     }
     else if (command == "count-down")
     {
@@ -207,6 +230,73 @@ bool generation_inspector::execute(std::string_view command, document_session& s
         status_ = "Applied";
     }
     else if (command != "inspect")
+    {
+        return false;
+    }
+
+    return true;
+}
+
+/// @brief Geometry settings remain private until the ordinary Apply transaction succeeds.
+bool generation_inspector::execute_virtual(std::string_view command,
+                                           const document_session& session)
+{
+    if (command == "virtual")
+    {
+        if (draft_.policy.virtualization)
+        {
+            draft_.policy.virtualization.reset();
+        }
+        else
+        {
+            draft_.policy.virtualization = ui_content::generation_virtualization{.height = 20};
+        }
+
+        return true;
+    }
+
+    if (!draft_.policy.virtualization)
+    {
+        return false;
+    }
+
+    auto& options = *draft_.policy.virtualization;
+    if (command == "extent")
+    {
+        auto fields = session.generation_height_fields(draft_);
+        fields.insert(fields.begin(), std::string{});
+        const auto current = std::ranges::find(fields, options.height_field);
+        const auto index =
+            current == fields.end()
+                ? 0
+                : (static_cast<std::size_t>(current - fields.begin()) + 1) % fields.size();
+        options.height_field = fields[index];
+        options.height = options.height_field.empty() ? 20.f : 0.f;
+        if (!options.height_field.empty() && options.empty_height == 0)
+        {
+            options.empty_height = 20;
+        }
+    }
+    else if (command == "height-up" || command == "height-down")
+    {
+        if (options.height_field.empty())
+        {
+            options.height =
+                std::clamp(options.height + (command == "height-up" ? 1.f : -1.f), 1.f, 65536.f);
+        }
+    }
+    else if (command == "empty-height-up" || command == "empty-height-down")
+    {
+        options.empty_height = std::clamp(
+            options.empty_height + (command == "empty-height-up" ? 1.f : -1.f), 1.f, 65536.f);
+    }
+    else if (command == "overscan-up" || command == "overscan-down")
+    {
+        options.overscan = command == "overscan-up"
+                               ? std::min(std::size_t{128}, options.overscan + 1)
+                               : options.overscan - (options.overscan ? 1 : 0);
+    }
+    else
     {
         return false;
     }

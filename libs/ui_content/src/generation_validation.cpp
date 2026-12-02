@@ -2,6 +2,7 @@
  */
 #include "generation_xml.hpp"
 #include <atlas/ui_mvvm/item_binding.hpp>
+#include <cmath>
 #include <set>
 
 namespace atlas::ui_content::detail
@@ -151,10 +152,11 @@ void validate_generation(const document& source)
             !templates.contains(generation.entry_template) || model == source.models.end() ||
             !generation_name(generation.collection) ||
             policy.capacity > generation_capacity::fixed ||
-            policy.empty > empty_cell_policy::explicit_cells || policy.count > 4096 ||
+            policy.empty > empty_cell_policy::explicit_cells ||
+            policy.count > (policy.virtualization ? 65536U : 4096U) ||
             (policy.capacity == generation_capacity::dynamic &&
              (policy.count || policy.empty != empty_cell_policy::available)) ||
-            (!std::holds_alternative<ui::vertical_layout>(node.panel) &&
+            (!policy.virtualization && !std::holds_alternative<ui::vertical_layout>(node.panel) &&
              !std::holds_alternative<ui::horizontal_layout>(node.panel) &&
              !std::holds_alternative<ui::grid_layout>(node.panel)) ||
             std::ranges::any_of(source.elements,
@@ -164,6 +166,26 @@ void validate_generation(const document& source)
                                 }))
         {
             throw std::invalid_argument("invalid generated host policy or ownership: " + node.id);
+        }
+
+        if (policy.virtualization)
+        {
+            const auto& options = *policy.virtualization;
+            const auto* scroll = std::get_if<ui::scroll_layout>(&node.panel);
+            if (!scroll || !scroll->vertical || scroll->horizontal ||
+                !std::isfinite(options.height) || options.height < 0 ||
+                !std::isfinite(options.empty_height) || options.empty_height < 0 ||
+                (options.height > 0) == !options.height_field.empty() ||
+                (!options.height_field.empty() && !generation_name(options.height_field)) ||
+                options.overscan > 2048 ||
+                (policy.empty == empty_cell_policy::explicit_cells && options.height == 0 &&
+                 options.empty_height <= 0) ||
+                node.interaction || node.script || node.focus || node.drag_source ||
+                node.drop_target || !node.actions.empty() || !node.events.empty())
+            {
+                throw std::invalid_argument(
+                    "invalid virtual generation extent or viewport ownership: " + node.id);
+            }
         }
     }
 

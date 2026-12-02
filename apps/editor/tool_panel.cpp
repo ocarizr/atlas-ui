@@ -226,6 +226,11 @@ ui::paint_snapshot tool_panel::paint(ui::layout_rect bounds, ui::layout_engine& 
     }
 
     geometry_ = layout.update(tree, bounds);
+    if (view_->measure_generated(geometry_))
+    {
+        geometry_ = layout.update(tree, bounds);
+    }
+
     source_ = tree.snapshot();
     if (frame_ == 1 && dispatch({}, 1).changed)
     {

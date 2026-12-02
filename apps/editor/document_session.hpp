@@ -49,6 +49,12 @@ class document_session
     std::vector<std::pair<std::string, std::string>> generation_sources() const;
     /// @brief Read-only realization of the selected authored host.
     std::vector<ui_content::entry_ticket> generation_entries() const;
+    ui_content::generation_statistics generation_statistics() const; ///< Selected host counters.
+    void
+    measure_preview(const ui::layout_snapshot& geometry); ///< Realize measured virtual entries.
+    std::vector<std::string>
+    generation_height_fields(const ui_content::generation_definition& source)
+        const; ///< Numeric source fields offered by the inspector.
     bool set_color_key(std::string key,
                        bool material = false);   ///< One validated tint-reference edit.
     std::vector<std::string> color_keys() const; ///< Available keys in the preview's own context.

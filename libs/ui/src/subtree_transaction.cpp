@@ -90,6 +90,13 @@ void subtree_transaction::retire(element_handle live)
     impl_->input->retire(live);
 }
 
+/// @brief Avoid applying physical focused-row compensation after logical source rebasing.
+void subtree_transaction::manage_scroll_anchor(element_handle draft)
+{
+    impl_->check();
+    impl_->input->manage_anchor(impl_->edit->published(draft));
+}
+
 /// @brief All potentially throwing work precedes the nonallocating publication swaps.
 void subtree_transaction::commit()
 {

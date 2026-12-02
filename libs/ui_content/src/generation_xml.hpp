@@ -5,7 +5,8 @@
 namespace atlas::ui_content::detail
 {
 bool has_generation(const document& source); ///< Whether the document requires extension encoding.
-void validate_generation(const document& source); ///< Names, ownership, item types and policy.
+bool has_virtual_generation(const document& source); ///< Exact extent policies require XML v4.
+void validate_generation(const document& source);    ///< Names, ownership, item types and policy.
 void read_generation_document(pugi::xml_node root,
                               document& source); ///< Read bounded aliases/context.
 void write_generation_document(pugi::xml_node root,

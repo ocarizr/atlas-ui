@@ -23,12 +23,33 @@ enum class empty_cell_policy : std::uint8_t
     explicit_cells ///< Preserve the fixed logical capacity with explicit absent contexts.
 };
 
+/// @brief Explicit outer cell extents; no uniform size is inferred from a shared template.
+struct generation_virtualization
+{
+    float height = 0;           ///< Positive fixed cell height, exclusive with height_field.
+    std::string height_field{}; ///< Numeric collection field supplying exact outer cell heights.
+    float empty_height = 0;     ///< Absent-cell height; zero inherits a positive fixed height.
+    std::size_t overscan = 2;   ///< Extra admitted cells on each edge of a nonempty viewport.
+    bool operator==(const generation_virtualization&) const = default; ///< Descriptor equality.
+};
+
+/// @brief Last successful logical and realized publication, independent from source-model state.
+struct generation_statistics
+{
+    std::size_t logical = 0;  ///< Logical capacity including explicit absent cells.
+    std::size_t first = 0;    ///< First realized logical cell, or zero for an empty window.
+    std::size_t realized = 0; ///< Current entry roots, excluding geometry wrappers.
+    float offset = 0;         ///< Published vertical logical scroll offset.
+    float extent = 0;         ///< Complete vertical logical extent for a virtual host.
+};
+
 /// @brief Geometric sizing remains the host panel's responsibility.
 struct generation_policy
 {
     generation_capacity capacity = generation_capacity::dynamic; ///< Source-sized by default.
     std::size_t count = 0; ///< Required fixed count; zero is valid.
-    empty_cell_policy empty = empty_cell_policy::available; ///< Absent record policy.
+    empty_cell_policy empty = empty_cell_policy::available;    ///< Absent record policy.
+    std::optional<generation_virtualization> virtualization{}; ///< Opt into vertical scroll cells.
 };
 
 /// @brief Aggregate owner admission includes live entries and transient replacement state.
@@ -40,8 +61,9 @@ struct generation_limits
     std::size_t max_bindings_per_cell = 32;  ///< Input registrations including the default root.
     std::size_t max_resources_per_cell = 32; ///< Retained RAII leases per cell.
     std::size_t max_selected = 256; ///< Logical selections, including temporarily excluded items.
-    std::size_t max_local_models = 512;   ///< Includes staged and pending-retirement entry models.
-    std::size_t max_events_per_cell = 64; ///< Authored semantic event routes across one template.
+    std::size_t max_local_models = 512;    ///< Includes staged and pending-retirement entry models.
+    std::size_t max_events_per_cell = 64;  ///< Authored semantic event routes across one template.
+    std::size_t max_logical_cells = 65536; ///< Aggregate logical cells, separate from realization.
 };
 
 /// @brief Never use a physical handle alone to validate a delayed item completion.
@@ -104,16 +126,23 @@ class generation_session
     generation_session& operator=(const generation_session&) = delete; ///< Never alias ownership.
     std::size_t add(ui::element_handle host, std::shared_ptr<mvvm::view_model> model,
                     mvvm::collection_handle collection, entry_factory factory = {},
-                    generation_policy policy = {}); ///< Compile an observable source route.
+                    const generation_policy& policy = {}); ///< Compile an observable source route.
     std::size_t add(ui::element_handle host, const mvvm::schema& schema,
                     mvvm::collection_handle collection, const mvvm::collection_view& source,
                     entry_factory factory = {},
-                    generation_policy policy = {}); ///< Read-only source.
+                    const generation_policy& policy = {}); ///< Read-only source.
     void replace(std::size_t host,
                  const mvvm::collection_view& source); ///< Immutable source replacement.
     void synchronize(
         const std::stop_token& cancellation = {}); ///< Between frames, atomic all-host update.
     void invalidate(std::size_t host); ///< Mark externally changed entry-local values dirty.
+    void set_viewport(std::size_t host,
+                      ui::layout_extent viewport); ///< Inside-padding height before publication.
+    generation_statistics statistics(std::size_t host) const;     ///< Last successful admission.
+    void request_focus(std::size_t host, mvvm::item_handle item); ///< Queue logical reveal/focus.
+    std::optional<mvvm::item_handle> focused(std::size_t host) const; ///< Logical virtual focus.
+    void configure_navigation(std::size_t host,
+                              ui::scroll_navigation_actions actions); ///< Optional semantic IDs.
     std::uint64_t
     revision() const; ///< Successful publication count, unchanged by no-ops or failures.
     std::span<const entry_ticket> entries(std::size_t host) const; ///< Until next publication.

@@ -25,14 +25,21 @@ std::size_t element_capacity(const document& source, const construction& options
     }
 
     const auto& limits = options.generation;
+    const auto virtual_hosts = static_cast<std::size_t>(
+        std::ranges::count_if(source.elements,
+                              [](const auto& node)
+                              {
+                                  return node.generation && node.generation->policy.virtualization;
+                              }));
+    const auto overhead = virtual_hosts ? virtual_hosts + limits.max_cells : 0;
     if (!limits.max_cells || limits.max_cells > 4096 || !limits.max_nodes_per_cell ||
-        limits.max_nodes_per_cell > 4096 ||
-        limits.max_cells > (65536 - source.elements.size()) / limits.max_nodes_per_cell)
+        limits.max_nodes_per_cell > 4096 || source.elements.size() + overhead > 65536 ||
+        limits.max_cells > (65536 - source.elements.size() - overhead) / limits.max_nodes_per_cell)
     {
         throw std::invalid_argument("generated tree capacity exceeds bounded UI admission");
     }
 
-    return source.elements.size() + limits.max_cells * limits.max_nodes_per_cell;
+    return source.elements.size() + overhead + limits.max_cells * limits.max_nodes_per_cell;
 }
 
 /// @brief Reserve authored nodes plus the explicitly bounded generated subtree capacity.
@@ -171,9 +178,10 @@ void instance::impl::bind_elements(const document& source, const construction& o
                 textures.emplace(node.id, *texture);
             }
 
-            if (node.drag_source || node.drop_target || node.accessible || node.focus ||
-                node.interaction || !node.actions.empty() || !node.events.empty() || node.script ||
-                navigation.contains(node.id))
+            if (!(node.generation && node.generation->policy.virtualization) &&
+                (node.drag_source || node.drop_target || node.accessible || node.focus ||
+                 node.interaction || !node.actions.empty() || !node.events.empty() || node.script ||
+                 navigation.contains(node.id)))
             {
                 const auto event_bindings =
                     std::span<const event_action>{events}.last(node.events.size());

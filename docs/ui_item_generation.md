@@ -3,7 +3,7 @@
 Implementation contract for [issue 184](https://github.com/ocarizr/atlas-ui/issues/184).
 The first delivery generates a bounded set of widget entries from a
 typed collection, shared by vertical stacks, horizontal stacks and grids.
-Virtualized generation is a separate integration step. Native realization,
+The second delivery adds opt-in vertical virtualization with explicit exact heights. Native realization,
 XML/prepared descriptors and instance composition share the contracts below.
 The editor exposes transactional settings and read-only realized entries;
 [Release measurements](ui_item_generation_measurements.md) compare the native
@@ -73,6 +73,73 @@ Factory-owned resource bytes require a separate host budget. Candidate and retir
 leases can coexist until input lifecycle cleanup. Destruction makes handlers
 inert, invalidates the session and unsubscribes its sources without callbacks;
 the tree/input must outlive the session and complete their own orderly cleanup.
+
+## Virtual generation
+
+Set `generation_policy::virtualization` on an empty vertical-only scroll host.
+Choose a positive fixed outer `height`, or a numeric collection `height_field`.
+Exactly one is required. Variable-height explicit empty cells also require a
+positive `empty_height`; with fixed heights, zero inherits the fixed height.
+Homogeneous widget type alone never implies equal height. Invalid, nonfinite,
+nonpositive or unrepresentable source extents reject the whole publication.
+
+```xml
+<ui version="4" kind="menu">
+  <model name="inventory" asset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001"/>
+  <entry-template name="card" asset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000002"/>
+  <element id="items" panel="scroll">
+    <generate template="card" model="inventory" collection="records"
+              capacity="dynamic" empty="available" virtual="vertical"
+              row-height="20" overscan="2"/>
+  </element>
+</ui>
+```
+
+Use `height-field="height"` instead of `row-height` for typed per-record extents.
+Only virtual documents require XML v4 and AUIP v14. Ordinary generation retains
+XML v3/AUIP v13; older presentation encodings retain their existing versions.
+
+One canvas provides the complete logical extent to ordinary scrollbars. Each
+realized cell adds one clipped outer wrapper around its ordinary widget subtree;
+the wrapper fixes the cell's authoritative height without replacing widget-local
+layout. Intersections use half-open bounds plus `overscan` rows on each edge.
+Zero-height viewports realize no entries. Oversized visible windows fail admission
+instead of silently omitting visible data. `max_cells` bounds aggregate realized
+entries; `max_logical_cells` independently bounds aggregate logical cells at 65,536
+by default. Configure the source schema's collection limit separately.
+
+Fixed uniform extents use arithmetic geometry. Variable extents retain O(N)
+numeric metadata and are rebuilt after collection notifications. Scroll-only
+updates reuse the geometry index. No offscreen widget, local ViewModel, Lua
+registration, measurement subtree, storage read or per-item worker is created.
+The existing virtual-list geometry and visible-range admission are shared, while
+publication remains one transaction across every generated host.
+
+Native hosts call `set_viewport(host, {.height = height})` with the height inside scroll padding before
+`synchronize`. Authored instances call `measure_generated(layout_snapshot)` after
+initial layout, then recalculate layout once if it returns true. Do this between
+input frames, after prior commands have been applied. Flow viewports, editor
+previews and tool panels apply this boundary automatically. `statistics` reports
+the last successfully published logical/realized counts, first index, extent and
+offset. `entries` enumerates only realized widgets.
+
+Focus, selection and source anchors use full insertion identities, independently
+from geometry ordinals. `request_focus` reveals an admitted present record;
+Up/Down/Home/End and configured semantic actions navigate logical present cells.
+Offscreen focus uses the viewport proxy. Moving focus outside releases the logical
+bookmark. Removing a focused record selects the next old ordinal, clamped at the
+end; removing all records clears the identity and restores the viewport once.
+Source changes preserve the leading identity and within-cell displacement, with
+bottom pinning and ordinal fallback after removal. Input skips physical-anchor
+compensation for this managed viewport.
+
+Intersections retain widgets and local state; eviction retires them with fresh
+tickets on re-realization. Persist durable edits in the source model. Retired
+handlers retain resources only through required input cleanup, and cannot act on
+a new occupant. The viewport exclusively owns navigation input; place authored
+actions, scripts and interactive controls inside the widget or an outer ancestor.
+Authored virtual viewports reject their own interaction, event, drag and Flow
+control routes. Horizontal stacks and grids retain bounded ordinary generation.
 
 ## Existing integration points
 
@@ -206,8 +273,8 @@ supported panel kinds, subject to aggregate node and ancestry limits.
 
 Public native descriptors represent the same template aliases, generation policy,
 item contract and absent values. Prepared records embed the validated widget
-dependency closure and its revisions. AUIP v13 is selected only when required by
-generation descriptors; previous readers and unchanged encodings are retained.
+dependency closure and its revisions. Ordinary generation selects AUIP v13;
+virtual extent policies select v14. Previous readers and unchanged encodings are retained.
 Native/prepared construction must use the same validator and entry compiler,
 without interpreting runtime XML or serializing descriptors through XML.
 Native construction also accepts an immutable `collection_view` plus its schema
@@ -345,6 +412,13 @@ the panel. **Apply** validates the template's required fields against the select
 collection and publishes one undoable revision. A rejected setting leaves the
 previous source and preview intact and appears in the editor status.
 
+**Virtual: vertical** enables exact-height scrolling. Cycle **Extent** between
+fixed height and the selected collection's numeric fields; adjust row/empty
+heights and overscan with the adjacent controls. Apply converts an ordinary
+vertical host to a vertical scroll host in the same undoable revision. Disabling
+virtual mode restores an ordinary vertical host. Horizontal/grid hosts require
+an explicit compatible panel choice. Logical and realized counters are read-only.
+
 Remove authored children before enabling generation. Generated hosts reject
 ordinary Add child and hierarchy reparent operations. The inspector lists realized
 cell ordinals and present application keys or explicit absence; these copies are
@@ -360,12 +434,12 @@ protected against asset deletion.
 ## Delivery and acceptance
 
 The first implementation includes bounded nonvirtualized generation,
-item adapters, XML/prepared/native parity and editor settings. Virtualization
-requires a follow-up using the same entry identity/context and cleanup rules;
-the current vertical list can be integrated only with validated exact extents.
+item adapters, XML/prepared/native parity and editor settings. The second adds
+vertical virtualization with validated exact extents and the same entry
+identity/context, atomicity and cleanup rules.
 Horizontal/grid virtualization and heterogeneous template selectors need their
-own geometry and selection contracts. This staging must not close issue 184 as
-fully accepted while required acceptance evidence remains outstanding.
+own geometry and selection contracts. Acceptance evidence is recorded separately
+from the issue's administrative state.
 
 Write failing tests before each production behavior. Use parameter tables for
 capacity/empty-policy combinations and XML fixtures for larger authored trees.

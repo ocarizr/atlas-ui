@@ -66,3 +66,5 @@ target_sources(atlas_ui_tests PRIVATE drag_transfer_tests.cpp drag_failure_tests
 target_sources(atlas_ui_tests PRIVATE drag_boundary_tests.cpp)
 target_sources(atlas_ui_tests PRIVATE drag_resource_tests.cpp)
 target_sources(atlas_ui_tests PRIVATE drag_geometry_tests.cpp)
+
+target_sources(atlas_ui_tests PRIVATE virtual_range_tests.cpp)

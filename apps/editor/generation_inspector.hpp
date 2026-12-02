@@ -15,6 +15,8 @@ class generation_inspector
     bool execute(std::string_view command, document_session& session);
 
   private:
+    bool execute_virtual(std::string_view command,
+                         const document_session& session); ///< Stage extents.
     /// @brief Reset stale drafts before reading or changing settings.
     void synchronize(const document_session& session);
     ui_content::generation_definition draft_; ///< Unpublished generator settings.
