@@ -1,0 +1,154 @@
+/** @file @brief Generation descriptors preserve source contracts through canonical UI XML. */
+#include <atlas/ui_content/document.hpp>
+#include <atlas/ui_content/prepared.hpp>
+#include <fstream>
+#include <gtest/gtest.h>
+#include <iterator>
+
+namespace atlas::ui_content::tests
+{
+namespace
+{
+/// @brief Serialized scenarios remain ordinary XML data beside this behavioral context.
+std::string generation_fixture(const char* name)
+{
+    std::ifstream input{std::string{ATLAS_GENERATION_DATA} + "/" + name, std::ios::binary};
+    if (!input)
+    {
+        throw std::runtime_error("missing generation fixture");
+    }
+
+    return {std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+}
+} // namespace
+
+/// @brief Source templates, collection routes and typed absent values survive canonical saving.
+TEST(generation_authoring, HostAndWidgetRoundTrip)
+{
+    for (const auto name : {"generation_host.xml", "generation_widget.xml"})
+    {
+        const auto parsed = parse_xml({generation_fixture(name), name});
+        const auto canonical = write_xml(parsed);
+        EXPECT_EQ(write_xml(parse_xml({canonical})), canonical);
+    }
+}
+
+/// @brief Binary widget records must retain item contracts and bindings without XML interpretation.
+TEST(generation_authoring, PreparedWidgetPreservesItemDescriptors)
+{
+    const assets::asset_ref widget{
+        assets::parse_id("018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000002"),
+        assets::asset_type::widget};
+    prepared_view source;
+    source.source = widget;
+    source.view = parse_xml({generation_fixture("generation_widget.xml")});
+    source.dependencies.push_back({widget, 1});
+    const auto bytes = encode_prepared(source);
+    EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 13U);
+    const auto restored = decode_prepared(bytes);
+    EXPECT_EQ(write_xml(restored.view), write_xml(source.view));
+    EXPECT_EQ(encode_prepared(restored), bytes);
+}
+
+namespace
+{
+/// @brief One independent invalid native descriptor is also rejected by canonical XML saving.
+struct invalid_generation_case
+{
+    const char* name;          ///< Readable contract failure.
+    bool widget;               ///< Select the widget contract or generated host source.
+    void (*mutate)(document&); ///< Make exactly one descriptor invariant invalid.
+};
+
+/// @brief Typed descriptor mutations exercise validation shared by every input path.
+std::vector<invalid_generation_case> invalid_generation_cases()
+{
+    return {
+        {"DynamicExplicit", false,
+         [](document& source)
+         {
+             source.elements[0].generation->policy = {generation_capacity::dynamic, 0,
+                                                      empty_cell_policy::explicit_cells};
+         }},
+        {"DynamicFixedCount", false,
+         [](document& source)
+         {
+             source.elements[0].generation->policy = {generation_capacity::dynamic, 1,
+                                                      empty_cell_policy::available};
+         }},
+        {"AuthoredChildren", false,
+         [](document& source)
+         {
+             source.elements.push_back({.id = "child", .parent = "items"});
+         }},
+        {"WrongPanel", false,
+         [](document& source)
+         {
+             source.elements[0].panel = ui::leaf_layout{};
+         }},
+        {"UnknownModel", false,
+         [](document& source)
+         {
+             source.elements[0].generation->model = "missing";
+         }},
+        {"DuplicateAlias", false,
+         [](document& source)
+         {
+             source.entry_templates.push_back(source.entry_templates.front());
+         }},
+        {"WrongAssetType", false,
+         [](document& source)
+         {
+             source.entry_templates[0].source.type = assets::asset_type::ui;
+         }},
+        {"UnknownItemContext", true,
+         [](document& source)
+         {
+             source.elements[0].item_properties[0].context = "missing";
+         }},
+        {"WrongAbsentType", true,
+         [](document& source)
+         {
+             source.elements[0].item_properties[0].absent = false;
+         }},
+        {"DuplicateItemField", true,
+         [](document& source)
+         {
+             source.item_context->fields.push_back(source.item_context->fields[0]);
+         }},
+        {"DuplicateTargetProperty", true,
+         [](document& source)
+         {
+             source.elements[0].item_properties.push_back(source.elements[0].item_properties[0]);
+         }},
+        {"PresenceTwoWay", true,
+         [](document& source)
+         {
+             source.elements[1].item_properties[0].binding.mode = ui_mvvm::binding_mode::two_way;
+         }},
+    };
+}
+
+/// @brief Each case receives a fresh parsed source and one isolated mutation.
+class generation_validation_test : public testing::TestWithParam<invalid_generation_case>
+{
+};
+} // namespace
+
+/// @brief Saving cannot bypass the same invariant checks used by parsed and prepared construction.
+TEST_P(generation_validation_test, RejectsInvalidDescriptor)
+{
+    const auto test = GetParam();
+    auto source = parse_xml(
+        {generation_fixture(test.widget ? "generation_widget.xml" : "generation_host.xml")});
+    test.mutate(source);
+    EXPECT_THROW((void)write_xml(source), std::invalid_argument);
+}
+
+INSTANTIATE_TEST_SUITE_P(Contracts, generation_validation_test,
+                         testing::ValuesIn(invalid_generation_cases()),
+                         [](const testing::TestParamInfo<invalid_generation_case>& info)
+                         {
+                             return info.param.name;
+                         });
+} // namespace atlas::ui_content::tests

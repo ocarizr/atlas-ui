@@ -68,6 +68,13 @@ std::optional<ui::boundary_relation> resolve_boundary(const elements& ids,
 }
 } // namespace
 
+/// @brief Authored roots and generated entry subtrees share exact metadata/scalar construction.
+void configure_element(ui::element_tree& tree, ui::element_handle target, const element& source)
+{
+    metadata(tree, target, source);
+    initial_properties(tree.commands(), target, source.requested);
+}
+
 /// @brief The private tree can be discarded on any validation error.
 elements build_tree(ui::element_tree& tree, const document& source)
 {
@@ -80,8 +87,7 @@ elements build_tree(ui::element_tree& tree, const document& source)
             const auto parent = node.parent.empty() ? ui::element_handle{} : ids.at(node.parent);
             const auto target = tree.create(parent);
             ids.emplace(node.id, target);
-            metadata(tree, target, node);
-            initial_properties(tree.commands(), target, node.requested);
+            configure_element(tree, target, node);
         }
         catch (const std::logic_error& error)
         {
@@ -90,6 +96,13 @@ elements build_tree(ui::element_tree& tree, const document& source)
     }
 
     tree.apply(tree.commands().seal());
+    link_elements(tree, ids, source);
+    return ids;
+}
+
+/// @brief Local links never resolve across another entry's independent ID namespace.
+void link_elements(ui::element_tree& tree, const elements& ids, const document& source)
+{
     for (const auto& node : source.elements)
     {
         if (node.scrollbar)
@@ -114,7 +127,5 @@ elements build_tree(ui::element_tree& tree, const document& source)
             throw std::invalid_argument("UI boundary on " + node.id + ": " + error.what());
         }
     }
-
-    return ids;
 }
 } // namespace atlas::ui_content::detail

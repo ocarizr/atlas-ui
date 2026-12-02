@@ -15,6 +15,8 @@ class subtree_transaction
     subtree_transaction(const subtree_transaction&) = delete; ///< One publication authority.
     subtree_transaction& operator=(const subtree_transaction&) = delete; ///< Never alias staging.
     element_tree& tree(); ///< Borrow the private draft until commit; never retain its reference.
+    input_session&
+    input(); ///< Configure navigation, semantics and drag against draft handles only.
     element_handle staged(element_handle live) const;     ///< Translate a retained live handle.
     element_handle published(element_handle draft) const; ///< Translate a future live handle.
     void order_children(element_handle parent,

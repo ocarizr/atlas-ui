@@ -23,7 +23,13 @@ TEST(item_generation_resources, EveryStagingAllocationCanFailWithoutLeaking)
             tree.set_panel(root, ui::vertical_layout{});
             ui::input_session input{tree, {.max_nodes = 16, .max_bindings = 16}, memory};
             generation_session session{tree, input, {}, memory};
-            const auto host = session.add(root, model, collection);
+            const auto host = session.add(root, model, collection,
+                                          {.create = [](entry_context& context)
+                                           {
+                                               context.bind(context.root(), {}, {true, true, true});
+                                               context.input().configure_accessibility(
+                                                   context.root(), {.name = "Entry"});
+                                           }});
             const auto baseline = memory->live_bytes;
             memory->remaining = allowed;
             try

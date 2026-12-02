@@ -2,6 +2,8 @@
 #include "accessibility_content.hpp"
 #include "document_validation.hpp"
 #include "drag_content.hpp"
+#include "generation_xml.hpp"
+#include "prepared_generation.hpp"
 #include "prepared_navigation.hpp"
 #include "prepared_palette.hpp"
 #include "prepared_ui_fields.hpp"
@@ -146,6 +148,37 @@ void serialize(detail::binary<Reading>& format, prepared_view& source, bool pres
         detail::prepared_drag(format, source.view);
     }
 }
+
+/// @brief Widget documents share the containing view's deduplicated schema and material tables.
+template <class Archive> void serialize_widgets(Archive& format, prepared_view& source)
+{
+    format.sequence(source.widgets, 64,
+                    [](auto& archive, prepared_widget_record& widget)
+                    {
+                        prepared_view entry;
+                        if constexpr (!Archive::reading)
+                        {
+                            entry.source = widget.source;
+                            entry.view = widget.value;
+                        }
+
+                        serialize(archive, entry, true, true, true, true, true, true, true, true);
+                        detail::palette_fields(archive, entry.view);
+                        detail::prepared_generation_fields(archive, entry.view);
+                        if constexpr (Archive::reading)
+                        {
+                            if (!entry.dependencies.empty() || !entry.materials.empty() ||
+                                !entry.models.empty())
+                            {
+                                throw std::invalid_argument(
+                                    "embedded widget must use the containing prepared tables");
+                            }
+
+                            widget.source = entry.source;
+                            widget.value = std::move(entry.view);
+                        }
+                    });
+}
 } // namespace
 
 /// @brief Write a deterministic envelope around the validated prepared descriptors.
@@ -184,7 +217,8 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
         {
             return std::holds_alternative<ui::grid_layout>(node.panel) || node.grid.has_value();
         });
-    const bool collections = has_collection_models(source);
+    const bool generation = detail::has_generation(source.view) || !source.widgets.empty();
+    const bool collections = generation || has_collection_models(source);
     const bool palettes =
         collections || std::ranges::any_of(source.view.elements,
                                            [](const auto& node)
@@ -234,8 +268,15 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
         detail::palette_fields(payload, copy.view);
     }
 
+    if (generation)
+    {
+        detail::prepared_generation_fields(payload, copy.view);
+        serialize_widgets(payload, copy);
+    }
+
     return mvvm_content::detail::seal_prepared(payload, magic,
-                                               collections     ? std::uint16_t{12}
+                                               generation      ? std::uint16_t{13}
+                                               : collections   ? std::uint16_t{12}
                                                : palettes      ? std::uint16_t{11}
                                                : drag          ? std::uint16_t{10}
                                                : accessibility ? std::uint16_t{9}
@@ -254,7 +295,7 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
     const auto version = detail::prepared_version(bytes);
     if (version != wire_version && version != 3 && version != 4 && version != 5 && version != 6 &&
         version != 7 && version != 8 && version != 9 && version != 10 && version != 11 &&
-        version != 12)
+        version != 12 && version != 13)
     {
         throw std::invalid_argument("Unsupported prepared UI version");
     }
@@ -266,6 +307,12 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
     if (version >= 11)
     {
         detail::palette_fields(archive, result.view);
+    }
+
+    if (version >= 13)
+    {
+        detail::prepared_generation_fields(archive, result.view);
+        serialize_widgets(archive, result);
     }
 
     if (version < 5 && std::ranges::any_of(

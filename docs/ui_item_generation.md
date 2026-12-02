@@ -1,11 +1,11 @@
 # Homogeneous widget generation design
 
-Design proposal for [issue 184](https://github.com/ocarizr/atlas-ui/issues/184).
-The first proposed delivery generates a bounded set of widget entries from a
+Implementation contract for [issue 184](https://github.com/ocarizr/atlas-ui/issues/184).
+The first delivery generates a bounded set of widget entries from a
 typed collection, shared by vertical stacks, horizontal stacks and grids.
-Virtualized generation is a separate integration step. The native realization
-layer below is implemented; the authoring schema and instance/editor integration
-remain proposed until their implementation is delivered.
+Virtualized generation is a separate integration step. Native realization,
+XML/prepared descriptors and instance composition share the contracts below.
+Editor controls and generation measurements follow this runtime layer.
 
 ## Native realization layer
 
@@ -37,6 +37,32 @@ state. Completion handling must check `accepts(ticket)` and any independent asse
 mount/request stamps in the same non-reentrant owner operation as application.
 Physical handles alone do not validate speculative or recycled entry bindings.
 
+Authored instances resolve a host through `generation_host(id)` and expose the
+session through `generated()`. `find(ticket, local_id)`, `model(ticket, context)`
+and the scoped `write_back` overload validate the live association. Use
+`entry_elements(ticket)` and `texture(ticket, local_id)` for host presentation.
+`accepts_texture` also validates the expected asset, revision and original mount
+against the active catalog. Apply a successful completion without reentering the
+owner between validation and mutation. `generated_revision()` lets cached hosts
+detect successful publications, including paint-only changes.
+
+`construction::widgets` and `model_schemas` supply typed prepared/native inputs.
+`immutable_collections` overrides a named collection route with an immutable
+capture sharing the resolved schema layout. Two-way item bindings are rejected
+at wiring in this mode; entry-local scalar models remain independent mutable
+state. Replace that capture with `generated().replace`. The override does not
+mutate the named model's own collection. Borrowed construction tables outlive the
+build; captured views and compiled descriptors retain their data afterward.
+
+`synchronize_generated` publishes between input/command frames and
+`restore_generated_focus` runs after input capture. The Flow viewport uses these
+boundaries automatically. Collection callbacks and local scalar observers only
+mark dirty state. Entry Lua behaviors share the instance's physical interpreter
+and use scoped model registrations retired after input cleanup. Context and Lua
+limits remain independent admission bounds. Host events needing an entry-local
+model require `construction::dispatch_entry_event`; ordinary model actions bind
+directly to the entry-local model.
+
 Limits bound aggregate hosts, cells and selections, and per-cell nodes, input
 bindings and leases. Tree/input limits additionally bound the complete host tree
 and pending retirements. PMR owns candidate transport and UI staging; scoped names,
@@ -54,10 +80,9 @@ An item handle includes the model instance, collection, key and insertion
 generation. A field update or move preserves identity; removal and reinsertion
 with the same key creates a new identity.
 
-[UI authoring](ui_authoring.md) provides typed widget assets, a private candidate
-construction path and prepared descriptors. It currently builds one document
-tree; widget asset typing alone does not supply subtree instantiation with an
-item context. `ui_mvvm::binding_session` binds scalar model fields; the separate
+[UI authoring](ui_authoring.md) provides typed widget assets, private candidate
+construction, prepared descriptors and scoped generated subtrees.
+`ui_mvvm::binding_session` binds scalar model fields; the separate
 `item_binding` adapter compiles collection-field conversion and reverse demands.
 
 [Virtual lists](ui_virtual_lists.md) provide private tree/input transactions,
@@ -115,10 +140,10 @@ defaults as a missing record. A present record whose text is empty still has
 even if the initial collection is full. This permits deterministic disabled or
 blank presentation without evaluating a nonexistent record.
 
-## Proposed authoring schema
+## Authoring schema
 
 Use document-local template aliases and one generation declaration on the host.
-The following syntax is proposed for a new UI XML version, with the presentation
+The following XML v3 syntax makes the presentation
 kind explicit, including legacy `ui`. Existing v1/v2 sources retain their readers
 and encoding behavior.
 
@@ -133,7 +158,7 @@ and encoding behavior.
 </ui>
 ```
 
-The selected asset must have catalog type `widget`. Its proposed item contract
+The selected asset must have catalog type `widget`. Its item contract
 declares the required field names/types without a live source instance:
 
 ```xml
@@ -179,8 +204,8 @@ supported panel kinds, subject to aggregate node and ancestry limits.
 
 Public native descriptors represent the same template aliases, generation policy,
 item contract and absent values. Prepared records embed the validated widget
-dependency closure and its revisions. Introduce a new AUIP version after current
-v12, selected only when required by the new descriptors; retain previous readers.
+dependency closure and its revisions. AUIP v13 is selected only when required by
+generation descriptors; previous readers and unchanged encodings are retained.
 Native/prepared construction must use the same validator and entry compiler,
 without interpreting runtime XML or serializing descriptors through XML.
 Native construction also accepts an immutable `collection_view` plus its schema
@@ -316,8 +341,7 @@ Preview compilation and failure preserve the previous valid running view.
 
 ## Delivery and acceptance
 
-This delivery is the design review; production code and measurements follow it.
-The proposed first implementation includes bounded nonvirtualized generation,
+The first implementation includes bounded nonvirtualized generation,
 item adapters, XML/prepared/native parity and editor settings. Virtualization
 requires a follow-up using the same entry identity/context and cleanup rules;
 the current vertical list can be integrated only with validated exact extents.

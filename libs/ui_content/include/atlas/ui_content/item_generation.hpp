@@ -37,6 +37,8 @@ struct generation_limits
     std::size_t max_bindings_per_cell = 32;  ///< Input registrations including the default root.
     std::size_t max_resources_per_cell = 32; ///< Retained RAII leases per cell.
     std::size_t max_selected = 256; ///< Logical selections, including temporarily excluded items.
+    std::size_t max_local_models = 512;   ///< Includes staged and pending-retirement entry models.
+    std::size_t max_events_per_cell = 64; ///< Authored semantic event routes across one template.
 };
 
 /// @brief Never use a physical handle alone to validate a delayed item completion.
@@ -62,8 +64,9 @@ class entry_context
   public:
     explicit entry_context(detail::entry_draft& state); ///< Internal staging facade.
     ui::element_tree& tree() const;                     ///< Private unpublished tree.
-    ui::element_handle root() const;                    ///< Draft root of this entry only.
-    const mvvm::collection_view& source() const;        ///< Immutable candidate capture.
+    ui::input_session& input() const; ///< Configure draft-local navigation and semantic metadata.
+    ui::element_handle root() const;  ///< Draft root of this entry only.
+    const mvvm::collection_view& source() const;   ///< Immutable candidate capture.
     std::optional<mvvm::item_handle> item() const; ///< Complete present identity or absent state.
     entry_ticket ticket() const; ///< Future publication ticket, invalid until commit.
     void name(std::string id, ui::element_handle target); ///< Create-only scoped descendant name.
@@ -107,6 +110,8 @@ class generation_session
     void
     synchronize(std::stop_token cancellation = {}); ///< Between frames, atomic all-host update.
     void invalidate(std::size_t host); ///< Mark externally changed entry-local values dirty.
+    std::uint64_t
+    revision() const; ///< Successful publication count, unchanged by no-ops or failures.
     std::span<const entry_ticket> entries(std::size_t host) const; ///< Until next publication.
     bool accepts(const entry_ticket& ticket) const; ///< Owner-only full completion validation.
     ui::element_handle find(const entry_ticket& ticket,

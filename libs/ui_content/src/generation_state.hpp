@@ -123,8 +123,9 @@ class generation_session::impl
     ui::element_handle pending_focus{}; ///< Restore after the next input capture.
     bool restore = false;               ///< A removed logical focus requires fallback.
     bool busy = false;                  ///< Reject factory/diagnostic reentry.
-    std::uint64_t serial = 0;    ///< Burned for every attempted binding, including failed staging.
-    const std::uint64_t session; ///< Unique lifetime identity.
+    std::uint64_t serial = 0; ///< Burned for every attempted binding, including failed staging.
+    std::uint64_t publication = 0; ///< Monotonic successful owner publication identity.
+    const std::uint64_t session;   ///< Unique lifetime identity.
     const std::thread::id owner = std::this_thread::get_id(); ///< Immutable owner thread.
 };
 } // namespace atlas::ui_content

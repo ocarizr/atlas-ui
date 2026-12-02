@@ -58,6 +58,7 @@ void flow_viewport::impl::activate(layer& entry, std::uint64_t frame, float seco
     view.input().begin_frame(frame, entry.source, entry.geometry, seconds);
     view.synchronize();
     flow.restore_focus(view);
+    view.restore_generated_focus();
     view.input().process({});
 }
 

@@ -116,6 +116,11 @@ void instance::begin_models(std::uint64_t frame)
         impl_->models.at(context)->begin_frame(frame);
     }
 
+    if (impl_->generated)
+    {
+        impl_->generated->begin(frame);
+    }
+
     impl_->domain->begin_frame(frame);
 }
 
@@ -127,6 +132,11 @@ void instance::synchronize()
     for (const auto& context : impl_->model_order)
     {
         impl_->models.at(context)->flush();
+    }
+
+    if (impl_->generated)
+    {
+        impl_->generated->flush();
     }
 
     impl_->domain->synchronize();

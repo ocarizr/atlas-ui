@@ -88,7 +88,8 @@ class composite_handler final : public ui::input_handler
     std::unique_ptr<ui_scripting::event_handler> script; ///< One instance in the shared domain.
     std::vector<flow_control> navigation; ///< Graph-authored actions on this element.
     flow_dispatch navigate;               ///< Owner-only admission tied to one view generation.
-    std::span<const event_action> events; ///< Borrowed immutable instance-owned declarations.
+    std::vector<event_action>
+        events; ///< Owned bounded declarations remain stable through retirement.
     std::function<void(const event_action&)> dispatch_event; ///< Optional owner bridge.
     bool pressed = false; ///< Click requires a matching press and in-bounds release.
 };
@@ -111,16 +112,43 @@ scripting::instance_handle make_behavior(const behavior& spec, scripting::domain
 }
 } // namespace
 
-/// @brief Initial domain setup executes through the existing director, one interpreter per UI.
+/// @brief Precompiled entry routes retain local models and share the UI's single Lua domain.
+std::shared_ptr<ui::input_handler> make_entry_handler(
+    const element& node, const model_map& models, const std::shared_ptr<scripting::domain>& domain,
+    std::optional<scripting::instance_handle> script, std::span<const event_action> events,
+    std::function<void(const event_action&)> dispatch, diagnostics::services destinations)
+{
+    auto handler = std::make_shared<composite_handler>();
+    handler->events.assign(events.begin(), events.end());
+    handler->dispatch_event = std::move(dispatch);
+    handler->actions.reserve(node.actions.size());
+    for (const auto& action : node.actions)
+    {
+        handler->actions.push_back(std::make_unique<ui_mvvm::action_handler>(
+            models.at(action.model), std::span{&action.binding, 1}, destinations));
+    }
+
+    if (script)
+    {
+        handler->script =
+            std::make_unique<ui_scripting::event_handler>(domain, *script, destinations);
+    }
+
+    return handler;
+}
+
+/// @brief Authored routes resolve storage only during private construction.
 std::shared_ptr<ui::input_handler> make_handler(const element& node, const model_map& models,
                                                 const std::shared_ptr<scripting::domain>& domain,
                                                 std::set<assets::asset_id>& registered,
                                                 const construction& options,
                                                 std::span<const event_action> events)
 {
-    auto handler = std::make_shared<composite_handler>();
-    handler->events = events;
-    handler->dispatch_event = options.dispatch_event;
+    const auto script =
+        node.script ? std::optional{make_behavior(*node.script, *domain, registered, options)}
+                    : std::nullopt;
+    auto handler = std::static_pointer_cast<composite_handler>(make_entry_handler(
+        node, models, domain, script, events, options.dispatch_event, options.diagnostics));
     for (const auto& route : options.navigation)
     {
         if (route.element == node.id)
@@ -132,20 +160,6 @@ std::shared_ptr<ui::input_handler> make_handler(const element& node, const model
     if (!handler->navigation.empty())
     {
         handler->navigate = options.navigate;
-    }
-
-    handler->actions.reserve(node.actions.size());
-    for (const auto& action : node.actions)
-    {
-        handler->actions.push_back(std::make_unique<ui_mvvm::action_handler>(
-            models.at(action.model), std::span{&action.binding, 1}, options.diagnostics));
-    }
-
-    if (node.script)
-    {
-        const auto behavior = make_behavior(*node.script, *domain, registered, options);
-        handler->script =
-            std::make_unique<ui_scripting::event_handler>(domain, behavior, options.diagnostics);
     }
 
     return handler;

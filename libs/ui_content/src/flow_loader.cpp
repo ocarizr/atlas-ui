@@ -185,44 +185,75 @@ class stream_load final : public flow_load
                 return;
             }
 
-            const auto& authored = source_.emplace(
-                parse_xml({bytes, assets::format_id(source.id)}, options_.diagnostics));
+            auto authored = parse_xml({bytes, assets::format_id(source.id)}, options_.diagnostics);
             validate_presentation(authored.presentation, source.type);
-            for (const auto& model : authored.models)
+            discover_document(authored);
+            if (source == request_.source)
             {
-                const auto native = std::ranges::any_of(options_.factories,
-                                                        [&](const auto& entry)
-                                                        {
-                                                            return entry.source == model.source;
-                                                        });
-                const auto compiled = std::ranges::any_of(options_.model_schemas,
-                                                          [&](const auto& entry)
-                                                          {
-                                                              return entry.source == model.source;
-                                                          });
-                if (!native && !compiled)
-                {
-                    enqueue(model.source);
-                }
-            }
-
-            for (const auto& element : authored.elements)
-            {
-                if (element.script)
-                {
-                    enqueue(element.script->source);
-                }
-
-                if (element.material)
-                {
-                    material(*element.material);
-                }
+                source_ = std::move(authored);
             }
         }
         else if (source.type == assets::asset_type::material)
         {
             material_dependencies(
                 parse_material_xml({bytes, assets::format_id(source.id)}, options_.diagnostics));
+        }
+    }
+
+    /// @brief Widgets expand the same bounded bootstrap closure without replacing the root screen.
+    void discover_document(const document& authored)
+    {
+        for (const auto& alias : authored.entry_templates)
+        {
+            const auto native =
+                std::ranges::find(options_.widgets, alias.source, &prepared_widget::source);
+            if (native == options_.widgets.end())
+            {
+                enqueue(alias.source);
+            }
+            else
+            {
+                if (!native->value ||
+                    native->revision != options_.storage.describe(alias.source).revision)
+                {
+                    throw std::invalid_argument("stale prepared Flow entry widget");
+                }
+
+                detail::validate(*native->value);
+                validate_presentation(native->value->presentation, assets::asset_type::widget);
+                discover_document(*native->value);
+            }
+        }
+
+        for (const auto& model : authored.models)
+        {
+            const auto native = std::ranges::any_of(options_.factories,
+                                                    [&](const auto& entry)
+                                                    {
+                                                        return entry.source == model.source;
+                                                    });
+            const auto compiled = std::ranges::any_of(options_.model_schemas,
+                                                      [&](const auto& entry)
+                                                      {
+                                                          return entry.source == model.source;
+                                                      });
+            if (!native && !compiled)
+            {
+                enqueue(model.source);
+            }
+        }
+
+        for (const auto& element : authored.elements)
+        {
+            if (element.script)
+            {
+                enqueue(element.script->source);
+            }
+
+            if (element.material)
+            {
+                material(*element.material);
+            }
         }
     }
 

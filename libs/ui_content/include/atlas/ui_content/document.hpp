@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/assets/catalog.hpp>
+#include <atlas/ui_content/generation_document.hpp>
 #include <atlas/ui_mvvm/action_handler.hpp>
 #include <atlas/ui_mvvm/binding_session.hpp>
 
@@ -135,6 +136,9 @@ struct element
     bool decorative = false; ///< Omit default semantics without hiding meaningful descendants.
     std::string color_key{}; ///< Optional semantic paint tint; literal color remains the fallback.
     std::string material_color_key{}; ///< Optional semantic material tint, separate from paint.
+    std::optional<generation_definition> generation{}; ///< Exclusive generated direct children.
+    std::vector<item_property_binding>
+        item_properties{}; ///< Scoped collection-item/presence bindings.
 };
 
 /// @brief Popup defaults shared by source assets and optional Flow-instance overrides.
@@ -165,6 +169,8 @@ struct document
     std::vector<element> elements;       ///< Parent-before-child order preserves sibling order.
     presentation_options presentation{}; ///< Stable authored kind and popup defaults.
     std::optional<navigation_input> focus_input{}; ///< Device-independent navigation opt-in.
+    std::vector<entry_template_reference> entry_templates{}; ///< Reusable widget aliases.
+    std::optional<item_context_definition> item_context{};   ///< Widget item schema, if required.
 };
 
 /// @brief Borrowed XML payload and diagnostic identity.

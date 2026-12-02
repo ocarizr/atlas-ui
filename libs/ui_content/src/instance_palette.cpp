@@ -133,5 +133,9 @@ void instance::impl::synchronize_palette()
     }
 
     palette_snapshot = selected;
+    if (generated)
+    {
+        generated->invalidate();
+    }
 }
 } // namespace atlas::ui_content

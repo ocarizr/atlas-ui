@@ -42,6 +42,11 @@ void generation_session::impl::publish(std::stop_token cancellation)
     }
 
     std::pmr::vector<detail::generation_candidate> candidates{memory.get()};
+    if (publication == std::numeric_limits<std::uint64_t>::max())
+    {
+        throw std::overflow_error("generated publication identities exhausted");
+    }
+
     candidates.reserve(hosts.size());
     std::size_t total = 0;
     for (const auto& host : hosts)
@@ -123,6 +128,7 @@ void generation_session::impl::publish(std::stop_token cancellation)
 
     pending_focus = next_focus;
     restore = restore_focus;
+    ++publication;
 }
 
 /// @brief Synchronization is explicit and occurs between normal scalar/input frame boundaries.

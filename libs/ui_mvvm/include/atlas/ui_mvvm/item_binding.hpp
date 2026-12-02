@@ -5,6 +5,11 @@
 
 namespace atlas::ui_mvvm
 {
+/// @brief Convert a captured scalar to the same checked UI property domain as ordinary bindings.
+ui::property_value convert_property(const mvvm::value& value, ui::property property);
+/// @brief Convert an explicit reverse demand without silent type coercion or integer truncation.
+mvvm::value convert_value(ui::property_value value, mvvm::value_type type, ui::property property);
+
 /// @brief Immutable compiled binding; the caller validates its entry ticket before reverse use.
 class item_binding
 {

@@ -46,6 +46,13 @@ element_tree& subtree_transaction::tree()
     return impl_->edit->draft();
 }
 
+/// @brief Reuse ordinary input validators against the unpublished tree and registrations.
+input_session& subtree_transaction::input()
+{
+    impl_->check();
+    return impl_->input->configuration(impl_->edit->draft());
+}
+
 /// @brief Retained generation translation is checked against the draft membership.
 element_handle subtree_transaction::staged(element_handle live) const
 {
@@ -87,6 +94,7 @@ void subtree_transaction::retire(element_handle live)
 void subtree_transaction::commit()
 {
     impl_->check();
+    impl_->input->validate_configuration();
     impl_->edit->commit();
     impl_->input->commit();
     impl_->committed = true;

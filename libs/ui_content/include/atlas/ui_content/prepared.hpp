@@ -29,6 +29,13 @@ struct prepared_model_record
     std::optional<mvvm::schema> value; ///< Validated schema owning fields and signal protocols.
 };
 
+/// @brief One reusable widget document; transitive schemas/materials are deduplicated by the view.
+struct prepared_widget_record
+{
+    assets::asset_ref source; ///< Exact typed widget asset in the dependency closure.
+    document value;           ///< Typed entry subtree and item contract.
+};
+
 /// @brief Typed intermediate representation independent of XML and backing storage.
 struct prepared_view
 {
@@ -37,6 +44,7 @@ struct prepared_view
     std::vector<prepared_dependency> dependencies;   ///< Sorted closure including the view itself.
     std::vector<prepared_material_record> materials; ///< Sorted transitive material descriptors.
     std::vector<prepared_model_record> models;       ///< Sorted unique ViewModel definitions.
+    std::vector<prepared_widget_record> widgets{};   ///< Sorted unique widget entry descriptors.
 };
 
 /// @brief Prepare the current XML UI revision and its material closure from a catalog mount.

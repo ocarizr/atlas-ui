@@ -23,10 +23,10 @@ tree_edit::tree_edit(element_tree& tree) : tree_(tree)
 {
     auto& source = *tree_.impl_;
     source.check();
-    draft_ =
-        std::make_unique<element_tree>(tree_limits{static_cast<std::uint32_t>(source.slots.size()),
-                                                   {.max_commands = source.slots.size() * 8}},
-                                       source.memory);
+    draft_ = std::make_unique<element_tree>(
+        tree_limits{static_cast<std::uint32_t>(source.slots.size()),
+                    {.max_commands = std::min(source.slots.size() * 8, std::size_t{65536})}},
+        source.memory);
     auto& target = *draft_->impl_;
     target.free = source.free;
     target.slots = source.slots;

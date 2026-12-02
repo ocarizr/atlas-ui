@@ -4,6 +4,18 @@
 
 namespace atlas::ui_mvvm
 {
+/// @brief Reuse the single checked scalar conversion path for compiled entry-local bindings.
+ui::property_value convert_property(const mvvm::value& value, ui::property property)
+{
+    return to_ui(value, property);
+}
+
+/// @brief Entry-local model reverse writes obey ordinary binding type/domain rules.
+mvvm::value convert_value(ui::property_value value, mvvm::value_type type, ui::property property)
+{
+    return to_model(value, type, property);
+}
+
 /// @brief Compile schema identity and validate absent values even for initially full sources.
 item_binding::item_binding(const mvvm::schema& schema, mvvm::collection_handle collection,
                            const binding_definition& definition, mvvm::value absent)

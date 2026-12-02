@@ -158,4 +158,32 @@ TEST(generation_capacity, RejectsForeignEmptyCapture)
                  std::invalid_argument);
     EXPECT_EQ(tree.size(), 1);
 }
+
+/// @brief Hosts invalidate cached presentation only after a successful dirty publication.
+TEST(generation_capacity, PublicationRevisionExcludesNoOpsAndCancelledAttempts)
+{
+    auto model = std::make_shared<mvvm::view_model>(capacity_schema(1));
+    const auto collection = model->description().collection("records");
+    ui::element_tree tree;
+    const auto root = tree.create();
+    tree.set_panel(root, ui::vertical_layout{});
+    ui::input_session input{tree};
+    generation_session session{tree, input};
+    (void)session.add(root, model, collection);
+    EXPECT_EQ(session.revision(), 0);
+    session.synchronize();
+    EXPECT_EQ(session.revision(), 1);
+    session.synchronize();
+    EXPECT_EQ(session.revision(), 1);
+    model->begin_frame(1);
+    const std::array remove{mvvm::collection_edit::remove(model->capture(collection).item(0))};
+    model->submit(collection, remove);
+    model->flush();
+    std::stop_source stop;
+    stop.request_stop();
+    EXPECT_THROW(session.synchronize(stop.get_token()), jobs::job_cancelled);
+    EXPECT_EQ(session.revision(), 1);
+    session.synchronize();
+    EXPECT_EQ(session.revision(), 2);
+}
 } // namespace atlas::ui_content::tests

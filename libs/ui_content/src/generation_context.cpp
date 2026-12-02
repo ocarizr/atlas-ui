@@ -40,6 +40,17 @@ ui::element_tree& entry_context::tree() const
     return state_.edit.tree();
 }
 
+/// @brief Reuse input configuration validators inside the same unpublished transaction.
+ui::input_session& entry_context::input() const
+{
+    if (!state_.creating)
+    {
+        throw std::logic_error("entry input configuration is create-only");
+    }
+
+    return state_.edit.input();
+}
+
 /// @brief Translate the entry's future live root into this private draft.
 ui::element_handle entry_context::root() const
 {

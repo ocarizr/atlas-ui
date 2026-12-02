@@ -6,6 +6,13 @@
 
 namespace atlas::ui_content
 {
+/// @brief Cached presentations observe only completely published generated state.
+std::uint64_t generation_session::revision() const
+{
+    impl_->check();
+    return impl_->publication;
+}
+
 namespace
 {
 /// @brief Exhaustion rejects new sessions rather than reviving a prior lifetime.
@@ -42,7 +49,8 @@ generation_session::impl::impl(ui::element_tree& target, ui::input_session& rout
         limits.max_cells > 4096 || !limits.max_nodes_per_cell || limits.max_nodes_per_cell > 4096 ||
         !limits.max_bindings_per_cell || limits.max_bindings_per_cell > 4096 ||
         !limits.max_resources_per_cell || limits.max_resources_per_cell > 4096 ||
-        limits.max_selected > 4096 || input.session_id() != tree.snapshot().session())
+        limits.max_selected > 4096 || limits.max_local_models > 4096 ||
+        limits.max_events_per_cell > 4096 || input.session_id() != tree.snapshot().session())
     {
         throw std::invalid_argument("invalid generation limits or owner session");
     }
