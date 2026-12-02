@@ -37,6 +37,8 @@ inline ui_content::document widget_preview(const ui_content::document& source)
                 case ui::property::visible:
                     node.requested.visible = std::get<bool>(value);
                     break;
+                default:
+                    throw std::invalid_argument("Unsupported widget item preview property");
             }
         }
 
