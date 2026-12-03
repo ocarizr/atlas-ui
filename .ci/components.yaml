@@ -391,6 +391,8 @@ components:
     - content
     - graphics
   editor:
+    # Cold IPC restore and clang-tidy need separate budgets on hosted Windows runners.
+    profile_timeouts: {windows-tidy: 80}
     paths:
     - apps/common/accessibility_window.hpp
     - apps/editor/**
