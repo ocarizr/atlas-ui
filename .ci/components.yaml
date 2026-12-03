@@ -581,6 +581,10 @@ components:
     - tests/renderer_jobs/**
     - tests/platform/windows/renderer_jobs/**
     - benchmarks/renderer/recording_benchmark.cpp
+    - benchmarks/renderer/frame_allocation_benchmark.cpp
+    - benchmarks/jobs/allocation_counter.cpp
+    - benchmarks/jobs/allocation_counter.hpp
+    - benchmarks/jobs/allocation_counter_check.cpp
     - benchmarks/renderer/CMakeLists.txt
     depends_on:
     - renderer
@@ -589,6 +593,7 @@ components:
     - atlas_renderer_jobs
     - atlas_renderer_jobs_tests
     - atlas_renderer_benchmark
+    - atlas_renderer_frame_benchmark
     test_labels:
     - renderer-jobs
     build_requires:

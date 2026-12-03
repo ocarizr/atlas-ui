@@ -97,6 +97,54 @@ INSTANTIATE_TEST_SUITE_P(
                       invalid_draw_case::invalid_viewport, invalid_draw_case::unexpected_texture,
                       invalid_draw_case::incompatible_depth));
 
+/// @brief Repeat validation after unchanged, sparse and fully dirty caller descriptions.
+class dirty_frame_test : public pass_test, public ::testing::WithParamInterface<unsigned>
+{
+};
+
+/// @brief A late invalid draw cannot publish earlier passes or poison a retained snapshot.
+TEST_P(dirty_frame_test, late_failure_preserves_pixels_and_snapshot_reuse)
+{
+    triangle();
+    auto first = pass();
+    const auto packet = first.draws.front();
+    first.draws.assign(64, packet);
+    auto second = first;
+    second.color.load = load_action::load;
+    std::array descriptions{first, second};
+    const frame_plan original{descriptions};
+    resources.wait(renderer.submit(original));
+    const auto reference = resources.readback(target);
+    for (unsigned index = 0; index < GetParam(); ++index)
+    {
+        descriptions.back().draws[index].tint[0] = 0.5F;
+    }
+
+    resources.wait(renderer.submit(frame_plan{descriptions}));
+    EXPECT_NEAR(pixel(8, 8)[0], GetParam() == 64 ? 128 : 255, 1);
+    const auto updated = resources.readback(target);
+
+    // The first pass would visibly change the target if validation partially submitted it.
+    descriptions.front().color.clear_color = {0, 1, 0, 1};
+    descriptions.front().draws.clear();
+    descriptions.back().draws.back().vertex_count = 2;
+    const frame_plan invalid{descriptions};
+    const auto native =
+        std::static_pointer_cast<detail::native_device>(detail::device_access::retain(graphics));
+    const auto before = native->next_fence;
+    const auto previous_state = resources.state(target);
+    EXPECT_THROW(renderer.submit(invalid), std::invalid_argument);
+    EXPECT_EQ(native->next_fence, before);
+    EXPECT_EQ(resources.state(target), previous_state);
+    EXPECT_TRUE(resources.ready(target));
+    EXPECT_EQ(resources.readback(target), updated);
+    resources.wait(renderer.submit(original));
+    EXPECT_EQ(resources.readback(target), reference);
+    EXPECT_FLOAT_EQ(original.passes().back().draws.back().tint[0], 1.0F);
+}
+
+INSTANTIATE_TEST_SUITE_P(dirty_descriptions, dirty_frame_test, ::testing::Values(0U, 1U, 64U));
+
 /// @brief Frame admission fails without waiting when the bounded queue is occupied.
 TEST_F(pass_test, rejects_frame_capacity_then_reuses_completed_slot)
 {

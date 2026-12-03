@@ -5,6 +5,7 @@
 #include "document_file.hpp"
 #include "editor_graphics.hpp"
 #include "flow_project.hpp"
+#include "graphics_smoke_watchdog.hpp"
 #include "theme_storage.hpp"
 #include "tool_registry.hpp"
 #include <algorithm>
@@ -105,6 +106,7 @@ void render_frames(window::window& window, editor_view& view, render_host::rende
     {
         std::uint64_t frame = 1;
         const auto start = std::chrono::steady_clock::now();
+        graphics_smoke_watchdog watchdog{start};
         auto close_retry = start;
         bool pending_close = false;
         while (!loop.finished())
@@ -143,7 +145,8 @@ void render_frames(window::window& window, editor_view& view, render_host::rende
             accessible.notify();
 
             window.wait_for_events(state.minimized ? 16U : 1U);
-            if (smoke && std::chrono::steady_clock::now() - start > std::chrono::seconds{10})
+            if (smoke && watchdog.expired(std::chrono::steady_clock::now(),
+                                          presented.load(std::memory_order_relaxed)))
             {
                 throw std::runtime_error("Editor graphics smoke test timed out");
             }

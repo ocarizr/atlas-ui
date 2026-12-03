@@ -15,27 +15,28 @@ struct gpu_pipeline
 /// @brief Resource identity and the state expected before one ordered operation.
 struct pass_resource
 {
-    std::shared_ptr<gpu_resource> allocation; ///< Recording-time borrowed ownership.
+    std::shared_ptr<gpu_resource> allocation; ///< Shared ownership through synchronous recording.
     resource_state before = resource_state::copy_destination; ///< Scheduled prior state.
 };
 
-/// @brief Validated draw with native identities and portable immutable parameters.
+/// @brief Resolved native ownership and borrowed numeric parameters; never outlive the pinned
+/// frame.
 struct resolved_draw
 {
-    draw_packet packet;                     ///< Validated numeric draw parameters.
+    const draw_packet& packet; ///< Borrowed from the snapshot pinned through joined recording.
     std::shared_ptr<gpu_pipeline> pipeline; ///< Native state object.
     pass_resource vertices;                 ///< Vertex input and prior state.
     std::optional<pass_resource> texture;   ///< Optional texture requiring a state transition.
 };
 
-/// @brief Validated attachments and ordered draws for one pass.
+/// @brief Resolved attachments and ordered bindings borrowing one submission's pinned snapshot.
 struct resolved_pass
 {
-    pass_description description;       ///< Attachment operations and draw order.
-    texture_description extent;         ///< Color extent.
-    pass_resource color;                ///< Color allocation and prior state.
-    std::optional<pass_resource> depth; ///< Depth allocation and prior state.
-    std::vector<resolved_draw> draws;   ///< Fully resolved before native recording.
+    const pass_description& description; ///< Borrowed from the submission's pinned snapshot.
+    texture_description extent;          ///< Color extent.
+    pass_resource color;                 ///< Color allocation and prior state.
+    std::optional<pass_resource> depth;  ///< Depth allocation and prior state.
+    std::vector<resolved_draw> draws;    ///< Fully resolved before native recording.
 };
 
 /// @brief Coordinator-only adapter with bounded in-flight command ownership.
@@ -45,10 +46,15 @@ class pass_backend
     virtual ~pass_backend() = default; ///< Drain before native release.
     virtual std::shared_ptr<gpu_pipeline>
     create(const pipeline_description& description) = 0; ///< Compile and reflect.
-    virtual std::uint64_t
-    submit(std::span<const resolved_pass> passes, recording_executor* executor,
-           recording_options options,
-           const diagnostics::services& destinations) = 0;   ///< Join recording before execution.
+    /**
+     * @brief Consume borrowed parameters and join every accepted task before return or exception.
+     * @details The caller pins snapshot storage through this call. Implementations must not retain
+     * pass/packet references or task pointers afterward. GPU command storage and allocations follow
+     * their separate fence lifetimes; recording and validation failures execute no command lists.
+     */
+    virtual std::uint64_t submit(std::span<const resolved_pass> passes,
+                                 recording_executor* executor, recording_options options,
+                                 const diagnostics::services& destinations) = 0;
     virtual recording_statistics last_recording() const = 0; ///< Last successful native recording.
 
     virtual gpu_timing_statistics gpu_timing() const
