@@ -37,7 +37,7 @@ mvvm::schema capacity_schema(std::size_t count)
 /// @brief Zero, short, exact and excess sources follow the same count contract on a grid.
 TEST_P(generation_capacity_test, RealizesExactLogicalCountAndExplicitPresence)
 {
-    const auto test = GetParam();
+    const auto& test = GetParam();
     auto model = std::make_shared<mvvm::view_model>(capacity_schema(test.source));
     const auto collection = model->description().collection("records");
     ui::element_tree tree;
