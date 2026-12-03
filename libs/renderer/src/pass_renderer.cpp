@@ -105,6 +105,8 @@ completion_token pass_renderer::impl::submit(const frame_plan& frame, recording_
     }
 
     // Retain one immutable owner across callbacks, worker joins and metadata publication.
+    // A reference could dangle when a callback replaces the caller's frame.
+    // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
     const auto snapshot = frame;
     auto resolved = resolve(snapshot, states, descriptors);
     if (software && !options.allow_software_parallel)

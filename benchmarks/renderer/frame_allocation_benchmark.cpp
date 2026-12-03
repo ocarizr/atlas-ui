@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atlas/renderer/passes.hpp>
 #include <chrono>
+#include <cstdio>
 #include <iostream>
 #include <string_view>
 
@@ -154,7 +155,8 @@ void measure(std::vector<pass_description> descriptions, std::size_t draws, pass
                 {
                     shared.emplace(frame);
                 });
-            if (share.allocations.calls != 0 || shared->passes().data() != frame.passes().data() ||
+            if (!shared || share.allocations.calls != 0 ||
+                shared->passes().data() != frame.passes().data() ||
                 frame.passes().back().draws.data() == descriptions.back().draws.data())
             {
                 throw std::runtime_error("frame snapshot ownership contract violated");
@@ -285,7 +287,12 @@ int main(int argc, char** argv)
     }
     catch (const std::exception& error)
     {
-        std::cerr << error.what() << '\n';
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+    catch (...)
+    {
+        std::fputs("Unknown frame allocation benchmark failure\n", stderr);
         return 1;
     }
 }
