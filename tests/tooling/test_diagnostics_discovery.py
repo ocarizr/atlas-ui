@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.parametrize(
     ("component", "case_timeout"),
-    [("diagnostics", 20), ("renderer", 30), ("window", 30), ("ui", 30)],
-    ids=["diagnostics", "renderer", "window", "ui"],
+    [("diagnostics", 20), ("renderer", 30), ("renderer_jobs", 60), ("window", 30), ("ui", 30)],
+    ids=["diagnostics", "renderer", "renderer-jobs", "window", "ui"],
 )
 def test_instrumented_discovery_has_its_own_startup_budget(tmp_path, component, case_timeout):
     """Configure the real test target and inspect the effective PRE_TEST discovery invocation."""
@@ -28,6 +28,8 @@ def test_instrumented_discovery_has_its_own_startup_budget(tmp_path, component, 
         "add_library(atlas::diagnostics ALIAS diagnostics)\n"
         "add_library(renderer INTERFACE)\n"
         "add_library(atlas::renderer ALIAS renderer)\n"
+        "add_library(renderer_jobs INTERFACE)\n"
+        "add_library(atlas::renderer_jobs ALIAS renderer_jobs)\n"
         "add_library(window INTERFACE)\n"
         "add_library(atlas::window ALIAS window)\n"
         "add_library(ui INTERFACE)\n"
@@ -54,6 +56,7 @@ def test_instrumented_discovery_has_its_own_startup_budget(tmp_path, component, 
     budget = re.search(r"TEST_DISCOVERY_TIMEOUT\s+\[==\[(\d+)\]==\]", discovery)
     assert budget, discovery
     assert int(budget[1]) == 30, "Cold hosted startup needs its own 30-second discovery budget"
-    assert f"LABELS;{component};TIMEOUT;{case_timeout}" in discovery, (
+    label = component.replace("_", "-")
+    assert f"LABELS;{label};TIMEOUT;{case_timeout}" in discovery, (
         f"Individual case limits must remain {case_timeout} seconds"
     )
