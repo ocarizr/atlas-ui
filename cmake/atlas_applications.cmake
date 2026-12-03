@@ -89,6 +89,10 @@ function(atlas_add_application target source output label argument)
         if(ATLAS_BUILD_WINDOWS_INTEGRATION AND (label STREQUAL "game" OR label STREQUAL "editor"))
             add_test(NAME "${output}.graphics_smoke" COMMAND ${target} --graphics-smoke-test)
             set_tests_properties("${output}.graphics_smoke" PROPERTIES LABELS "${label}" TIMEOUT 30)
+            if(label STREQUAL "editor")
+                # Cold initialization, three presentation intervals and joined teardown stay bounded.
+                set_tests_properties("${output}.graphics_smoke" PROPERTIES TIMEOUT 90)
+            endif()
         endif()
     endif()
 endfunction()
@@ -104,6 +108,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         atlas::ui atlas::accessibility_host)
     atlas_configure_target(atlas_editor_accessibility_walkthrough)
     add_executable(atlas_editor_tests "${PROJECT_SOURCE_DIR}/tests/editor/session_tests.cpp"
+        tests/editor/graphics_smoke_watchdog_tests.cpp
         apps/editor/editor_theme.cpp apps/editor/theme_yaml.cpp apps/editor/document_generation.cpp apps/editor/generation_inspector.cpp apps/editor/document_colors.cpp apps/editor/authored_asset.cpp tests/editor/theme_tests.cpp tests/editor/generation_tests.cpp
         "${PROJECT_SOURCE_DIR}/apps/editor/document_session.cpp"
         "${PROJECT_SOURCE_DIR}/apps/editor/document_accessibility.cpp"
