@@ -122,6 +122,15 @@ retirement under small quotas. Occlusion statuses are injected at the native
 presentation boundary for deterministic checks; actual D3D12 recording/fences remain
 real. Device-loss tests remove an isolated test device through the D3D12 API.
 
+The two-surface lifecycle soak shares one 30-second progress deadline across native
+initialization and all 32 frames, while the main thread keeps pumping messages.
+It checks lifecycle correctness rather than a per-frame performance threshold;
+cold WARP initialization also consumes this budget. Timeout diagnostics include
+the requested/last processed frame and queued/failed/discarded counts. The default
+15-second pumping shutdown deadline remains separate, and CTest retains a
+60-second process timeout. These test budgets do not change production frame or
+shutdown policy.
+
 SDK-free checks validate generic host contracts and explicit native unavailability;
 they do not substitute for native presentation tests. ASan, static analysis and
 controlled concurrency do not prove race freedom; native Windows TSan is unavailable.

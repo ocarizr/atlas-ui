@@ -89,10 +89,9 @@ class surface_drain
 
     bool until(const std::function<bool()>& condition)
     {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
         while (!condition())
         {
-            if (loop_.finished() || std::chrono::steady_clock::now() > deadline)
+            if (loop_.finished() || std::chrono::steady_clock::now() > deadline_)
             {
                 return false;
             }
@@ -101,8 +100,12 @@ class surface_drain
         }
 
         return true;
-    } ///< Bounded diagnostics without arbitrary sleeps.
+    } ///< Pump within the shared lifecycle budget, without imposing per-frame performance limits.
   private:
+    /// @brief Cover native initialization and all frames, leaving room for the 15-second drain
+    /// within CTest's 60-second process timeout.
+    const std::chrono::steady_clock::time_point deadline_{std::chrono::steady_clock::now() +
+                                                          std::chrono::seconds{30}};
     render_host::render_loop& loop_; ///< Dedicated coordinator.
     window::window& first_;          ///< Main-owned window.
     window::window& second_;         ///< Main-owned window.
@@ -137,11 +140,17 @@ TEST(renderer_readiness, threaded_multi_surface_lifecycle_soak)
         }
 
         ASSERT_TRUE(loop.try_submit({frame, state}));
-        ASSERT_TRUE(cleanup.until(
+        const bool completed = cleanup.until(
             [&]
             {
                 return results.completed.load(std::memory_order_acquire) >= frame;
-            }));
+            });
+        const auto counts = loop.statistics();
+        ASSERT_TRUE(completed) << "Requested frame " << frame << ", last processed "
+                               << results.completed.load(std::memory_order_acquire) << ", queued "
+                               << counts.queued << ", failed " << counts.failed << ", discarded "
+                               << counts.discarded << ", render coordinator finished "
+                               << loop.finished();
     }
 
     loop.stop_and_join(
