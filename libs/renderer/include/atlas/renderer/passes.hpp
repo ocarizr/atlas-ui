@@ -141,12 +141,23 @@ struct pass_description
     std::vector<draw_packet> draws;        ///< Stable submission order.
 };
 
-/// @brief Deep immutable snapshot, shareable between CPU preparation and submission.
+/**
+ * @brief Immutable snapshot with allocation-free shared-owner copies.
+ * @details Construction copies mutable caller descriptions and nested draws once. Reuse this
+ * snapshot for unchanged content instead of reconstructing it. Handles remain non-owning
+ * identities; copying a snapshot does not retain GPU resources or make released handles valid.
+ */
 class frame_plan
 {
   public:
-    explicit frame_plan(std::span<const pass_description> passes); ///< Copy all nested data.
-    std::span<const pass_description> passes() const noexcept; ///< Borrow immutable pass values.
+    /**
+     * @brief Deep-copy pass descriptions so later caller mutations cannot change this snapshot.
+     * @throws std::invalid_argument If the pass sequence is empty.
+     */
+    explicit frame_plan(std::span<const pass_description> passes);
+    /// @brief Borrow immutable values while at least one owner of this snapshot remains alive.
+    std::span<const pass_description> passes() const noexcept;
+
   private:
     std::shared_ptr<const std::vector<pass_description>> passes_; ///< No writable aliases escape.
 };
@@ -175,11 +186,23 @@ class pass_renderer
     create_pipeline(const pipeline_description& description); ///< Compile before publishing.
     void release(pipeline_handle pipeline); ///< Invalidate now, reclaim after its last fence.
     void collect(); ///< Reclaim completed pipeline and command storage without waiting.
-    completion_token
-    submit(const frame_plan& frame); ///< Validate the whole frame before executing.
-    completion_token
-    submit(const frame_plan& frame, recording_executor& executor,
-           recording_options options = {}); ///< Join coarse batches before stable GPU submission.
+    /**
+     * @brief Fully validate and record a pinned snapshot sequentially on the coordinator.
+     * @details Uses the same borrowed-parameter resolution as the executor overload. Each call
+     * revalidates handles and resource state; reusing a snapshot never bypasses validation.
+     * CPU parameters are consumed before return; the returned token tracks GPU completion.
+     */
+    completion_token submit(const frame_plan& frame);
+    /**
+     * @brief Fully validate a pinned snapshot, join optional recording batches, then submit in
+     * order.
+     * @details The executor is borrowed only for this call and must join accepted work on success
+     * and failure. A snapshot owner is retained through recording and metadata publication,
+     * including coordinator callbacks that replace the caller's frame. Validation and recording
+     * failures publish no GPU work. Submitted GPU work is not cancelled by later CPU cancellation.
+     */
+    completion_token submit(const frame_plan& frame, recording_executor& executor,
+                            recording_options options = {});
     recording_statistics last_recording() const; ///< Last successful recording, coordinator only.
     gpu_timing_statistics
     gpu_timing() const; ///< Completed GPU timestamps; collect after fences complete.

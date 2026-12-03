@@ -76,7 +76,7 @@ void rectangles(const draw_packet& draw, texture_description extent)
 }
 } // namespace
 
-/// @brief Resolve one draw against prospective attachment and input states.
+/// @brief Validate prospective input states and bind a reference to the pinned immutable packet.
 detail::resolved_draw pass_renderer::impl::resolve_draw(const draw_packet& draw,
                                                         const detail::resolved_pass& pass,
                                                         std::vector<scheduled_resource>& states,
@@ -142,7 +142,8 @@ detail::resolved_draw pass_renderer::impl::resolve_draw(const draw_packet& draw,
     return command;
 }
 
-/// @brief Simulate ordered writes and reads without modifying live registry state.
+/// @brief Fully validate ordered resource states and borrow frame parameters without GPU side
+/// effects.
 std::vector<detail::resolved_pass>
 pass_renderer::impl::resolve(const frame_plan& frame, std::vector<scheduled_resource>& states,
                              std::vector<std::uint32_t>& descriptors)

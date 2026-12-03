@@ -89,7 +89,7 @@ void pass_renderer::collect()
     }
 }
 
-/// @brief Validate all references and prospective states before executing any command list.
+/// @brief Pin immutable parameters, fully resolve prospective state, join recording and commit.
 completion_token pass_renderer::impl::submit(const frame_plan& frame, recording_executor* executor,
                                              recording_options options)
 {
@@ -147,13 +147,14 @@ completion_token pass_renderer::impl::submit(const frame_plan& frame, recording_
     return {resources->device->identity, fence};
 }
 
-/// @brief Preserve the sequential path when no executor is supplied.
+/// @brief Use shared borrowed-parameter resolution with coordinator-only recording.
 completion_token pass_renderer::submit(const frame_plan& frame)
 {
     return impl_->submit(frame, nullptr, {4096, 1});
 }
 
-/// @brief Borrow the application's executor only through this joined submission.
+/// @brief Use shared borrowed-parameter resolution and borrow the executor through joined
+/// recording.
 completion_token pass_renderer::submit(const frame_plan& frame, recording_executor& executor,
                                        recording_options options)
 {
