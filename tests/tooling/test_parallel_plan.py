@@ -120,6 +120,13 @@ def test_each_matrix_row_validates_one_component(configuration):
         assert all(row["components"] == [name] for row in matrix["include"])
 
 
+def test_only_unchanged_prerequisites_are_eligible_for_reuse(configuration):
+    """Changed libraries and consumer regressions always validate; link inputs may recover."""
+    plan = plan_components(configuration, {"streaming"})
+    for name, matrix in plan["matrices"].items():
+        assert all(row["validate"] == (name == "streaming") for row in matrix["include"])
+
+
 def test_native_component_omits_portable_profile(configuration):
     """Verify native component omits portable profile."""
     plan = plan_components(configuration, {"windows"})

@@ -36,6 +36,7 @@ def plan_components(config, selected):
                     "components": [name],
                     "configure": profile["configure"],
                     "configuration": profile["configuration"],
+                    "validate": name in selected,
                 }
                 for profile in config["profiles"]
                 if name not in profile.get("exclude_components", [])
