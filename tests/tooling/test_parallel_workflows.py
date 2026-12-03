@@ -92,8 +92,8 @@ def test_component_outputs_are_current_run_profile_artifacts():
     )
 
 
-def test_only_third_party_products_can_be_looked_up_between_runs():
-    """Verify only third party products can be looked up between runs."""
+def test_vendor_products_keep_their_independent_lookup_policy():
+    """Vendor lookup and retention remain independent of owned-product recovery."""
     workflow = read_yaml(ROOT / ".github/workflows/reusable_dependencies.yml")
     steps = workflow["jobs"]["dependencies"]["steps"]
     lookup = next(step for step in steps if step.get("id") == "lookup")

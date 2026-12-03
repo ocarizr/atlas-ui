@@ -36,6 +36,10 @@ def plan_components(config, selected):
                     "components": [name],
                     "configure": profile["configure"],
                     "configuration": profile["configuration"],
+                    "validate": name in selected,
+                    "timeout_minutes": components[name]
+                    .get("profile_timeouts", {})
+                    .get(profile["configure"], 45),
                 }
                 for profile in config["profiles"]
                 if name not in profile.get("exclude_components", [])

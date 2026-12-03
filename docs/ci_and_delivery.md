@@ -53,6 +53,14 @@ profile matrix finishes before its downstream component pipeline starts; profile
 within each matrix run independently. This removes the global gRPC barrier without
 claiming unlimited runner capacity or a completely asynchronous scheduling graph.
 
+Component/profile rows normally have a 45-minute job limit. The editor's
+`windows-tidy` row has an 80-minute limit, declared in `profile_timeouts` in the
+component map: restoring the cold IPC product can take about 19 minutes before
+native validation starts. Input restoration is bounded to 30 minutes and the
+build/test/export step to 45 minutes, leaving five minutes for setup and publication
+in this exceptional row. Other rows retain their 45-minute overall limit. The
+required gate still fails if any selected component is cancelled or times out.
+
 | File | Responsibility |
 | --- | --- |
 | `pr.yml` | PR entry point and stable required `PR validation` status |
@@ -62,7 +70,7 @@ claiming unlimited runner capacity or a completely asynchronous scheduling graph
 | `reusable_quality.yml` | Global assets, repository/tooling checks, analyzer configuration and workflow lint |
 | `reusable_format.yml` | Independent pinned C++/Python/Protobuf formatting and source-documentation checks per context |
 | `reusable_dependencies.yml` | Recover or prepare one compiled third-party product |
-| `reusable_build.yml` | Build/test/export exactly one component per profile |
+| `reusable_build.yml` | Validate one affected component or recover an unchanged prerequisite per profile |
 | `reusable_package.yml` | Assemble validated Release applications; no compilation |
 | `setup_ci` / `restore_inputs` actions | Shared tooling and exact compiled-input recovery |
 
@@ -77,7 +85,10 @@ branch protection; CODEOWNERS alone does not enable protection or approvals.
 compiled prerequisites (`build_requires`), vendor groups, targets and CTest labels.
 The planner selects changed components and transitive consumers, then includes
 the libraries needed to link them. Editor-only changes do not select atlas_game.
-Required shared libraries still need producer jobs to provide link inputs.
+Required shared libraries still need producer jobs to provide link inputs. Each
+matrix row records whether it is affected validation or an unchanged prerequisite.
+Only the latter is eligible for recovery from trusted main products. A cache miss
+executes the original build/test/export path for that exact component and profile.
 
 Formatting selects direct source owners independently of build-consumer expansion.
 Shared formatter-policy changes recheck every populated formatting context; an
@@ -88,8 +99,11 @@ Documentation-only changes start no native compilation. Shared build/tool change
 are conservatively global. Unmapped C++/Protobuf sources fail planning. Contexts
 with no implemented targets produce no pretend builds. `windows-portable` omits
 the Windows component and disables native SDK integration. Zero discovered tests
-is an error. Every component gets Debug, Release, ASan, analysis, clang-tidy and
-coverage checks, plus the portable profile where applicable.
+is an error. Affected components and their transitive consumers get Debug, Release,
+ASan, analysis, clang-tidy and coverage checks, plus the portable profile where
+applicable. Unchanged prerequisites with compatible prevalidated products skip
+these repeated checks, including clang-tidy. Consumer validation remains
+conservative; this policy does not infer contract compatibility from file suffixes.
 
 CMake's `ATLAS_COMPONENTS` configures only the requested component and its actual
 prerequisites. Only requested components register tests. The CI runner imports
@@ -172,21 +186,49 @@ headers. Consumers import these targets instead of recompiling prerequisites.
 Owned artifact names include component, profile, configuration and revision;
 downloads use the current workflow run, and provenance records verify all of these
 fields plus the run ID. Debug/Release, sanitizer and compiler-profile products never
-mix. Source products are retained for one day and are not looked up across runs.
+mix. These current-run products are retained for one day.
 If these short-lived products expire, rerun the full validation rather than only
 a downstream failed job, so its producers generate fresh same-run link inputs.
 
-### Source-product reuse boundary
+### Trusted prevalidated prerequisites
 
-A streaming-only source edit propagates impact toward consumers, not prerequisites.
-The planner also schedules prerequisite producers with their validation matrices
-because owned products are reused only within the current run. Shared CMake/CI
-changes conservatively select all components. Cross-run reuse of prevalidated owned
-libraries is not implemented; it is tracked in [#106](https://github.com/ocarizr/atlas-ui/issues/107).
-Current run/revision/profile provenance remains enforced. Vendor products have a
-separate persistent cache identity and retention policy described above.
+Main push producers also retain `owned-trusted-<component>-<profile>-<configuration>-<identity>`
+products for 14 days. Discovery accepts only this repository's `delivery.yml` main
+push runs with a successful exact component/profile job. PR, fork, tag, failed or
+unfinished producer jobs cannot supply reusable products. An unrelated job failing
+does not invalidate an already successful producer. Artifact and job catalogs are
+paginated; downloads select the exact immutable artifact ID and source run.
 
-Each component retains its own coverage report. Reports contain fresh profiles
+The identity covers owned implementation, tests, public headers and generation
+inputs, transitive behavioral/link dependencies, vendor identities, shared build
+and validation policy, MSVC/LLVM/SDK, CMake/Ninja/clang-tidy versions, build version,
+profile and configuration. Presets and CMake policy include runtime ABI and
+instrumentation settings. Every installed file, including generated headers, has
+a payload digest. Keep generation inputs under the registered ownership paths and
+update the identity schema when changing compatibility rules.
+
+Recovery checks the original run/revision/profile metadata, identity and entire
+installed payload before copying it into a fresh product directory. It then writes
+current-run provenance and uploads the normal same-run artifact. Consumers retain
+their existing strict same-run checks; they never restore an old main product
+directly. Missing/expired products, deletion during download or incompatible
+metadata fall back to fresh validation. API authorization/transient exhaustion,
+failed fallback builds and publication failures remain failures and block consumers
+through the existing producer dependencies.
+
+A streaming-only source edit propagates validation toward consumers, while its
+unchanged prerequisites may recover each compatible profile. With the current
+component graph this example has 231 profile rows, of which 161 are eligible for
+reuse. This counts potential avoided native validations, not eliminated runner
+jobs: setup, lookup, verification and current-run publication still run. Shared
+CMake/CI changes conservatively select all components, and main/tag delivery always
+performs full validation. No reduced wall-clock duration is claimed from these
+counts. Each job summary records its actual elapsed duration after toolchain setup,
+whether it validated affected code, validated a cold prerequisite or reused a trusted
+product, and its result. Compare hosted cold and warm runs of the same component/profile,
+including lookup/download/upload time and runner queues, before claiming a speedup.
+
+Each freshly validated component retains its own coverage report. Reports contain fresh profiles
 and may include exercised imported library code. Formatting is global, not repeated
 as a separate badge per component. Coverage and ASan do not establish race freedom;
 vendor binaries retain their normal non-ASan ABI. Native Windows TSan is unavailable.

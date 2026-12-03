@@ -21,7 +21,7 @@ jobs:
   component:
     name: ${{ inputs.component }} / ${{ matrix.configure }} / ${{ matrix.configuration }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.matrix) }}
@@ -32,7 +32,45 @@ jobs:
     - uses: ./.github/actions/setup_ci
       with:
         toolchain: 'true'
+    - name: Identify owned product and look up unchanged prerequisite
+      id: owned-key
+      shell: pwsh
+      env:
+        COMPONENT: ${{ inputs.component }}
+        CONFIGURE_PRESET: ${{ matrix.configure }}
+        BUILD_CONFIGURATION: ${{ matrix.configuration }}
+        VALIDATE: ${{ matrix.validate }}
+        ATLAS_BUILD_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        $task_options = @()
+        if ($env:VALIDATE -eq 'false') { $task_options += '--lookup' }
+        python -m scripts.ci.owned_reuse prepare --component $env:COMPONENT --configure $env:CONFIGURE_PRESET --configuration $env:BUILD_CONFIGURATION @task_options
+    - name: Download trusted prerequisite candidate
+      id: owned-download
+      if: steps.owned-key.outputs.artifact-id != ''
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: ${{ steps.owned-key.outputs.artifact-id }}
+        run-id: ${{ steps.owned-key.outputs.run-id }}
+        github-token: ${{ github.token }}
+        path: build/trusted/${{ inputs.component }}
+    - name: Verify and adopt trusted prerequisite
+      id: owned-adopt
+      if: steps.owned-download.outcome == 'success'
+      shell: pwsh
+      env:
+        COMPONENT: ${{ inputs.component }}
+        CONFIGURE_PRESET: ${{ matrix.configure }}
+        BUILD_CONFIGURATION: ${{ matrix.configuration }}
+        OWNED_KEY: ${{ steps.owned-key.outputs.key }}
+        SOURCE_REVISION: ${{ steps.owned-key.outputs.revision }}
+        SOURCE_RUN: ${{ steps.owned-key.outputs.run-id }}
+      run: python -m scripts.ci.owned_reuse adopt --component $env:COMPONENT --configure $env:CONFIGURE_PRESET --configuration $env:BUILD_CONFIGURATION
     - uses: ./.github/actions/restore_inputs
+      if: steps.owned-adopt.outputs.hit != 'true'
+      timeout-minutes: 30
       with:
         component: ${{ inputs.component }}
         configure: ${{ matrix.configure }}
@@ -40,10 +78,12 @@ jobs:
         keys: ${{ inputs.keys }}
         upstream: ${{ inputs.upstream }}
     - name: Prepare embedded Lua test and debugger tooling
-      if: inputs.component == 'scripting'
+      if: inputs.component == 'scripting' && steps.owned-adopt.outputs.hit != 'true'
       shell: pwsh
       run: python -m scripts.dev.setup_lua --tools luapanda luaunit
     - name: Build component and run its tests
+      if: steps.owned-adopt.outputs.hit != 'true'
+      timeout-minutes: 45
       shell: pwsh
       env:
         COMPONENT: ${{ inputs.component }}
@@ -54,13 +94,22 @@ jobs:
       run: python -m scripts.ci.build_component --component $env:COMPONENT --configure $env:CONFIGURE_PRESET --configuration
         $env:BUILD_CONFIGURATION --export-products
     - name: Retain Lua behavior test results
-      if: always() && inputs.component == 'scripting'
+      if: always() && inputs.component == 'scripting' && steps.owned-adopt.outputs.hit != 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: lua-behavior-${{ matrix.configure }}-${{ matrix.configuration }}-${{ github.sha }}
         path: build/${{ matrix.configure }}/reports/lua-behavior-${{ matrix.configuration }}.xml
         if-no-files-found: warn
         retention-days: 7
+    - name: Record validated product identity
+      if: steps.owned-adopt.outputs.hit != 'true'
+      shell: pwsh
+      env:
+        COMPONENT: ${{ inputs.component }}
+        CONFIGURE_PRESET: ${{ matrix.configure }}
+        BUILD_CONFIGURATION: ${{ matrix.configuration }}
+        OWNED_KEY: ${{ steps.owned-key.outputs.key }}
+      run: python -m scripts.ci.owned_reuse record --component $env:COMPONENT --configure $env:CONFIGURE_PRESET --configuration $env:BUILD_CONFIGURATION
     - name: Share compiled component
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
@@ -69,11 +118,32 @@ jobs:
         retention-days: 1
         overwrite: true
         if-no-files-found: error
+    - name: Retain trusted compiled product
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.owned-adopt.outputs.hit != 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: owned-trusted-${{ inputs.component }}-${{ matrix.configure }}-${{ matrix.configuration }}-${{ steps.owned-key.outputs.key }}
+        path: build/products/${{ inputs.component }}
+        retention-days: 14
+        overwrite: true
+        if-no-files-found: error
     - name: Retain component coverage
-      if: matrix.configure == 'windows-coverage'
+      if: matrix.configure == 'windows-coverage' && steps.owned-adopt.outputs.hit != 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: coverage-${{ inputs.component }}
         path: build/windows-coverage/coverage/report.txt
         if-no-files-found: error
         retention-days: 7
+    - name: Report measured validation or reuse duration
+      if: always() && steps.owned-key.outputs.started-at != ''
+      shell: pwsh
+      env:
+        COMPONENT: ${{ inputs.component }}
+        CONFIGURE_PRESET: ${{ matrix.configure }}
+        BUILD_CONFIGURATION: ${{ matrix.configuration }}
+        VALIDATE: ${{ matrix.validate }}
+        OWNED_STARTED: ${{ steps.owned-key.outputs.started-at }}
+        OWNED_HIT: ${{ steps.owned-adopt.outputs.hit }}
+        VALIDATION_STATUS: ${{ job.status }}
+      run: python -m scripts.ci.owned_reuse summary --component $env:COMPONENT --configure $env:CONFIGURE_PRESET --configuration $env:BUILD_CONFIGURATION
