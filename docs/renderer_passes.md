@@ -199,3 +199,6 @@ unchanged. These checks do not establish hardware throughput or device recovery.
 [Content preparation](renderer_content.md) and [render-host lifecycle](render_host.md)
 are separate consumers. The fixed primitive ABI does not implement indexed/instanced
 geometry, MSAA, general material layouts, lighting or UI semantics.
+
+The [frame allocation baseline](renderer_frame_allocations.md) measures immutable
+snapshot copies and complete submission for unchanged, sparse and fully dirty frames.
