@@ -21,7 +21,7 @@ jobs:
   component:
     name: ${{ inputs.component }} / ${{ matrix.configure }} / ${{ matrix.configuration }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.matrix) }}
@@ -70,6 +70,7 @@ jobs:
       run: python -m scripts.ci.owned_reuse adopt --component $env:COMPONENT --configure $env:CONFIGURE_PRESET --configuration $env:BUILD_CONFIGURATION
     - uses: ./.github/actions/restore_inputs
       if: steps.owned-adopt.outputs.hit != 'true'
+      timeout-minutes: 30
       with:
         component: ${{ inputs.component }}
         configure: ${{ matrix.configure }}
@@ -82,6 +83,7 @@ jobs:
       run: python -m scripts.dev.setup_lua --tools luapanda luaunit
     - name: Build component and run its tests
       if: steps.owned-adopt.outputs.hit != 'true'
+      timeout-minutes: 45
       shell: pwsh
       env:
         COMPONENT: ${{ inputs.component }}

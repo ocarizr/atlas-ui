@@ -53,6 +53,14 @@ profile matrix finishes before its downstream component pipeline starts; profile
 within each matrix run independently. This removes the global gRPC barrier without
 claiming unlimited runner capacity or a completely asynchronous scheduling graph.
 
+Component/profile rows normally have a 45-minute job limit. The editor's
+`windows-tidy` row has an 80-minute limit, declared in `profile_timeouts` in the
+component map: restoring the cold IPC product can take about 19 minutes before
+native validation starts. Input restoration is bounded to 30 minutes and the
+build/test/export step to 45 minutes, leaving five minutes for setup and publication
+in this exceptional row. Other rows retain their 45-minute overall limit. The
+required gate still fails if any selected component is cancelled or times out.
+
 | File | Responsibility |
 | --- | --- |
 | `pr.yml` | PR entry point and stable required `PR validation` status |

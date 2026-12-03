@@ -146,3 +146,31 @@ def test_unknown_component_fails_before_planning(configuration):
     """Verify unknown component fails before planning."""
     with pytest.raises(ValueError, match="Unknown component"):
         plan_components(configuration, {"missing"})
+
+
+def test_editor_tidy_keeps_full_build_budget_after_cold_restore(configuration):
+    """A slow IPC download must not consume the editor's native validation allowance."""
+    job = read_yaml(".github/workflows/reusable_build.yml")["jobs"]["component"]
+    build = next(
+        step for step in job["steps"] if step.get("name") == "Build component and run its tests"
+    )
+    restore = next(
+        step for step in job["steps"] if step.get("uses", "").endswith("/restore_inputs")
+    )
+    plan = plan_components(configuration, {"editor"})
+    row = next(
+        row for row in plan["matrices"]["editor"]["include"] if row["configure"] == "windows-tidy"
+    )
+    assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
+    assert restore["timeout-minutes"] >= 25  # The failed hosted run spent 19 minutes here.
+    assert build["timeout-minutes"] == 45
+    assert row["timeout_minutes"] >= restore["timeout-minutes"] + build["timeout-minutes"] + 5
+
+
+def test_cold_restore_budget_does_not_expand_other_component_profiles(configuration):
+    """The observed editor/tidy exception must not relax every validation job's limit."""
+    plan = plan_components(configuration, set(configuration["components"]))
+    for name, matrix in plan["matrices"].items():
+        for row in matrix["include"]:
+            if (name, row["configure"]) != ("editor", "windows-tidy"):
+                assert row["timeout_minutes"] == 45
