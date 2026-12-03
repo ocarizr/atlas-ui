@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.parametrize(
     ("component", "case_timeout"),
-    [("diagnostics", 20), ("renderer", 30), ("window", 30)],
-    ids=["diagnostics", "renderer", "window"],
+    [("diagnostics", 20), ("renderer", 30), ("window", 30), ("ui", 30)],
+    ids=["diagnostics", "renderer", "window", "ui"],
 )
 def test_instrumented_discovery_has_its_own_startup_budget(tmp_path, component, case_timeout):
     """Configure the real test target and inspect the effective PRE_TEST discovery invocation."""
@@ -30,6 +30,10 @@ def test_instrumented_discovery_has_its_own_startup_budget(tmp_path, component, 
         "add_library(atlas::renderer ALIAS renderer)\n"
         "add_library(window INTERFACE)\n"
         "add_library(atlas::window ALIAS window)\n"
+        "add_library(ui INTERFACE)\n"
+        "add_library(atlas::ui ALIAS ui)\n"
+        "add_library(pugixml INTERFACE)\n"
+        "add_library(pugixml::pugixml ALIAS pugixml)\n"
         "add_library(gtest_main INTERFACE)\n"
         "add_library(GTest::gtest_main ALIAS gtest_main)\n"
         f'include("{(ROOT / "cmake/atlas_target_options.cmake").as_posix()}")\n'
