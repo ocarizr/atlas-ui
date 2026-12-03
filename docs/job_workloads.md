@@ -31,7 +31,7 @@ products; the benchmark is a development tool.
 
 ```powershell
 . ./scripts/initialize_toolchain.ps1
-cmake --preset windows-msvc
+cmake --preset windows-msvc '-DATLAS_COMPONENTS=jobs;jobs-benchmark'
 cmake --build --preset windows-release --target atlas_jobs_benchmark
 ./build/windows-msvc/benchmarks/jobs/Release/atlas_jobs_benchmark.exe --size 65536 --grain 512 --rounds 128 --workers 4 --repetitions 7 --seed 42 --machine "reference CPU" > build/jobs-report.xml
 ```
@@ -40,6 +40,22 @@ Use `--help` for flags or `--smoke` for a small correctness run. Bounds are
 0..4,194,304 elements, 1..4,194,304 grain, 1..1,048,576 rounds, 1..256 workers and
 1..100 repetitions. Seed is an unsigned decimal integer. `--machine` supplies a
 human-readable hardware label, not a machine identifier or a local path.
+
+`--allocation-study` is a separate, fixed study of short root tasks and dependency
+chains with 1/4 producers and 1/4 workers. Each producer submits 256 tasks. Every
+case warms its own persistent runtime, then emits seven wall-duration samples and
+seven separate allocation censuses as `<job_allocation_study schema_version="1">`.
+Handles remain alive until the batch completes. Each sample includes the handle
+vector, producer thread creation/join, submission, waits and cleanup; the runtime's
+worker startup and report serialization are excluded. Producers submit disjoint
+handle ranges. Every task must finish successfully before collection continues.
+
+This mode takes no additional flags and does not capture task traces. It isolates
+short-task orchestration costs; use the phased workload for useful CPU work,
+scoped children, scratch and phase joins. CI runs the study as a correctness smoke
+check under the existing `jobs-benchmark` label, without timing thresholds. See the
+[task/link pool evaluation](job_allocation_measurements.md) for measurements,
+prototype constraints and the decision to retain the current allocator.
 
 Use a Release build with `ATLAS_JOB_SANITIZER=OFF` or default AUTO. ASan, coverage,
 static-analysis builds and the job checker are validation configurations, not

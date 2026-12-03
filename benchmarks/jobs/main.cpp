@@ -4,6 +4,7 @@
  * composition.
  */
 
+#include "allocation_study.hpp"
 #include "benchmark.hpp"
 
 #include <iostream>
@@ -15,9 +16,16 @@ int main(int argc, char** argv)
 {
     try
     {
+        if (argc == 2 && std::string_view{argv[1]} == "--allocation-study")
+        {
+            atlas::jobs::workloads::write_allocation_study(std::cout);
+            return std::cout ? 0 : 1;
+        }
+
         if (argc == 2 && std::string_view{argv[1]} == "--help")
         {
-            std::cout << "atlas_jobs_benchmark [--smoke] [--size N] [--grain N] [--rounds N] "
+            std::cout << "atlas_jobs_benchmark [--allocation-study] [--smoke] [--size N] [--grain "
+                         "N] [--rounds N] "
                          "[--workers N] [--seed N] [--repetitions N] [--machine LABEL]\n";
             return 0;
         }
