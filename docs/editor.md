@@ -5,6 +5,22 @@ document. A missing file starts a generic document, and Save creates it at that
 path. The default path is `atlas-ui.xml` in the launch directory. Use `--warp`
 to select software graphics.
 
+## Graphics smoke validation
+
+`atlas_editor --graphics-smoke-test` exercises hidden WARP rendering until three
+frames have actually reached presentation. It allows up to thirty seconds before
+the first presentation for cold device, shader and text initialization, including
+instrumented builds. Each newly observed presentation then starts a ten-second
+stall deadline. Polling without additional presentations never extends that deadline;
+the third presentation completes the exercise even if main-thread observation is delayed.
+Normal interactive execution does not use this smoke watchdog.
+
+CTest gives the whole smoke process ninety seconds, including setup and joined
+render teardown. The internal timeout still propagates through the normal cleanup
+path. These are diagnostic liveness budgets, not rendering performance targets.
+Clock-controlled tests cover initialization, progress, exact timeout boundaries
+and delayed completion without sleeps.
+
 ## Flow graph tool
 
 **Flow** opens the Atlas graph workspace; **UI view** returns to element authoring.

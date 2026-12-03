@@ -62,6 +62,13 @@ for builtins/custom in-memory shaders, fixed vertex ABI, color/depth targets,
 blending, viewport/scissor, transactional validation and presentation. Editor and
 game render shared UI packets through this path and the separate UI adapter.
 
+Construct `frame_plan` to isolate mutable descriptions once, then reuse it for
+unchanged content or copy its shared immutable owner without allocation. Both
+`submit` overloads fully validate current handles/state and borrow the pinned
+snapshot's parameters through joined recording. The executor overload changes
+recording policy, not validation or ownership. Frame snapshots hold handle values,
+not GPU resource ownership. See the [allocation profiles](../../docs/renderer_frame_allocations.md).
+
 The recording API provides a joined `recording_executor` interface and bounded contiguous
 command batches. The optional `atlas::renderer_jobs` adapter reuses an injected
 application dispatcher; core rendering remains independent of jobs. See
