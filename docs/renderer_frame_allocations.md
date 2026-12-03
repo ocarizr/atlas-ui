@@ -1,8 +1,9 @@
 # Frame description allocation measurements
 
 Issue [#49](https://github.com/ocarizr/atlas-ui/issues/49) establishes a baseline
-before adopting arenas or cached resolution. Production storage and validation
-remain unchanged.
+and measures removal of redundant resolved-description copies. Full validation
+and the public immutable snapshot contract remain unchanged. No arena or cached
+resolution is introduced.
 
 ## Reproduction and interpretation
 
@@ -46,7 +47,7 @@ commit. Native rows cannot attribute every allocation to resolution. Workloads u
 sequential recording and no application workers. WARP rows describe CPU submission
 to a software adapter, not hardware GPU performance.
 
-## Current copy paths and decision
+## Initial baseline
 
 Measured on Windows x64 on 2026-12-03, MSVC 19.44.35229.0 Release, Microsoft
 Basic Render Driver (WARP), debug layer disabled. The table gives allocation
@@ -70,14 +71,64 @@ observations collected alongside local validation work, with no isolated timing
 environment or performance thresholds. They support an allocation baseline,
 not a speed comparison between dirty patterns.
 
-`frame_plan` constructs a shared immutable vector of pass descriptions by value;
-each pass contains its own copied draw vector. Copying an existing `frame_plan`
-shares that immutable storage. During every submission, `pass_renderer::impl::resolve`
-builds a prospective resource-state vector, copies each complete pass into
-`resolved_pass::description`, and builds a separate resolved draw vector. Unchanged
-and sparse frames receive the same complete validation as fully dirty frames.
+Snapshot construction already copied caller descriptions and their nested draw
+vectors into shared immutable storage; copying an existing `frame_plan` shared
+that storage. During every submission, `pass_renderer::impl::resolve` built a
+prospective resource-state vector, copied each complete pass into
+`resolved_pass::description`, and built a separate resolved draw vector with a
+second copy of every packet. Unchanged and sparse frames received the same
+complete validation as fully dirty frames.
 
-The baseline retains this behavior. A future cache must preserve generation and
+## Removing redundant copies
+
+Submission now retains one shared immutable snapshot owner until all recording
+tasks have joined and resource/pipeline metadata has been published. Resolved
+passes and draw bindings hold const references to that pinned snapshot instead
+of copying its pass descriptions, nested draw vectors and numeric packets.
+Resource and pipeline smart pointers still retain their native allocations.
+No per-draw shared-pointer control block or weak-pointer lock is introduced.
+Native recording consumes all borrowed CPU parameters synchronously; submitted
+command storage and GPU allocations retain their existing fence lifetimes.
+
+Caller-owned mutable descriptions still require a deep copy when constructing
+the immutable snapshot. Copying an existing snapshot remains allocation-free.
+All references and attachment/resource states are validated anew on every submit.
+
+The same compiler, adapter, dimensions and census produced the following
+allocation requests / requested bytes after optimization. Successful counts were
+again identical across unchanged, sparse and full input; snapshot and share
+counts were unchanged from the baseline.
+
+| Draws | Passes | Submit | Late rejection |
+| ---: | ---: | ---: | ---: |
+| 64 | 1 | 10 / 6,503 | 3 / 6,287 |
+| 1,024 | 1 | 10 / 83,303 | 3 / 83,087 |
+| 16,384 | 1 | 10 / 1,312,103 | 3 / 1,311,887 |
+| 64 | 8 | 22 / 8,016 | 10 / 6,976 |
+| 1,024 | 8 | 22 / 85,128 | 10 / 84,088 |
+| 16,384 | 8 | 22 / 1,313,928 | 10 / 1,312,888 |
+
+For 16,384 draws/eight passes, submission requested bytes fell from 9,834,816 to
+1,313,928 (**86.64%**), saving 8,520,888 requested bytes per submission. Summing
+snapshot construction and submission windows gives 14,161,504 before versus
+5,640,616 after (**60.17%** fewer requested bytes per rebuilt frame). This sum
+is allocation traffic, not peak or retained memory. Request count fell from 30
+to 22 for submission. Late rejection also releases its temporary bindings without
+copying packet data.
+
+Submission CPU medians for the largest eight-pass workload were
+172,056/171,159/172,351 microseconds for unchanged/sparse/full input after the
+change. They remain comparable to the initial WARP observations; no CPU or GPU
+speedup is established by this memory optimization.
+
+`--verify-storage` runs the largest eight-pass case and rejects submission census
+bytes above `draw_count * sizeof(draw_packet)`. This conservative regression budget
+leaves room for binding metadata and native overhead while forbidding the previous
+multiple full packet copies. It failed against the original implementation before
+the optimization and now passes. Native CTest registers it as
+`renderer_frame_storage_budget`; it is not a portable or hardware throughput test.
+
+A future cache must preserve generation and
 provenance checks, attachment initialization, descriptor/resource lifetimes and
 ordering even when the immutable snapshot is reused. An arena must release all
 temporary ownership after validation or recording failure and retain in-flight
@@ -95,3 +146,8 @@ resource retirement and attachment contracts. Renderer-jobs tests cover cancelle
 or incomplete recording, stopped scheduler admission, recovery after failure and
 fence-retained recording contexts. Run both component labels; the CPU benchmark
 smoke alone does not validate these native contracts.
+
+The callback replacement regression submits one snapshot, replaces the caller's
+frame owner during joined recording, and verifies that the original pixels are
+recorded while the next submission sees the replacement. This exercises the pinned
+snapshot lifetime under both native recording and AddressSanitizer.

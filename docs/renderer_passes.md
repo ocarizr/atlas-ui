@@ -200,5 +200,7 @@ unchanged. These checks do not establish hardware throughput or device recovery.
 are separate consumers. The fixed primitive ABI does not implement indexed/instanced
 geometry, MSAA, general material layouts, lighting or UI semantics.
 
-The [frame allocation baseline](renderer_frame_allocations.md) measures immutable
-snapshot copies and complete submission for unchanged, sparse and fully dirty frames.
+The [frame allocation measurements](renderer_frame_allocations.md) compare immutable
+snapshot copies and complete submission before and after removing redundant resolved
+description copies. Submission pins one shared snapshot and borrows its immutable
+parameters through joined recording, while retaining complete validation each time.

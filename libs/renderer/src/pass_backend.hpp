@@ -22,7 +22,7 @@ struct pass_resource
 /// @brief Validated draw with native identities and portable immutable parameters.
 struct resolved_draw
 {
-    draw_packet packet;                     ///< Validated numeric draw parameters.
+    const draw_packet& packet; ///< Borrowed from the snapshot pinned through joined recording.
     std::shared_ptr<gpu_pipeline> pipeline; ///< Native state object.
     pass_resource vertices;                 ///< Vertex input and prior state.
     std::optional<pass_resource> texture;   ///< Optional texture requiring a state transition.
@@ -31,11 +31,11 @@ struct resolved_draw
 /// @brief Validated attachments and ordered draws for one pass.
 struct resolved_pass
 {
-    pass_description description;       ///< Attachment operations and draw order.
-    texture_description extent;         ///< Color extent.
-    pass_resource color;                ///< Color allocation and prior state.
-    std::optional<pass_resource> depth; ///< Depth allocation and prior state.
-    std::vector<resolved_draw> draws;   ///< Fully resolved before native recording.
+    const pass_description& description; ///< Borrowed from the submission's pinned snapshot.
+    texture_description extent;          ///< Color extent.
+    pass_resource color;                 ///< Color allocation and prior state.
+    std::optional<pass_resource> depth;  ///< Depth allocation and prior state.
+    std::vector<resolved_draw> draws;    ///< Fully resolved before native recording.
 };
 
 /// @brief Coordinator-only adapter with bounded in-flight command ownership.

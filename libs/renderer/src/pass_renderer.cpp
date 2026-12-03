@@ -104,7 +104,9 @@ completion_token pass_renderer::impl::submit(const frame_plan& frame, recording_
         throw std::invalid_argument("recording policy exceeds renderer batch capacity");
     }
 
-    auto resolved = resolve(frame, states, descriptors);
+    // Retain one immutable owner across callbacks, worker joins and metadata publication.
+    const auto snapshot = frame;
+    auto resolved = resolve(snapshot, states, descriptors);
     if (software && !options.allow_software_parallel)
     {
         options.max_batches = 1;
@@ -134,7 +136,7 @@ completion_token pass_renderer::impl::submit(const frame_plan& frame, recording_
         resources->descriptors[index].last_use = fence;
     }
 
-    for (const auto& pass : frame.passes())
+    for (const auto& pass : snapshot.passes())
     {
         for (const auto& draw : pass.draws)
         {

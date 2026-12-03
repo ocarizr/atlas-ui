@@ -180,10 +180,8 @@ pass_renderer::impl::resolve(const frame_plan& frame, std::vector<scheduled_reso
 
         attachment(pass.color.load, pass.color.store, color_state.initialized);
         clear_color(pass.color.clear_color);
-        detail::resolved_pass resolved;
-        resolved.description = pass;
-        resolved.extent = color.description;
-        resolved.color = {color.allocation, color_state.state};
+        detail::resolved_pass resolved{
+            pass, color.description, {color.allocation, color_state.state}, {}, {}};
         color_state.state = resource_state::render_target;
         color_state.touched = true;
         color_state.written = true;

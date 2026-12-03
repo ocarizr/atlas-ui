@@ -125,7 +125,7 @@ void measure_rejection(const std::vector<pass_description>& descriptions, std::s
 
 /// @brief Count construction separately from cheap immutable sharing and full native submission.
 void measure(std::vector<pass_description> descriptions, std::size_t draws, pass_renderer* renderer,
-             resource_store* resources)
+             resource_store* resources, bool verify_storage = false)
 {
     for (const auto update : {"unchanged", "sparse", "full"})
     {
@@ -172,6 +172,12 @@ void measure(std::vector<pass_description> descriptions, std::size_t draws, pass
                         done = renderer->submit(frame);
                     });
                 resources->wait(done);
+                if (verify_storage &&
+                    submission.allocations.requested_bytes > draws * sizeof(draw_packet))
+                {
+                    throw std::runtime_error(
+                        "submission exceeds borrowed-description storage budget");
+                }
             }
 
             if (iteration >= 2)
@@ -231,10 +237,11 @@ int main(int argc, char** argv)
     try
     {
         if (argc != 2 || (std::string_view{argv[1]} != "--warp" &&
+                          std::string_view{argv[1]} != "--verify-storage" &&
                           std::string_view{argv[1]} != "--snapshot-only"))
         {
             throw std::invalid_argument(
-                "usage: atlas_renderer_frame_benchmark <--warp|--snapshot-only>");
+                "usage: atlas_renderer_frame_benchmark <--warp|--snapshot-only|--verify-storage>");
         }
 
         atlas::jobs::workloads::verify_allocation_counter();
@@ -264,7 +271,15 @@ int main(int argc, char** argv)
         packet.vertex_count = 3;
         resources.wait(resources.upload(packet.vertices, std::as_bytes(std::span{vertices})));
         std::cout << "adapter=" << graphics.info().adapter_name << '\n';
-        matrix(&renderer, &resources, target, packet);
+        if (std::string_view{argv[1]} == "--verify-storage")
+        {
+            measure(descriptions(16384, 8, target, packet), 16384, &renderer, &resources, true);
+        }
+        else
+        {
+            matrix(&renderer, &resources, target, packet);
+        }
+
         graphics.wait_idle();
         return 0;
     }

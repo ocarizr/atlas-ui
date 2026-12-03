@@ -15,6 +15,12 @@ if(renderer-jobs IN_LIST atlas_requested_components)
     target_link_libraries(atlas_renderer_benchmark PRIVATE atlas::renderer_jobs)
     atlas_configure_target(atlas_renderer_benchmark)
     if(ATLAS_BUILD_WINDOWS_INTEGRATION)
+        if(BUILD_TESTING)
+            add_test(NAME renderer_frame_storage_budget
+                COMMAND atlas_renderer_frame_benchmark --verify-storage)
+            set_tests_properties(renderer_frame_storage_budget PROPERTIES
+                LABELS renderer-jobs TIMEOUT 90)
+        endif()
         add_custom_command(TARGET atlas_renderer_frame_benchmark POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_renderer_frame_benchmark>")
         add_custom_command(TARGET atlas_renderer_benchmark POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
