@@ -51,6 +51,31 @@ TEST(generation_authoring, PreparedWidgetPreservesItemDescriptors)
     EXPECT_EQ(encode_prepared(restored), bytes);
 }
 
+/// @brief Exact extent authoring opts into new wire versions without changing legacy bytes.
+TEST(generation_authoring, VirtualExtentsRoundTripThroughXmlAndPrepared)
+{
+    const auto parsed = parse_xml({generation_fixture("generation_virtual.xml")});
+    const auto canonical = write_xml(parsed);
+    EXPECT_NE(canonical.find("version=\"4\""), std::string::npos);
+    EXPECT_EQ(write_xml(parse_xml({canonical})), canonical);
+    prepared_view source;
+    source.source = {assets::parse_id("018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000003"),
+                     assets::asset_type::menu};
+    source.view = parsed;
+    const auto widget = parsed.entry_templates[0].source;
+    const auto model = parsed.models[0].source;
+    source.widgets.push_back({widget, parse_xml({generation_fixture("generation_widget.xml")})});
+    source.models.push_back(
+        {model, mvvm::compile({"inventory", {}, {}, {}, {{"records", {{"width", 20.0}}, {}}}})});
+    source.dependencies = {{model, 1}, {widget, 1}, {source.source, 1}};
+    std::ranges::sort(source.dependencies, {}, &prepared_dependency::source);
+    const auto bytes = encode_prepared(source);
+    EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 14U);
+    const auto restored = decode_prepared(bytes);
+    EXPECT_EQ(write_xml(restored.view), canonical);
+    EXPECT_EQ(encode_prepared(restored), bytes);
+}
+
 namespace
 {
 /// @brief One independent invalid native descriptor is also rejected by canonical XML saving.

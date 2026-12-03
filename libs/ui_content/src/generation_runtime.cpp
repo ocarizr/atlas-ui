@@ -2,9 +2,28 @@
  * phases. */
 #include "generation_compiler.hpp"
 #include <algorithm>
+#include <atlas/ui_content/flow.hpp>
 
 namespace atlas::ui_content::detail
 {
+namespace
+{
+/// @brief Retain the compiled template through both bounded factory phases.
+entry_factory generation_factory(const std::shared_ptr<compiled_entry>& compiled)
+{
+    return {.create =
+                [compiled](entry_context& context)
+            {
+                compiled->create(context);
+            },
+            .refresh =
+                [compiled](entry_context& context)
+            {
+                compiled->refresh(context);
+            }};
+}
+} // namespace
+
 /// @brief Resolve all templates once and realize the initial bounded publication privately.
 generation_runtime::generation_runtime(ui::element_tree& tree, ui::input_session& input,
                                        const document& source, const elements& authored,
@@ -76,16 +95,7 @@ generation_runtime::generation_runtime(ui::element_tree& tree, ui::input_session
             compiled->source_model = model;
         }
 
-        entry_factory factory{.create =
-                                  [compiled](entry_context& context)
-                              {
-                                  compiled->create(context);
-                              },
-                              .refresh =
-                                  [compiled](entry_context& context)
-                              {
-                                  compiled->refresh(context);
-                              }};
+        const auto factory = generation_factory(compiled);
         const auto id = immutable == overrides.end()
                             ? session.add(authored.at(host.id), model, collection, factory,
                                           host.generation->policy)
@@ -93,6 +103,7 @@ generation_runtime::generation_runtime(ui::element_tree& tree, ui::input_session
                                           *immutable->second, factory, host.generation->policy);
         compiled->host = id;
         hosts_.emplace(host.id, id);
+        configure_viewport(host, source, authored.at(host.id), id, options);
         for (const auto& node : compiled->value.elements)
         {
             events.insert(events.end(), node.events.begin(), node.events.end());
@@ -113,10 +124,51 @@ generation_runtime::generation_runtime(ui::element_tree& tree, ui::input_session
     session.synchronize(options.reads.cancellation);
 }
 
+/// @brief The generated viewport owns navigation while ordinary widgets own their control routes.
+void generation_runtime::configure_viewport(const element& host, const document& source,
+                                            ui::element_handle target, std::size_t id,
+                                            const construction& options)
+{
+    if (!host.generation || !host.generation->policy.virtualization)
+    {
+        return;
+    }
+
+    if (std::ranges::any_of(options.navigation,
+                            [&host](const auto& route)
+                            {
+                                return route.element == host.id;
+                            }))
+    {
+        throw std::invalid_argument("virtual viewport cannot own a Flow control route");
+    }
+
+    viewports_.emplace_back(target, id);
+    if (source.focus_input)
+    {
+        const auto& actions = source.focus_input->actions;
+        session.configure_navigation(id, {actions.up, actions.down, {}, {}});
+    }
+}
+
 /// @brief Local model observers become inert before the borrowed session can be destroyed.
 generation_runtime::~generation_runtime()
 {
     control_->active = false;
+}
+
+/// @brief Measured height admission shares the ordinary all-host safe publication boundary.
+bool generation_runtime::measure(const ui::layout_snapshot& geometry)
+{
+    for (const auto& [target, host] : viewports_)
+    {
+        const auto scroll = geometry.find_scroll(target);
+        session.set_viewport(host, {.height = scroll ? scroll->viewport.height : 0});
+    }
+
+    const auto before = session.revision();
+    session.synchronize();
+    return before != session.revision();
 }
 
 /// @brief Resolve only an authored generation host in this instance.

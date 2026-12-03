@@ -111,6 +111,8 @@ class instance
     void synchronize_generated(
         const std::stop_token& cancellation = {}); ///< Between input/command frames.
     void restore_generated_focus();                ///< After input begin_frame, before routing.
+    /// @brief Measure virtual scroll viewports between frames; return whether realization changed.
+    bool measure_generated(const ui::layout_snapshot& geometry);
     mvvm::view_model& model(const entry_ticket& entry,
                             std::string_view context); ///< Entry-local model.
     void write_back(const entry_ticket& entry, std::string_view id, ui::property property,

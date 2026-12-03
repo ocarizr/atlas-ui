@@ -4,6 +4,12 @@
 
 namespace atlas::ui_content
 {
+/// @brief Consumers recalculate layout once after a changed measured virtualization window.
+bool instance::measure_generated(const ui::layout_snapshot& geometry)
+{
+    return impl_->generated && impl_->generated->measure(geometry);
+}
+
 /// @brief Consumers invalidate cached paint when an item update publishes without layout changes.
 std::uint64_t instance::generated_revision() const
 {

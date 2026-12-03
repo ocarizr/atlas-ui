@@ -93,7 +93,8 @@ void read_generation_document(pugi::xml_node root, document& source)
             continue;
         }
 
-        if (std::string_view{root.attribute("version").value()} != "3")
+        if (std::string_view{root.attribute("version").value()} != "3" &&
+            std::string_view{root.attribute("version").value()} != "4")
         {
             throw std::invalid_argument("generation declarations require UI XML version 3");
         }
@@ -122,6 +123,17 @@ void read_generation_document(pugi::xml_node root, document& source)
             expect_empty(node);
         }
     }
+}
+
+/// @brief Only virtual policies change canonical generation and prepared wire versions.
+bool has_virtual_generation(const document& source)
+{
+    return std::ranges::any_of(source.elements,
+                               [](const auto& node)
+                               {
+                                   return node.generation &&
+                                          node.generation->policy.virtualization.has_value();
+                               });
 }
 
 /// @brief Canonical declarations retain their independent namespaces.
@@ -159,6 +171,32 @@ void generation_fields(fields& xml, generation_definition& source)
     }
 
     xml.choice("empty", source.policy.empty, std::array{"available", "explicit"});
+    if ((xml.reading() && xml.node().attribute("virtual")) ||
+        (!xml.reading() && source.policy.virtualization))
+    {
+        std::string mode = "vertical";
+        xml.value("virtual", mode, true);
+        if (mode != "vertical")
+        {
+            throw std::invalid_argument("only vertical generation virtualization is supported");
+        }
+
+        if (xml.reading())
+        {
+            source.policy.virtualization.emplace();
+        }
+
+        if (!source.policy.virtualization)
+        {
+            throw std::logic_error("missing virtual extent descriptor");
+        }
+
+        auto& options = *source.policy.virtualization;
+        xml.optional("row-height", options.height, options.height > 0);
+        xml.optional("height-field", options.height_field, !options.height_field.empty());
+        xml.optional("empty-height", options.empty_height, options.empty_height > 0);
+        xml.value("overscan", options.overscan);
+    }
 }
 
 /// @brief Decode absent scalars through the declared field type rather than inferring from text.

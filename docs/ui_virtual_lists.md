@@ -5,6 +5,12 @@ viewport. It realizes intersecting logical rows plus configurable overscan on
 each edge. Logical count does not determine the number of tree elements.
 Horizontal and two-dimensional virtualization are not provided by this API.
 
+`visible_vertical_range` shares exact half-open range admission with
+[generated widget entries](ui_item_generation.md#virtual-generation). A zero-height
+viewport realizes no rows, including overscan. Visible rows plus overscan must fit
+the admission budget; the range helper rejects overflow instead of truncating it.
+Generated entries keep their own aggregate publication transaction.
+
 The controller borrows the host tree, input session and shared job dispatcher.
 It creates neither threads nor a scheduler. The tree and input must belong to
 the same owner and outlive the controller. Its viewport binding and content

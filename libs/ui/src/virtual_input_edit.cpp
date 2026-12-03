@@ -70,6 +70,19 @@ void input_edit::manage_anchor(element_handle target)
         if (binding.target == target)
         {
             binding.logical_anchor = true;
+            if (configuration_)
+            {
+                auto translated = target;
+                translated.session = configuration_->impl_->session;
+                for (auto& configured : configuration_->impl_->bindings)
+                {
+                    if (configured.target == translated)
+                    {
+                        configured.logical_anchor = true;
+                    }
+                }
+            }
+
             return;
         }
     }

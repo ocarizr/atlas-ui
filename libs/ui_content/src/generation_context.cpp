@@ -1,5 +1,6 @@
 /** @file @brief Isolated native entry construction and retained input resource ownership. */
 #include "generation_state.hpp"
+#include <algorithm>
 
 namespace atlas::ui_content
 {
@@ -20,6 +21,31 @@ class generation_handler final : public ui::input_handler
     {
         const bool cleanup =
             event.kind == ui::event_kind::disable || event.kind == ui::event_kind::end;
+        if (entry_->active && entry_->navigation && entry_->navigation->active)
+        {
+            auto& navigation = *entry_->navigation;
+            if (event.kind == ui::event_kind::focus_gained)
+            {
+                navigation.focused = entry_->ticket.item;
+                navigation.index = entry_->index;
+                navigation.pending.reset();
+                const auto named = std::find_if(entry_->names.begin(), entry_->names.end(),
+                                                [&](const auto& name)
+                                                {
+                                                    return name.second == event.target;
+                                                });
+                navigation.descendant = named == entry_->names.end() ? std::string{} : named->first;
+            }
+
+            if (event.kind == ui::event_kind::focus_lost && event.target_alive &&
+                !navigation.restoring)
+            {
+                navigation.focused.reset();
+                navigation.pending.reset();
+                navigation.descendant.clear();
+            }
+        }
+
         return handler_ && (entry_->active || cleanup) ? handler_->on_event(event, commands)
                                                        : ui::event_response{};
     } ///< Forward serial input and lifecycle callbacks while retaining entry resources.

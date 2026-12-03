@@ -1,5 +1,6 @@
 /** @file @brief Visible-range admission, logical anchor preservation and joined immutable work. */
 #include "virtual_list_state.hpp"
+#include <atlas/ui/virtual_range.hpp>
 #include <cmath>
 
 namespace atlas::ui
@@ -98,29 +99,10 @@ void virtual_list::impl::publish(std::shared_ptr<const item_source> source, floa
     }
 
     const auto position = offset(*source, height);
-    auto first = source->locate(position);
-    if (first > source->count())
-    {
-        throw std::invalid_argument("invalid virtual source range");
-    }
-
-    auto last = first;
-    while (height > 0 && last < source->count() && source->item(last).offset < position + height)
-    {
-        if (last - first >= limits.max_realized)
-        {
-            throw std::overflow_error("visible virtual rows exceed admission limit");
-        }
-
-        ++last;
-    }
-
-    first -= std::min(first, limits.overscan);
-    last += std::min(source->count() - last, limits.overscan);
-    if (last - first > limits.max_realized)
-    {
-        throw std::overflow_error("virtual rows plus overscan exceed admission limit");
-    }
+    const auto range =
+        visible_vertical_range(*source, position, height, limits.overscan, limits.max_realized);
+    const auto first = range.first;
+    const auto last = range.last;
 
     const auto policy = std::get<scroll_layout>(tree.panel(viewport));
     if (source == navigation->source && height == previous_height && policy.offset.y == position &&

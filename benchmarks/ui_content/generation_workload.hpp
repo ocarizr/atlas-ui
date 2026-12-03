@@ -8,6 +8,8 @@
 
 namespace atlas::ui_content::benchmarks
 {
+void run_virtual_generation(const jobs::job_dispatcher& workers,
+                            bool smoke);                     ///< Exact virtual cases.
 inline constexpr ui::layout_rect viewport{0, 0, 1920, 1080}; ///< Common logical render bounds.
 inline constexpr std::size_t admitted_maximum =
     256; ///< Record limit represented by the largest measured case.

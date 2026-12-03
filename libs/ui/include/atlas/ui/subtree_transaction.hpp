@@ -27,6 +27,7 @@ class subtree_transaction
     void bind(element_handle draft, std::shared_ptr<input_handler> handler,
               interaction_options options = {}); ///< Stage a handler for a draft element.
     void retire(element_handle live); ///< Defer old-generation lifecycle cleanup normally.
+    void manage_scroll_anchor(element_handle draft); ///< Logical source owns scroll compensation.
     void commit(); ///< Publish both candidates without allocation or user callbacks.
   private:
     class impl;                  ///< Keeps registry and input implementation details private to ui.

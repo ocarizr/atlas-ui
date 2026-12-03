@@ -171,6 +171,11 @@ void editor_view::impl::rebuild(ui::layout_rect bounds, float scale)
     }
 
     const auto focus = chrome ? chrome->focused_action() : std::nullopt;
+    if (!plan.flow_preview && !plan.tool)
+    {
+        session().measure_preview(layout.update(session().preview(), plan.preview));
+    }
+
     const auto old_owner = chrome ? chrome->input().session_id() : 0;
     chrome = std::make_unique<panel_scene>(plan, session().preview(), bounds, scale, layout, paint,
                                            sinks, focus);

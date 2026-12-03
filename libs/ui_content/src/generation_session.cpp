@@ -50,7 +50,8 @@ generation_session::impl::impl(ui::element_tree& target, ui::input_session& rout
         !limits.max_bindings_per_cell || limits.max_bindings_per_cell > 4096 ||
         !limits.max_resources_per_cell || limits.max_resources_per_cell > 4096 ||
         limits.max_selected > 4096 || limits.max_local_models > 4096 ||
-        limits.max_events_per_cell > 4096 || input.session_id() != tree.snapshot().session())
+        limits.max_events_per_cell > 4096 || !limits.max_logical_cells ||
+        limits.max_logical_cells > 65536 || input.session_id() != tree.snapshot().session())
     {
         throw std::invalid_argument("invalid generation limits or owner session");
     }
@@ -79,20 +80,25 @@ detail::generation_host& generation_session::impl::host(std::size_t id) const
 std::size_t generation_session::impl::add(ui::element_handle target, const mvvm::schema& schema,
                                           mvvm::collection_handle collection,
                                           const mvvm::collection_view& source,
-                                          entry_factory factory, generation_policy policy)
+                                          entry_factory factory, const generation_policy& policy)
 {
     check();
     (void)schema.describe(collection);
     const auto panel = tree.panel(target);
+    const auto* scroll = std::get_if<ui::scroll_layout>(&panel);
+    const bool valid_panel = policy.virtualization
+                                 ? scroll && scroll->vertical && !scroll->horizontal
+                                 : std::holds_alternative<ui::horizontal_layout>(panel) ||
+                                       std::holds_alternative<ui::vertical_layout>(panel) ||
+                                       std::holds_alternative<ui::grid_layout>(panel);
     if (hosts.size() == limits.max_hosts || tree.first_child(target).generation ||
         policy.capacity > generation_capacity::fixed ||
         policy.empty > empty_cell_policy::explicit_cells ||
         (policy.capacity == generation_capacity::dynamic &&
          (policy.count || policy.empty != empty_cell_policy::available)) ||
-        (policy.capacity == generation_capacity::fixed && policy.count > limits.max_cells) ||
-        (!std::holds_alternative<ui::horizontal_layout>(panel) &&
-         !std::holds_alternative<ui::vertical_layout>(panel) &&
-         !std::holds_alternative<ui::grid_layout>(panel)) ||
+        (policy.capacity == generation_capacity::fixed &&
+         policy.count > (policy.virtualization ? limits.max_logical_cells : limits.max_cells)) ||
+        !valid_panel ||
         std::any_of(hosts.begin(), hosts.end(),
                     [target](const auto& h)
                     {
@@ -103,8 +109,14 @@ std::size_t generation_session::impl::add(ui::element_handle target, const mvvm:
         throw std::invalid_argument("invalid generated host, capacity or source");
     }
 
-    hosts.push_back(std::make_unique<detail::generation_host>(
-        target, schema, collection, source, std::move(factory), policy, memory.get()));
+    auto host = std::make_unique<detail::generation_host>(target, schema, collection, source,
+                                                          std::move(factory), policy, memory.get());
+    if (policy.virtualization)
+    {
+        host->virtualized = detail::make_generation_virtual(schema, collection, policy, limits);
+    }
+
+    hosts.push_back(std::move(host));
     return hosts.size() - 1;
 }
 
@@ -127,6 +139,12 @@ generation_session::~generation_session()
 
     for (const auto& host : impl_->hosts)
     {
+        if (host->virtualized)
+        {
+            host->virtualized->navigation->active = false;
+            host->virtualized->navigation->source.reset();
+        }
+
         for (const auto& entry : host->entries)
         {
             entry->active = false;
@@ -138,7 +156,7 @@ generation_session::~generation_session()
 std::size_t generation_session::add(ui::element_handle host,
                                     std::shared_ptr<mvvm::view_model> model,
                                     mvvm::collection_handle collection, entry_factory factory,
-                                    generation_policy policy)
+                                    const generation_policy& policy)
 {
     impl_->check();
     if (!model)
@@ -168,7 +186,7 @@ std::size_t generation_session::add(ui::element_handle host,
 std::size_t generation_session::add(ui::element_handle host, const mvvm::schema& schema,
                                     mvvm::collection_handle collection,
                                     const mvvm::collection_view& source, entry_factory factory,
-                                    generation_policy policy)
+                                    const generation_policy& policy)
 {
     return impl_->add(host, schema, collection, source, std::move(factory), policy);
 }
@@ -184,6 +202,7 @@ void generation_session::replace(std::size_t id, const mvvm::collection_view& so
 
     host.pending = source;
     host.dirty->value = true;
+    host.dirty->source = true;
 }
 
 /// @brief Externally mutated entry-local state uses an explicit later publication boundary.
@@ -279,15 +298,4 @@ bool generation_session::selected(std::size_t id, mvvm::item_handle item) const
     return std::find(values.begin(), values.end(), item) != values.end();
 }
 
-/// @brief Restore logical fallback after the host captures the newly published geometry.
-void generation_session::restore_focus()
-{
-    impl_->check();
-    if (impl_->restore)
-    {
-        impl_->input.focus(impl_->input.can_focus(impl_->pending_focus) ? impl_->pending_focus
-                                                                        : ui::element_handle{});
-        impl_->restore = false;
-    }
-}
 } // namespace atlas::ui_content

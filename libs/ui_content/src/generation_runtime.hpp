@@ -125,6 +125,7 @@ class generation_runtime
         std::uint64_t frame); ///< Open every retained local model in deterministic creation order.
     void flush(); ///< Dispatch local model notifications before the shared domain synchronizes.
     void invalidate(); ///< Mark all authored hosts dirty for externally changed palette state.
+    bool measure(const ui::layout_snapshot& geometry); ///< Publish inside-padding viewport heights.
     generation_session session; ///< One transaction spans all authored generated hosts.
     std::map<assets::asset_ref, streaming::read_stamp>
         dependencies; ///< Exact template/material/model stamps.
@@ -132,6 +133,10 @@ class generation_runtime
         shaders;                      ///< Shared custom shader source for host registration.
     std::vector<event_action> events; ///< One declaration set per host for external preflight.
   private:
+    void configure_viewport(const element& host, const document& source, ui::element_handle target,
+                            std::size_t id, const construction& options); ///< Own navigation.
+    std::vector<std::pair<ui::element_handle, std::size_t>>
+        viewports_;                                         ///< Virtual host geometry routes.
     std::map<std::string, std::size_t, std::less<>> hosts_; ///< Authored-to-native source routes.
     std::vector<std::shared_ptr<compiled_entry>>
         templates_; ///< Host-specific compiled item handles.

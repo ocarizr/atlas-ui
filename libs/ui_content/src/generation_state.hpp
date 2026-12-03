@@ -1,5 +1,6 @@
 /** @file @brief Bounded generation owner state and isolated entry staging leases. */
 #pragma once
+#include "generation_virtual_state.hpp"
 #include <atlas/jobs/execution.hpp>
 #include <atlas/jobs/job_policy.hpp>
 #include <atlas/ui_content/item_generation.hpp>
@@ -11,7 +12,8 @@ namespace atlas::ui_content::detail
 /// @brief Weak source notifications retain no model/session ownership cycle.
 struct generation_dirty
 {
-    bool value = true; ///< Publication required, including initial construction.
+    bool value = true;  ///< Publication required, including initial construction.
+    bool source = true; ///< Rebuild exact geometry only when collection data changes.
 };
 
 /// @brief One collection notification coalesces to one later owner update.
@@ -27,6 +29,7 @@ class generation_observer final : public mvvm::observer
         if (const auto state = state_.lock())
         {
             state->value = true;
+            state->source = true;
         }
     } ///< Never mutate UI or register subscriptions during model dispatch.
   private:
@@ -36,7 +39,10 @@ class generation_observer final : public mvvm::observer
 /// @brief Entry resources remain retained by retired input handlers through lifecycle cleanup.
 struct generation_entry
 {
-    entry_ticket ticket; ///< Exact future/published association.
+    entry_ticket ticket;       ///< Exact future/published association.
+    ui::element_handle cell{}; ///< Outer virtual clip box; empty for retained stack/grid entries.
+    std::size_t index = 0; ///< Published logical ordinal, updated only after successful staging.
+    std::shared_ptr<generation_navigation> navigation{}; ///< Optional virtual logical bookmark.
     std::map<std::string, ui::element_handle, std::less<>> names; ///< Bounded scoped local IDs.
     std::vector<ui::element_handle> bindings;     ///< Retired together with this subtree.
     std::vector<std::shared_ptr<void>> resources; ///< Bounded explicit RAII ownership.
@@ -67,6 +73,8 @@ struct generation_host
     std::optional<mvvm::collection_view> pending; ///< Read-only source replacement.
     entry_factory factory;    ///< Compiled native/template construction and refresh.
     generation_policy policy; ///< Authored logical capacity and absence rules.
+    std::shared_ptr<generation_virtual_state> virtualized{}; ///< Optional vertical geometry owner.
+    generation_statistics stats{}; ///< Last successful logical/realized publication.
     std::shared_ptr<generation_dirty> dirty =
         std::make_shared<generation_dirty>(); ///< Observer target.
     mvvm::subscription subscription{};        ///< Released before model ownership.
@@ -77,7 +85,7 @@ struct generation_host
 
     generation_host(ui::element_handle host, const mvvm::schema& layout,
                     mvvm::collection_handle slot, const mvvm::collection_view& capture,
-                    entry_factory create, generation_policy capacity,
+                    entry_factory create, const generation_policy& capacity,
                     std::pmr::memory_resource* memory)
         : target(host), schema(layout), collection(slot), source(capture),
           factory(std::move(create)), policy(capacity), entries(0, memory), tickets(0, memory),
@@ -112,7 +120,7 @@ class generation_session::impl
     std::size_t add(ui::element_handle target, const mvvm::schema& schema,
                     mvvm::collection_handle collection, const mvvm::collection_view& source,
                     entry_factory factory,
-                    generation_policy policy);         ///< Stage source registration.
+                    const generation_policy& policy);  ///< Stage source registration.
     void publish(const std::stop_token& cancellation); ///< All dirty hosts share one commit.
     ui::element_tree& tree;                            ///< Borrowed live owner.
     ui::input_session& input;                          ///< Borrowed live routing owner.

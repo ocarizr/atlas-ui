@@ -1,0 +1,9 @@
+<ui version="4" kind="menu">
+  <model name="inventory" asset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001"/>
+  <entry-template name="card" asset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000002"/>
+  <element id="items" panel="scroll">
+    <generate template="card" model="inventory" collection="records"
+              capacity="fixed" count="1000" empty="explicit" virtual="vertical"
+              height-field="width" empty-height="20" overscan="2"/>
+  </element>
+</ui>

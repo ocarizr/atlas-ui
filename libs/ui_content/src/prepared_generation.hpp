@@ -60,4 +60,29 @@ template <class Archive> void prepared_generation_fields(Archive& format, docume
                         });
     }
 }
+
+/// @brief Append v14 extent policies without changing any v13 generation or widget record.
+template <class Archive> void prepared_virtualization_fields(Archive& format, document& source)
+{
+    for (auto& node : source.elements)
+    {
+        if (!node.generation)
+        {
+            continue;
+        }
+
+        format.optional(node.generation->policy.virtualization,
+                        [](auto& archive, generation_virtualization& options)
+                        {
+                            archive.fields(options.height, options.height_field,
+                                           options.empty_height);
+                            auto overscan = static_cast<std::uint32_t>(options.overscan);
+                            archive.field(overscan);
+                            if constexpr (Archive::reading)
+                            {
+                                options.overscan = overscan;
+                            }
+                        });
+    }
+}
 } // namespace atlas::ui_content::detail

@@ -28,3 +28,5 @@ atlas_export_library(atlas_ui_content ui_content ui_content)
 target_sources(atlas_ui_content PRIVATE src/drag_content.cpp)
 
 target_sources(atlas_ui_content PRIVATE src/flow_accessibility.cpp)
+
+target_sources(atlas_ui_content PRIVATE src/generation_virtual_geometry.cpp src/generation_virtual_layout.cpp src/generation_virtual_navigation.cpp src/generation_virtual_viewport.cpp)

@@ -10,6 +10,50 @@ namespace atlas::editor::tests
 /// @brief Reuse isolated catalog fixtures; every test owns its workers and storage.
 using generation_editor_test = ui_content::tests::generation_content_fixture;
 
+/// @brief A staged virtual mode converts a vertical host and remains one undoable source edit.
+TEST_F(generation_editor_test, InspectorPublishesVirtualExtentsAndUndoRestoresOrdinaryHost)
+{
+    document_session session{ui_content::parse_xml({read("generation_host.xml")}), {*storage}};
+    generation_inspector inspector;
+    const auto revision = session.revision_id();
+    EXPECT_TRUE(inspector.execute("virtual", session));
+    EXPECT_TRUE(inspector.execute("height-up", session));
+    EXPECT_EQ(session.revision_id(), revision);
+    EXPECT_TRUE(inspector.execute("apply", session));
+    const auto& node = session.document().elements.front();
+    if (!node.generation || !node.generation->policy.virtualization)
+    {
+        FAIL() << "Missing virtual generation descriptor";
+        return;
+    }
+
+    EXPECT_EQ(node.generation->policy.virtualization->height, 21);
+    EXPECT_TRUE(std::holds_alternative<ui::scroll_layout>(node.panel));
+    EXPECT_EQ(session.generation_statistics().logical, 3);
+    EXPECT_EQ(session.generation_statistics().realized, 0);
+    EXPECT_TRUE(session.undo());
+    const auto undone = session.document().elements.front().generation;
+    if (!undone)
+    {
+        FAIL() << "Missing ordinary generation descriptor";
+        return;
+    }
+
+    EXPECT_FALSE(undone->policy.virtualization);
+    EXPECT_TRUE(
+        std::holds_alternative<ui::vertical_layout>(session.document().elements.front().panel));
+    EXPECT_TRUE(session.redo());
+    const auto redone = session.document().elements.front().generation;
+    if (!redone || !redone->policy.virtualization)
+    {
+        FAIL() << "Missing restored virtual descriptor";
+        return;
+    }
+
+    EXPECT_EQ(redone->policy.virtualization->height, 21);
+    EXPECT_EQ(session.generation_height_fields(*redone), std::vector<std::string>{"width"});
+}
+
 /// @brief Invalid settings preserve the source, preview, revision and history.
 TEST_F(generation_editor_test, GenerationEditIsOneUndoableSourceRevision)
 {

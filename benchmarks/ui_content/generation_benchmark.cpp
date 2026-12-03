@@ -152,6 +152,7 @@ int main(int argc, char** argv)
         atlas::jobs::workloads::verify_allocation_counter();
         atlas::jobs::job_system jobs{4};
         using namespace atlas::ui_content::benchmarks;
+        run_virtual_generation(jobs.dispatcher(), smoke);
         for (const auto count :
              {std::size_t{0}, std::size_t{5}, std::size_t{10}, std::size_t{128}, admitted_maximum})
         {

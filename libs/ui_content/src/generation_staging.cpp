@@ -28,8 +28,7 @@ bool same_cell(const entry_ticket& ticket, std::optional<mvvm::item_handle> item
 /// @brief Retire complete old subtrees and remember the removed logical focus index.
 std::optional<std::size_t> retire_generation(generation_candidate& candidate,
                                              ui::subtree_transaction& edit,
-                                             std::span<const ui::element_handle> focused_ancestors,
-                                             std::size_t count)
+                                             std::span<const ui::element_handle> focused_ancestors)
 {
     auto& host = candidate.host;
     std::optional<std::size_t> removed_focus;
@@ -37,7 +36,7 @@ std::optional<std::size_t> retire_generation(generation_candidate& candidate,
     {
         const auto& old = host.entries[old_index];
         bool keep = false;
-        for (std::size_t i = 0; i < count; ++i)
+        for (std::size_t i = candidate.range.first; i < candidate.range.last; ++i)
         {
             const auto item = i < candidate.source.size() ? std::optional{candidate.source.item(i)}
                                                           : std::nullopt;
@@ -49,8 +48,11 @@ std::optional<std::size_t> retire_generation(generation_candidate& candidate,
             continue;
         }
 
-        if (std::find(focused_ancestors.begin(), focused_ancestors.end(), old->ticket.root) !=
-            focused_ancestors.end())
+        if (std::ranges::any_of(focused_ancestors,
+                                [&old](const auto target)
+                                {
+                                    return target == old->ticket.root;
+                                }))
         {
             removed_focus = old_index;
         }
@@ -60,7 +62,7 @@ std::optional<std::size_t> retire_generation(generation_candidate& candidate,
             edit.retire(binding);
         }
 
-        edit.tree().remove(edit.staged(old->ticket.root));
+        edit.tree().remove(edit.staged(old->cell.generation ? old->cell : old->ticket.root));
     }
 
     return removed_focus;
@@ -73,7 +75,7 @@ stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
                  std::span<const ui::element_handle> focused_ancestors)
 {
     auto& host = candidate.host;
-    const auto count = generation_count(host, candidate.source);
+    const auto count = candidate.range.size();
     candidate.entries.reserve(count);
     candidate.tickets.reserve(count);
     candidate.selection.reserve(host.selection.size());
@@ -85,11 +87,12 @@ stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
         }
     }
 
-    const auto removed_focus = retire_generation(candidate, edit, focused_ancestors, count);
+    const auto parent = stage_generation_canvas(candidate, edit);
+    const auto removed_focus = retire_generation(candidate, edit, focused_ancestors);
 
     std::pmr::vector<ui::element_handle> ordered(0, candidate.entries.get_allocator().resource());
     ordered.reserve(count);
-    for (std::size_t i = 0; i < count; ++i)
+    for (std::size_t i = candidate.range.first; i < candidate.range.last; ++i)
     {
         const auto item =
             i < candidate.source.size() ? std::optional{candidate.source.item(i)} : std::nullopt;
@@ -100,6 +103,8 @@ stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
                                       });
         const bool creating = old == host.entries.end();
         auto entry = creating ? std::make_shared<detail::generation_entry>() : *old;
+        const auto cell =
+            host.virtualized ? stage_generation_cell(candidate, edit, i, entry) : parent;
         if (creating)
         {
             if (serial == std::numeric_limits<std::uint64_t>::max())
@@ -107,8 +112,13 @@ stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
                 throw std::overflow_error("generated binding identities exhausted");
             }
 
-            const auto root = edit.tree().create(edit.staged(host.target));
+            const auto root = edit.tree().create(cell);
             entry->ticket = {session, candidate.id, ++serial, item, i, edit.published(root)};
+            if (host.virtualized)
+            {
+                entry->cell = edit.published(cell);
+                entry->navigation = host.virtualized->navigation;
+            }
         }
 
         detail::entry_draft draft{edit, candidate.source, entry, limits, creating};
@@ -140,11 +150,11 @@ stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
 
         candidate.entries.push_back(entry);
         candidate.tickets.push_back(entry->ticket);
-        ordered.push_back(context.root());
+        ordered.push_back(entry->cell.generation ? cell : context.root());
     }
 
-    edit.order_children(edit.staged(host.target), ordered);
-    if (removed_focus)
+    edit.order_children(parent, ordered);
+    if (removed_focus && !host.virtualized)
     {
         const auto available = std::min(count, candidate.source.size());
         return available ? candidate.tickets[std::min(*removed_focus, available - 1)].root
