@@ -1,8 +1,28 @@
 if(renderer-jobs IN_LIST atlas_requested_components)
+    add_executable(atlas_renderer_frame_benchmark frame_allocation_benchmark.cpp
+        ../jobs/allocation_counter.cpp ../jobs/allocation_counter_check.cpp)
+    target_link_libraries(atlas_renderer_frame_benchmark PRIVATE atlas::renderer)
+    target_compile_definitions(atlas_renderer_frame_benchmark PRIVATE
+        ATLAS_BENCHMARK_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}-$<CONFIG>")
+    atlas_configure_target(atlas_renderer_frame_benchmark)
+    if(BUILD_TESTING)
+        add_test(NAME renderer_frame_benchmark_smoke
+            COMMAND atlas_renderer_frame_benchmark --snapshot-only)
+        set_tests_properties(renderer_frame_benchmark_smoke PROPERTIES
+            LABELS renderer-jobs TIMEOUT 60)
+    endif()
     add_executable(atlas_renderer_benchmark recording_benchmark.cpp)
     target_link_libraries(atlas_renderer_benchmark PRIVATE atlas::renderer_jobs)
     atlas_configure_target(atlas_renderer_benchmark)
     if(ATLAS_BUILD_WINDOWS_INTEGRATION)
+        if(BUILD_TESTING)
+            add_test(NAME renderer_frame_storage_budget
+                COMMAND atlas_renderer_frame_benchmark --verify-storage)
+            set_tests_properties(renderer_frame_storage_budget PROPERTIES
+                LABELS renderer-jobs TIMEOUT 90)
+        endif()
+        add_custom_command(TARGET atlas_renderer_frame_benchmark POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_renderer_frame_benchmark>")
         add_custom_command(TARGET atlas_renderer_benchmark POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_renderer_benchmark>")
     endif()

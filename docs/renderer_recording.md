@@ -57,8 +57,11 @@ simulation. CPU completion order never changes GPU submission order. All lists
 enter one ordered queue submission and share one completion token.
 
 Each in-flight frame retains its command lists, allocators and attachment heaps
-until its fence completes. Pool metadata uses the device PMR resource; temporary
-partitions, resolved packets and task bookkeeping use normal CPU allocation.
+until its fence completes. The coordinator retains one shared snapshot owner through
+joined recording and metadata publication. Resolved bindings borrow its immutable
+pass descriptions and draw packets; these CPU references do not escape submission.
+Pool metadata uses the device PMR resource; temporary partitions, resolved binding
+vectors and task bookkeeping use normal CPU allocation.
 Native task status objects are isolated on 64-byte boundaries. Recording borrows
 already retained resource/pipeline pointers instead of updating shared reference
 counts per draw. This does not guarantee absence of false sharing in caller data
@@ -83,6 +86,11 @@ rejects reentrant store/pipeline operations while resolved work is recording.
 Defer those operations to a safe coordinator point. The guard releases on success
 or failure. Destroying the currently submitting renderer violates its lifetime
 contract and terminates.
+
+A coordinator callback can replace the caller's `frame_plan` owner without changing
+the currently submitted snapshot. This lifetime guarantee does not permit concurrent
+assignment to the same `frame_plan` object from another thread. Reuse or share an
+existing immutable snapshot for unchanged content instead of rebuilding nested draws.
 
 Inherited diagnostics expose `renderer.record.batch` on recording threads and
 `renderer.record.join` on the coordinator under `ATLAS_PROFILING=auto|on|off`.

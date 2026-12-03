@@ -28,10 +28,10 @@ draw_packet draw;
 draw.pipeline = renderer.create_pipeline({});
 draw.vertices = geometry;
 draw.vertex_count = 3;
-pass_description pass;
+std::array<pass_description, 1> passes{};
+auto& pass = passes.front();
 pass.color.target = output;
 pass.draws.push_back(draw);
-const std::array passes{pass};
 const frame_plan frame{passes};
 const auto completion = renderer.submit(frame);
 surface.present(resources, output); // Surface extent must match the output.
@@ -140,6 +140,12 @@ Glyph shaping, atlas packing and material asset authoring belong above this API.
 - `frame_plan` deep-copies pass values and nested draw vectors. Subsequent caller
   mutation cannot alter the snapshot. Handles describe identities, not ownership:
   releasing a referenced handle before submission makes the snapshot invalid.
+- Reuse an existing `frame_plan` for unchanged content; copying it shares immutable
+  storage without allocating. Reconstruct it when descriptions change. The span
+  returned by `passes()` is borrowed and requires a surviving owner of that snapshot.
+- Both `submit` overloads pin the snapshot and use the same complete validation
+  and borrowed-parameter resolution. Supplying an executor changes recording policy,
+  not ownership or validation. There is no separate fast/legacy submission API.
 - Validation resolves the entire snapshot and simulates resource states and
   initialization in stable pass order before recording. A later pass can sample
   a stored earlier target without a CPU wait. Sampling the active color attachment
@@ -199,3 +205,8 @@ unchanged. These checks do not establish hardware throughput or device recovery.
 [Content preparation](renderer_content.md) and [render-host lifecycle](render_host.md)
 are separate consumers. The fixed primitive ABI does not implement indexed/instanced
 geometry, MSAA, general material layouts, lighting or UI semantics.
+
+The [frame allocation measurements](renderer_frame_allocations.md) compare immutable
+snapshot copies and complete submission before and after removing redundant resolved
+description copies. Submission pins one shared snapshot and borrows its immutable
+parameters through joined recording, while retaining complete validation each time.

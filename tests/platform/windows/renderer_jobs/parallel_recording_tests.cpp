@@ -122,6 +122,32 @@ TEST_F(parallel_recording_test, matches_sequential_pixels_and_reuses_completed_c
     EXPECT_EQ(profile->statistics().errors, 0U);
 }
 
+/// @brief Joined recording pins its input even when a coordinator callback replaces the caller's
+/// owner.
+TEST_F(parallel_recording_test, retains_snapshot_during_caller_replacement)
+{
+    auto pass = description();
+    renderer::frame_plan frame{std::array{pass}};
+    resources.wait(renderer.submit(frame));
+    const auto reference = resources.readback(target);
+    for (auto& draw : pass.draws)
+    {
+        draw.tint = {0, 1, 0, 1};
+    }
+
+    const renderer::frame_plan replacement{std::array{pass}};
+    callback_executor callbacks;
+    callbacks.callback = [&]
+    {
+        frame = replacement;
+    };
+    resources.wait(renderer.submit(frame, callbacks, {1, 4, true}));
+    EXPECT_EQ(renderer.last_recording().worker_batches, 4U);
+    EXPECT_EQ(resources.readback(target), reference);
+    resources.wait(renderer.submit(frame));
+    EXPECT_NE(resources.readback(target), reference);
+}
+
 /// @brief Small frames bypass scheduler admission entirely, even if its pool has shut down.
 TEST_F(parallel_recording_test, keeps_small_work_on_coordinator)
 {

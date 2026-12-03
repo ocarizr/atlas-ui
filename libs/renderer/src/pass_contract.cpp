@@ -69,7 +69,7 @@ frame_plan::frame_plan(std::span<const pass_description> passes)
     }
 }
 
-/// @brief Borrow the immutable snapshot without exposing mutable storage.
+/// @brief Borrow immutable storage whose lifetime is protected by any retained snapshot owner.
 std::span<const pass_description> frame_plan::passes() const noexcept
 {
     return *passes_;

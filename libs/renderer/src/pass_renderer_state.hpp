@@ -77,14 +77,15 @@ class pass_renderer::impl
     pipeline_entry& get(pipeline_handle handle); ///< Check provenance, generation and coordinator.
     completion_token
     submit(const frame_plan& frame, recording_executor* executor,
-           recording_options options); ///< Shared validation and transactional commit path.
-    detail::resolved_draw resolve_draw(
-        const draw_packet& draw, const detail::resolved_pass& pass,
-        std::vector<scheduled_resource>& states,
-        std::vector<std::uint32_t>& descriptors); ///< Validate one draw's bindings and ranges.
-    std::vector<detail::resolved_pass>
-    resolve(const frame_plan& frame, std::vector<scheduled_resource>& states,
-            std::vector<std::uint32_t>& descriptors); ///< Validate without GPU side effects.
+           recording_options options); ///< Pin once, fully validate, join recording and commit.
+    detail::resolved_draw
+    resolve_draw(const draw_packet& draw, const detail::resolved_pass& pass,
+                 std::vector<scheduled_resource>& states,
+                 std::vector<std::uint32_t>&
+                     descriptors); ///< Validate bindings and borrow the pinned packet.
+    std::vector<detail::resolved_pass> resolve(
+        const frame_plan& frame, std::vector<scheduled_resource>& states,
+        std::vector<std::uint32_t>& descriptors); ///< Fully validate; results borrow frame storage.
     std::shared_ptr<resource_store::impl> resources; ///< Retain device and all resource registries.
     pass_limits limits;                              ///< Bounded admission policy.
     std::unique_ptr<detail::pass_backend> backend;   ///< Selected platform adapter.
