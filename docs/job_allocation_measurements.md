@@ -9,12 +9,14 @@ materially improve the useful phased workload. Keep the existing production
 allocator and scheduler. The benchmark now provides a repeatable baseline for a
 future candidate; this study does not claim a production memory optimization.
 
-## Workload and reproduction
+## Baseline reproduction and experiment provenance
 
 The baseline is `55199d0e8ac2eb9d03d0d6c255abffa9973ec81c` plus the benchmark's
 allocation-study mode. Measurements were collected on 2026-12-03, Windows x64,
 20 hardware threads, Intel Family 6 Model 198 Stepping 2, MSVC 19.44.35229.0,
 Release, default AUTO job sanitizer disabled. Worker affinity was not pinned.
+The committed mode is documented in the [workload guide](job_workloads.md),
+including its interval boundaries, schema and counter exclusions.
 
 ```powershell
 . ./scripts/initialize_toolchain.ps1
@@ -34,13 +36,18 @@ root/child structure models the dispatch patterns used by
 [`executor.cpp`](../libs/renderer_jobs/src/executor.cpp), without pretending to
 measure a complete application frame.
 
-Compare baseline and candidate binaries in alternating order across five process
-pairs. Report the median of 35 short-case duration samples and 35 separate
-allocation censuses, or 75 phased duration samples and five censuses. Pool creation
-and worker startup are excluded; warmup uses the same topology as measurement.
-Timing runs disable allocation counting. Censuses include producer threads and
-handle-vector allocations. They count successful replacement C++ new requests,
-including aligned new, rather than live bytes, process working set or OS calls.
+These commands reproduce the committed baseline and correctness checks. They do
+not enable a pool or reproduce the candidate: its implementation, focused tests
+and lock instrumentation were local experiments and are not retained in this
+branch. The candidate description and tables below are a historical evaluation,
+not a second supported benchmark configuration.
+
+For the recorded comparison, baseline and candidate binaries ran in alternating
+order across five process pairs. The tables use medians of 35 short-case duration
+samples and 35 separate allocation censuses, or 75 phased duration samples and five
+censuses. Worker-runtime and metadata-cache creation were excluded; warmup used
+the measured topology. Request and byte counts follow the workload guide's census
+contract and do not measure live memory or process working set.
 
 ## Candidate evaluated
 
@@ -90,9 +97,10 @@ the pool's upstream: routing misses through a runtime-DLL implementation of
 | Chains, 4 producers | 4 | 15362 | 10000 | 2279.4 | 2769.1 |
 
 Four-producer elapsed time increased by 16–26% with one worker, and 19–21% with
-four workers. Request reductions of roughly 29–40% did not offset synchronization
-and ownership costs in these short cases. This is an observed result, not proof
-that all pooling strategies regress.
+four workers. The candidate took longer despite roughly 29–40% fewer requests.
+The measurements do not isolate the contributions of cache locking, ownership,
+size-class rounding or other effects, and do not prove that all pooling strategies
+regress.
 
 Four-worker requested backing bytes, measured independently of timing:
 
@@ -129,7 +137,10 @@ The wrapper adds clock/counter overhead and changes condition-variable plumbing.
 Acquisition duration includes uncontended lock cost, scheduling and preemption,
 not only blocked time. These totals are diagnostic observations from one run,
 not a subtraction to apply to uninstrumented wall times. Each runtime includes
-warmup, seven timed batches, seven census batches and teardown. Four-worker totals:
+warmup, seven timed batches, seven census batches and teardown. This diagnostic
+run preceded producer-vector preallocation in the final benchmark; its totals
+must not be treated as a matched decomposition of the final duration samples.
+Four-worker totals:
 
 | Case | Baseline acquisitions | Baseline acquire / hold ms | Pool acquisitions | Pool acquire / hold ms |
 | --- | ---: | ---: | ---: | ---: |

@@ -22,13 +22,13 @@ struct study_case
 {
     /// @brief Report label identifying this submission topology.
     const char* name;
-    /// @brief Number of concurrently submitting coordinator threads.
+    /// @brief Submit on the caller for one producer, or on four joined coordinator threads.
     std::size_t producers;
     /// @brief Whether each producer submits a linear dependency chain.
     bool chain;
 };
 
-/// @brief Submit short ready work or dependency chains, retaining all handles until idle.
+/// @brief Submit empty-body work, validate every result and release retained handles after idle.
 void batch(job_system& runtime, const study_case& scenario)
 {
     constexpr std::size_t tasks_per_producer = 256;
@@ -74,7 +74,7 @@ void batch(job_system& runtime, const study_case& scenario)
 }
 } // namespace
 
-/// @brief Measure warmed repeated batches with retained results and competing producers.
+/// @brief Emit fixed short-task samples with counting disabled during duration measurements.
 void write_allocation_study(std::ostream& output)
 {
     verify_allocation_counter();

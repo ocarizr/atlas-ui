@@ -15,6 +15,10 @@ Direct tasks share one completion state for status, result and waits. Completed
 handle waits avoid the scheduler mutex; pending waits still cooperate with the
 caller's notification queue. See the [workload guide](../../docs/job_workloads.md)
 for allocation/timing methodology and measurement limits.
+Task/link metadata still uses ordinary allocation and the scheduler's shared
+mutex. The [allocation evaluation](../../docs/job_allocation_measurements.md)
+records the rejected bounded-cache experiment; it did not introduce a production
+pool or change scoped scratch ownership.
 
 The [follow-up backlog](https://github.com/ocarizr/atlas-ui/issues/24) records outstanding
 production contracts, safety/observability limits and deferred optimization gates.
