@@ -9,6 +9,20 @@
 
 namespace atlas::jobs::tests
 {
+/// @brief New capture fields must not shift existing positional record initializers.
+TEST(trace_tests, preserves_existing_record_aggregate_prefix)
+{
+    using ns = std::chrono::nanoseconds; ///< Public record timestamps use nanosecond offsets.
+    const task_trace record{1,     0,     1,     job_priority::normal,  "name", "category", {},
+                            0,     false, false, job_status::succeeded, ns{1},  ns{2},      ns{3},
+                            ns{4}, {}};
+    EXPECT_EQ(record.submitted, ns{1});
+    EXPECT_EQ(record.started, ns{2});
+    EXPECT_EQ(record.body_finished, ns{3});
+    EXPECT_EQ(record.completed, ns{4});
+    EXPECT_EQ(record.queued, ns{});
+}
+
 /// @brief Verify cancelled dispatch records priority and suppressed execution.
 TEST(trace_tests, cancelled_dispatch_records_priority_and_suppressed_execution)
 {

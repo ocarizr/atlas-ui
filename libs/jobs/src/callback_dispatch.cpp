@@ -19,6 +19,7 @@ bool scheduler::is_idle() const
 /// @brief Select weighted ready work, preserving affine notifications and fixed-worker ownership.
 void scheduler::take_work(ready_queue& work, std::size_t worker_index)
 {
+    const scheduler_profile_scope measurement{profile.get(), scheduler_metric::queue_selection};
     auto& local = worker_mailboxes[worker_index]->ready;
     if (!local.empty() && (queue.empty() || callback_turn[worker_index]))
     {
@@ -80,7 +81,7 @@ bool scheduler::dispatch_one(const std::shared_ptr<callback_mailbox>& mailbox)
     {
         const std::lock_guard lock{mutex};
         --retiring;
-        available.notify_all();
+        notify_available();
     }
 
     return true;

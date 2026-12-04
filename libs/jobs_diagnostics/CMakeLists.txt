@@ -4,7 +4,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     find_package(atlas_jobs 0.2.0 CONFIG REQUIRED)
     find_package(atlas_diagnostics 0.2.0 CONFIG REQUIRED)
 endif()
-add_library(atlas_jobs_diagnostics STATIC src/observer.cpp)
+add_library(atlas_jobs_diagnostics STATIC src/observer.cpp src/causal_trace.cpp)
 add_library(atlas::jobs_diagnostics ALIAS atlas_jobs_diagnostics)
 target_include_directories(atlas_jobs_diagnostics PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)

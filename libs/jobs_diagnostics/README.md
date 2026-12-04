@@ -23,8 +23,9 @@ capture->write_chrome_trace(storage_stream);
 Either destination may be null, but not both. The observer keeps destinations alive.
 The game/editor composition root currently injects the logging destination; capture
 is enabled by supplying a profiler when build policy permits probes. A profile-only
-adapter request returns null when probes are compiled out. There is no global capture or file
-output hidden in job execution.
+adapter request returns null when probes are compiled out or the capture is disabled.
+A logger-only request returns null when every emitted jobs severity is filtered.
+The adapter never creates a global capture or opens files.
 
 Completed direct tasks generate an execution duration and a completion instant.
 Job/parent IDs, outcome, priority, dependency wait, ready-queue wait, join and total
@@ -50,8 +51,12 @@ nonblocking by the scheduler.
 
 Instrumentation is opt-in, allocates while capturing/logging, and changes timings.
 Measure scheduler performance with and without it. Capture limits/drops and logging
-errors must remain visible to diagnostics consumers. The adapter does not provide
-live editor visualization, full causal dependency flows or lock-contention capture.
+errors must remain visible to diagnostics consumers. The terminal observer does not
+provide live editor visualization or dependency flows. The separate `write_causal_trace`
+adapter exports dependencies and descendant joins from bounded native snapshots with
+runtime/batch identities. Opt-in scheduler histograms attribute lock contention,
+preparation, dispatch and completion. See [causal profiling and instrumentation
+cost](../../docs/job_profiling.md) for contracts, disabled paths and repeatable probes.
 Consumer frame budgets are not established by these observations.
 
 Build/install `atlas_jobs` 0.2.x and `atlas_diagnostics` 0.2.x first, then configure

@@ -130,6 +130,6 @@ void scheduler::close_mailbox(const std::shared_ptr<callback_mailbox>& mailbox)
         queue.push(entries, task->options.priority);
     }
 
-    available.notify_all();
+    notify_available();
 }
 } // namespace atlas::jobs::detail

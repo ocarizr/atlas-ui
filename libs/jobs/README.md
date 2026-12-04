@@ -189,7 +189,7 @@ Handles expose runtime-local IDs and category views, retained as long as the han
 Tracing is disabled by default. When enabled, the runtime keeps at most the first
 `trace_capacity` admitted incremental tasks. Records include IDs, parent joins,
 prerequisite IDs, worker index, terminal outcome, scratch usage and submission,
-callback-start/end and completion timestamps relative to runtime creation.
+readiness, callback-start/end and completion timestamps relative to runtime creation.
 `pending` counts admitted records not completed yet; `dropped` exposes capacity
 exhaustion. A bounded snapshot is not a complete trace when either is nonzero.
 Task records contain no callbacks, borrowed buffers or exception objects.
@@ -203,6 +203,10 @@ Scheduling order and timestamp values are observations, not deterministic output
 Skipped records describe dispatch/cleanup intervals; their callbacks did not run.
 Rebuild consumers with the matching exported headers/library. String-name call
 sites remain valid, but mixing previously compiled interfaces is not supported.
+
+See [causal profiling and instrumentation cost](../../docs/job_profiling.md) for
+combined runtime snapshots and opt-in scheduler lock/stage distributions.
+Task timing remains available with those diagnostics disabled.
 
 ## Build, install and reuse
 

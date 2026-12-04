@@ -11,6 +11,27 @@
 
 namespace atlas::jobs_diagnostics::tests
 {
+/// @brief Immutable logging filters that reject every emitted outcome need no terminal delivery.
+TEST(integration_tests, omits_observer_when_all_outcome_severities_are_filtered)
+{
+    diagnostics::logging_options options;
+    options.level = diagnostics::log_level::off;
+    EXPECT_FALSE(make_observer(std::make_shared<diagnostics::logger>(options), {}));
+    options.level = diagnostics::log_level::error;
+    EXPECT_TRUE(make_observer(std::make_shared<diagnostics::logger>(options), {}));
+}
+
+/// @brief A runtime-disabled immutable capture must not install a terminal observer.
+TEST(integration_tests, omits_runtime_disabled_profile_only_observer)
+{
+    diagnostics::profiling_options options;
+    options.enabled = false;
+    const auto capture = std::make_shared<diagnostics::profiler>(options);
+    EXPECT_FALSE(make_observer({}, capture));
+    EXPECT_EQ(capture->statistics().recorded, 0U);
+    EXPECT_EQ(capture->statistics().errors, 0U);
+}
+
 /// @brief A profile-only integration must not install an idle observer when capture is compiled
 /// out.
 TEST(integration_tests, omits_profile_only_observer_when_probes_are_disabled)

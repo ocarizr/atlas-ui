@@ -27,7 +27,7 @@ class signal_gate
                        });
     }
 
-    /// @brief Wait for the controlled scenario signal with the configured diagnostic timeout.
+    /// @brief Wait for explicit release; owning tests must arrange teardown to open the gate.
     void wait() const
     {
         future_.wait();

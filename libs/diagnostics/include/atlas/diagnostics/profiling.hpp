@@ -10,9 +10,11 @@
 #include <cstdint>
 #include <iosfwd>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace atlas::diagnostics
 {
@@ -65,7 +67,7 @@ struct event_context
     std::string_view origin{};
 };
 
-/// @brief Reject invalid configuration, handles or descriptors before mutating execution state.
+/// @brief Require positive event/string budgets and process identity.
 ///
 /// @param options Explicit validated configuration/policy for this instance.
 void validate(const profiling_options& options);
@@ -84,19 +86,18 @@ class profiler
     ///
     /// @param options Explicit validated configuration/policy for this instance.
     explicit profiler(profiling_options options = {});
-    /// @brief Release profiler resources and complete its scoped cleanup.
+    /// @brief Release retained capture storage.
     ~profiler();
-    /// @brief Create an empty bounded steady-clock event capture with explicit configuration.
+    /// @brief Captures cannot be copied.
     profiler(const profiler&) = delete;
-    /// @brief Disable copy construction/assignment to preserve unique lifecycle ownership.
+    /// @brief Captures cannot be reassigned.
     profiler& operator=(const profiler&) = delete;
     /// @brief Read immutable capture enablement without taking the event mutex.
     [[nodiscard]] bool enabled() const noexcept;
     /// @brief Record a validated steady-clock execution interval on the original execution thread.
     ///
-    /// @param name Case-sensitive diagnostic or metric name; metric names must be nonempty bounded
-    /// UTF-8.
-    /// @param category Diagnostic grouping or severity override key.
+    /// @param name Nonempty UTF-8 event name, copied on admission.
+    /// @param category UTF-8 grouping label; empty is allowed.
     /// @param start Steady-clock start at or after this profiler's creation.
     /// @param end Steady-clock end not preceding start.
     /// @param context Optional borrowed correlation metadata copied during capture.
@@ -106,23 +107,20 @@ class profiler
                   std::thread::id thread = std::this_thread::get_id()) noexcept;
     /// @brief Record a point-in-time observation without implying an execution interval.
     ///
-    /// @param name Case-sensitive diagnostic or metric name; metric names must be nonempty bounded
-    /// UTF-8.
-    /// @param category Diagnostic grouping or severity override key.
+    /// @param name Nonempty UTF-8 event name, copied on admission.
+    /// @param category UTF-8 grouping label; empty is allowed.
     /// @param context Optional borrowed correlation metadata copied during capture.
     bool instant(std::string_view name, std::string_view category,
                  event_context context = {}) noexcept;
     /// @brief Record a numeric event in the profiling timeline; this is not metric aggregation.
     ///
-    /// @param name Case-sensitive diagnostic or metric name; metric names must be nonempty bounded
-    /// UTF-8.
-    /// @param category Diagnostic grouping or severity override key.
-    /// @param value Finite numeric observation; gauges accept negative values.
+    /// @param name Nonempty UTF-8 event name, copied on admission.
+    /// @param category UTF-8 grouping label; empty is allowed.
+    /// @param value Finite numeric trace observation; negative values are allowed.
     bool counter(std::string_view name, std::string_view category, double value) noexcept;
     /// @brief Return an observational snapshot of this instance's counters without resetting them.
     [[nodiscard]] profile_statistics statistics() const;
-    /// @brief Discard collected profiling events and reset capture accounting for a new capture
-    /// window.
+    /// @brief Clear events/tracks and counts while retaining the epoch and event capacity.
     void clear();
     /// Takes an owning snapshot before writing. Storage and stream lifetime belong to the caller.
     void write_chrome_trace(std::ostream& output) const;
@@ -139,25 +137,21 @@ class profiler
 class profile_scope
 {
   public:
-    /// Labels are owned; the profiler must survive this scope.
+    /// Own enabled labels; the borrowed profiler must outlive the scope.
     profile_scope(profiler& capture, std::string_view name, std::string_view category) noexcept;
     /// @brief Record the elapsed interval only if owned scope-label initialization succeeded.
     ~profile_scope();
-    /// @brief Copy scope labels and capture start time while borrowing a profiler that must outlive
-    /// the scope.
+    /// @brief Disable copying so each scope records at most one interval.
     profile_scope(const profile_scope&) = delete;
-    /// @brief Disable copy construction/assignment to preserve unique lifecycle ownership.
+    /// @brief Disable assignment to preserve unique scope ownership.
     profile_scope& operator=(const profile_scope&) = delete;
 
   private:
     /// @brief Borrowed profiler; the enclosing duration scope must be destroyed first.
     profiler& capture_;
-    /// @brief Owned diagnostic scope label retained across temporary input strings.
-    std::string name_, category_;
+    /// @brief Owned (name, category), constructed only when capture is enabled.
+    std::optional<std::pair<std::string, std::string>> labels_;
     /// @brief Scope's steady-clock start captured before its measured body.
     profiler::clock::time_point start_;
-    /// @brief Whether scope label ownership initialized successfully and a duration may be
-    /// recorded.
-    bool ready_{false};
 };
 } // namespace atlas::diagnostics

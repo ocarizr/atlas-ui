@@ -100,7 +100,7 @@ CI runs the study under the existing `jobs-benchmark` label as a correctness smo
 check. The [task/link pool evaluation](job_allocation_measurements.md) records the
 historical experiment, measurements and decision to retain the current allocator.
 
-### Allocation counter shared by both modes
+### Allocation counter
 
 The census replaces ordinary/array/aligned C++ new/delete only in this executable.
 It counts successful requests routed through those replacements during the
@@ -132,8 +132,10 @@ Scratch reservations are per owning task and are already released on completion.
 Summing them reports total scope reservations, not their concurrent process peak.
 A child using a parent's resource charges that parent. Traces with dropped or
 pending records fail benchmark collection rather than silently producing partial
-metrics. Full causal/lock tracing, automatic grain policies and work stealing
-remain measurement-driven follow-up work. The evaluated metadata pool was rejected;
+metrics. [Causal snapshot export and opt-in scheduler cost distributions](job_profiling.md)
+provide separate dependency/lock evidence; the phased XML remains a work-only
+lower bound. Exact critical-path reconstruction, automatic grain policies and work
+stealing remain follow-up work. The evaluated metadata pool was rejected;
 the study does not add production task/link pooling.
 
 The short-task mode emits `<job_allocation_study schema_version="1">` with compiler,

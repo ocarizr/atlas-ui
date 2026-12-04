@@ -49,12 +49,12 @@ bool profiler::impl::record(std::string_view name, std::string_view category,
                             std::thread::id thread, detail::event_phase phase,
                             double value) noexcept
 {
-    const std::lock_guard lock{mutex};
     if (!options.enabled)
     {
         return false;
     }
 
+    const std::lock_guard lock{mutex};
     if (name.empty() || start < epoch || end < start || !std::isfinite(value) ||
         !detail::valid_utf8(name) || !detail::valid_utf8(category) ||
         !detail::valid_utf8(context.result) || !detail::valid_utf8(context.origin))
@@ -137,6 +137,11 @@ bool profiler::duration(std::string_view name, std::string_view category, clock:
 bool profiler::instant(std::string_view name, std::string_view category,
                        event_context context) noexcept
 {
+    if (!enabled())
+    {
+        return false;
+    }
+
     const auto now = clock::now();
     return impl_->record(name, category, now, now, context, std::this_thread::get_id(),
                          detail::event_phase::instant, 0);
@@ -145,6 +150,11 @@ bool profiler::instant(std::string_view name, std::string_view category,
 /// @brief Record a numeric event in the profiling timeline; this is not metric aggregation.
 bool profiler::counter(std::string_view name, std::string_view category, double value) noexcept
 {
+    if (!enabled())
+    {
+        return false;
+    }
+
     const auto now = clock::now();
     return impl_->record(name, category, now, now, {}, std::this_thread::get_id(),
                          detail::event_phase::counter, value);
@@ -170,13 +180,17 @@ void profiler::clear()
 /// scope.
 profile_scope::profile_scope(profiler& capture, std::string_view name,
                              std::string_view category) noexcept
-    : capture_{capture}, start_{profiler::clock::now()}
+    : capture_{capture}
 {
+    if (!capture.enabled())
+    {
+        return;
+    }
+
+    start_ = profiler::clock::now();
     try
     {
-        name_ = name;
-        category_ = category;
-        ready_ = true;
+        labels_.emplace(name, category);
     }
     catch (...)
     {
@@ -187,9 +201,9 @@ profile_scope::profile_scope(profiler& capture, std::string_view name,
 /// @brief Record the elapsed interval only if owned scope-label initialization succeeded.
 profile_scope::~profile_scope()
 {
-    if (ready_)
+    if (labels_)
     {
-        (void)capture_.duration(name_, category_, start_, profiler::clock::now());
+        (void)capture_.duration(labels_->first, labels_->second, start_, profiler::clock::now());
     }
 }
 } // namespace atlas::diagnostics

@@ -134,12 +134,17 @@ components:
     paths:
     - libs/jobs_diagnostics/**
     - tests/jobs_diagnostics/**
+    - benchmarks/jobs_diagnostics/**
+    - benchmarks/jobs/allocation_counter.cpp
+    - benchmarks/jobs/allocation_counter.hpp
+    - benchmarks/jobs/allocation_counter_check.cpp
     depends_on:
     - jobs
     - diagnostics
     build_targets:
     - atlas_jobs_diagnostics
     - atlas_jobs_diagnostics_tests
+    - atlas_jobs_overhead_benchmark
     test_labels:
     - jobs-diagnostics
     build_requires:

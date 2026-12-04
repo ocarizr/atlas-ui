@@ -8,6 +8,7 @@
 #include <atlas/jobs/job_dispatcher.hpp>
 #include <atlas/jobs/job_graph.hpp>
 #include <atlas/jobs/job_observer.hpp>
+#include <atlas/jobs/scheduler_profile.hpp>
 
 #include <array>
 #include <cstddef>
@@ -41,6 +42,8 @@ struct job_system_options
     /// notification clients share the limit. Reservations survive completion while results
     /// or dependency/join markers retain storage. This is not a byte budget for client payloads.
     std::size_t max_admission_records{0};
+    /// @brief Intrusive fixed-histogram scheduler attribution; disabled by default.
+    bool profile_scheduler{false};
 };
 
 /// @brief Application-owned persistent CPU worker pool; inject dispatchers instead of creating
@@ -134,6 +137,8 @@ struct job_statistics
 class job_system
 {
   public:
+    /// @brief Copy independent diagnostic counters; shutdown makes lock/wakeup samples quiescent.
+    [[nodiscard]] scheduler_profile_report profile_report() const;
     /// @brief Create the configured persistent pool; invalid worker counts/options are rejected
     /// before use.
     ///

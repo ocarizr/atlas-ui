@@ -30,16 +30,17 @@ Configure CMake with `-DATLAS_PROFILING=auto|on|off`:
 | `on` | Compiled | Compiled |
 | `off` | Removed | Removed |
 
-The exported diagnostics target propagates `ATLAS_PROFILING_ENABLED` to consumers.
-Rebuild diagnostics and its affected consumers together when changing policy;
+The exported diagnostics target propagates `ATLAS_PROFILING_ENABLED` to consumers;
 prebuilt products carry their producer's policy. Current CI component products use
-the default `auto` policy. A change of policy requires compatible producer/consumer products; current CI does not expose configurable cross-policy product reuse. Do not override the propagated macro independently.
+the default `auto` policy and do not support configurable cross-policy product
+reuse. Rebuild matching producers and consumers when changing policy; do not
+override the propagated macro independently.
 
 Compiled probes record only if a profiler is explicitly injected. They perform
-no clock reads when the capture destination is absent. Disabled probes contain no
-profiling clock reads or event submission, including in the jobs adapter. Logging
-is independent of this policy; enabled log destinations can still report failures
-in Release or with profiling off. The explicit `profiler` API remains available
+no clock reads when the capture destination is absent or runtime-disabled. Removed
+probes contain no profiling clock reads or event submission, including in the jobs
+adapter. Logging is independent of this policy; enabled destinations can still
+report failures in Release or with profiling off. The explicit `profiler` API remains available
 for deliberate application-managed capture, and its own options can disable it.
 
 The default apps inject their existing logger into renderer instances. They do
@@ -65,11 +66,13 @@ a bounded capture; instrumentation affects measured timings.
 - Jobs adapter: executed/suppressed bodies and completion events retain IDs,
   parent links, outcomes and queue/dependency/join metadata. The flag gates this
   adapter's capture, not scheduler clocks required for its other public behavior.
+  [Native causal snapshots and scheduler cost distributions](job_profiling.md) are
+  separate opt-in jobs facilities and do not depend on this build flag.
 
 Shutdown/export order matters: stop producers, drain streamer and GPU surfaces,
-shut down the scheduler, then export the profiler and flush logs. A profile scope
-borrows labels/destinations that must survive until scope exit; integrations use
-static operation labels and retained service owners.
+shut down the scheduler, then export the profiler and flush logs. Borrowed
+`operation_scope` labels/destinations must survive until scope exit; integrations
+use static labels and retained service owners.
 
 ## Platform contract
 

@@ -1,0 +1,216 @@
+# Job causal profiling and instrumentation cost
+
+The jobs library provides two independent opt-in diagnostics: bounded terminal
+task snapshots (`trace_capacity`) and scheduler cost distributions
+(`profile_scheduler`). Both default to off. Jobs remains a standard-library-only
+package; `jobs_diagnostics` owns Chrome export and logging/profiler adaptation.
+No recorder opens storage or runs device/I/O callbacks as CPU jobs.
+
+## Causal snapshots
+
+```cpp
+atlas::jobs::job_system_options options;
+options.worker_count = 4;
+options.trace_capacity = 128;
+options.profile_scheduler = true;
+atlas::jobs::job_system pool{options};
+pool.dispatcher().run("update", [](atlas::jobs::job_context&) {}).wait();
+pool.shutdown();
+
+const auto costs = pool.profile_report();
+const auto tasks = pool.trace_report();
+const std::array captures{atlas::jobs_diagnostics::causal_capture{tasks, 42}};
+atlas::jobs_diagnostics::write_causal_trace(output_stream, captures);
+```
+
+Include `atlas/jobs_diagnostics/causal_trace.hpp`. The caller owns the snapshots,
+stream and batch/frame identity. Multiple snapshots from distinct runtimes may
+share one export. A process-local runtime identity separates otherwise identical
+task IDs. Steady-clock epochs align their timestamps; batch IDs supply application
+provenance. Do not combine processes' steady clocks as one process timeline.
+Duplicate runtime snapshots are rejected before any caller output is written.
+
+The exporter retains queue waits and descendant-join intervals on logical task
+tracks, and body durations on runtime/worker tracks. Caller-affine bodies use
+separate task tracks because the native snapshot does not identify caller threads.
+Suppressed bodies have zero execution duration. Dispatch/completion instants and
+paired `s`/`f` flows show explicit prerequisite edges, parent-to-child admission and
+child-to-parent completion. These intervals overlap deliberately; logical waits
+are not CPU occupancy. Outcome, category, priority, dispatch index, runtime, batch,
+task and parent identities accompany events.
+
+Flows use numeric document-local IDs and explicit endpoint instants, with end
+binding to the enclosing marker. This preserves attachment points when imported
+by [Perfetto](https://perfetto.dev/docs/getting-started/other-formats).
+
+The metadata reports each capture's enabled, pending and dropped counts, plus
+known edges whose endpoints are absent. Missing endpoints are never synthesized.
+Even zero missing edges does not imply completeness when records were dropped or
+remain pending. Snapshots retain terminal tasks only: an in-progress callback has
+no invented body end. Malformed UTF-8, nonterminal records, duplicate task IDs,
+invalid timing and backward known dependencies are rejected. Output failures
+propagate without modifying the source snapshots.
+
+This is a captured causal graph, not an exact scheduler critical-path solver.
+Histogram-only mutex observations do not retain lock-owner dependency edges, and
+external causes of preemption/parking are not reconstructed. Legacy callbacks and
+sealed graphs retain their existing instrumentation contract. The terminal
+observer remains useful for shared logging/capture; full causal export uses native
+snapshots with explicit prerequisite IDs.
+
+## Scheduler attribution
+
+`profile_report()` reads independent atomic observations without acquiring the
+measured scheduler mutex. Concurrent snapshots can contain partially updated
+distributions. Idle drains task work, but parked workers can still reacquire the
+mutex; stop external producers and call `shutdown()` for quiescent counts.
+
+| Metric | Observed interval |
+| --- | --- |
+| `lock_wait` | Every measured scheduler mutex acquisition, including condition-wait reacquisition |
+| `contended_lock_wait` | The subset whose diagnostic initial `try_lock` failed |
+| `lock_hold` | Scheduler mutex ownership after acquisition bookkeeping, excluding parked time |
+| `task_preparation` | Task/marker/ready-entry storage, owned labels, body transfer and options |
+| `prerequisite_preparation` | Handle validation, deduplication and prepared dependency storage |
+| `admission_validation` | Under-lock parent/cycle/shutdown/identity validation |
+| `ready_publication` | Ready status/timestamp and eligible queue linkage |
+| `queue_selection` | Shared/affine weighted selection and dispatch bookkeeping |
+| `parent_join` | Child outcome inheritance and release of its parent's join contribution |
+| `completion` | Under-lock terminal publication, trace and successor/join release |
+
+Each distribution contains count, total and maximum wall nanoseconds and 64 fixed
+log2 buckets. Bucket zero covers 0..1 ns; bucket n covers 2^n..2^(n+1)-1 ns.
+Report quantiles as bucket intervals rather than precise nanoseconds. A zero bucket
+can reflect clock resolution, rather than zero cost. Intervals nest: completion
+includes successor publication and parent-join work, and mutex
+holds include instrumented stages. Do not sum these into CPU utilization.
+Payload binding precedes scheduler preparation; the isolated allocation-path probe
+below measures it separately. Body execution and arbitrary cleanup outside the
+mutex are outside these under-lock distributions.
+
+Notification counters cover explicit `available` condition `notify_one` and
+`notify_all` calls, including coordinator/result and affine waiters. They are not
+counts of threads actually woken. Worker wait counters distinguish initially
+ineligible waits and eligibility checks after mutex reacquisition; predicate
+retries without releasing the mutex do not count as wakes. Empty checks include
+spurious, unrelated-affinity and shutdown observations. They do not identify why
+the OS scheduled a worker. The native recorder's per-worker body totals help
+separate work imbalance from contention.
+
+Instrumentation is intrusive: diagnostic clocks, relaxed histogram atomics and
+the measured `try_lock` path change contention. Fixed histogram storage is
+allocated once per enabled runtime and reported separately. Disabled runtimes
+skip diagnostic clocks/updates and allocate no histogram storage.
+Basic scheduler synchronization and the public statistics/timing contract remain.
+
+## Disabled paths and compatibility
+
+Public task labels, identities, weighted dispatch statistics and terminal
+`task_handle::timing()` remain available with both optional diagnostics off.
+Submission, readiness, start, body-return and terminal clocks implement that
+contract; they were not silently removed. Access/cycle/cancellation validation and
+ownership/cleanup rules also remain unchanged.
+
+Owned `profile_scope` labels are copied only for an enabled capture. A disabled
+`profiler` returns before its recording mutex, and instant/counter/scope producers
+avoid optional clock reads. Borrowed `operation_scope` avoids clocks and unwind
+queries when neither destination needs them. Profile-only adapter requests return
+null for compiled-out or immutable runtime-disabled capture. A logger-only request
+also returns null when its immutable jobs filter rejects debug, warning and error,
+the severities emitted by this adapter. Filtering had already bypassed `write`,
+so this does not remove filtered-message accounting.
+
+Optional native task records now live behind a pointer, reducing the ordinary
+task state's footprint. Enabled native recording pays an additional record
+allocation per prepared task. Saturated native recording still prepares metadata
+before publication decides capture admission. Measure that tradeoff rather than
+claiming every instrumentation mode became faster.
+
+New snapshot fields preserve the existing aggregate prefix, but compiled layouts
+have changed. Rebuild jobs, the diagnostics adapter and all matching consumers
+together; do not mix old compiled layouts with new headers.
+This change does not publish a package or establish production UI budgets.
+
+## Reproducible probes
+
+Build `atlas_jobs_overhead_benchmark` through the `jobs-diagnostics` component.
+Its ten modes compare no observer, a no-op observer, disabled capture, filtered
+logging, enabled synchronous/asynchronous logging, complete/saturated profiler
+capture, native recording and scheduler attribution. The matrix uses 1/4 workers,
+1/4 persistent producers, 64 tasks per producer and 0/128 arithmetic rounds.
+All outputs equal the same sequential kernel.
+
+```powershell
+. ./scripts/initialize_toolchain.ps1
+cmake --preset windows-msvc -B build/job-profile '-DATLAS_COMPONENTS=jobs;diagnostics;jobs-diagnostics' -DATLAS_PROFILING=on
+cmake --build build/job-profile --config Release --target atlas_jobs_overhead_benchmark
+./build/job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe > build/job-overhead.xml
+./build/job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe --scopes > build/job-scopes.xml
+./build/job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe --allocation-paths > build/job-allocation-paths.xml
+./build/job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe --trace > build/job-causal.json
+```
+
+Keep the selected configuration's vendor DLLs on PATH. The ordinary timing mode
+warms workers/producers with three batches, retains 100 batches, then performs a
+separate untimed replacement-new census. Submission is the slowest producer's
+batch interval. End-to-end elapsed time includes producer barriers, admission,
+dispatch, result/observer waits, handle release and, for async logging, backend
+flush. Arithmetic reference checks run afterward. Worker/producer startup is
+reported separately; logger/capture setup precedes that interval. Capture resets
+occur outside timing; thread-track admission still occurs inside each measured
+capture window. Teardown joins the case workers before releasing borrowed outputs,
+including after partial admission or a failed callback.
+
+These are batch latency distributions, not individual task P99 latency. Throughput
+is batches/second, multiplied by tasks/batch for task throughput. Allocation calls
+and requested bytes exclude setup, direct malloc/OS APIs and DLL allocations that
+bypass executable replacement new; they are not live bytes or RSS. Capture string
+bytes, reserved native record-vector bytes and fixed scheduler-profile storage
+are separate retained-memory observations, not a complete process heap census.
+Histogram/wakeup totals include warmup, timing, census and shutdown, not just the
+timing samples. Native per-worker counts cover the same captured batches.
+
+The allocation-path probe isolates payload binding, context-only roots, one
+prerequisite and 64-prerequisite fan-in. Prerequisites are already terminal and
+prepared outside each census. Edge-path differences include deduplication and
+temporary containers; they must not be mislabeled as a single edge allocation.
+The scope probe alternates enabled/disabled owned/borrowed producers with long
+labels, collects separate allocation censuses and retains all observations. A
+zero-duration sample can reflect clock resolution or a compiled-out probe; its
+throughput remains unavailable rather than infinite.
+
+`--smoke`, `--scopes-smoke` and the `jobs-overhead.schema` CTest check correctness,
+matrix/schema completeness, capture loss and zero disabled-scope allocations.
+They enforce no wall-time threshold on shared CI runners.
+
+Add `--trace-processor <path>` to `python -m scripts.dev.job_profile_report
+--validate <benchmark>` for an optional native Perfetto import check. Supply the
+CLI explicitly; validation never downloads it. The known trace combines two
+runtimes, dependency chains, fan-in and child joins, and requires every flow to
+import without errors.
+
+For before/after evidence, compile identical benchmark sources against both
+implementations and alternate whole-executable order:
+
+```powershell
+python -m scripts.dev.job_profile_report --before build/reference/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe --after build/job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe --runs 7 --machine "CPU, OS, power policy and build configuration" --output build/job-comparison
+```
+
+The output retains raw XML, binary SHA-256 values, build policy, per-run
+distributions and median/min/max paired ratios. Preserve source revisions and
+build flags with the hardware report. Use `--policy-comparison jobs_checker` or
+`--policy-comparison profiling_compiled` only for an explicit instrumentation-policy
+comparison; all other build provenance must still match.
+
+To compile the pre-feature reference, copy
+only the benchmark directory and data-only `scheduler_profile.hpp` report header
+into an isolated old source tree, add its benchmark subdirectory, and set
+`ATLAS_OVERHEAD_BASELINE=ON`. The compatibility harness omits new scheduler APIs
+and causal export; its scheduler histograms are zero. Compare the new scheduler
+probe against the candidate's uninstrumented mode, not that compatibility mode.
+
+The [recorded measurements](job_profiling_measurements.md) distinguish measured
+improvements, instrumentation perturbation and remaining acceptance limits.
+Representative consumer budgets remain owned by
+[#35](https://github.com/ocarizr/atlas-ui/issues/35). These synthetic measurements
+support that gate; they do not close its end-to-end performance requirements.

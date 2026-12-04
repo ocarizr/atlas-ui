@@ -61,10 +61,9 @@ struct task_marker
 {
     /// @brief Charge cycle metadata retained by unfinished parent/dependent scopes.
     std::shared_ptr<void> admission;
-    /// @brief Retained task execution or weak cycle reference, according to this enclosing
-    /// ownership record.
+    /// @brief Weak task reference for cycle traversal without retaining user-owned state.
     std::weak_ptr<task_state> task;
-    /// @brief Count/flag of terminal nodes used by aggregate graph completion.
+    /// @brief Whether the marked task has published its terminal result.
     bool terminal{false};
 };
 
@@ -74,7 +73,7 @@ struct task_state
 {
     /// @brief Release capacity after all task members and retained results are destroyed.
     std::shared_ptr<void> admission;
-    /// @brief Weak runtime reference or shared pool used by the enclosing workload/handle.
+    /// @brief Weak runtime reference used by retained task handles.
     std::weak_ptr<scheduler> runtime;
     /// @brief Unique retained origin token that survives OS thread-ID reuse.
     std::shared_ptr<const thread_identity> creator_thread;
@@ -92,17 +91,15 @@ struct task_state
     std::exception_ptr delivery_error;
     /// @brief Retained origin mailbox for affine notification dispatch.
     std::shared_ptr<callback_mailbox> target;
-    /// @brief Owned or call-scoped diagnostic name, according to the enclosing observation
-    /// contract.
+    /// @brief Owned diagnostic task name retained through observation.
     std::string name;
-    /// @brief Diagnostic category, or grouped borrowed record views; categories do not imply
-    /// priority.
+    /// @brief Owned diagnostic category; categories do not select priority.
     std::string category;
     /// @brief Runtime-local task identity used for diagnostic correlation.
     std::uint64_t id{0};
     /// @brief Monotonic runtime-local dispatch order for observational scheduling diagnostics.
     std::uint64_t dispatch_index{0};
-    /// @brief Explicit policy/configuration retained for this execution or subsystem.
+    /// @brief Dispatch priority and cooperative cancellation policy.
     job_options options;
     /// @brief Prepared cancellation cause retained without constructing it during terminal
     /// publication.
@@ -117,12 +114,12 @@ struct task_state
     bool outcome_cancelled{false};
     /// @brief Original worker slot used for execution attribution.
     std::size_t worker_index{0};
-    /// @brief Task-owned temporary resource or its terminal allocation statistics.
+    /// @brief Lazily allocated task-owned temporary resource.
     std::unique_ptr<scratch_resource> scratch;
     /// @brief Terminal scratch high-water/call statistics retained after storage reclamation.
     scratch_statistics scratch_usage;
-    /// @brief Optional bounded task trace or the resulting trace report.
-    std::optional<task_trace> trace;
+    /// @brief Optional native record allocated only when tracing is enabled.
+    std::unique_ptr<task_trace> trace;
     /// @brief Runtime identity used for foreign-handle validation without owning the runtime.
     std::weak_ptr<const void> owner;
     /// @brief Retained executable work/input; user cleanup is retired outside scheduler locks.
@@ -135,12 +132,11 @@ struct task_state
     /// @brief Prepared successor edges or completion registrations awaiting this task's terminal
     /// result.
     std::list<dependency_link> subscribers;
-    /// @brief Weak cycle marker or deterministic fixture lifetime marker in the enclosing state.
+    /// @brief Shared cycle marker that may outlive terminal task storage.
     std::shared_ptr<task_marker> marker{std::make_shared<task_marker>()};
     /// @brief Dependency markers used to reject direct/implicit join cycles.
     std::list<std::shared_ptr<task_marker>> waits_for;
-    /// @brief Retained parent scope joined by this task, or its diagnostic identity where
-    /// specified.
+    /// @brief Retained parent scope whose descendant join includes this task.
     std::shared_ptr<task_state> parent;
     /// @brief Stable child-registration order used to select deterministic failure causes.
     std::size_t child_order{0};
@@ -154,7 +150,7 @@ struct task_state
     std::size_t error_order{std::numeric_limits<std::size_t>::max()};
     /// @brief Whether the originating callback may still use its injected context.
     bool body_open{false};
-    /// @brief Whether execution was suppressed, or the total suppressed outcomes in a snapshot.
+    /// @brief Whether inherited failure suppressed this body at ready publication.
     bool skipped{false};
     /// @brief Original exception thrown by this task's callback.
     std::exception_ptr own_error;
@@ -166,14 +162,11 @@ struct task_state
     std::shared_ptr<task_state> failure_source;
     /// @brief Deferred parent failure ownership destroyed outside the scheduler lock.
     retired_failure retired_parent;
-    /// @brief Submission timestamp or lifetime total of admitted work, as defined by the enclosing
-    /// record.
+    /// @brief Time of successful scheduler admission.
     task_clock::time_point submitted;
-    /// @brief Ready-queue admission time/count, as defined by the enclosing event or statistics
-    /// type.
+    /// @brief Time when all prerequisites allowed ready publication.
     task_clock::time_point queued;
-    /// @brief Capture/collection epoch or callback-start timestamp, according to the enclosing
-    /// record.
+    /// @brief Time of dispatch, including suppressed-body dispatch.
     task_clock::time_point started;
     /// @brief Timestamp when the callback body returned, before descendant joins finish.
     task_clock::time_point body_finished;
@@ -198,8 +191,7 @@ struct task_submission
     task_submission(const task_submission&) = delete;
     /// @brief Disable copy construction/assignment to preserve unique lifecycle ownership.
     task_submission& operator=(const task_submission&) = delete;
-    /// @brief Retained task execution or weak cycle reference, according to this enclosing
-    /// ownership record.
+    /// @brief Prepared task retained across publication and post-lock cleanup.
     std::shared_ptr<task_state> task;
     /// @brief Validated prerequisite states retained through publication.
     std::vector<std::shared_ptr<task_state>> dependencies;

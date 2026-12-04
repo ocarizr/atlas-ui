@@ -18,6 +18,12 @@
 
 namespace atlas::jobs
 {
+/// @brief Observe fixed diagnostic counters without acquiring the measured scheduler mutex.
+scheduler_profile_report job_system::profile_report() const
+{
+    return impl_->profile ? impl_->profile->snapshot() : scheduler_profile_report{};
+}
+
 /// @brief Create an empty legacy handle or retain its shared completion and weak runtime identity.
 job_handle::job_handle(std::shared_future<void> completion, std::weak_ptr<const void> owner)
     : completion_{std::move(completion)}, owner_{std::move(owner)}
@@ -52,8 +58,14 @@ job_system::job_system(job_system_options options)
 job_trace_report job_system::trace_report() const
 {
     const std::lock_guard lock{impl_->mutex};
-    return {impl_->trace_capacity != 0, impl_->worker_count, impl_->trace_dropped,
-            impl_->trace_admitted - impl_->trace_records.size(), impl_->trace_records};
+    return {impl_->trace_capacity != 0,
+            impl_->worker_count,
+            impl_->trace_dropped,
+            impl_->trace_admitted - impl_->trace_records.size(),
+            impl_->trace_records,
+            impl_->runtime_id,
+            impl_->epoch,
+            impl_->trace_records.capacity() * sizeof(task_trace)};
 }
 
 /// @brief Drain accepted work and release persistent resources; callers must obey the enclosing
@@ -108,7 +120,7 @@ job_handle job_system::submit(std::function<void()> job)
         impl_->queue.push(prepared, job_priority::normal);
         ++impl_->submitted;
     }
-    impl_->available.notify_one();
+    impl_->notify_available(false);
     job_handle result{std::move(completion), impl_->identity};
     result.admission_ = std::move(reservation);
     return result;
@@ -138,7 +150,7 @@ graph_handle job_system::submit_graph(const job_graph& graph)
             state->completion.set_value();
         }
     }
-    impl_->available.notify_all();
+    impl_->notify_available();
     return graph_handle{std::move(state)};
 }
 
