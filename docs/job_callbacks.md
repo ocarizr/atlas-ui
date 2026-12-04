@@ -41,6 +41,21 @@ the request it needs to observe. A listener may explicitly throw `job_cancelled`
 this cancels the notification, not the observed source. The source's skipped status
 matches `on_skipped`, even if its stored cause originated in another failed job.
 
+## Admission and retained capacity
+
+Registration shares the runtime's optional `max_admission_records` budget with
+ordinary jobs. A root notification needs two records (task and source edge); a
+child notification also needs its parent join marker. Registration can throw
+`job_capacity_exceeded`, even for an already completed source or a filter that
+will not match. A rejected listener is never invoked and its owned input is released;
+the source outcome and previously accepted listeners are unchanged.
+
+Keep the returned handle to observe delivery failures. Completed source and
+notification handles can retain capacity, so pumping or waiting does not by
+itself return all records. Required cleanup must handle registration failure;
+capacity does not provide an implicit cleanup-only reserve. See the
+[admission guide](job_admission.md) for release rules and worker retry constraints.
+
 ## Thread affinity and pumping
 
 Register on the thread that submitted the source. For a scoped child, register

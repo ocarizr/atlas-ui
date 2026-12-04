@@ -150,4 +150,24 @@ TEST(recording_executor, observes_cancellation_after_recording_body)
     EXPECT_THROW(adapter.execute(tasks), jobs::job_error);
     EXPECT_NO_THROW(task.verify());
 }
+
+/// @brief Partial capacity failure joins accepted recordings before borrowed inputs return.
+TEST(recording_executor, capacity_failure_joins_recordings_and_allows_recovery)
+{
+    jobs::job_system_options options;
+    options.max_admission_records = 3;
+    jobs::job_system pool{options};
+    executor adapter{pool.dispatcher()};
+    test_task first, second, third;
+    const std::array<renderer::recording_task*, 3> tasks{&first, &second, &third};
+    EXPECT_THROW(adapter.execute(tasks), jobs::job_error);
+    EXPECT_NO_THROW(first.verify());
+    EXPECT_EQ(second.thread, std::thread::id{});
+    EXPECT_EQ(third.thread, std::thread::id{});
+    pool.wait_idle();
+    EXPECT_EQ(pool.statistics().admission_records, 0U);
+    const std::array<renderer::recording_task*, 1> retry{&second};
+    EXPECT_NO_THROW(adapter.execute(retry));
+    EXPECT_NO_THROW(second.verify());
+}
 } // namespace atlas::renderer_jobs::tests

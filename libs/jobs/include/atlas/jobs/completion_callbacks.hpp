@@ -154,6 +154,9 @@ callback_body bind_callback(completion_event event, task_handle source, Data dat
 
 /// @brief Origin-thread notification registrar; source results and notification outcomes remain
 /// independent.
+/// Registration shares the pool's record budget and can throw job_capacity_exceeded even for
+/// terminal sources or nonmatching filters. Rejection releases listener input without changing
+/// source outcomes or existing listeners; registration never invokes the listener inline.
 class completion_callbacks
 {
   public:

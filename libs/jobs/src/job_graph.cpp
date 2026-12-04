@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <utility>
 
 namespace atlas::jobs
@@ -132,7 +133,30 @@ void job_graph::precedes(const job_id& prerequisite, const job_id& dependent)
     }
 }
 
-/// @brief Validate and copy graph callbacks/topology before any accepted node is published.
+/// @brief Count snapshot nodes and edges without allocating scheduler storage.
+std::size_t job_graph::admission_records() const
+{
+    if (!impl_)
+    {
+        throw std::logic_error{"Cannot submit a moved-from job graph"};
+    }
+
+    // An empty execution still retains its aggregate completion state.
+    auto count = std::max(std::size_t{1}, impl_->nodes.size());
+    for (const auto& node : impl_->nodes)
+    {
+        if (node.successors.size() > std::numeric_limits<std::size_t>::max() - count)
+        {
+            throw std::overflow_error{"Graph admission size overflow"};
+        }
+
+        count += node.successors.size();
+    }
+
+    return count;
+}
+
+/// @brief Validate and copy graph callbacks/topology before publication.
 std::shared_ptr<detail::graph_state> job_graph::snapshot() const
 {
     if (!impl_)

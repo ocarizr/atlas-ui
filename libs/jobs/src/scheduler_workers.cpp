@@ -12,7 +12,8 @@ namespace atlas::jobs::detail
 /// @brief Initialize protected worker-pool state shared by direct dispatch, legacy graphs and
 /// notification delivery.
 scheduler::scheduler(job_system_options options)
-    : worker_count{options.worker_count}, scratch_config{options.scratch},
+    : admission{std::make_shared<admission_budget>(options.max_admission_records)},
+      worker_count{options.worker_count}, scratch_config{options.scratch},
       trace_capacity{options.trace_capacity}, observer{std::move(options.observer)},
       execution_threads(observer ? worker_count : 0),
       sanitizer{std::make_shared<access_registry>(options.sanitizer)}, worker_scratch(worker_count)
@@ -106,6 +107,12 @@ void scheduler::run(const std::stop_token& stop, ready_queue& work, std::size_t 
         }
 
         work.clear();
+        if (admission->limit)
+        {
+            const std::lock_guard lock{mutex};
+            --retiring;
+            available.notify_all();
+        }
     }
 
     worker_thread = false;

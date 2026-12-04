@@ -97,8 +97,16 @@ task_handle scheduler::submit_task(job_label label, task_body body,
                                    const std::shared_ptr<task_state>& parent, job_options options,
                                    std::shared_ptr<callback_mailbox> target)
 {
+    if (prerequisites.size() > std::numeric_limits<std::size_t>::max() - (parent ? 2U : 1U))
+    {
+        throw job_capacity_exceeded{};
+    }
+
+    auto reservation = admission->reserve(prerequisites.size() + (parent ? 2U : 1U));
     task_submission prepared;
     prepare_task(prepared, std::move(label), std::move(body), prerequisites, std::move(options));
+    prepared.task->admission = reservation;
+    prepared.task->marker->admission = std::move(reservation);
     prepared.task->scoped_child = static_cast<bool>(parent);
     prepared.task->creator = parent;
     prepared.task->observes_completion = static_cast<bool>(target);

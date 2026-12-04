@@ -22,6 +22,8 @@ struct task_state;
 /// @brief Ready-queue entry carrying either legacy callback/graph state or a direct task.
 struct scheduled_job
 {
+    /// @brief Keep legacy callback storage charged through worker cleanup.
+    std::shared_ptr<void> admission;
     /// @brief User-owned graph/legacy callback, invoked only after prerequisites become eligible.
     std::function<void()> callback;
     /// @brief Retained callback/promise making the accepted operation observable to its
@@ -86,6 +88,8 @@ struct graph_completion
 /// completion.
 struct graph_state
 {
+    /// @brief Keep the entire snapshot charged through its final retained result.
+    std::shared_ptr<void> admission;
     /// @brief Publish prepared zero-prerequisite graph nodes into the ready queue.
     std::size_t publish(const std::shared_ptr<graph_state>& self, ready_queue& ready);
     /// @brief Commit one node result, propagate blocked successors and complete the aggregate graph

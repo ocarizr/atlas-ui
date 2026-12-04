@@ -10,3 +10,10 @@ All accepted recording work joins before return or exception. Worker bodies neve
 wait for storage, presentation or GPU fences. Resource validation, queue submission
 and lifetime publication remain on the renderer coordinator. The pool must outlive
 the adapter's use. See [parallel recording](../../docs/renderer_recording.md).
+
+The injected pool's [admission limit](../../docs/job_admission.md) also applies
+to recording ranges. Root rejection throws `jobs::job_capacity_exceeded` directly.
+Rejection while spawning chunks is reported by `jobs::job_error` after all
+accepted recordings join; inspect `cause()` for the original capacity exception.
+Some tasks may already have recorded commands, but the adapter never returns
+with accepted tasks still accessing its borrowed task list.

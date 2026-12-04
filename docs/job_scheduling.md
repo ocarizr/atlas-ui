@@ -74,11 +74,11 @@ priority. Split CPU work into finite chunks; keep blocking I/O off these workers
 Ready background dependencies still receive service when high-priority dependents
 and other high-priority roots coexist. There is no priority donation or affinity.
 
-Admission remains unbounded by default and accepts prepared work while the runtime
-is open. Background backlog does not prevent higher-priority ready admission, but
-still consumes memory. Cancellation does not turn admission into a drop policy;
-even pre-cancelled requests produce observable completion handles and need prepared
-storage. Capacity limits/backpressure require a separate measured contract.
+Admission remains unlimited by default. The optional shared
+[record budget](job_admission.md) applies equally to all priorities; background
+backlog can exhaust capacity before a higher-priority request arrives. Cancellation
+does not turn admission into a drop policy: even pre-cancelled requests require
+capacity and produce observable completion handles when admitted.
 
 ## Scope and cancellation outcomes
 
@@ -160,8 +160,10 @@ shutdown and completed-handle lifetimes. Tests use controlled gates rather than
 wall-time performance thresholds. Windows ASan/static analysis and repeated runs
 supplement these invariants; native Windows TSan remains unavailable.
 
-The scheduler has no work stealing, priority donation, admission capacity limits,
-deadlines or automatic grain tuning. Consumer-specific QoS budgets are not established
+The scheduler has no work stealing, priority donation, deadlines or automatic
+grain tuning. Optional admission limits bound records as described in the
+[admission guide](job_admission.md); they do not reserve capacity for urgent work.
+Consumer-specific QoS budgets are not established
 by these service bounds; follow-up work is tracked in
 [Jobs](https://github.com/ocarizr/atlas-ui/issues/24).
 

@@ -122,4 +122,29 @@ TEST_F(paint_fixture, EveryObservedPmrAllocationFailureReleasesScratchAndKeepsPr
     }
     EXPECT_EQ(memory->live_bytes, 0);
 }
+
+/// @brief Saturated parallel preparation preserves prior output and permits a serial retry.
+TEST_F(paint_fixture, capacity_failure_preserves_prior_output_and_releases_jobs)
+{
+    for (int index = 0; index < 8; ++index)
+    {
+        (void)rectangle();
+    }
+
+    (void)capture();
+    const auto source = tree.snapshot();
+    const auto geometry = layout.calculate(source);
+    const auto reference = paint.calculate(source, geometry);
+    jobs::job_system_options options;
+    options.max_admission_records = 3;
+    jobs::job_system bounded{options};
+    paint_engine parallel{bounded.dispatcher(), {65536, 1, 8, paint_execution::chunks}};
+    EXPECT_THROW(parallel.calculate(source, geometry), jobs::job_capacity_exceeded);
+    EXPECT_TRUE(parallel.statistics().failed);
+    EXPECT_EQ(reference.quads().size(), 8U);
+    bounded.wait_idle();
+    EXPECT_EQ(bounded.statistics().admission_records, 0U);
+    paint_engine retry{bounded.dispatcher()};
+    EXPECT_TRUE(std::ranges::equal(reference.quads(), retry.calculate(source, geometry).quads()));
+}
 } // namespace atlas::ui::tests

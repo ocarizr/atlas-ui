@@ -18,7 +18,7 @@
 
 namespace atlas::jobs
 {
-/// @brief Composition-root worker, scratch, access-checking and optional observation configuration.
+/// @brief Composition-root worker, scratch, admission, access-checking and observation policy.
 struct job_system_options
 {
     /// @brief Configured persistent worker count; must be positive.
@@ -26,13 +26,21 @@ struct job_system_options
     /// @brief Declared-access checker configuration/state; disabled checking does not remove basic
     /// contracts.
     job_sanitizer_options sanitizer;
-    /// @brief Task-owned temporary resource or its terminal allocation statistics.
+    /// @brief Per-task scratch block size, byte budget and borrowed upstream allocator.
     scratch_options scratch;
-    /// @brief Maximum admitted direct-task records; zero disables bounded tracing.
+    /// @brief Maximum direct-task trace records captured during this runtime; zero disables
+    /// tracing.
     std::size_t trace_capacity{0};
     /// @brief Optional retained terminal observer; source publication precedes delivery, but
     /// idle/shutdown drains it.
     std::shared_ptr<job_observer> observer;
+    /// @brief Shared task/result/dependency record limit; zero preserves unlimited admission.
+    ///
+    /// A direct task costs one record, plus one per supplied prerequisite and one for an
+    /// attached parent join. Graphs cost max(1, nodes) plus unique edges. All priorities and
+    /// notification clients share the limit. Reservations survive completion while results
+    /// or dependency/join markers retain storage. This is not a byte budget for client payloads.
+    std::size_t max_admission_records{0};
 };
 
 /// @brief Application-owned persistent CPU worker pool; inject dispatchers instead of creating
@@ -45,15 +53,25 @@ class job_system;
 
 /// @brief Legacy independent-job completion with weak runtime identity for foreign-handle
 /// rejection.
+/// Copies share result storage and its admission reservation. Waiting does not release capacity;
+/// dropping the last result owner and finishing scheduler cleanup does.
 class job_handle
 {
   public:
     /// @brief Create an empty legacy handle or retain its shared completion and weak runtime
     /// identity.
     job_handle() = default;
+    /// @brief Share the retained completion and its admission reservation.
+    job_handle(const job_handle&) = default;
+    /// @brief Transfer completion ownership without releasing its reservation early.
+    job_handle(job_handle&&) noexcept = default;
+    /// @brief Replace a handle while keeping old result cleanup charged until destruction.
+    job_handle& operator=(job_handle other) noexcept;
 
   private:
     friend class job_system;
+    /// @brief Keep retained legacy completion storage charged after execution.
+    std::shared_ptr<void> admission_;
     /// @brief Create an empty legacy handle or retain its shared completion and weak runtime
     /// identity.
     ///
@@ -69,6 +87,8 @@ class job_handle
 
 /// @brief Observational pool counts; queued/running/waiting and terminal totals describe different
 /// states.
+/// Execution counts are read under the scheduler lock. Admission fields are independent atomic
+/// observations; they do not form a coherent capacity reservation for the caller.
 struct job_statistics
 {
     /// @brief Number of persistent workers owned by this pool.
@@ -80,23 +100,34 @@ struct job_statistics
     /// @brief Lifetime count of admitted callbacks/tasks.
     std::size_t submitted;
     /// @brief Lifetime terminal count, including failed, skipped and cancelled tasks.
-    std::size_t completed; /// Terminal jobs, including failed and skipped jobs.
+    std::size_t completed;
     /// @brief Accepted tasks awaiting prerequisites, descendants or cleanup.
-    std::size_t waiting; /// Jobs awaiting prerequisites, children, or cleanup.
+    std::size_t waiting;
     /// @brief Lifetime real-failure outcomes, including parents inheriting descendant failures.
-    std::size_t failed; /// Failed outcomes, including parents with failed children.
+    std::size_t failed;
     /// @brief Bodies suppressed by unsuccessful prerequisites.
-    std::size_t skipped; /// Callbacks suppressed by failed/cancelled prerequisites.
+    std::size_t skipped;
     /// @brief Origin-affine callback dispatch totals indexed by priority class.
     std::array<std::size_t, 3> callbacks_dispatched_by_priority;
     /// @brief Notifications executed by coordinator threads rather than workers.
-    std::size_t caller_dispatched; /// Notification tasks executed by caller threads.
+    std::size_t caller_dispatched;
     /// @brief Lifetime cooperative cancellation outcomes, including joined cancelled children.
-    std::size_t cancelled; /// Cancelled outcomes, including parents joining cancelled children.
+    std::size_t cancelled;
     /// @brief Ready task counts indexed by high/normal/background priority.
     std::array<std::size_t, 3> queued_by_priority;
     /// @brief Observed dispatch totals indexed by high/normal/background priority.
     std::array<std::size_t, 3> dispatched_by_priority;
+    /// @brief Immutable configured record limit; all admission fields are zero when disabled.
+    std::size_t admission_capacity;
+    /// @brief Currently reserved preparation, execution, cleanup, result and dependency records.
+    /// Includes retained terminal results; it is not an unfinished-task count.
+    std::size_t admission_records;
+    /// @brief High-water reserved records, never exceeding configured capacity.
+    /// Includes successful reservations whose later preparation/validation fails.
+    std::size_t admission_peak;
+    /// @brief Lifetime requests whose entire record reservation did not fit.
+    /// Excludes later validation, allocation and shutdown failures after reservation succeeds.
+    std::size_t admission_rejected;
 };
 
 /// Jobs must not call wait, wait_idle, shutdown, or destroy a scheduler.
@@ -117,13 +148,11 @@ class job_system
     /// @brief Drain accepted work and release persistent resources; callers must obey the enclosing
     /// coordinator/lifetime contract.
     ~job_system();
-    /// @brief Create the configured persistent pool; invalid worker counts/options are rejected
-    /// before use.
+    /// @brief Disable copying to preserve unique worker-pool lifecycle ownership.
     job_system(const job_system&) = delete;
     /// @brief Disable copy construction/assignment to preserve unique lifecycle ownership.
     job_system& operator=(const job_system&) = delete;
-    /// @brief Create the configured persistent pool; invalid worker counts/options are rejected
-    /// before use.
+    /// @brief Disable moving; lifecycle ownership stays with the constructed instance.
     job_system(job_system&&) = delete;
     /// @brief Disable move construction/assignment to preserve unique lifecycle ownership.
     job_system& operator=(job_system&&) = delete;
@@ -131,11 +160,14 @@ class job_system
     /// @brief Admit a legacy independent callback and retain its completion result for coordinator
     /// observation.
     ///
-    /// @param job Handle/ID belonging to this runtime or graph builder.
+    /// @param job Nonempty callback; legacy callbacks may own captures and have no job context.
+    /// @throws job_capacity_exceeded One result/task record does not fit; no callback is published.
     job_handle submit(std::function<void()> job);
     /// @brief Return a non-owning client of the existing pool without creating worker threads.
     [[nodiscard]] job_dispatcher dispatcher() const;
-    /// Validates and snapshots the entire graph before publishing any work.
+    /// @brief Reserve, validate and snapshot the entire graph before publishing any work.
+    /// @param graph Coordinator-built topology; builder storage is outside the admission budget.
+    /// @throws job_capacity_exceeded The complete snapshot reservation does not fit.
     graph_handle submit_graph(const job_graph& graph);
     /// @brief Wait only from a coordinator, publish task effects and rethrow the recorded failure.
     ///
@@ -147,6 +179,8 @@ class job_system
     void wait(const graph_handle& graph) const;
     /// @brief Wait for accepted work and observer delivery to drain; concurrent producers may
     /// submit afterward.
+    /// Bounded mode also drains dispatch storage cleanup. Retained result/marker owners can
+    /// still hold admission records; idle does not guarantee capacity for another submission.
     void wait_idle() const;
     /// @brief Deliver up to the requested number of this coordinator's queued notifications.
     ///
@@ -154,6 +188,8 @@ class job_system
     std::size_t dispatch_callbacks(std::size_t limit = std::numeric_limits<std::size_t>::max());
     /// @brief Stop accepting new roots, drain accepted work and join owned workers; never call from
     /// a job.
+    /// Accepted contexts can still submit children subject to the shared admission limit.
+    /// Retained handles remain valid and can keep their reservations after shutdown returns.
     void shutdown();
     /// @brief Return an observational snapshot of this instance's counters without resetting them.
     [[nodiscard]] job_statistics statistics() const;

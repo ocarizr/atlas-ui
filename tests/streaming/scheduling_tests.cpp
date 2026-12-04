@@ -7,6 +7,70 @@
 
 namespace atlas::streaming::tests
 {
+/// @brief CPU admission failure retires streamer reservations without publishing a buffer.
+TEST(streaming_scheduling_tests, saturated_jobs_release_read_reservations_and_recover)
+{
+    jobs::job_system_options options;
+    options.max_admission_records = 1;
+    jobs::job_system jobs{options};
+    auto retained = jobs.dispatcher().fence("full", {});
+    retained.wait();
+    auto input = std::make_shared<const asset_bytes>(256, std::uint8_t{9});
+    asset_streamer streamer{jobs, {{"data", memory_asset{input}}}};
+    std::atomic<int> forbidden{0};
+    auto rejected = streamer.read({"data", 0, 256},
+                                  [&](const read_result&)
+                                  {
+                                      ++forbidden;
+                                  });
+    EXPECT_THROW(rejected.get(), jobs::job_capacity_exceeded);
+    EXPECT_EQ(forbidden.load(), 0);
+    EXPECT_EQ(streamer.statistics().resident_bytes, 0U);
+    jobs.wait_idle();
+    retained = {};
+    streamer
+        .read({"data", 0, 256},
+              [](const read_result& result)
+              {
+                  EXPECT_TRUE(std::holds_alternative<std::shared_ptr<const asset_bytes>>(result));
+              })
+        .get();
+    streamer.shutdown();
+    jobs.wait_idle();
+    EXPECT_EQ(jobs.statistics().admission_records, 0U);
+}
+
+/// @brief Partial memory-copy fan-out reports overload only after accepted children retire.
+TEST(streaming_scheduling_tests, child_capacity_failure_releases_copy_buffers)
+{
+    jobs::job_system_options options;
+    options.worker_count = 2;
+    options.max_admission_records = 3;
+    jobs::job_system jobs{options};
+    auto input = std::make_shared<const asset_bytes>(256, std::uint8_t{9});
+    streamer_limits limits;
+    limits.parallel_copy_threshold = 128;
+    limits.copy_grain_bytes = 64;
+    asset_streamer streamer{jobs, {{"data", memory_asset{input}}}, limits};
+    std::atomic<int> deliveries{0};
+    streamer
+        .read({"data", 0, 256},
+              [&](const read_result& result)
+              {
+                  ++deliveries;
+                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
+                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
+                               jobs::job_capacity_exceeded);
+              })
+        .get();
+    streamer.shutdown();
+    jobs.wait_idle();
+    EXPECT_EQ(deliveries.load(), 1);
+    EXPECT_EQ(streamer.statistics().failed, 1U);
+    EXPECT_EQ(streamer.statistics().resident_bytes, 0U);
+    EXPECT_EQ(jobs.statistics().admission_records, 0U);
+}
+
 /// @brief Expected worker/size-dependent execution path for an otherwise identical read.
 struct copy_case
 {
