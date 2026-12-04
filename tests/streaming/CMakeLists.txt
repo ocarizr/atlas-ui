@@ -15,5 +15,5 @@ if(ATLAS_TARGET_PLATFORM STREQUAL "windows" AND ATLAS_BUILD_WINDOWS_INTEGRATION)
         ${PROJECT_SOURCE_DIR}/libs/platform/windows/streaming)
     target_compile_definitions(atlas_streaming_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 endif()
-gtest_discover_tests(atlas_streaming_tests DISCOVERY_MODE PRE_TEST
+gtest_discover_tests(atlas_streaming_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
     PROPERTIES LABELS streaming TIMEOUT 20)

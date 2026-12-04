@@ -22,5 +22,5 @@ target_link_libraries(atlas_jobs_tests PRIVATE atlas::jobs GTest::gtest_main)
 atlas_configure_test(atlas_jobs_tests)
 include(GoogleTest)
 gtest_discover_tests(atlas_jobs_tests
-    DISCOVERY_MODE PRE_TEST
+    DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
     PROPERTIES LABELS jobs TIMEOUT 20)

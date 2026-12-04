@@ -16,7 +16,7 @@ struct benchmark_options
 {
     /// @brief Seeded synthetic input configuration used by the benchmark.
     workload_config workload;
-    /// @brief Persistent worker threads or their observed count in the enclosing snapshot.
+    /// @brief Number of persistent worker threads created for each benchmark runtime.
     std::size_t workers{4};
     /// @brief Number of measured sample pairs after warmup.
     std::size_t repetitions{5};
@@ -36,7 +36,7 @@ struct benchmark_result
     std::uint64_t checksum;
     /// @brief Successful replacement C++ allocation census collected outside timing samples.
     allocation_counts allocations;
-    /// @brief Optional bounded task trace or the resulting trace report.
+    /// @brief Complete bounded trace from a separate verified execution with tracing enabled.
     job_trace_report trace;
 };
 

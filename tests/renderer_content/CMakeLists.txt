@@ -15,4 +15,5 @@ if(ATLAS_BUILD_WINDOWS_INTEGRATION)
         "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_renderer_content_tests>")
 endif()
 atlas_configure_test(atlas_renderer_content_tests)
-gtest_discover_tests(atlas_renderer_content_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS renderer-content TIMEOUT 60)
+gtest_discover_tests(atlas_renderer_content_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
+    PROPERTIES LABELS renderer-content TIMEOUT 60)

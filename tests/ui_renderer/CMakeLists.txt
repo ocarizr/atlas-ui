@@ -7,4 +7,5 @@ if(ATLAS_BUILD_WINDOWS_INTEGRATION)
         "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_ui_renderer_tests>")
 endif()
 atlas_configure_test(atlas_ui_renderer_tests)
-gtest_discover_tests(atlas_ui_renderer_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS ui-renderer TIMEOUT 60)
+gtest_discover_tests(atlas_ui_renderer_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
+    PROPERTIES LABELS ui-renderer TIMEOUT 60)

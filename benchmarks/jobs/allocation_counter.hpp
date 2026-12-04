@@ -19,8 +19,11 @@ struct allocation_counts
 };
 
 /// @brief Reset and enable the benchmark's successful C++ allocation-request census.
+/// Counts matching replacement-new requests across all threads until end_allocation_counting().
+/// Census owners must serialize begin/end pairs; nested or concurrent collection is unsupported.
 void begin_allocation_counting() noexcept;
 /// @brief Disable allocation counting and return requests/bytes observed in the census window.
+/// Call after the measured work drains; deallocation, live bytes and OS allocation are not counted.
 allocation_counts end_allocation_counting() noexcept;
 /// @brief Check replacement allocation entry points before using the benchmark's census results.
 void verify_allocation_counter();

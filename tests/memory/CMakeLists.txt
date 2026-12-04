@@ -7,5 +7,5 @@ if(ATLAS_TARGET_PLATFORM STREQUAL "windows" AND ATLAS_BUILD_WINDOWS_INTEGRATION)
     target_compile_definitions(atlas_memory_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(atlas_memory_tests PRIVATE kernel32)
 endif()
-gtest_discover_tests(atlas_memory_tests DISCOVERY_MODE PRE_TEST
+gtest_discover_tests(atlas_memory_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
     PROPERTIES LABELS memory TIMEOUT 20)

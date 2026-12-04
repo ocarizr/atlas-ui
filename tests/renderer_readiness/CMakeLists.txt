@@ -14,4 +14,5 @@ else()
     target_sources(atlas_renderer_readiness_tests PRIVATE unavailable_tests.cpp)
 endif()
 atlas_configure_test(atlas_renderer_readiness_tests)
-gtest_discover_tests(atlas_renderer_readiness_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS renderer-readiness TIMEOUT 60)
+gtest_discover_tests(atlas_renderer_readiness_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
+    PROPERTIES LABELS renderer-readiness TIMEOUT 60)

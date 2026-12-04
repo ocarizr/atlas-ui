@@ -1,4 +1,4 @@
-# Generic phased workloads and profiling
+# Job workloads and allocation profiling
 
 ## Scope and invariants
 
@@ -24,14 +24,14 @@ is not obtained by doing less transformation work than the reference.
 ## Tool and invocation
 
 `atlas_jobs_benchmark` is an independent CMake/CI component linking only jobs and
-the standard library. CI imports the same-run jobs product and runs correctness,
-empty-input, invalid-argument and help checks. Timing thresholds are deliberately
-absent from CI. Package delivery still selects the game/editor/content-tool
+the standard library. CI imports the same-run jobs product and runs phased-workload,
+allocation-study, empty-input, invalid-argument and help checks. Timing thresholds
+are deliberately absent from CI. Package delivery still selects the game/editor/content-tool
 products; the benchmark is a development tool.
 
 ```powershell
 . ./scripts/initialize_toolchain.ps1
-cmake --preset windows-msvc
+cmake --preset windows-msvc '-DATLAS_COMPONENTS=jobs;jobs-benchmark'
 cmake --build --preset windows-release --target atlas_jobs_benchmark
 ./build/windows-msvc/benchmarks/jobs/Release/atlas_jobs_benchmark.exe --size 65536 --grain 512 --rounds 128 --workers 4 --repetitions 7 --seed 42 --machine "reference CPU" > build/jobs-report.xml
 ```
@@ -41,6 +41,10 @@ Use `--help` for flags or `--smoke` for a small correctness run. Bounds are
 1..100 repetitions. Seed is an unsigned decimal integer. `--machine` supplies a
 human-readable hardware label, not a machine identifier or a local path.
 
+Use `--allocation-study` alone for the fixed short-task study described below.
+The configurable sizes, seed, repetitions and machine label apply to the phased
+mode; they cannot be combined with `--allocation-study`.
+
 Use a Release build with `ATLAS_JOB_SANITIZER=OFF` or default AUTO. ASan, coverage,
 static-analysis builds and the job checker are validation configurations, not
 representative performance measurements. Keep software, power settings and other
@@ -48,6 +52,8 @@ machine activity controlled when comparing results. OS worker placement is not
 pinned by this tool, including on heterogeneous-core hardware.
 
 ## Measurement method
+
+### Phased workload
 
 Inputs and output buffers are prepared outside the measured interval. A persistent
 pool is created once, then warmed with the same deterministic data. Samples alternate
@@ -62,18 +68,50 @@ The tool does not assert a speedup or hide slower small cases. Compare sequentia
 reference, one-worker scheduling, several worker counts and several grains.
 
 Allocation counting and tracing use separate untimed runs, checked against the same
-reference. The allocation census replaces ordinary/array/aligned C++ new/delete
-only in this executable. It counts successful requests routed through those
-replacements during dispatch-to-completion, excluding input preparation, pool
-startup and report formatting. It excludes allocations inside DLLs or direct
-malloc/OS APIs that bypass replacement new. Its count/byte values are not live
-memory or process RSS. The replacement remains present during timing runs, with
-counting disabled; independent external profiling is appropriate for later tuning.
+reference. The phased census covers dispatch-to-completion, excluding input
+preparation, worker startup and report formatting.
+
+### Short-task allocation study
+
+```powershell
+./build/windows-msvc/benchmarks/jobs/Release/atlas_jobs_benchmark.exe --allocation-study > build/jobs-allocation-study.xml
+```
+
+The study combines independent roots or per-producer dependency chains with one
+or four producers and one or four workers: eight cases in total. Each producer
+submits 256 context-only tasks with empty bodies; a chain has 255 edges. A single
+producer submits on the calling coordinator thread. Four producers use four new
+coordinator threads, joined before waiting for the batch. They write disjoint
+handle ranges. All handles are retained until the batch is idle, then released.
+Every task must complete successfully. There is no sequential checksum oracle
+because these cases measure orchestration without application computation.
+
+Each case creates its own persistent worker runtime and warms it with one batch.
+Seven iterations then measure a timed batch followed by a separate untimed census
+batch. Both intervals include the handle vector, submission, waits and handle
+cleanup; four-producer cases also include producer thread creation/join. Worker
+startup and report serialization are excluded. The study does not collect traces
+or measure scheduler mutex acquisition directly.
+
+CI runs the study under the existing `jobs-benchmark` label as a correctness smoke
+check. The [task/link pool evaluation](job_allocation_measurements.md) records the
+historical experiment, measurements and decision to retain the current allocator.
+
+### Allocation counter shared by both modes
+
+The census replaces ordinary/array/aligned C++ new/delete only in this executable.
+It counts successful requests routed through those replacements during the
+selected interval, including requests on worker and producer threads. Allocations
+inside DLLs or direct malloc/OS APIs that bypass replacement new are excluded.
+Request and byte totals are neither live memory nor process RSS. The replacement
+remains present during timing runs, with counting disabled. Independent external
+profiling is appropriate when investigating costs outside this census.
 
 ## XML report and interpretation
 
-The versioned XML includes machine label, compiler, target system, configuration,
-hardware thread count, checker mode, case parameters, checksum, samples and a
+The phased mode emits `<job_benchmark schema_version="1">` with machine label,
+compiler, target system, configuration, hardware thread count, checker mode, case
+parameters, checksum, samples and a
 bounded trace. Each task includes category, parent/prerequisite IDs, worker,
 submission/start/body-end/completion times and scratch reservation statistics.
 
@@ -91,8 +129,18 @@ Scratch reservations are per owning task and are already released on completion.
 Summing them reports total scope reservations, not their concurrent process peak.
 A child using a parent's resource charges that parent. Traces with dropped or
 pending records fail benchmark collection rather than silently producing partial
-metrics. Full causal/lock tracing, allocator pools, automatic grain policies and
-work stealing remain measurement-driven follow-up work.
+metrics. Full causal/lock tracing, automatic grain policies and work stealing
+remain measurement-driven follow-up work. The evaluated metadata pool was rejected;
+the study does not add production task/link pooling.
+
+The short-task mode emits `<job_allocation_study schema_version="1">` with compiler,
+configuration, hardware-thread count, checker mode and `tasks_per_producer`.
+Its 56 `<sample>` elements identify case, worker/producer counts and zero-based
+sample index, then report `elapsed_ns`, `allocation_calls` and `requested_bytes`.
+Elapsed time and allocation totals come from separate batches. There is no summary
+median, machine label, target-system attribute, checksum or trace in this schema.
+Compute per-case medians from samples when comparing runs; the two modes have
+different XML roots and attribute names.
 
 Consumer-specific evidence and measurement work are tracked in
 [Jobs](https://github.com/ocarizr/atlas-ui/issues/24).

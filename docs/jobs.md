@@ -41,6 +41,9 @@ and sparse execution with a sequential reference, not a production UI frame budg
 ## Limits
 
 Task admission and retained completion state do not have a global memory bound.
+Production task/link storage is not pooled; the [allocation study](job_allocation_measurements.md)
+records why the evaluated bounded cache was rejected. Scoped scratch budgets do
+not bound this metadata or remove the scheduler's shared mutex.
 The scheduler has no work stealing, CPU affinity, suspended fibers/coroutines or
 automatic grain calibration. Short work can cost more to dispatch than to execute
 serially. Consumer budgets and publication/replay policies require their own evidence.
@@ -53,5 +56,6 @@ Outstanding work is tracked in [Jobs](https://github.com/ocarizr/atlas-ui/issues
 - [Scheduling and cancellation](job_scheduling.md)
 - [Callbacks](job_callbacks.md)
 - [Workloads and measurement](job_workloads.md)
+- [Task/link allocation measurements and decision](job_allocation_measurements.md)
 - [Declared-access safety and standalone reuse](../libs/jobs/README.md)
 - [Diagnostics integration](diagnostics.md)

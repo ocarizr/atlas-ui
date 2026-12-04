@@ -26,10 +26,18 @@ clang-tidy, MSVC analysis, ASan and line/branch coverage as configured in
 Windows host. Native WARP tests inspect real pixels and exercise lifecycle/pressure;
 hardware benchmarks are separate measurements.
 
-Diagnostics test discovery has a 30-second startup budget for listing GoogleTest
-cases, including cold ASan startup on hosted Windows runners. Each diagnostics
-case retains its separate 20-second execution timeout. Discovery failure occurs
-before test execution and must not be reported as a failed assertion or a passing suite.
+Every owned GoogleTest registration gives the listing process an explicit
+30-second discovery budget. This covers process startup,
+registration, list output and exit on hosted Windows runners, including instrumented
+builds. Individual execution limits remain separate: diagnostics cases have 20
+seconds and renderer-jobs/renderer-content cases have 60 seconds. The discovery-policy
+regression guards every registration, including application tests, against CMake's
+five-second default. It also configures representative actual CMake targets and
+checks their generated discovery commands and separate case limits.
+Set `DISCOVERY_TIMEOUT 30` on each `gtest_discover_tests` call; its
+`PROPERTIES TIMEOUT` value limits individual execution and does not extend discovery.
+Discovery failure occurs before test execution and must not be reported as a failed
+assertion or a passing suite.
 
 No approved universal coverage percentage or production frame-time budget exists.
 Coverage does not prove assertion quality or race freedom. Windows native LLVM

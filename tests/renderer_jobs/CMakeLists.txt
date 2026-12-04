@@ -12,4 +12,6 @@ if(ATLAS_BUILD_WINDOWS_INTEGRATION)
         "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_renderer_jobs_tests>")
 endif()
 atlas_configure_test(atlas_renderer_jobs_tests)
-gtest_discover_tests(atlas_renderer_jobs_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS renderer-jobs TIMEOUT 60)
+# Listing cases needs its own hosted process budget, independent of case execution.
+gtest_discover_tests(atlas_renderer_jobs_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
+    PROPERTIES LABELS renderer-jobs TIMEOUT 60)
