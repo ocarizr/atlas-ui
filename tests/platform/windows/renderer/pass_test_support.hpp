@@ -7,7 +7,7 @@
 
 namespace atlas::renderer::tests
 {
-/// @brief Each case owns independent native resources and validates the debug queue.
+/// @brief Each case owns independent resources and checks debug errors when validation is active.
 class pass_test : public ::testing::Test
 {
   protected:

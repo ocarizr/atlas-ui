@@ -76,6 +76,11 @@ application dispatcher; core rendering remains independent of jobs. See
 atomicity, cancellation, profiling, benchmarking and application
 main/render-thread ownership.
 
+The Windows backend caches graphics bindings per command list, resets the cache
+with that list and invalidates root arguments when the root signature object changes.
+See [state binding measurements](../../docs/renderer_state_bindings.md) for setter counts,
+CPU submission timings and their validation limits.
+
 The separate [renderer content consumer](../renderer_content/README.md) provides
 streamer-fed image/HLSL preparation, native buffer decoding, fenced texture ownership
 and device-local pipeline caching. Core rendering still performs no file access.

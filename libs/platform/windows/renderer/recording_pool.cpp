@@ -88,6 +88,7 @@ pass_frame native_passes::begin(std::size_t count)
         check(batch.allocator->Reset(), "reset completed recording allocator");
         check(batch.commands->Reset(batch.allocator.Get(), nullptr),
               "reset completed recording list");
+        batch.bindings = {};
     }
 
     return frame;

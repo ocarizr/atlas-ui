@@ -65,18 +65,18 @@ void native_passes::record(pass_batch& batch, const resolved_pass& pass,
                                        nullptr);
     }
 
-    commands.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     for (const auto& draw : std::span{pass.draws}.subspan(section.begin, section.count))
     {
         const auto* pipeline = static_cast<const native_pipeline*>(draw.pipeline.get());
         transition(commands, draw.vertices, resource_state::shader_read, false);
-        commands.SetPipelineState(pipeline->state.Get());
-        commands.SetGraphicsRootSignature(pipeline->root.Get());
-        commands.SetGraphicsRoot32BitConstants(0, 16, draw.packet.transform.data(), 0);
-        commands.SetGraphicsRoot32BitConstants(0, 4, draw.packet.tint.data(), 16);
+        graphics_draw_state bindings;
+        bindings.pipeline = pipeline->state.Get();
+        bindings.root = pipeline->root.Get();
+        bindings.transform = draw.packet.transform;
+        bindings.tint = draw.packet.tint;
         if (pipeline->pixel_parameters)
         {
-            commands.SetGraphicsRoot32BitConstants(2, 16, draw.packet.pixel_parameters.data(), 0);
+            bindings.pixel = draw.packet.pixel_parameters;
         }
 
         if (draw.texture)
@@ -86,25 +86,20 @@ void native_passes::record(pass_batch& batch, const resolved_pass& pass,
             handle.ptr +=
                 static_cast<UINT64>(draw.packet.texture.index) *
                 gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            commands.SetGraphicsRootDescriptorTable(1, handle);
+            bindings.texture = handle;
         }
 
         const auto viewport = draw.packet.viewport.value_or(pixel_viewport{
             0, 0, static_cast<float>(pass.extent.width), static_cast<float>(pass.extent.height)});
-        const D3D12_VIEWPORT native_viewport{viewport.x,      viewport.y, viewport.width,
-                                             viewport.height, 0,          1};
-        commands.RSSetViewports(1, &native_viewport);
+        bindings.viewport = {viewport.x, viewport.y, viewport.width, viewport.height, 0, 1};
         const auto scissor = draw.packet.scissor.value_or(
             pixel_rectangle{0, 0, pass.extent.width, pass.extent.height});
-        const D3D12_RECT native_scissor{
-            static_cast<LONG>(scissor.left), static_cast<LONG>(scissor.top),
-            static_cast<LONG>(scissor.right), static_cast<LONG>(scissor.bottom)};
-        commands.RSSetScissorRects(1, &native_scissor);
+        bindings.scissor = {static_cast<LONG>(scissor.left), static_cast<LONG>(scissor.top),
+                            static_cast<LONG>(scissor.right), static_cast<LONG>(scissor.bottom)};
         auto* vertices = resource(draw.vertices);
-        const D3D12_VERTEX_BUFFER_VIEW input{vertices->GetGPUVirtualAddress(),
-                                             static_cast<UINT>(vertices->GetDesc().Width),
-                                             sizeof(vertex)};
-        commands.IASetVertexBuffers(0, 1, &input);
+        bindings.vertices = {vertices->GetGPUVirtualAddress(),
+                             static_cast<UINT>(vertices->GetDesc().Width), sizeof(vertex)};
+        batch.bindings.bind(commands, bindings);
         commands.DrawInstanced(draw.packet.vertex_count, 1, draw.packet.first_vertex, 0);
     }
 
