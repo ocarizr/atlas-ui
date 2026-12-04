@@ -50,11 +50,25 @@ adapter descriptions to make this decision.
 | Recording workers | Read resolved immutable inputs and exclusively record their assigned command lists |
 
 Partitions preserve all original draw/pass order, including clear-only passes.
-A large single pass can span several lists. Each section binds complete graphics
-state; only the first performs attachment transitions/clears, and only the last
-performs stores/discards. Per-draw input transitions come from whole-frame state
+A large single pass can span several lists. Each list establishes complete graphics
+state before its first draw. Within each pass, only the first section performs
+attachment transitions/clears, and only the last performs stores/discards.
+Per-draw input transitions come from whole-frame state
 simulation. CPU completion order never changes GPU submission order. All lists
 enter one ordered queue submission and share one completion token.
+
+Each native recording context owns a graphics binding cache. Consecutive draws
+and pass sections on the same list reuse unchanged pipeline, root signature,
+vertex/pixel constants, texture table, viewport, scissor and vertex input bindings.
+Triangle topology is established once per nonempty list. Attachment operations,
+resource transitions and draw order remain explicit. A changed root signature
+invalidates all root arguments, including when returning to an earlier signature;
+a pipeline change with the same root signature preserves them. Constant comparisons
+use their exact DWORD payloads. The coordinator clears the cache after every list
+reset, and independent lists never inherit bindings from each other. The shader-visible
+descriptor heap is fixed for the recording task; introducing heap changes or external
+command recording requires explicit invalidation. See the
+[state binding measurements](renderer_state_bindings.md).
 
 Each in-flight frame retains its command lists, allocators and attachment heaps
 until its fence completes. The coordinator retains one shared snapshot owner through
