@@ -196,6 +196,9 @@ wait for GPU fences from a CPU worker. The integration test samples an asset
 prepared with attached jobs and uploaded through the normal resource store.
 The default submission stays sequential. [Parallel recording](renderer_recording.md)
 uses optional joined command recording through the existing application scheduler.
+The Windows backend skips unchanged graphics bindings within each command list;
+this preserves painter order and resource transitions. A root signature change
+invalidates required root arguments; a list reset invalidates all cached bindings.
 
 WARP tests inspect pixels for color, textures, depth, blending, viewport/scissor,
 custom shaders and swapchain copies. Queue gates exercise capacity and retirement

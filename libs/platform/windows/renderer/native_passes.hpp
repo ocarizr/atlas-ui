@@ -1,6 +1,7 @@
 /** @file @brief D3D12 pipeline and bounded pass-recording implementation. */
 #pragma once
 #include "gpu_timing.hpp"
+#include "graphics_state_cache.hpp"
 #include "native_resources.hpp"
 #include "pass_backend.hpp"
 #include "recording_plan.hpp"
@@ -11,7 +12,7 @@ namespace atlas::renderer::detail
 /// @brief Compiled native pipeline and its fixed root ABI.
 struct native_pipeline final : gpu_pipeline
 {
-    com_ptr<ID3D12RootSignature> root;  ///< b0 constants, pixel t0, static s0.
+    com_ptr<ID3D12RootSignature> root;  ///< b0 constants, pixel t0/static s0, optional pixel b1.
     com_ptr<ID3D12PipelineState> state; ///< Immutable graphics state.
     bool pixel_parameters = false;      ///< Additional pixel constants in this root signature.
 };
@@ -42,7 +43,8 @@ std::shared_ptr<gpu_pipeline> create_pass_pipeline(
 /// @brief Exclusive recording state retained until its queue fence completes.
 struct pass_batch
 {
-    com_ptr<ID3D12CommandAllocator> allocator;   ///< Never reset before completion.
+    graphics_state_cache bindings;             ///< Exclusive to this list and invalidated on reset.
+    com_ptr<ID3D12CommandAllocator> allocator; ///< Never reset before completion.
     com_ptr<ID3D12GraphicsCommandList> commands; ///< Exclusive command list.
     com_ptr<ID3D12DescriptorHeap> colors;        ///< CPU RTV slots for this batch.
     com_ptr<ID3D12DescriptorHeap> depths;        ///< CPU DSV slots for this batch.
