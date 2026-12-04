@@ -12,7 +12,7 @@ namespace atlas::renderer::detail
 /// @brief Compiled native pipeline and its fixed root ABI.
 struct native_pipeline final : gpu_pipeline
 {
-    com_ptr<ID3D12RootSignature> root;  ///< b0 constants, pixel t0, static s0.
+    com_ptr<ID3D12RootSignature> root;  ///< b0 constants, pixel t0/static s0, optional pixel b1.
     com_ptr<ID3D12PipelineState> state; ///< Immutable graphics state.
     bool pixel_parameters = false;      ///< Additional pixel constants in this root signature.
 };

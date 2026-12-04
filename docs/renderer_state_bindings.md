@@ -6,8 +6,10 @@ resource transitions. Resetting a command list clears all cached state. Changing
 the graphics root signature invalidates vertex constants, optional pixel constants
 and the texture descriptor table, as required by the
 [D3D12 root signature contract](https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-a-root-signature).
-Changing only the pipeline does not invalidate root arguments. Attachment bindings
-are still emitted per section. No public renderer API or statistics contract changes.
+Changing only the pipeline while retaining the same root signature object does not
+invalidate root arguments. Equal layouts alone do not preserve cached arguments
+when the root signature object changes. Attachment bindings are still emitted per
+section. No public renderer API or statistics contract changes.
 
 ## Reproduction
 
@@ -20,7 +22,9 @@ cmake --build --preset windows-release --target atlas_renderer_benchmark
 ./build/windows-msvc/benchmarks/renderer/Release/atlas_renderer_benchmark.exe --warp
 ```
 
-The baseline is commit `f022f22`; the comparison adds the per-context binding cache.
+Run the commands once on baseline commit `f022f22` and once on cache implementation
+commit `9c4a228`, using separate checkouts or rebuilding after switching revisions.
+Retain each run's output before starting the next comparison.
 Each row uses the existing recording benchmark: two warmups and seven timed
 submissions, reported as median CPU microseconds. Both versions use identical
 colored draws, one geometry buffer and a 4 by 4 target. The timed scope includes
@@ -55,9 +59,11 @@ recording grain or estimating production performance.
 
 The command-sink test drives the same production binding function. For 100
 identical draws with pixel constants and a texture table, each of the ten setter
-categories is emitted once: 10 calls rather than 1000. For the colored workload,
-N identical draws previously issued seven setters per draw plus one topology call
-per section; the cache emits eight setters per command list. Barriers, attachment
+categories is emitted once: 10 calls. The previous native pass loop would emit
+901 calls for those 100 draws in one section: nine setters per draw plus one
+topology setter per section. For the colored benchmark workload, N identical draws
+previously issued seven setters per draw plus one topology call per section;
+the cache emits eight setters per list containing draws. Barriers, attachment
 operations and DrawInstanced calls are outside those counts and remain unchanged.
 
 ## Correctness evidence
@@ -66,7 +72,9 @@ Native binder tests count each emitted setter, cover individual field changes,
 exact constant payloads (including signed zero), optional bindings, root changes
 and return to an earlier root, pipeline changes sharing a root, independent contexts
 and reset contexts. WARP readback verifies colored / pixel-parameter / colored
-root layout transitions across repeated completed-context reuse with debug validation.
+root layout transitions across repeated completed-context reuse. The fixture requests
+native debug validation when available and checks its error count after GPU completion;
+it does not require the debug layer to be installed.
 Existing renderer and renderer-jobs suites cover textured passes, painter order,
 parallel list boundaries, failure/cancellation before execution, unchanged submission
 statistics and fence-protected cleanup. Failed recording contexts are discarded;

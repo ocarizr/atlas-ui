@@ -23,8 +23,8 @@ const auto done = renderer.submit(frame, recording,
 ```
 
 Create the pool once and share its dispatcher with other consumers. Game and
-editor inject this adapter into their shared primitive scene; their triangle
-stays sequential because its workload is below the grain threshold. Core users
+editor inject an adapter backed by their application pool into their UI rendering
+paths. Frames below the grain threshold stay on the coordinator. Core users
 can link only `atlas::renderer` and call `submit(frame)` without linking jobs.
 
 The default grain is conservative and configurable, not an online timing model.
@@ -50,23 +50,26 @@ adapter descriptions to make this decision.
 | Recording workers | Read resolved immutable inputs and exclusively record their assigned command lists |
 
 Partitions preserve all original draw/pass order, including clear-only passes.
-A large single pass can span several lists. Each list establishes complete graphics
-state before its first draw. Within each pass, only the first section performs
+A large single pass can span several lists. Each list establishes the graphics
+bindings required by its first draw. Within each pass, only the first section performs
 attachment transitions/clears, and only the last performs stores/discards.
-Per-draw input transitions come from whole-frame state
-simulation. CPU completion order never changes GPU submission order. All lists
-enter one ordered queue submission and share one completion token.
+Per-draw input transitions come from whole-frame state simulation. CPU completion
+order never changes GPU submission order. All lists enter one ordered queue
+submission and share one completion token.
 
 Each native recording context owns a graphics binding cache. Consecutive draws
 and pass sections on the same list reuse unchanged pipeline, root signature,
 vertex/pixel constants, texture table, viewport, scissor and vertex input bindings.
-Triangle topology is established once per nonempty list. Attachment operations,
+Triangle topology is established once per list containing draws. Attachment operations,
 resource transitions and draw order remain explicit. A changed root signature
 invalidates all root arguments, including when returning to an earlier signature;
-a pipeline change with the same root signature preserves them. Constant comparisons
+a pipeline change with the same root signature object preserves them. Constant comparisons
 use their exact DWORD payloads. The coordinator clears the cache after every list
-reset, and independent lists never inherit bindings from each other. The shader-visible
-descriptor heap is fixed for the recording task; introducing heap changes or external
+reset, and independent lists never inherit bindings from each other. Optional pixel
+constants and texture tables are emitted only when required by a draw. An absent
+optional argument is forgotten by the cache without emitting a native unbind;
+using it again establishes its binding. The shader-visible descriptor heap is fixed
+for the recording task; introducing heap changes or external
 command recording requires explicit invalidation. See the
 [state binding measurements](renderer_state_bindings.md).
 
@@ -117,9 +120,9 @@ Build `atlas_renderer_benchmark` in Release and run directly for hardware or wit
 `--warp`. Rows cover 64/1024/4096/16384 draws, one/eight passes and one/two/four
 maximum batches. Parallel measurements use an explicit grain of 1024 to explore
 the crossover and opt into software parallelism without changing production
-defaults. Each row is
-the median of seven timed iterations after two warmups. Input construction, shader
-compilation and explicit GPU waits are outside the interval; validation, recording,
+defaults. Each row is the median of seven timed iterations after two warmups.
+Input construction, shader compilation and explicit GPU waits are outside the
+interval; validation, recording,
 CPU join and queue submission are inside it. Use an otherwise idle host. Driver,
 CPU, pipeline changes and other pool consumers change the crossover; this is not
 an FPS or GPU-throughput benchmark.
@@ -135,8 +138,10 @@ debug layer and capture disabled (2026-11-02):
 | WARP | 4096 / 1 | 38539.3 | 37294.0 |
 | WARP | 16384 / 1 | 151644.0 | 165819.0 |
 
-These observations motivate configurable batching and the software fallback;
-they are not portable performance guarantees or automated acceptance thresholds.
+These historical observations predate the graphics binding cache. They motivated
+configurable batching and the software fallback, and do not describe current binding
+cost. See the [current before/after comparison](renderer_state_bindings.md).
+Neither set of observations is a portable performance guarantee or automated threshold.
 
 Tests compare full WARP images with a sequential reference, including blending,
 cross-pass dependencies and reversed CPU recording. Controlled gates check worker

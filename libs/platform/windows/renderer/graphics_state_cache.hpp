@@ -11,22 +11,29 @@ namespace atlas::renderer::detail
 /// @brief Fully resolved state for one ordered draw; no resource ownership is transferred.
 struct graphics_draw_state
 {
-    ID3D12PipelineState* pipeline = nullptr;            ///< Immutable pipeline identity.
-    ID3D12RootSignature* root = nullptr;                ///< Root argument ABI identity.
-    std::array<float, 16> transform{};                  ///< Vertex matrix at b0.
-    std::array<float, 4> tint{};                        ///< Vertex tint at b0.
-    std::optional<std::array<float, 16>> pixel;         ///< Optional pixel b1 constants.
+    ID3D12PipelineState* pipeline = nullptr;    ///< Immutable pipeline identity.
+    ID3D12RootSignature* root = nullptr;        ///< Native object identity, not layout equality.
+    std::array<float, 16> transform{};          ///< Vertex matrix at b0.
+    std::array<float, 4> tint{};                ///< Vertex tint at b0.
+    std::optional<std::array<float, 16>> pixel; ///< Optional pixel b1 constants.
     std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> texture; ///< Optional pixel t0 table.
     D3D12_VIEWPORT viewport{};           ///< Resolved viewport including depth range.
     D3D12_RECT scissor{};                ///< Resolved clip rectangle.
     D3D12_VERTEX_BUFFER_VIEW vertices{}; ///< Resolved vertex input.
 };
 
-/// @brief Exclusively owned by one recording context; reset with its command list.
+/** @brief Exclusively owned by one recording context; reset with its command list.
+ * Assign a fresh cache after command-list reset. The descriptor heap must remain fixed,
+ * and all cached graphics setters must go through bind() until the next reset.
+ * Pipeline/root pointers are borrowed identities; the caller retains their ownership.
+ */
 class graphics_state_cache
 {
   public:
-    /// @brief Bind one draw without changing draw order or resource transitions.
+    /** @brief Bind validated draw state without changing order or resource transitions.
+     * A different root object invalidates all required root arguments, even if its layout
+     * matches. Absent optional arguments emit no native unbind and forget their cached values.
+     */
     template <typename Commands> void bind(Commands& commands, const graphics_draw_state& draw)
     {
         if (!valid_)
@@ -108,7 +115,7 @@ class graphics_state_cache
         return std::bit_cast<payload>(a) == std::bit_cast<payload>(b);
     }
 
-    graphics_draw_state previous_; ///< Values last emitted on this list only.
+    graphics_draw_state previous_; ///< Last requested draw; absent optional values are forgotten.
     bool valid_ = false;           ///< A fresh/reset list has no inherited graphics state.
 };
 } // namespace atlas::renderer::detail
