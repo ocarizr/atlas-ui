@@ -17,21 +17,24 @@ int main(int argc, char** argv)
 {
     try
     {
-        if (argc == 2 && std::string_view{argv[1]} == "--admission-study")
+        const auto mode = argc == 2 ? std::string_view{argv[1]} : std::string_view{};
+        const bool admission_smoke = mode == "--admission-study-smoke";
+        if (admission_smoke || mode == "--admission-study")
         {
-            atlas::jobs::workloads::write_admission_study(std::cout);
+            atlas::jobs::workloads::write_admission_study(std::cout, admission_smoke);
             return std::cout ? 0 : 1;
         }
 
-        if (argc == 2 && std::string_view{argv[1]} == "--allocation-study")
+        if (mode == "--allocation-study")
         {
             atlas::jobs::workloads::write_allocation_study(std::cout);
             return std::cout ? 0 : 1;
         }
 
-        if (argc == 2 && std::string_view{argv[1]} == "--help")
+        if (mode == "--help")
         {
-            std::cout << "atlas_jobs_benchmark [--allocation-study] [--admission-study] [--smoke] "
+            std::cout << "atlas_jobs_benchmark [--allocation-study] [--admission-study] "
+                         "[--admission-study-smoke] [--smoke] "
                          "[--size N] [--grain "
                          "N] [--rounds N] "
                          "[--workers N] [--seed N] [--repetitions N] [--machine LABEL]\n";

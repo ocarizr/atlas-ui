@@ -159,8 +159,9 @@ Each `sample` records capacity,
 producer count, recovery wave, accepted tasks, attempts/second, P50/P95/P99
 submission latency in nanoseconds and peak records. Each `census` reports fill
 allocation requests/requested bytes and allocations during 1024 overload attempts.
-Ordinary CI checks accepted counts, full recovery and invariant preservation;
-there is no wall-time threshold.
+CI uses `--admission-study-smoke`, which runs the full case matrix once and keeps
+all recovery waves and both allocation censuses. The checks cover accepted counts
+and record cleanup without comparing performance measurements.
 
 One or four persistent producers compete with four persistent workers. Each
 configuration warms with one 1024-attempt wave and measures three waves, retaining

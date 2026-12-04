@@ -44,6 +44,8 @@ human-readable hardware label, not a machine identifier or a local path.
 Use `--allocation-study` alone for the fixed short-task study described below.
 Use `--admission-study` alone for persistent competing producers, bounded versus
 unlimited admission, saturation/recovery waves and separate allocation censuses.
+CI uses `--admission-study-smoke` to run every case once with the same checks and
+censuses.
 See the [admission guide](job_admission.md) for its schema and recorded results.
 The configurable sizes, seed, repetitions and machine label apply to the phased
 mode; they cannot be combined with either fixed study mode.

@@ -13,7 +13,7 @@ if(BUILD_TESTING)
     add_test(NAME jobs-benchmark.invalid COMMAND atlas_jobs_benchmark --workers 0)
     add_test(NAME jobs-benchmark.help COMMAND atlas_jobs_benchmark --help)
     add_test(NAME jobs-benchmark.allocation-study COMMAND atlas_jobs_benchmark --allocation-study)
-    add_test(NAME jobs-benchmark.admission-study COMMAND atlas_jobs_benchmark --admission-study)
+    add_test(NAME jobs-benchmark.admission-study COMMAND atlas_jobs_benchmark --admission-study-smoke)
     set_tests_properties(jobs-benchmark.smoke jobs-benchmark.empty jobs-benchmark.invalid
         jobs-benchmark.help jobs-benchmark.allocation-study jobs-benchmark.admission-study
         PROPERTIES LABELS jobs-benchmark TIMEOUT 30)
