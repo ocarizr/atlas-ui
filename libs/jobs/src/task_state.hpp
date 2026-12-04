@@ -59,6 +59,8 @@ struct dependency_link
 /// their stored exception objects may have user-defined cleanup.
 struct task_marker
 {
+    /// @brief Charge cycle metadata retained by unfinished parent/dependent scopes.
+    std::shared_ptr<void> admission;
     /// @brief Retained task execution or weak cycle reference, according to this enclosing
     /// ownership record.
     std::weak_ptr<task_state> task;
@@ -70,6 +72,8 @@ struct task_marker
 /// immutable outcomes.
 struct task_state
 {
+    /// @brief Release capacity after all task members and retained results are destroyed.
+    std::shared_ptr<void> admission;
     /// @brief Weak runtime reference or shared pool used by the enclosing workload/handle.
     std::weak_ptr<scheduler> runtime;
     /// @brief Unique retained origin token that survives OS thread-ID reuse.

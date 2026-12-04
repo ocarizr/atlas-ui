@@ -450,6 +450,7 @@ components:
     - content
   jobs:
     paths:
+    - docs/job_admission.md
     - benchmarks/jobs/phased_workload.*
     - libs/jobs/**
     - tests/jobs/**

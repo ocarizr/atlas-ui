@@ -144,5 +144,7 @@ class job_graph
     std::unique_ptr<impl> impl_;
     /// @brief Validate and copy graph callbacks/topology before any accepted node is published.
     [[nodiscard]] std::shared_ptr<detail::graph_state> snapshot() const;
+    /// @brief Count nodes and unique edges before allocating a scheduler snapshot.
+    [[nodiscard]] std::size_t admission_records() const;
 };
 } // namespace atlas::jobs

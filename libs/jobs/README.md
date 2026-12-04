@@ -8,6 +8,10 @@ This is a generic preflight check; existing wait APIs retain their own validatio
 
 A reusable C++20 CPU-job library with persistent workers, dependency handles,
 scoped children, parallel ranges and an optional declared-access sanitizer.
+Composition roots may set `job_system_options::max_admission_records`; overload
+throws `job_capacity_exceeded` immediately, including inside worker callbacks.
+Completed handles retain capacity until their result/metadata storage is released.
+The [admission guide](../../docs/job_admission.md) defines units and partial fan-out.
 Windows x64 is currently validated. Public APIs and scheduling code are platform
 agnostic; there are no Windows SDK, UI, ECS, codec or application dependencies.
 

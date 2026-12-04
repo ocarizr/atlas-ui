@@ -11,6 +11,17 @@
 
 namespace atlas::jobs
 {
+/// @brief Immediate overload result; no work from the rejected submission was published.
+class job_capacity_exceeded : public std::exception
+{
+  public:
+    /// @brief Return the stable admission failure description.
+    [[nodiscard]] const char* what() const noexcept override
+    {
+        return "Job admission capacity exceeded";
+    }
+};
+
 /// @brief Weighted high/normal/background dispatch classes, not preemption or real-time deadlines.
 enum class job_priority : std::uint8_t
 {

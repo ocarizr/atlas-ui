@@ -40,7 +40,12 @@ and sparse execution with a sequential reference, not a production UI frame budg
 
 ## Limits
 
-Task admission and retained completion state do not have a global memory bound.
+Task admission is unlimited by default. Composition roots can set
+`job_system_options::max_admission_records` to bound prepared/retained task,
+result and dependency records with immediate overload rejection. See the
+[admission contract](job_admission.md) for charged units, release lifetime,
+partial fan-out and measurement limits. This is a metadata record bound, not a
+byte budget for arbitrary client payloads, labels or exceptions.
 Production task/link storage is not pooled; the [allocation study](job_allocation_measurements.md)
 records why the evaluated bounded cache was rejected. Scoped scratch budgets do
 not bound this metadata or remove the scheduler's shared mutex.

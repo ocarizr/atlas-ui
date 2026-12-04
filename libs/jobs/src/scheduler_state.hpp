@@ -6,6 +6,7 @@
 #pragma once
 
 #include "access_registry.hpp"
+#include "admission_budget.hpp"
 #include "priority_queue.hpp"
 #include "task_state.hpp"
 #include <atlas/jobs/job_system.hpp>
@@ -20,6 +21,8 @@ namespace atlas::jobs::detail
 /// delivery.
 struct scheduler : std::enable_shared_from_this<scheduler>
 {
+    /// @brief Shared record budget retained by accepted work and its results.
+    const std::shared_ptr<admission_budget> admission;
     /// @brief Initialize protected worker-pool state shared by direct dispatch, legacy graphs and
     /// notification delivery.
     explicit scheduler(job_system_options options);
@@ -104,6 +107,8 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     std::vector<std::thread::id> execution_threads;
     /// @brief Terminal observer deliveries still contributing to idle/shutdown draining.
     std::size_t observing{0};
+    /// @brief Bounded-mode dispatches retaining worker/caller storage through cleanup.
+    std::size_t retiring{0};
     /// @brief Steady-clock origin used to convert captured event timestamps.
     const task_clock::time_point epoch{task_clock::now()};
     /// @brief Bounded owning direct-task records admitted for this capture.

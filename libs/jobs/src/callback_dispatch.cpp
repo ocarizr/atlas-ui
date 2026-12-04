@@ -13,7 +13,7 @@ namespace atlas::jobs::detail
 bool scheduler::is_idle() const
 {
     return queue.empty() && affine_queued == std::array<std::size_t, 3>{} && running == 0 &&
-           waiting == 0 && observing == 0;
+           waiting == 0 && observing == 0 && retiring == 0;
 }
 
 /// @brief Select weighted ready work, preserving affine notifications and fixed-worker ownership.
@@ -35,6 +35,7 @@ void scheduler::take_work(ready_queue& work, std::size_t worker_index)
     }
 
     ++running;
+    retiring += admission->limit ? 1U : 0U;
     const auto& entry = work.front();
     if (entry.graph)
     {
@@ -68,12 +69,20 @@ bool scheduler::dispatch_one(const std::shared_ptr<callback_mailbox>& mailbox)
         const auto& task = work.front().task;
         --affine_queued[static_cast<std::size_t>(task->options.priority)];
         ++running;
+        retiring += admission->limit ? 1U : 0U;
         ++caller_dispatched;
         ++callbacks_dispatched[static_cast<std::size_t>(task->options.priority)];
         start_task(*task, std::numeric_limits<std::size_t>::max(), true);
     }
     execute_task(work.front().task);
     work.clear();
+    if (admission->limit)
+    {
+        const std::lock_guard lock{mutex};
+        --retiring;
+        available.notify_all();
+    }
+
     return true;
 }
 

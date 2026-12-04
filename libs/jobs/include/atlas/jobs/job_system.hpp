@@ -33,6 +33,8 @@ struct job_system_options
     /// @brief Optional retained terminal observer; source publication precedes delivery, but
     /// idle/shutdown drains it.
     std::shared_ptr<job_observer> observer;
+    /// @brief Shared task/result/dependency record limit; zero preserves unlimited admission.
+    std::size_t max_admission_records{0};
 };
 
 /// @brief Application-owned persistent CPU worker pool; inject dispatchers instead of creating
@@ -51,9 +53,17 @@ class job_handle
     /// @brief Create an empty legacy handle or retain its shared completion and weak runtime
     /// identity.
     job_handle() = default;
+    /// @brief Share the retained completion and its admission reservation.
+    job_handle(const job_handle&) = default;
+    /// @brief Transfer completion ownership without releasing its reservation early.
+    job_handle(job_handle&&) noexcept = default;
+    /// @brief Replace a handle while keeping old result cleanup charged until destruction.
+    job_handle& operator=(job_handle other) noexcept;
 
   private:
     friend class job_system;
+    /// @brief Keep retained legacy completion storage charged after execution.
+    std::shared_ptr<void> admission_;
     /// @brief Create an empty legacy handle or retain its shared completion and weak runtime
     /// identity.
     ///
@@ -97,6 +107,14 @@ struct job_statistics
     std::array<std::size_t, 3> queued_by_priority;
     /// @brief Observed dispatch totals indexed by high/normal/background priority.
     std::array<std::size_t, 3> dispatched_by_priority;
+    /// @brief Record capacity; zero means accounting is disabled.
+    std::size_t admission_capacity;
+    /// @brief Reserved preparation, execution, result and dependency records.
+    std::size_t admission_records;
+    /// @brief High-water reserved records, never exceeding configured capacity.
+    std::size_t admission_peak;
+    /// @brief Submissions rejected by record capacity, including preparation attempts.
+    std::size_t admission_rejected;
 };
 
 /// Jobs must not call wait, wait_idle, shutdown, or destroy a scheduler.

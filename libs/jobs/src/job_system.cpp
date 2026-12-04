@@ -24,6 +24,15 @@ job_handle::job_handle(std::shared_future<void> completion, std::weak_ptr<const 
 {
 }
 
+/// @brief Retire old result members together, after their reservation has moved to the temporary.
+job_handle& job_handle::operator=(job_handle other) noexcept
+{
+    admission_.swap(other.admission_);
+    std::swap(completion_, other.completion_);
+    owner_.swap(other.owner_);
+    return *this;
+}
+
 /// @brief Create the configured persistent pool; invalid worker counts/options are rejected before
 /// use.
 job_system::job_system(std::size_t worker_count, job_sanitizer_options sanitizer)
@@ -82,9 +91,11 @@ job_handle job_system::submit(std::function<void()> job)
         throw std::invalid_argument{"Cannot submit an empty job"};
     }
 
+    auto reservation = impl_->admission->reserve(1);
     detail::ready_queue prepared;
     auto& task = prepared.emplace_back();
     task.callback = std::move(job);
+    task.admission = reservation;
     task.completion.emplace();
     auto completion = task.completion->get_future().share();
     {
@@ -98,14 +109,19 @@ job_handle job_system::submit(std::function<void()> job)
         ++impl_->submitted;
     }
     impl_->available.notify_one();
-    return job_handle{std::move(completion), impl_->identity};
+    job_handle result{std::move(completion), impl_->identity};
+    result.admission_ = std::move(reservation);
+    return result;
 }
 
 /// @brief Validate and snapshot the entire DAG before publishing any callback.
 graph_handle job_system::submit_graph(const job_graph& graph)
 {
     // All callback copies, nodes and queue links are allocated before publication.
+    auto reservation =
+        impl_->admission->reserve(impl_->admission->limit ? graph.admission_records() : 0);
     auto state = graph.snapshot();
+    state->admission = std::move(reservation);
     {
         const std::lock_guard lock{impl_->mutex};
         if (!impl_->accepting)
@@ -203,6 +219,10 @@ job_statistics job_system::statistics() const
             impl_->caller_dispatched,
             impl_->cancelled,
             sizes,
-            impl_->queue.dispatched};
+            impl_->queue.dispatched,
+            impl_->admission->limit,
+            impl_->admission->used.load(std::memory_order_relaxed),
+            impl_->admission->peak.load(std::memory_order_relaxed),
+            impl_->admission->rejected.load(std::memory_order_relaxed)};
 }
 } // namespace atlas::jobs
