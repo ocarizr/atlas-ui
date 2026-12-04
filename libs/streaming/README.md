@@ -33,6 +33,16 @@ buffers or aggregate callback exceptions.
 
 ## Jobs and cancellation
 
+The shared pool's [job record limit](../../docs/job_admission.md) is independent
+of streamer request and output-byte quotas. If the ready root cannot be admitted,
+the read future fails with `jobs::job_capacity_exceeded`, the delivery callback
+is not invoked and the read reservation is retired. If an accepted memory-copy
+root exhausts capacity during child fan-out, accepted copy bodies finish their
+byte accesses before an error `read_result` is delivered; no partial buffer is
+published. That acquisition error alone does not fail the callback future.
+Future readiness does not guarantee all scheduler records have been released;
+pool idle/shutdown draining and retained job owners govern that lifetime.
+
 The implementation uses the current `job_dispatcher` and executor-created
 `job_context`, explicit retained payloads and capture-free job functions. It creates
 no CPU pool. Each read dispatches one ready root; file acquisition takes place on

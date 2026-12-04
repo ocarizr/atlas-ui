@@ -106,6 +106,9 @@ template <context_function Function> task_body bind_context(Function function)
 } // namespace detail
 
 /// A non-owning client of the application's one worker pool. Obtain by injection.
+/// Submission methods share the pool's record budget and throw job_capacity_exceeded when
+/// a complete request does not fit. Rejected input is released without publishing work.
+/// Completed result handles and dependency markers can continue to consume capacity.
 class job_dispatcher
 {
   public:
@@ -245,6 +248,9 @@ class job_dispatcher
     /// @brief Split a borrowed span into disjoint grains and return a handle joining every admitted
     /// chunk.
     ///
+    /// Scope rejection throws job_capacity_exceeded at submission. Later chunk rejection fails
+    /// the returned scope with job_error after accepted chunks join; partial writes remain.
+    ///
     /// @param label Owned diagnostic name and optional category for this work.
     /// @param values Borrowed range; keep its elements alive until the returned handle joins all
     /// chunks.
@@ -278,6 +284,9 @@ class job_dispatcher
 
 /// Executor-created capability: children join this job, including grandchildren.
 /// Context operations require the originating callback on its executing thread.
+/// Children share the runtime's record budget; submission can throw job_capacity_exceeded
+/// without waiting for capacity. An uncaught exception fails this scope after accepted children
+/// join.
 class job_context
 {
   public:
@@ -454,6 +463,9 @@ class job_context
 
     /// @brief Split a borrowed span into disjoint grains and return a handle joining every admitted
     /// chunk.
+    ///
+    /// Scope rejection throws job_capacity_exceeded at submission. Later chunk rejection fails
+    /// the returned scope with job_error after accepted chunks join; partial writes remain.
     ///
     /// @param label Owned diagnostic name and optional category for this work.
     /// @param values Borrowed range; keep its elements alive until the returned handle joins all

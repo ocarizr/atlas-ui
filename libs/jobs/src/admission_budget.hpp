@@ -72,6 +72,8 @@ inline std::shared_ptr<admission_lease> admission_budget::reserve(std::size_t re
         return {};
     }
 
+    // These atomics account for storage only. Scheduler locks and terminal status
+    // publication synchronize task data; a reservation does not publish user writes.
     auto previous = used.load(std::memory_order_relaxed);
     do
     {

@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Weighted dispatch classes and cooperative cancellation policy.
+ * @brief Admission overload, weighted dispatch classes and cooperative cancellation policy.
  */
 
 #pragma once
@@ -12,6 +12,9 @@
 namespace atlas::jobs
 {
 /// @brief Immediate overload result; no work from the rejected submission was published.
+/// Earlier accepted children remain joined. If this exception escapes an admitted task body,
+/// coordinator waits expose the selected failure through job_error rather than throwing it
+/// directly.
 class job_capacity_exceeded : public std::exception
 {
   public:

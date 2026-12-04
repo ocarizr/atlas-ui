@@ -56,7 +56,8 @@ Each job needs a nonempty diagnostic name and a callback. Names need not be uniq
 IDs, rather than names, identify jobs. Default IDs and IDs from another graph are
 rejected. Duplicate edges are ignored. Self-dependencies and longer cycles are
 rejected at submission, with a diagnostic naming a blocked job. A rejected graph
-publishes no callbacks and changes no scheduler counters.
+publishes no callbacks and adds no submitted, queued or waiting work.
+Admission peak or rejection counters can still change during a rejected attempt.
 
 A callback exception marks that job `failed`. Its transitive dependents become
 `skipped` once their prerequisites have all reached terminal states. Their
@@ -95,7 +96,8 @@ dependency mechanism. Waiting on the same execution again repeats its outcome.
 - Captures and referenced objects must remain valid until their consumers finish.
   The scheduler does not infer ownership or resolve conflicting writes.
 - Dropping a handle does not cancel accepted work. Completed handles retain their
-  statuses and exceptions even after scheduler destruction. Scheduler waits require
+  statuses, exceptions and admission reservations even after scheduler destruction.
+  Copies share the same reservation. Scheduler waits require
   a live originating scheduler; diagnostic reads do not.
 - Workers may submit independent jobs or entire graphs. They must not wait,
   shut down or destroy a scheduler. A graph does not implicitly wait for jobs
@@ -107,8 +109,10 @@ dependency mechanism. Waiting on the same execution again repeats its outcome.
   pending nodes, before joining workers. It does not cancel callbacks. Callbacks
   must finish without blocking workers on dependencies or long I/O.
 - Callback captures for executed and skipped jobs are released outside scheduler
-  locks. `shutdown()` joins workers and finishes this cleanup. Graph/idle waits
-  establish callback completion, not necessarily the destruction of all captures.
+  locks. A graph wait establishes callback completion and can return before all
+  captures are destroyed. `shutdown()` joins workers and finishes this cleanup.
+  With a record limit, `wait_idle()` also drains dispatch storage cleanup;
+  retained execution handles still consume capacity.
 
 Preparation may allocate and copy callbacks. If preparation throws, no part of
 that execution is accepted. Ready-queue links and failure-propagation storage are
@@ -118,7 +122,8 @@ code, exception machinery and diagnostic exception construction may allocate.
 
 ## Statistics and limits
 
-Statistics are snapshots under the scheduler lock. `queued` counts ready jobs;
+Execution statistics are snapshots under the scheduler lock; admission counters
+are separate atomic observations and cannot reserve capacity. `queued` counts ready jobs;
 `waiting` counts unfinished prerequisites and, for direct tasks, descendant joins
 and cleanup. `completed` counts all terminal jobs, including `failed` and `skipped`. At each snapshot:
 
@@ -126,8 +131,15 @@ and cleanup. `completed` counts all terminal jobs, including `failed` and `skipp
 submitted = queued + running + waiting + completed
 ```
 
-The queue remains shared and mutex-protected. There are no priorities, cancellation,
-dynamic dependency edits, cross-graph edges, work stealing or timing traces.
-Direct dispatch supplies child joins, parallel ranges and per-task timings. Graph
+`max_admission_records` applies to the entire snapshot: `max(1, node_count)` plus
+unique edges. `submit_graph()` throws `job_capacity_exceeded` if that reservation
+does not fit; no subset executes. Even an empty execution retains one record.
+The builder itself is caller-owned and outside this budget. See the
+[admission contract](job_admission.md) for release lifetime and memory exclusions.
+
+The queue remains shared and mutex-protected. Sealed graphs use normal priority
+and have no configurable cancellation token, dynamic dependency edits, cross-graph
+edges or per-node timing traces. Direct dispatch supplies configurable
+priority/cancellation, child joins, parallel ranges and per-task timings. Graph
 results are deterministic only when the application's data access and callbacks are deterministic; worker execution order
 is deliberately unspecified. See the [tracked follow-up work](https://github.com/ocarizr/atlas-ui/issues/24).

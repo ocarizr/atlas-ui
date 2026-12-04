@@ -82,6 +82,8 @@ class graph_error : public std::runtime_error
 };
 
 /// @brief Retained sealed-graph execution state for per-node status and original failures.
+/// Copies share the entire snapshot reservation. Waiting does not return capacity while handles
+/// or running/retiring graph entries still own the snapshot, including an empty graph result.
 class graph_handle
 {
   public:
@@ -144,7 +146,7 @@ class job_graph
     std::unique_ptr<impl> impl_;
     /// @brief Validate and copy graph callbacks/topology before any accepted node is published.
     [[nodiscard]] std::shared_ptr<detail::graph_state> snapshot() const;
-    /// @brief Count nodes and unique edges before allocating a scheduler snapshot.
+    /// @brief Count snapshot records; an empty graph still reserves one aggregate result.
     [[nodiscard]] std::size_t admission_records() const;
 };
 } // namespace atlas::jobs

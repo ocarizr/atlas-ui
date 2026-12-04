@@ -160,8 +160,10 @@ shutdown and completed-handle lifetimes. Tests use controlled gates rather than
 wall-time performance thresholds. Windows ASan/static analysis and repeated runs
 supplement these invariants; native Windows TSan remains unavailable.
 
-The scheduler has no work stealing, priority donation, admission capacity limits,
-deadlines or automatic grain tuning. Consumer-specific QoS budgets are not established
+The scheduler has no work stealing, priority donation, deadlines or automatic
+grain tuning. Optional admission limits bound records as described in the
+[admission guide](job_admission.md); they do not reserve capacity for urgent work.
+Consumer-specific QoS budgets are not established
 by these service bounds; follow-up work is tracked in
 [Jobs](https://github.com/ocarizr/atlas-ui/issues/24).
 

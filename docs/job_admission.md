@@ -8,21 +8,26 @@ same budget. The limit is immutable for the runtime's lifetime. Rebuild linked
 consumers after updating these public option/statistics/handle layouts.
 
 ```cpp
-atlas::jobs::job_system_options options;
-options.worker_count = 4;
-options.max_admission_records = 4096;
-atlas::jobs::job_system runtime{options};
-try
+#include <atlas/jobs/job_system.hpp>
+
+int main()
 {
-    auto work = runtime.dispatcher().fence("ready", {});
-    work.wait();
-    // Dropping this result returns capacity once scheduler cleanup also ends.
+    atlas::jobs::job_system_options options;
+    options.worker_count = 4;
+    options.max_admission_records = 4096;
+    atlas::jobs::job_system runtime{options};
+    try
+    {
+        auto work = runtime.dispatcher().fence("ready", {});
+        work.wait();
+        // Dropping this result returns capacity once scheduler cleanup also ends.
+    }
+    catch (const atlas::jobs::job_capacity_exceeded&)
+    {
+        // Coordinator policy: defer, coalesce or report overload to the producer.
+    }
+    runtime.wait_idle();
 }
-catch (const atlas::jobs::job_capacity_exceeded&)
-{
-    // Coordinator policy: defer, coalesce or report overload to the producer.
-}
-runtime.wait_idle();
 ```
 
 ## Charged units and lifetime
@@ -38,9 +43,13 @@ runtime.wait_idle();
 | Sealed graph snapshot | All nodes plus unique graph edges; an empty result reserves 1 |
 | `parallel_for` | 1 root; each admitted chunk costs 2 as an attached child |
 
-Empty and single-grain ranges execute inside their root and need no child
-records. A nested range has the additional attached-root join cost. There is no
-runner/batch abstraction hiding chunk records, and no uncharged partial batch.
+Empty ranges invoke no user function; single-grain ranges invoke it inside their
+root. Neither needs child records. A context-submitted range has the additional
+attached-root join cost. For example, an independent range with eight chunks
+needs 17 records (one root and eight task/join pairs), before allowing for other
+work or retained results. A child's marker can remain charged even when that
+child finishes before the last chunk is submitted. Choose capacity for the
+retained scope, not just the number of callbacks executing at once.
 
 Reservations cover preparation, accepted execution, cleanup and retained results.
 Copies of a handle share the reservation rather than charging again. Completion
@@ -50,18 +59,29 @@ its unfinished parent releases its cycle metadata. This conservative lifetime
 prevents a producer from bypassing the bound by discarding completed child handles
 while accumulating parent edges. All members are destroyed before the final
 reservation is returned; retained results can safely outlive the runtime.
+Each submission's reservation is indivisible: a surviving marker retains the
+whole reservation, including that submission's prerequisite/join charges, even
+if its task object has already been destroyed.
 
 Dropping handles and draining accepted work with `wait_idle()` returns capacity
 when no result/failure/marker owners remain. Bounded mode includes worker/caller
 dispatch storage cleanup in idle/shutdown draining. Concurrent producers can
 immediately consume returned capacity, so idle is not an exclusive reservation.
 
-`job_statistics` exposes `admission_capacity`, `admission_records`,
-`admission_peak` and `admission_rejected`. They are observational counters, not a
-promise that the next request will fit. Unlimited mode reports zero for these
-fields. Peak/rejection counts include preparation attempts; invalid preparation
-may raise the peak while publishing no work. Capacity rejection can precede other
-submission validation, including shutdown/invalid-input errors.
+`job_statistics` exposes the following independent atomic observations. They do
+not form an atomic reservation or promise that the next request will fit.
+Unlimited mode reports zero for all four fields.
+
+| Field | Meaning when capacity is enabled |
+| --- | --- |
+| `admission_capacity` | Immutable configured record limit. |
+| `admission_records` | Records reserved for preparation, execution, cleanup or retained metadata. |
+| `admission_peak` | Lifetime high-water reservation count, including preparation that later fails. |
+| `admission_rejected` | Requests rejected because the complete reservation did not fit. Validation, shutdown or allocation failures after a successful reservation do not increment it. |
+
+Capacity rejection can precede other submission validation, including
+shutdown/invalid-input errors. These counters measure records rather than tasks:
+they do not participate in `submitted = queued + running + waiting + completed`.
 
 ## Overload, rollback and progress
 
@@ -74,12 +94,17 @@ parent joins. Cleanup stays outside scheduler locks.
 
 A sealed graph is reserved and snapshotted as one operation. Rejection never
 publishes a subset of nodes. Incremental child/range fan-out instead admits one
-child at a time. If a later child is rejected, the parent records that exception,
-joins every previously accepted child, releases owned input/scratch and then
+child at a time. If a later child is rejected and the body does not catch the
+exception, the parent records it, joins every previously accepted child,
+releases owned input/scratch and then
 publishes failure. Accepted children may have written their disjoint outputs;
 those effects are not rolled back. A caught overload lets application code choose
 its own fallback inside the originating body, but the scheduler never silently
-drops required work or executes rejected work inline.
+drops required work or executes rejected work inline. A rejected submission throws
+`job_capacity_exceeded` at the call site. An already admitted parent's failure is
+observed through `job_error` from its handle's `wait()`; inspect `cause()` or
+`exception()` for the selected original failure. Normal failure precedence still
+applies if other accepted descendants also fail.
 
 The same rule applies to notifications and continuations: registration itself can
 fail, and already accepted registrations still drain. Children admitted during
@@ -93,8 +118,10 @@ UI paint and renderer recording adapters retain their scoped joins when partial
 fan-out fails. They report the failure before returning borrowed storage. The
 streamer retires root-admission failures through the read future without invoking
 the delivery callback; partial memory-copy fan-out reports an error through the
-accepted delivery path after copy children finish. Tests exercise recovery for
-all three consumers.
+accepted delivery path after accepted copy bodies finish their byte accesses.
+This is not a guarantee that every copy job has published terminal status or
+released its scheduler reservation before the read future is ready. Tests exercise
+recovery for all three consumers.
 
 ## Memory boundary
 
@@ -115,9 +142,20 @@ concurrent scheduler storage, without claiming a universal byte limit.
 
 ## Reproducing the admission study
 
-Build the jobs and jobs-benchmark components with a Windows Release toolchain,
-then run `atlas_jobs_benchmark --admission-study`. The XML root records compiler,
-configuration, hardware thread count and attempts. Each `sample` records capacity,
+From a Developer PowerShell at the repository root, configure an external build
+directory and run the fixed study:
+
+```powershell
+. ./scripts/initialize_toolchain.ps1
+$admission_build = Join-Path (Split-Path -Parent $PWD.Path) 'atlas-admission-build'
+cmake --preset windows-msvc -B $admission_build '-DATLAS_COMPONENTS=jobs;jobs-benchmark'
+cmake --build $admission_build --config Release --target atlas_jobs_benchmark atlas_jobs_tests
+& "$admission_build/benchmarks/jobs/Release/atlas_jobs_benchmark.exe" --admission-study > "$admission_build/admission.xml"
+ctest --test-dir $admission_build -C Release -L '^(jobs|jobs-benchmark)$' --no-tests=error --output-on-failure
+```
+
+The XML root records compiler, configuration, hardware thread count and attempts.
+Each `sample` records capacity,
 producer count, recovery wave, accepted tasks, attempts/second, P50/P95/P99
 submission latency in nanoseconds and peak records. Each `census` reports fill
 allocation requests/requested bytes and allocations during 1024 overload attempts.
@@ -141,7 +179,8 @@ This extends the short-task baseline shape from the
 [allocation study](job_allocation_measurements.md). It does not establish the
 consumer improvement targets or end-to-end frame budgets owned by
 [JOB-02](https://github.com/ocarizr/atlas-ui/issues/35), nor introduce the bulk or
-range-policy changes tracked in #42/#46.
+range-policy changes tracked in [#42](https://github.com/ocarizr/atlas-ui/issues/42)
+and [#46](https://github.com/ocarizr/atlas-ui/issues/46).
 
 ## Recorded metadata and admission cost
 

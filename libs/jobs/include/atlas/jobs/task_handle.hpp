@@ -47,6 +47,9 @@ struct task_timing
 ///
 /// An empty handle is invalid for observation. Coordinator waits rethrow stable failures and may
 /// pump origin-thread notifications; body cleanup precedes terminal publication.
+/// Copies retain the same result and admission reservation, including after runtime destruction.
+/// Waiting does not release that storage; other dependency/failure owners can retain it after the
+/// last user handle is dropped. Dropping a handle does not cancel accepted work.
 class task_handle
 {
   public:
@@ -69,8 +72,7 @@ class task_handle
     [[nodiscard]] std::uint64_t id() const;
     /// @brief Read this task's effective scheduling class; categories do not set priority.
     [[nodiscard]] job_priority priority() const;
-    /// @brief Borrow the diagnostic category associated with this task or create its logging
-    /// backend.
+    /// @brief Borrow the diagnostic category for as long as this handle retains the task.
     [[nodiscard]] std::string_view category() const;
     /// @brief Read terminal scratch allocation statistics after scoped cleanup completes.
     [[nodiscard]] scratch_statistics scratch_usage() const;

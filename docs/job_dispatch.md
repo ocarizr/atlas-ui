@@ -38,7 +38,8 @@ int main()
 needed. Jobs can start before submission returns. `after(handle, ...)` registers
 a dependency immediately; an initializer list or `std::span<const task_handle>`
 provides fan-in. A completed prerequisite is valid; repeated prerequisites count
-once. Default handles and handles from another runtime are rejected before
+once for execution; admission still charges each supplied prerequisite handle.
+Default handles and handles from another runtime are rejected before
 publication. An empty prerequisite list behaves like `run`.
 
 ```cpp
@@ -115,6 +116,22 @@ attaches a range operation to the current job. A span is borrowed; its backing
 storage must remain valid until completion. There is no automatic grain tuning or
 parallel reduction; define a deterministic merge explicitly when required.
 
+## Admission and overload
+
+The composition root can configure `job_system_options::max_admission_records`;
+all clients of that runtime share its capacity. The default zero leaves admission
+unlimited. Submission throws `job_capacity_exceeded` directly if the requested
+task and dependency records do not fit. Rejection publishes no task and releases
+the rejected input wrapper. Keep borrowed input alive for any earlier accepted work.
+
+An admitted range can later exhaust capacity while spawning chunks. Its returned
+handle joins every accepted chunk, then `wait()` throws `job_error` whose `cause()`
+is `job_capacity_exceeded`. The same applies to an uncaught overload inside a
+parent callback. Already completed writes are not rolled back. Handle/result and
+join-marker ownership can retain capacity after completion; waiting alone does
+not free it. See [record costs and recovery](job_admission.md) before choosing a
+limit or implementing producer retry policy.
+
 ## Failure, shutdown and diagnostics
 
 A throwing callback fails its task. Children already admitted still drain. A
@@ -145,7 +162,7 @@ submitted = queued + running + waiting + completed
 Dropping handles does not cancel tasks. Completed handles survive runtime
 destruction, but dispatchers and contexts do not keep the pool alive. Stop external
 users before destroying the runtime. `shutdown()` rejects new roots, allows active
-contexts to finish admitting children, drains accepted work and joins workers.
+contexts to admit children subject to capacity, drains accepted work and joins workers.
 Callbacks and cleanup must finish; there is no preemption. The [scheduling and
 cancellation API](job_scheduling.md) supports cooperative stop tokens,
 priority clients and inherited child policy.
@@ -155,7 +172,8 @@ Workers cannot call scheduler waits, handle waits or shutdown. Express dependenc
 with `after`; keep blocking storage access off this CPU pool. The legacy independent
 and sealed graph APIs share the same pool but retain their earlier contracts:
 their callbacks have no injected child context, and their waits need not release
-all callback captures. No UI, streaming or media integration is added here.
+all callback captures. The jobs library has no UI, streaming or media dependencies;
+those consumers inject its dispatchers through their own adapters.
 
 
 ## Optional job sanitizer and reuse

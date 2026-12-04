@@ -90,6 +90,9 @@ namespace atlas::jobs
 /// @brief Split a borrowed span into disjoint grains and return a handle joining every admitted
 /// chunk.
 ///
+/// Scope rejection throws job_capacity_exceeded at submission. Later chunk rejection fails
+/// the returned scope with job_error after accepted chunks join; partial writes remain.
+///
 /// @param label Owned diagnostic name and optional category for this work.
 /// @param values Borrowed range; keep its elements alive until the returned handle joins all
 /// chunks.
@@ -112,6 +115,9 @@ task_handle job_dispatcher::parallel_for(job_label label, std::span<T> values, s
 
 /// @brief Split a borrowed span into disjoint grains and return a handle joining every admitted
 /// chunk.
+///
+/// Scope rejection throws job_capacity_exceeded at submission. Later chunk rejection fails
+/// the returned scope with job_error after accepted chunks join; partial writes remain.
 ///
 /// @param label Owned diagnostic name and optional category for this work.
 /// @param values Borrowed range; keep its elements alive until the returned handle joins all
