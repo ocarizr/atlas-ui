@@ -1,4 +1,7 @@
-/** @file @brief Caller-owned combined causal export from bounded native scheduler snapshots. */
+/**
+ * @file
+ * @brief Caller-owned combined causal export from bounded native scheduler snapshots.
+ */
 #pragma once
 #include <atlas/jobs/job_system.hpp>
 #include <iosfwd>

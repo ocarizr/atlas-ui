@@ -1,4 +1,7 @@
-/** @file @brief Bounded opt-in cost distributions; intrusive diagnostics, not timing guarantees. */
+/**
+ * @file
+ * @brief Bounded opt-in cost distributions; intrusive diagnostics, not timing guarantees.
+ */
 #pragma once
 #include <array>
 #include <cstddef>
