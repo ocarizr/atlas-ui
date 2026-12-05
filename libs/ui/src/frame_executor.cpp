@@ -87,7 +87,8 @@ frame_executor::frame_executor(jobs::job_dispatcher dispatcher, frame_limits lim
     jobs::require_coordinator_thread();
     if (limits.max_items == 0 || limits.max_items > 1048576 || limits.max_output_bytes == 0 ||
         limits.max_phases == 0 || limits.max_phases > 64 || limits.max_chunks == 0 ||
-        limits.max_chunks > 64 || limits.grain == 0 || limits.min_parallel_items == 0)
+        limits.max_chunks > 64 || limits.grain == 0 || limits.min_parallel_items == 0 ||
+        limits.assignment > jobs::range_execution::single_task)
     {
         throw std::invalid_argument("UI frame limits exceed supported bounds");
     }

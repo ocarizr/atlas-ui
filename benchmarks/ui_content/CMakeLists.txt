@@ -3,6 +3,7 @@ target_link_libraries(atlas_ui_prepared_benchmark PRIVATE atlas::ui_content)
 atlas_configure_target(atlas_ui_prepared_benchmark)
 
 add_executable(atlas_ui_readiness_benchmark readiness_benchmark.cpp readiness_scenarios.cpp)
+target_sources(atlas_ui_readiness_benchmark PRIVATE ../jobs/allocation_counter.cpp ../jobs/allocation_counter_check.cpp)
 target_link_libraries(atlas_ui_readiness_benchmark PRIVATE atlas::ui_content)
 target_compile_definitions(atlas_ui_readiness_benchmark PRIVATE
     ATLAS_READINESS_BUILD="$<CONFIG>"
@@ -13,6 +14,8 @@ if(BUILD_TESTING)
     set_tests_properties(ui_prepared_benchmark_smoke PROPERTIES LABELS ui-content TIMEOUT 30)
     add_test(NAME ui_readiness_smoke COMMAND atlas_ui_readiness_benchmark --smoke)
     set_tests_properties(ui_readiness_smoke PROPERTIES LABELS ui-content TIMEOUT 30)
+    add_test(NAME ui_readiness_load_smoke COMMAND atlas_ui_readiness_benchmark --load-smoke)
+    set_tests_properties(ui_readiness_load_smoke PROPERTIES LABELS ui-content TIMEOUT 60)
 endif()
 
 add_executable(atlas_ui_generation_benchmark generation_benchmark.cpp

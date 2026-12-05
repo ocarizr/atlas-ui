@@ -20,6 +20,8 @@ struct frame_limits
         4096;                      ///< Conservative small-work guard; tune per measured kernel.
     std::size_t grain = 128;       ///< Minimum elements per coarse chunk; never zero.
     std::uint32_t max_chunks = 16; ///< At most 64 attached children plus one root per phase.
+    jobs::range_execution assignment =
+        jobs::range_execution::chunks; ///< Explicit worker assignment.
 };
 
 /// @brief Owner-thread observations; attempted phases include a failed phase.

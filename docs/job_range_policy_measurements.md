@@ -12,6 +12,9 @@ This is a within-executable comparison of supported policies, sequential work
 on producers and benchmark-only runners. It is not a before/after scheduler
 storage or queue optimization. It does not complete
 [#46's representative-consumer acceptance](https://github.com/ocarizr/atlas-ui/issues/46).
+Follow-up integration and consumer evidence are tracked in the
+[consumer acceptance report](job_consumer_acceptance.md); the synthetic report
+below retains its original source, scope and limitations.
 
 ## Method and provenance
 

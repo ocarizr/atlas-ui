@@ -16,6 +16,7 @@ frame_limits phases(layout_limits limits)
     result.min_parallel_items = 1;
     result.grain = 1;
     result.max_chunks = limits.max_chunks;
+    result.assignment = limits.assignment;
     return result;
 }
 
@@ -67,7 +68,8 @@ layout_engine::layout_engine(jobs::job_dispatcher dispatcher, layout_limits limi
 {
     jobs::require_coordinator_thread();
     if (limits.max_nodes == 0 || limits.max_nodes > 65536 || limits.min_parallel_nodes == 0 ||
-        limits.max_chunks == 0 || limits.max_chunks > 64)
+        limits.max_chunks == 0 || limits.max_chunks > 64 ||
+        limits.assignment > jobs::range_execution::single_task)
     {
         throw std::invalid_argument("invalid UI layout limits");
     }

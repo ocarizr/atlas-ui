@@ -1,5 +1,7 @@
 /** @file @brief Reproducible CPU submission timing across sequential and coarse recording policies.
  */
+#include "range_policy_study.hpp"
+#include "recording_workload.hpp"
 #include <algorithm>
 #include <atlas/jobs/job_system.hpp>
 #include <atlas/renderer/passes.hpp>
@@ -11,59 +13,8 @@
 
 namespace
 {
-/// @brief Named workload dimensions avoid interchangeable count parameters.
-struct workload_size
-{
-    std::size_t draws;  ///< Total draws in a frame.
-    std::size_t passes; ///< Number of ordered passes.
-};
-
-/// @brief Small GPU footprint isolates CPU recording without claiming GPU performance.
-struct workload
-{
-    atlas::renderer::resource_store resources; ///< Coordinator-owned GPU data.
-    atlas::renderer::pass_renderer renderer;   ///< Configured large frame admission.
-    atlas::renderer::texture_handle target;    ///< One small offscreen output.
-    atlas::renderer::buffer_handle geometry;   ///< Repeated immutable primitive.
-    atlas::renderer::pipeline_handle pipeline; ///< Repeated immutable pipeline.
-
-    /// @brief Allocate reusable geometry once outside measured submissions.
-    explicit workload(atlas::renderer::device& device)
-        : resources(device), renderer(resources, {4, 16, 65536, 2, 8})
-    {
-        using namespace atlas::renderer;
-        target = resources.create_texture({4, 4, texture_role::color_target});
-        const std::array<vertex, 3> vertices{{{{-1, -1, 0}, {1, 1, 1, 1}, {}},
-                                              {{-1, 3, 0}, {1, 1, 1, 1}, {}},
-                                              {{3, -1, 0}, {1, 1, 1, 1}, {}}}};
-        geometry = resources.create_buffer({sizeof(vertices)});
-        resources.wait(resources.upload(geometry, std::as_bytes(std::span{vertices})));
-        pipeline = renderer.create_pipeline({});
-    }
-
-    /// @brief Build immutable input outside the measured interval.
-    atlas::renderer::frame_plan frame(workload_size size) const
-    {
-        using namespace atlas::renderer;
-        auto descriptions = std::vector<pass_description>(size.passes);
-        for (std::size_t index = 0; index < size.passes; ++index)
-        {
-            auto& pass = descriptions[index];
-            pass.color.target = target;
-            pass.color.load = index == 0 ? load_action::clear : load_action::load;
-            for (std::size_t draw = index; draw < size.draws; draw += size.passes)
-            {
-                draw_packet packet;
-                packet.pipeline = pipeline;
-                packet.vertices = geometry;
-                packet.vertex_count = 3;
-                pass.draws.push_back(packet);
-            }
-        }
-
-        return frame_plan{descriptions};
-    }
-};
+using atlas::renderer_jobs::benchmarks::workload;
+using atlas::renderer_jobs::benchmarks::workload_size;
 
 /// @brief Report median CPU validation/record/join/submit time, excluding explicit GPU waits.
 void measure(workload& work, const atlas::renderer::frame_plan& frame,
@@ -103,6 +54,21 @@ int main(int argc, char** argv)
         {
             std::cerr << "Native renderer unavailable\n";
             return 1;
+        }
+
+        if (argc >= 2 && (std::string_view{argv[1]} == "--policy" ||
+                          std::string_view{argv[1]} == "--policy-load" ||
+                          std::string_view{argv[1]} == "--policy-smoke"))
+        {
+            const std::string_view mode{argv[1]};
+            if (argc > 3 || (argc == 3 && std::string_view{argv[2]} != "--warp"))
+            {
+                throw std::invalid_argument{"policy study accepts only an optional --warp"};
+            }
+
+            return renderer_jobs::benchmarks::run_range_policy_study(
+                argc == 3 && std::string_view{argv[2]} == "--warp", mode == "--policy-smoke",
+                mode == "--policy-load");
         }
 
         renderer::device_options options;

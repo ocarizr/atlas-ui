@@ -15,8 +15,13 @@ struct recording_work
 } // namespace
 
 /// @brief Preserve caller-selected priority/cancellation without owning scheduler lifetime.
-executor::executor(jobs::job_dispatcher dispatcher) : dispatcher_(std::move(dispatcher))
+executor::executor(jobs::job_dispatcher dispatcher, jobs::range_policy policy)
+    : dispatcher_(std::move(dispatcher)), policy_(policy)
 {
+    if (policy.grain == 0 || policy.execution > jobs::range_execution::single_task)
+    {
+        throw std::invalid_argument("invalid recording range policy");
+    }
 }
 
 /// @brief Use joined ranges; workers record only and the calling coordinator observes completion.
@@ -46,7 +51,7 @@ void executor::execute(std::span<renderer::recording_task* const> tasks)
 
     auto completion = dispatcher_.parallel_for(
         jobs::job_label{"renderer recording", "renderer.cpu_record"},
-        std::span<const recording_work>{work}, 1,
+        std::span<const recording_work>{work}, policy_,
         [](jobs::job_context& context, std::span<const recording_work> batch)
         {
             for (const auto& item : batch)

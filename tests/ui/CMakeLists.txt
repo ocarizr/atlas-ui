@@ -1,5 +1,6 @@
 add_executable(atlas_ui_tests focus_navigation_tests.cpp focus_navigation_input_tests.cpp focus_navigation_budget_tests.cpp command_merge_tests.cpp command_validation_tests.cpp)
 target_sources(atlas_ui_tests PRIVATE palette_tests.cpp)
+target_sources(atlas_ui_tests PRIVATE range_policy_tests.cpp)
 target_sources(atlas_ui_tests PRIVATE subtree_transaction_tests.cpp)
 target_sources(atlas_ui_tests PRIVATE accessibility_frame_tests.cpp)
 target_sources(atlas_ui_tests PRIVATE keyboard_activation_tests.cpp)

@@ -40,7 +40,8 @@ paint_engine::paint_engine(jobs::job_dispatcher dispatcher, paint_limits limits,
     jobs::require_coordinator_thread();
     if (limits.max_nodes == 0 || limits.max_nodes > 65536 || limits.max_chunks == 0 ||
         limits.max_chunks > 64 || limits.min_parallel_quads == 0 ||
-        limits.execution > paint_execution::chunks)
+        limits.execution > paint_execution::chunks ||
+        limits.assignment > jobs::range_execution::single_task)
     {
         throw std::invalid_argument("invalid UI paint limits");
     }

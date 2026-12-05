@@ -98,12 +98,16 @@ coarse-grain work. Those runners remain experimental; `chunks` does not select
 a compact bulk-publication implementation. `single_task` offers an explicit
 alternative preserving asynchronous submission and maximum callback size.
 
+UI frame/layout/paint engines and the renderer recording adapter expose
+[consumer overrides and acceptance probes](job_consumer_acceptance.md).
+UI keeps its domain-specific dependency partitions and threshold rules;
+the renderer adapter passes its maximum callback size directly to this API.
+
 This API implements the explicit-policy portion of
 [#46](https://github.com/ocarizr/atlas-ui/issues/46). It does not establish an
 automatic algorithm, a reduced minimum profitable parallel job size or the
-representative consumer acceptance gate. Resize/reflow, renderer and competing
-streamer measurements with agreed latency/memory budgets remain necessary
-before changing their production policy. Synthetic timings and consumer
-regression tests cannot substitute for those measurements. Keep remaining
-acceptance work open; routing small work to one task does not establish the
+representative consumer acceptance gate by itself. The consumer report defines
+resize/reflow, renderer and competing streamer comparisons against local
+latency/memory goals. Keep any unmet acceptance gate open;
+routing small work to one task does not establish the
 underlying scheduler improvements owned by #42/#43.

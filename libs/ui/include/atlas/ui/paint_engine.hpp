@@ -40,6 +40,7 @@ struct paint_limits
     std::size_t min_parallel_quads = 4096; ///< Minimum surviving rectangles before dispatch.
     std::uint32_t max_chunks = 16;         ///< At most this many children plus one attached root.
     paint_execution execution = paint_execution::sequential; ///< Explicit opt-in execution.
+    jobs::range_execution assignment = jobs::range_execution::chunks; ///< Assignment after opt-in.
 }; ///< Admission limits are not whole-process memory quotas.
 
 struct paint_statistics
