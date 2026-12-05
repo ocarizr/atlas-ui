@@ -210,6 +210,9 @@ sites remain valid, but mixing previously compiled interfaces is not supported.
 See [causal profiling and instrumentation cost](../../docs/job_profiling.md) for
 combined runtime snapshots and opt-in scheduler lock/stage distributions.
 Task timing remains available with those diagnostics disabled.
+Worker readiness and coordinator completion/drain waits use separate conditions.
+Shared publication wakes at most one parked worker per newly eligible entry;
+worker-affine callbacks retain broadcast delivery to reach their origin.
 
 ## Build, install and reuse
 

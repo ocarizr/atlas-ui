@@ -30,6 +30,10 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     const std::uint64_t runtime_id;
     /// @brief Preserve notification semantics while counting explicitly requested instrumentation.
     void notify_available(bool all = true);
+    /// @brief Wake at most one parked worker per newly published shared entry; mutex required.
+    void notify_ready(std::size_t count);
+    /// @brief Broadcast completion, drain or caller-mailbox progress to registered coordinators.
+    void notify_progress();
     /// @brief Initialize protected worker-pool state shared by direct dispatch, legacy graphs and
     /// notification delivery.
     explicit scheduler(job_system_options options);
@@ -137,8 +141,12 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     std::mutex lifecycle_mutex;
     /// @brief Condition variable waking persistent workers when work or shutdown becomes available.
     std::condition_variable_any available;
-    /// @brief Signals that accepted tasks, observers and cleanup have drained.
-    mutable std::condition_variable idle;
+    /// @brief Separate coordinator completion/drain/caller-mailbox wait domain.
+    std::condition_variable_any progress;
+    /// @brief Workers inside the available wait, protected by the scheduler mutex.
+    std::size_t parked_workers{0};
+    /// @brief Coordinators inside a progress wait, protected by the scheduler mutex.
+    std::size_t progress_waiters{0};
     /// @brief Shared ready work grouped by weighted dispatch priority.
     priority_queue queue;
     /// @brief Per-worker affine queues preserving notification origin ownership.

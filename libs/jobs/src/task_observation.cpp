@@ -25,7 +25,7 @@ void scheduler::observe_task(const std::shared_ptr<task_state>& task, std::uint6
     {
         const std::lock_guard lock{mutex};
         --observing;
+        notify_progress();
     }
-    notify_available();
 }
 } // namespace atlas::jobs::detail

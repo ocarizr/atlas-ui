@@ -106,6 +106,19 @@ void scheduler::enqueue_task(const std::shared_ptr<task_state>& task)
     {
         ++affine_queued[static_cast<std::size_t>(task->options.priority)];
         task->target->ready.push(task->entry, task->options.priority);
+        // Only the origin can deliver this notification. A shared worker condition
+        // must broadcast; notify_one could choose an ineligible worker.
+        if (task->target->worker_owned)
+        {
+            if (parked_workers)
+            {
+                notify_available();
+            }
+        }
+        else
+        {
+            notify_progress();
+        }
     }
     else
     {
@@ -121,6 +134,7 @@ void scheduler::close_mailbox(const std::shared_ptr<callback_mailbox>& mailbox)
     const std::lock_guard lock{mutex};
     mailbox->closed = true;
     auto& entries = mailbox->transfer;
+    const auto ready_before = queue.size();
     while (!mailbox->ready.empty())
     {
         mailbox->ready.take(entries);
@@ -130,6 +144,6 @@ void scheduler::close_mailbox(const std::shared_ptr<callback_mailbox>& mailbox)
         queue.push(entries, task->options.priority);
     }
 
-    notify_available();
+    notify_ready(queue.size() - ready_before);
 }
 } // namespace atlas::jobs::detail

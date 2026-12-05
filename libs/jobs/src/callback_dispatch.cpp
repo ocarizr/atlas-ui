@@ -81,7 +81,7 @@ bool scheduler::dispatch_one(const std::shared_ptr<callback_mailbox>& mailbox)
     {
         const std::lock_guard lock{mutex};
         --retiring;
-        notify_available();
+        notify_progress();
     }
 
     return true;
@@ -116,12 +116,14 @@ void scheduler::wait_for(const std::shared_ptr<task_state>& task)
         }
         else
         {
-            available.wait(lock,
-                           [&]
-                           {
-                               return terminal(task->status.load()) ||
-                                      (mailbox && !mailbox->ready.empty());
-                           });
+            ++progress_waiters;
+            progress.wait(lock,
+                          [&]
+                          {
+                              return terminal(task->status.load()) ||
+                                     (mailbox && !mailbox->ready.empty());
+                          });
+            --progress_waiters;
         }
     }
 }
@@ -141,11 +143,13 @@ void scheduler::wait_for_idle()
         }
         else
         {
-            available.wait(lock,
-                           [&]
-                           {
-                               return is_idle() || (mailbox && !mailbox->ready.empty());
-                           });
+            ++progress_waiters;
+            progress.wait(lock,
+                          [&]
+                          {
+                              return is_idle() || (mailbox && !mailbox->ready.empty());
+                          });
+            --progress_waiters;
         }
     }
 }

@@ -161,9 +161,10 @@ task_handle scheduler::submit_task(job_label label, task_body body,
                 throw std::overflow_error{"Task identities exhausted"};
             }
         }
+        const auto ready_before = queue.size();
         publish_task(prepared, parent);
+        notify_ready(queue.size() - ready_before);
     }
-    notify_available();
     return task_handle{std::move(prepared.task)};
 }
 

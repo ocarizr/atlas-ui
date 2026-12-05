@@ -457,6 +457,7 @@ components:
   jobs:
     paths:
     - docs/job_admission.md
+    - docs/job_wakeup_measurements.md
     - benchmarks/jobs/phased_workload.*
     - libs/jobs/**
     - tests/jobs/**

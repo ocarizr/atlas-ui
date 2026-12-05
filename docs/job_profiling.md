@@ -88,14 +88,29 @@ Payload binding precedes scheduler preparation; the isolated allocation-path pro
 below measures it separately. Body execution and arbitrary cleanup outside the
 mutex are outside these under-lock distributions.
 
-Notification counters cover explicit `available` condition `notify_one` and
-`notify_all` calls, including coordinator/result and affine waiters. They are not
-counts of threads actually woken. Worker wait counters distinguish initially
+Notification counters `notify_one` and `notify_all` cover explicit worker
+`available` condition calls. `coordinator_notify_all` separately counts broadcasts
+on the coordinator completion/drain/caller-mailbox condition when coordinators
+are waiting. Before the wait-domain separation, the worker counters also included
+coordinator/result and affine waiters; historical totals need that context.
+These counters do not count threads actually woken. Worker wait counters distinguish initially
 ineligible waits and eligibility checks after mutex reacquisition; predicate
 retries without releasing the mutex do not count as wakes. Empty checks include
 spurious, unrelated-affinity and shutdown observations. They do not identify why
 the OS scheduled a worker. The native recorder's per-worker body totals help
 separate work imbalance from contention.
+
+Shared ready publication sends at most one notification per new entry and parked
+worker, under the same mutex as the worker's wait predicate. Successors released
+by one terminal publication and roots of one legacy graph are notified as batches.
+Admission with unmet prerequisites, completion without new ready work, observer
+delivery and bounded-record retirement do not notify CPU workers. Worker-affine
+publication retains broadcast delivery because only the origin worker is eligible;
+caller-affine publication signals coordinators. Coordinator broadcasts preserve
+distinct task, idle and mailbox predicates and multiple concurrent waiters.
+The shared weighted FIFO queues and user cleanup outside scheduler locks remain
+unchanged. See the [wakeup measurements](job_wakeup_measurements.md) for evidence
+and remaining acceptance work.
 
 Instrumentation is intrusive: diagnostic clocks, relaxed histogram atomics and
 the measured `try_lock` path change contention. Fixed histogram storage is

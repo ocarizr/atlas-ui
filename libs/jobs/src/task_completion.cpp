@@ -124,7 +124,9 @@ std::shared_ptr<task_state> scheduler::finalize_task(const std::shared_ptr<task_
     task->marker->terminal = true;
     task->waits_for.clear();
     task->status.store(outcome, std::memory_order_release);
+    const auto ready_before = queue.size();
     publish_successors(task);
+    notify_ready(queue.size() - ready_before);
     std::shared_ptr<task_state> next;
     if (parent)
     {
@@ -137,11 +139,7 @@ std::shared_ptr<task_state> scheduler::finalize_task(const std::shared_ptr<task_
         }
     }
 
-    notify_available();
-    if (is_idle())
-    {
-        idle.notify_all();
-    }
+    notify_progress();
 
     return next;
 }
