@@ -11,6 +11,9 @@ structure; they do not establish usability or identical behavior across releases
 proposal with behavior authoring, widget-owned Lua event handlers and reversible
 runtime testing. These are required parts of the proposed editor experience.
 
+[Materials, shaders and external code editing](editor_ux_material_study.md) specifies
+the Content Browser add menu, material Inspector and VS Code entry points.
+
 ## Findings in the current editor
 
 | Evidence | Current experience | Design consequence |
@@ -61,6 +64,8 @@ Recommended ribbon tabs:
 
 Keep Play, Pause, Step and Stop accessible in shared chrome, with a visible PIE
 state and start target. PIE is a session state, not another authoring workspace.
+While a widget document is active, expose Open widget script in the ribbon. It
+targets the document-owned Lua behavior, independently of visual element selection.
 
 The workspace picker belongs in the Workspace tab and may also have a compact
 always-visible shortcut displaying the current mode. Mode switching must never
@@ -175,8 +180,11 @@ it as a simple enum. If retained for exploration, scope it explicitly to Canvas.
 
 ### Content Browser
 
-Show the assets-root folder tree, breadcrumb, search, Filters dropdown, Import and
-asset grid/list. Start with everything visible. Checkbox types combine with OR;
+Show the assets-root folder tree, breadcrumb, search, Filters dropdown, Add (+) and
+asset grid/list. Add opens a menu: Import external asset, Create material or Create
+shader. It never opens a file picker before the author chooses Import external asset.
+Materials are edited and previewed in the shared Inspector; shaders open in VS Code.
+Start with everything visible. Checkbox types combine with OR;
 folder, type and name constraints combine with AND. Search stays within the current
 folder subtree unless the author explicitly selects the entire assets root.
 

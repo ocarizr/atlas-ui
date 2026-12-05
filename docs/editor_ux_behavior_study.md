@@ -165,6 +165,10 @@ not their gameplay/world subsystems or optional copying of simulation changes in
    Do not save to disk as a prerequisite. A preview source provider must distinguish
    in-memory drafts from external asset reads, which continue through the streamer.
    Unresolved or inconsistent dependencies fail startup without changing authoring state.
+   External VS Code buffers are not editor-owned drafts: acquire their latest saved
+   source revision and show that unsaved external edits are not included. The
+   [external code workflow](editor_ux_material_study.md#external-source-changes-and-pie)
+   defines refresh and restart behavior for scripts and shaders.
 3. Construct fresh runtime models, Lua instances, subscriptions, navigation history,
    animation players and input state. Never reuse authoring or previous PIE mutable state.
    Prepare a separate preview process/session; keep authoring state in the editor owner.
