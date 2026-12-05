@@ -7,6 +7,7 @@
 #include "admission_study.hpp"
 #include "allocation_study.hpp"
 #include "benchmark.hpp"
+#include "range_study.hpp"
 
 #include <iostream>
 #include <string_view>
@@ -18,6 +19,12 @@ int main(int argc, char** argv)
     try
     {
         const auto mode = argc == 2 ? std::string_view{argv[1]} : std::string_view{};
+        if (mode == "--range-study" || mode == "--range-study-smoke")
+        {
+            atlas::jobs::workloads::write_range_study(std::cout, mode == "--range-study-smoke");
+            return std::cout ? 0 : 1;
+        }
+
         const bool admission_smoke = mode == "--admission-study-smoke";
         if (admission_smoke || mode == "--admission-study")
         {
@@ -33,7 +40,8 @@ int main(int argc, char** argv)
 
         if (mode == "--help")
         {
-            std::cout << "atlas_jobs_benchmark [--allocation-study] [--admission-study] "
+            std::cout << "atlas_jobs_benchmark [--range-study] [--range-study-smoke] "
+                         "[--allocation-study] [--admission-study] "
                          "[--admission-study-smoke] [--smoke] "
                          "[--size N] [--grain "
                          "N] [--rounds N] "

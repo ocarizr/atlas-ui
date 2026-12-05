@@ -2,12 +2,15 @@
 
 ## Decision
 
-[JOB-09 / issue 42](https://github.com/ocarizr/atlas-ui/issues/42) requires evidence
-before introducing task/link pools. The evaluated bounded pool reduced backing
-allocation requests, but increased competing-producer elapsed time and did not
+This historical experiment evaluated task/link pooling for
+[JOB-09 / issue 42](https://github.com/ocarizr/atlas-ui/issues/42).
+The evaluated bounded pool reduced backing allocation requests, but increased
+competing-producer elapsed time and did not
 materially improve the useful phased workload. Keep the existing production
 allocator and scheduler. The benchmark now provides a repeatable baseline for a
 future candidate; this study does not claim a production memory optimization.
+The later [range dispatch study](job_range_measurements.md) evaluates reduced
+per-chunk task ownership separately; it does not reinstate the rejected pool.
 
 ## Baseline reproduction and experiment provenance
 

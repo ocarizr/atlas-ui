@@ -23,6 +23,9 @@ Task/link metadata still uses ordinary allocation and the scheduler's shared
 mutex. The [allocation evaluation](../../docs/job_allocation_measurements.md)
 records the rejected bounded-cache experiment; it did not introduce a production
 pool or change scoped scratch ownership.
+The [range dispatch experiment](../../docs/job_range_study.md) compares benchmark-only
+runner assignments with the supported `parallel_for`; its
+[measurements](../../docs/job_range_measurements.md) do not select a production policy.
 
 The [follow-up backlog](https://github.com/ocarizr/atlas-ui/issues/24) records outstanding
 production contracts, safety/observability limits and deferred optimization gates.

@@ -1,6 +1,6 @@
 add_executable(atlas_jobs_benchmark main.cpp options.cpp benchmark.cpp report.cpp
     phased_workload.cpp allocation_counter.cpp allocation_counter_check.cpp allocation_study.cpp
-    admission_study.cpp)
+    admission_study.cpp range_study.cpp)
 target_link_libraries(atlas_jobs_benchmark PRIVATE atlas::jobs)
 atlas_configure_target(atlas_jobs_benchmark)
 target_compile_definitions(atlas_jobs_benchmark PRIVATE
@@ -14,8 +14,10 @@ if(BUILD_TESTING)
     add_test(NAME jobs-benchmark.help COMMAND atlas_jobs_benchmark --help)
     add_test(NAME jobs-benchmark.allocation-study COMMAND atlas_jobs_benchmark --allocation-study)
     add_test(NAME jobs-benchmark.admission-study COMMAND atlas_jobs_benchmark --admission-study-smoke)
+    add_test(NAME jobs-benchmark.range-study COMMAND atlas_jobs_benchmark --range-study-smoke)
     set_tests_properties(jobs-benchmark.smoke jobs-benchmark.empty jobs-benchmark.invalid
         jobs-benchmark.help jobs-benchmark.allocation-study jobs-benchmark.admission-study
+        jobs-benchmark.range-study
         PROPERTIES LABELS jobs-benchmark TIMEOUT 30)
     set_tests_properties(jobs-benchmark.invalid PROPERTIES WILL_FAIL TRUE)
 endif()

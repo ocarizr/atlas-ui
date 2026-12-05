@@ -156,6 +156,7 @@ components:
   jobs-benchmark:
     paths:
     - benchmarks/jobs/**
+    - tests/tooling/test_range_study.py
     depends_on:
     - jobs
     build_targets:

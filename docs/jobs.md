@@ -64,5 +64,7 @@ Outstanding work is tracked in [Jobs](https://github.com/ocarizr/atlas-ui/issues
 - [Workloads and measurement](job_workloads.md)
 - [Causal profiling and instrumentation cost](job_profiling.md)
 - [Task/link allocation measurements and decision](job_allocation_measurements.md)
+- [Range dispatch experiment and measurement contract](job_range_study.md)
+- [Range dispatch measurements and limits](job_range_measurements.md)
 - [Declared-access safety and standalone reuse](../libs/jobs/README.md)
 - [Diagnostics integration](diagnostics.md)
