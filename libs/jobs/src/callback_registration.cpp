@@ -59,17 +59,17 @@ task_handle completion_callbacks::subscribe(const task_handle& source, job_label
         throw std::logic_error{"Register callbacks on the thread that submitted the source"};
     }
 
-    if (source.state_->scoped_child)
+    if (source.state_->creator)
     {
-        const auto creator = source.state_->creator.lock();
-        if (!creator || creator.get() != detail::current_task)
+        if (detail::current_scheduler != runtime.get() || !detail::current_task ||
+            detail::current_task->id != source.state_->creator)
         {
             throw std::logic_error{"Register callbacks inside the source's submitting job"};
         }
     }
 
     std::shared_ptr<detail::task_state> parent;
-    if (source.state_->scoped_child && detail::current_task &&
+    if (source.state_->creator && detail::current_task &&
         detail::current_scheduler == runtime.get())
     {
         parent = detail::current_task->marker->task.lock();

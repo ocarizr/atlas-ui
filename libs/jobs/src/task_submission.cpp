@@ -81,6 +81,25 @@ void scheduler::prepare_task(task_submission& prepared, job_label label, task_bo
     const auto& task = prepared.task;
     const scheduler_profile_scope measurement{profile.get(),
                                               scheduler_metric::prerequisite_preparation};
+    if (prerequisites.empty())
+    {
+        return;
+    }
+
+    if (prerequisites.size() == 1)
+    {
+        const auto& handle = prerequisites.front();
+        if (!handle.state_ || handle.state_->owner.lock() != identity)
+        {
+            throw std::invalid_argument{"Prerequisites must be valid tasks from this runtime"};
+        }
+
+        prepared.single_dependency = handle.state_;
+        prepared.links.push_back({task, 0, {}});
+        task->waits_for.push_back(handle.state_->marker);
+        return;
+    }
+
     std::unordered_set<const task_state*> unique;
     for (const auto& handle : prerequisites)
     {
@@ -114,13 +133,12 @@ task_handle scheduler::submit_task(job_label label, task_body body,
     prepare_task(prepared, std::move(label), std::move(body), prerequisites, std::move(options));
     prepared.task->admission = reservation;
     prepared.task->marker->admission = std::move(reservation);
-    prepared.task->scoped_child = static_cast<bool>(parent);
-    prepared.task->creator = parent;
-    prepared.task->observes_completion = static_cast<bool>(target);
-    prepared.task->target = std::move(target);
-    if (prepared.task->target)
+    prepared.task->creator = parent ? parent->id : 0;
+    if (target)
     {
-        prepared.task->delivery_error = std::make_exception_ptr(
+        prepared.task->notification = std::make_unique<notification_state>();
+        prepared.task->notification->target = std::move(target);
+        prepared.task->notification->delivery_error = std::make_exception_ptr(
             std::runtime_error{"Callback owner thread exited before delivery"});
     }
 
@@ -142,7 +160,7 @@ task_handle scheduler::submit_task(job_label label, task_body body,
                     throw std::logic_error{"The parent job body has already closed"};
                 }
 
-                for (const auto& prerequisite : prepared.dependencies)
+                for (const auto& prerequisite : prepared.prerequisites())
                 {
                     if (reaches(prerequisite, parent.get()))
                     {
@@ -196,13 +214,14 @@ void scheduler::publish_task(task_submission& prepared, const std::shared_ptr<ta
     }
 
     task->submitted = task_clock::now();
-    for (std::size_t index = 0; index < prepared.dependencies.size(); ++index)
+    const auto dependencies = prepared.prerequisites();
+    for (std::size_t index = 0; index < dependencies.size(); ++index)
     {
-        const auto& prerequisite = prepared.dependencies[index];
+        const auto& prerequisite = dependencies[index];
         auto& links = prepared.links;
         if (terminal(prerequisite->status.load()))
         {
-            if (!task->observes_completion)
+            if (!task->notification)
             {
                 inherit_failure(*task, prerequisite, index, links.front().retired);
             }

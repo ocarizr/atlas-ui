@@ -157,6 +157,7 @@ components:
     paths:
     - benchmarks/jobs/**
     - tests/tooling/test_range_study.py
+    - tests/tooling/test_task_storage_study.py
     depends_on:
     - jobs
     build_targets:
@@ -458,6 +459,8 @@ components:
     paths:
     - docs/job_admission.md
     - docs/job_wakeup_measurements.md
+    - docs/job_task_storage.md
+    - docs/job_task_storage_measurements.md
     - benchmarks/jobs/phased_workload.*
     - libs/jobs/**
     - tests/jobs/**
@@ -465,6 +468,7 @@ components:
     build_targets:
     - atlas_jobs
     - atlas_jobs_tests
+    - atlas_jobs_storage_failure_tests
     test_labels:
     - jobs
     build_requires: []
