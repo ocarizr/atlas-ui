@@ -11,7 +11,7 @@
 
 namespace atlas::jobs::detail
 {
-/// @brief Count explicit available-condition notifications without changing waiter semantics.
+/// @brief Signal only workers; count explicit calls rather than threads actually awakened.
 void scheduler::notify_available(bool all)
 {
     if (profile)
@@ -29,7 +29,7 @@ void scheduler::notify_available(bool all)
     }
 }
 
-/// @brief The worker condition has no coordinator waiters, so any worker can consume shared work.
+/// @brief Limit shared-work signals to new entries and registered worker waits, under mutex.
 void scheduler::notify_ready(std::size_t count)
 {
     const auto notifications = std::min(count, parked_workers);
@@ -39,7 +39,7 @@ void scheduler::notify_ready(std::size_t count)
     }
 }
 
-/// @brief Different completion predicates and caller mailboxes require broadcast delivery.
+/// @brief Under mutex, broadcast to coordinators with distinct completion/mailbox predicates.
 void scheduler::notify_progress()
 {
     if (progress_waiters)

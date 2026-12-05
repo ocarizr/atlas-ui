@@ -99,7 +99,7 @@ std::shared_ptr<callback_mailbox> scheduler::current_mailbox(bool create)
     return target;
 }
 
-/// @brief Link an eligible task into its priority or affine queue using prepared storage.
+/// @brief Under mutex, link prepared work and signal affine delivery; callers signal shared work.
 void scheduler::enqueue_task(const std::shared_ptr<task_state>& task)
 {
     if (task->target && !task->target->closed)
@@ -127,8 +127,7 @@ void scheduler::enqueue_task(const std::shared_ptr<task_state>& task)
     }
 }
 
-/// @brief Retire an exited owner's undelivered notifications without invoking them on another
-/// thread.
+/// @brief Close a caller mailbox and queue abandoned deliveries for cleanup without invocation.
 void scheduler::close_mailbox(const std::shared_ptr<callback_mailbox>& mailbox)
 {
     const std::lock_guard lock{mutex};

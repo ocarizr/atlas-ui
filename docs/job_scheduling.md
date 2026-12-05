@@ -47,6 +47,33 @@ source does not request cancellation; tokens retain its stop state. The schedule
 does not register synchronous stop callbacks or execute user cleanup from
 `request_stop()`.
 
+## Worker and coordinator notifications
+
+Workers wait for shared-ready work or callbacks bound to their own worker.
+Coordinators use a separate condition for task completion, idle/drain waits and
+their own callback mailboxes. Queue publication, waiter counts and wait predicates
+are protected by the scheduler mutex.
+
+For each group of newly published shared-ready entries, the scheduler issues
+`min(new_entries, waiting_workers)` calls to `notify_one`. Waiting workers include
+notified workers that have not yet reacquired the mutex; this count does not
+measure OS parking. A worker already running finds queued work on its next
+selection. Successors released by one task completion, legacy graph successors
+and legacy graph roots each form one notification group. This groups notification
+accounting; it does not provide bulk task admission.
+
+Worker-affine callback publication broadcasts on the worker condition when workers
+are waiting, since only the origin worker can deliver the callback. Caller-affine
+publication signals coordinators. Terminal publication, observer delivery and
+bounded-record cleanup also signal waiting coordinators. Coordinator signals use
+broadcasts because waiters can have different task, idle or mailbox predicates.
+These progress events do not wake workers unless they also publish eligible work.
+
+Explicit signal counts and worker eligibility checks are available through
+[scheduler profiling](job_profiling.md#scheduler-attribution). They do not count
+threads awakened by the OS. See the [wakeup measurements](job_wakeup_measurements.md)
+for measured costs, regressions and acceptance limits.
+
 ## Priorities and fairness
 
 The pool has three FIFO ready queues: `high`, `normal`, and `background`. A weighted

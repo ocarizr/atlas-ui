@@ -28,11 +28,15 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     const std::unique_ptr<scheduler_profile> profile;
     /// @brief Process-local identity assigned once, without adding per-task identity atomics.
     const std::uint64_t runtime_id;
-    /// @brief Preserve notification semantics while counting explicitly requested instrumentation.
+    /// @brief Signal the worker condition and count the call when scheduler profiling is enabled.
+    /// @pre The calling thread owns mutex.
     void notify_available(bool all = true);
-    /// @brief Wake at most one parked worker per newly published shared entry; mutex required.
+    /// @brief Issue min(count, parked_workers) worker notify_one calls.
+    /// @param count Newly published shared-ready entries in this publication group.
+    /// @pre The calling thread owns mutex.
     void notify_ready(std::size_t count);
     /// @brief Broadcast completion, drain or caller-mailbox progress to registered coordinators.
+    /// @pre The calling thread owns mutex.
     void notify_progress();
     /// @brief Initialize protected worker-pool state shared by direct dispatch, legacy graphs and
     /// notification delivery.
@@ -41,8 +45,7 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     void start_task(task_state& task, std::size_t worker_index, bool caller = false);
     /// @brief Look up or create the calling thread's notification mailbox for this runtime.
     std::shared_ptr<callback_mailbox> current_mailbox(bool create);
-    /// @brief Retire an exited owner's undelivered notifications without invoking them on another
-    /// thread.
+    /// @brief Close a caller mailbox and queue abandoned deliveries for cleanup without invocation.
     void close_mailbox(const std::shared_ptr<callback_mailbox>& mailbox);
     /// @brief Take and execute one eligible caller-affine notification outside the scheduler lock.
     bool dispatch_one(const std::shared_ptr<callback_mailbox>& mailbox);
@@ -58,7 +61,8 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     /// @brief Select weighted ready work, preserving affine notifications and fixed-worker
     /// ownership.
     void take_work(ready_queue& work, std::size_t worker_index);
-    /// @brief Link an eligible task into its priority or affine queue using prepared storage.
+    /// @brief Link prepared work and signal affine delivery; the caller signals shared-ready work.
+    /// @pre The calling thread owns mutex.
     void enqueue_task(const std::shared_ptr<task_state>& task);
     /// @brief Run one persistent worker's dispatch loop, parking only while no eligible work is
     /// available.
@@ -73,7 +77,8 @@ struct scheduler : std::enable_shared_from_this<scheduler>
                             std::span<const task_handle> prerequisites,
                             const std::shared_ptr<task_state>& parent, job_options options,
                             std::shared_ptr<callback_mailbox> target = {});
-    /// @brief Make an eligible task runnable without occupying a worker on unmet prerequisites.
+    /// @brief Mark and enqueue eligible work; the caller groups shared-ready notification counts.
+    /// @pre The calling thread owns mutex.
     void queue_task(const std::shared_ptr<task_state>& task);
     /// @brief Validate direct-task inputs and allocate publication storage before taking the commit
     /// lock.
@@ -143,9 +148,11 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     std::condition_variable_any available;
     /// @brief Separate coordinator completion/drain/caller-mailbox wait domain.
     std::condition_variable_any progress;
-    /// @brief Workers inside the available wait, protected by the scheduler mutex.
+    /// @brief Workers inside available.wait, including those awaiting mutex reacquisition.
+    /// Protected by mutex; this is not an OS parking count.
     std::size_t parked_workers{0};
-    /// @brief Coordinators inside a progress wait, protected by the scheduler mutex.
+    /// @brief Coordinators inside progress.wait, including those awaiting mutex reacquisition.
+    /// Protected by mutex; wait predicates may refer to different tasks or mailboxes.
     std::size_t progress_waiters{0};
     /// @brief Shared ready work grouped by weighted dispatch priority.
     priority_queue queue;

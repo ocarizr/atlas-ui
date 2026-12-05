@@ -2,7 +2,7 @@
 
 This is the shared-queue wakeup implementation step for
 [#43](https://github.com/ocarizr/atlas-ui/issues/43). It separates worker readiness
-from coordinator completion/drain waits and batches shared-ready notifications.
+from coordinator completion/drain waits and groups shared-ready notification counts.
 The weighted FIFO queues, task identities, deterministic failure selection,
 origin-affine callbacks and cleanup outside scheduler locks remain in place.
 
@@ -17,11 +17,12 @@ condition was notified but had no waiters.
 
 The implementation uses separate worker and coordinator conditions. All waiter
 counts, queue publication and wait predicates share the scheduler mutex. Shared
-publication notifies at most the smaller of newly eligible entries and workers
-inside a readiness wait. One terminal task publication, legacy graph completion
-or legacy graph root admission notifies its shared entries as a batch. Workers
+publication issues `min(new_entries, waiting_workers)` calls to `notify_one`.
+Waiting workers include those already notified but awaiting mutex reacquisition;
+the count does not measure OS parking. One terminal task publication, legacy graph
+completion or legacy graph root admission forms one notification group. Workers
 that are already running discover queued work on their next selection. A
-publication that finds no parked workers needs no worker notification.
+publication that finds no registered worker waits needs no worker notification.
 
 Worker-affine callbacks still broadcast to workers because any other worker can
 be ineligible. Caller-affine callbacks signal coordinators. Terminal outcomes,
@@ -30,14 +31,18 @@ their different task/idle/mailbox predicates still require broadcast delivery.
 `coordinator_notify_all` reports those broadcasts separately. Historical
 `notify_one`/`notify_all` included both waiter domains, so their reduction alone
 does not measure total notification cost. The unused idle condition is removed.
+The [notification contract](job_scheduling.md#worker-and-coordinator-notifications)
+describes current behavior. Grouping these signals does not implement bulk task
+admission or remove per-task callback/dependency metadata.
 
 ## Reproduction
 
 Use separate source checkouts for baseline `51074ea` and this change. Initialize
 the [Windows toolchain](windows_development.md) and configure separate external
 Ninja builds with `CMAKE_BUILD_TYPE=Release`, `CMAKE_CXX_COMPILER=clang++` and
-`ATLAS_COMPONENTS=jobs;jobs-benchmark;jobs-diagnostics`, using the same pinned
-vcpkg products. Build `atlas_jobs_overhead_benchmark` in both directories. Stop
+`ATLAS_COMPONENTS=jobs;jobs-benchmark;jobs-diagnostics`, `ATLAS_PROFILING=auto` and
+`ATLAS_JOB_SANITIZER=AUTO`, using the same pinned vcpkg products.
+Build `atlas_jobs_overhead_benchmark` in both directories. Stop
 other builds and tests before collecting timings.
 
 ```powershell
@@ -72,9 +77,11 @@ Collected on 2026-12-05 at 14:49 UTC on Windows x64, Intel Core Ultra 7 265KF,
 Release `-O3 -DNDEBUG`, with the jobs checker and compiled diagnostics profiling
 disabled. Scheduler profiling is enabled only in the separate `scheduler` cases.
 No builds or tests ran during the seven alternating pairs. The baseline is
-`51074eaae36b7e9b61611f6d60c3ea86c685906d`; the candidate is the implementation
-in this commit. Local raw reports and comparison metadata are retained under
-the excluded `.local/job43/comparison/` directory.
+`51074eaae36b7e9b61611f6d60c3ea86c685906d`; the candidate is
+[`298cdf9`](https://github.com/ocarizr/atlas-ui/commit/298cdf9).
+The benchmark's workload and sampling code are unchanged; the candidate adds the
+coordinator signal count to XML serialization outside measured intervals.
+Raw reports and comparison metadata are retained locally and are not committed.
 
 | Executable | SHA-256 |
 | --- | --- |
@@ -97,9 +104,9 @@ to expose variation. These are observations, not agreed regression budgets.
 | 4 | 4 | 128 | 0.986 | 0.965 | 1.054 | 0.883–1.069 |
 
 Four-worker P50 ratios improved by 1.4–4.7% and P95 by 3.5–10.9% in this sample.
-The one-worker/four-producer empty-body case had a 20.3% higher median paired
-P99 ratio, and four-worker/four-producer useful work had a 5.4% higher ratio.
-P99 uses the second-largest of only 100 samples per run and is sensitive to
+P99 increased by 20.3% for one worker/four producers with empty bodies and by
+5.4% for four workers/four producers with 128 arithmetic rounds, using median
+paired ratios. P99 uses the second-largest of only 100 samples per run and is sensitive to
 outliers: for four workers/one producer/128 rounds, its paired ratios spanned
 0.599–1.774. These regressions and variation prevent a uniform speedup claim or
 acceptance of a consumer latency budget from this probe.
@@ -164,7 +171,8 @@ baseline and preserve or explicitly review its service/ordering contract.
 Windows has no native LLVM ThreadSanitizer validation. ASan, controlled liveness
 tests, static analysis and repetition do not provide equivalent race detection.
 
-Final local checks used external build directories and the pinned dependencies:
+Implementation validation for `298cdf9` used external build directories and the
+pinned dependencies:
 
 - Release CTest: 256 passed, comprising 231 jobs, seven jobs-benchmark and 18
   jobs-diagnostics tests.

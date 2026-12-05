@@ -227,7 +227,7 @@ void scheduler::publish_task(task_submission& prepared, const std::shared_ptr<ta
     }
 }
 
-/// @brief Make an eligible task runnable without occupying a worker on unmet prerequisites.
+/// @brief Under mutex, mark and enqueue eligible work; callers signal the shared publication group.
 void scheduler::queue_task(const std::shared_ptr<task_state>& task)
 {
     const scheduler_profile_scope measurement{profile.get(), scheduler_metric::ready_publication};
