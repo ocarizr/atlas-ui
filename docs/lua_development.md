@@ -1,5 +1,9 @@
 # Lua development
 
+[Project workspace UX](editor_ux_workspace_study.md) specifies future generated consumer
+configuration and PIE/development-package profiles. See the [UX issue map](editor_ux.md)
+for implementation ownership; the manual setup and current limitations below still apply.
+
 Atlas embeds **Lua 5.5.1 with C++ linkage**. The embedded interpreter is the execution
 environment for Atlas behavior; a system `lua.exe` does not provide its model API,
 ownership rules or protected failure behavior. A separate Lua interpreter is not

@@ -1,6 +1,8 @@
 # Editor UX study
 
-Status: design proposal for discussion, not an implemented editor contract.
+Status: implementation design baseline, not an implemented editor contract.
+The [design index and issue map](editor_ux.md) connect all studies to implementation
+owners and identify decisions and usability validation still required.
 
 This study combines the requested authoring workflow, a source/documentation audit,
 and official product references. It is a desk study, not a usability test. The Atlas
