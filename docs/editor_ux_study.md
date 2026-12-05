@@ -7,6 +7,10 @@ and official product references. It is a desk study, not a usability test. The A
 application was not launched for this study. Reference screenshots illustrate product
 structure; they do not establish usability or identical behavior across releases.
 
+[ViewModels, bindings and Play In Editor](editor_ux_behavior_study.md) extends this
+proposal with behavior authoring, widget-owned Lua event handlers and reversible
+runtime testing. These are required parts of the proposed editor experience.
+
 ## Findings in the current editor
 
 | Evidence | Current experience | Design consequence |
@@ -51,9 +55,12 @@ Recommended ribbon tabs:
 
 - Project: New, Open, Save, Save all, Import, Export and Package.
 - Edit: clipboard, Undo, Redo, Duplicate, Delete and selection operations.
-- Workspace: direct choices for UI Designer, Flow, Localization and Accessibility.
+- Workspace: direct choices for UI Designer, Flow, ViewModels, Localization and Accessibility.
 - View: panel visibility, layout reset, preview resolution, zoom and ribbon collapse.
 - Contextual tabs: Layout or Animation when relevant to the current workspace.
+
+Keep Play, Pause, Step and Stop accessible in shared chrome, with a visible PIE
+state and start target. PIE is a session state, not another authoring workspace.
 
 The workspace picker belongs in the Workspace tab and may also have a compact
 always-visible shortcut displaying the current mode. Mode switching must never
@@ -135,6 +142,9 @@ normalize layers and reconcile layout/paint order; never silently erase old valu
 Keep sections stable: Identity, Parent slot, Layout, Visual transform, Appearance,
 Interaction, Accessibility and Events. Show applicable fields and explain derived
 read-only results. A property imposed by the parent is not an editable local value.
+Bindable properties expose a source selector for a named ViewModel context and Field,
+with type validation, direction and resolved-value status. Widget-level settings own
+ViewModel event-to-Lua routes; selecting a visual child never changes that route owner.
 
 | Selection context | Editable controls | Derived or absent controls |
 | --- | --- | --- |
@@ -271,8 +281,9 @@ manual screen-reader testing. A clean diagnostics list must state its check scop
 2. Establish editable text/numeric controls, focus behavior and resizable panels.
 3. Implement typed insertion, hierarchy operations and contextual parent-slot inspection.
 4. Add folder browsing, coherent filters/search and destination-aware import.
-5. Rework Flow while retaining stable routes, recovery and isolated preview.
-6. Add Localization and Accessibility workspaces; scope animation authoring separately.
+5. Add ViewModel authoring, property binding and widget-level event-to-Lua routing.
+6. Rework Flow and deliver PIE with isolated drafts, runtime and restoration on Stop.
+7. Add Localization and Accessibility workspaces; scope animation authoring separately.
 
 Before production UI, retain the streamer foundation and job-system UI-readiness gate
 required by the architecture. The design is not an exemption from those prerequisites.
