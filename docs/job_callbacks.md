@@ -23,8 +23,10 @@ observe the same source. Registration also works after source completion, subjec
 to the origin-thread/scope rules below; it never invokes the function inline.
 
 No creation-time opt-in is required. Sources retain scalar origin and creator
-identities; mailbox, delivery-error and affinity metadata is allocated only for
-the separate notification task. See [task storage and lifetime](job_task_storage.md).
+identities; per-task mailbox ownership, delivery-error and affinity metadata is
+allocated only for the separate notification task. Registration can still update
+the source's subscriber links. See [task storage and lifetime](job_task_storage.md)
+for shared mailbox lifetime and rejected-registration behavior.
 
 Observers differ from `after`: failed prerequisites do not suppress delivery.
 The immutable source result is passed to the listener, including its original

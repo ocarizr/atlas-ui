@@ -10,8 +10,8 @@ tasks, chains without completion registrations and tasks with registered callbac
 
 Every source retains an immutable 64-bit origin token for late registration
 validation. The token is cached per thread, issued from a saturating counter once
-per thread, and never reused after thread exit. Submission copies a scalar;
-it no longer retains a shared thread object or queries the OS thread ID.
+per thread, and never reused after thread exit. Ordinary task preparation copies
+a scalar; it no longer retains a shared thread object or queries the OS thread ID.
 Eliminating all origin information would violate same-origin registration.
 Token exhaustion rejects preparation before publication.
 
@@ -24,14 +24,18 @@ Common task state retains one nullable delivery pointer. Delivery-only fields li
 in its optional notification record: mailbox ownership,
 owner-exit error, diagnostic origin thread ID and delivery flags. Ordinary sources
 never allocate this record. Registering a callback creates a separate notification
-task and its record before publication; it does not mutate source storage. The
-record stays with its notification result, preserving repeated observation and
-registration on completed notification handles.
+task and its record before publication; it does not add a delivery record to the
+source. Dependency publication still updates an unfinished source's subscriber
+links. The record stays with its notification result, preserving repeated
+observation and registration on completed notification handles.
 
-The per-thread caller-mailbox registry is also optional. A thread that only
+The per-thread caller-mailbox registry is also optional. A coordinator that only
 submits ordinary jobs or checks for pending delivery does not construct the
-registry's list. Its first actual callback registration creates it; origin exit
-still retires registered mailboxes and abandons undeliverable notifications.
+registry's list. Its first registration attempt needing a mailbox creates it;
+origin exit still retires registered mailboxes and abandons undeliverable
+notifications. A later admission failure can leave the registry/mailbox available
+for reuse without publishing a notification task. Worker mailboxes remain
+preallocated by the runtime; this change does not make all mailbox storage lazy.
 
 Zero prerequisites return before constructing a deduplication index. One
 prerequisite uses an inline retained owner instead of a hash set and dynamic owner
@@ -40,9 +44,9 @@ Multiple prerequisites retain stable deduplication and ordering. Cycle markers
 remain separate weak-traversal records so retiring them under the scheduler lock
 cannot destroy user task state.
 
-Admission units and partial range admission are unchanged. Thrown preparation failures
-publish no task, release rejected input and restore their reservations. Payload
-and propagated-error cleanup remains outside scheduler locks. Notification
+Admission units and partial range admission are unchanged. Thrown preparation
+failures publish no task, release rejected input and restore their task-record
+reservations. Payload and propagated-error cleanup remains outside scheduler locks. Notification
 domains, signal grouping and waiter predicates from [#43](job_wakeup_measurements.md)
 are unchanged; this delivery adds no synchronization or wakeup policy.
 
@@ -105,9 +109,10 @@ apply: successful requests/bytes are not live bytes, retained bytes or RSS. Warm
 excludes first-thread token and mailbox creation. The separate fault-injection
 executable intercepts origin-side ordinary allocations only; it changes neither
 the production library's allocator nor this probe.
-Its failure matrix runs with the unchecked STL in Release and Release ASan.
-Checked-STL builds skip those cases because iterator-proxy allocation can occur
-inside `noexcept` constructors; ordinary Debug ASan behavior is checked separately.
+Its failure matrix runs with STL iterator debugging disabled in Release and
+Release ASan, independently of the Atlas declared-access checker. Checked-STL
+builds skip those cases because iterator-proxy allocation can occur inside
+`noexcept` constructors; ordinary Debug ASan behavior is checked separately.
 
 Compare baseline/candidate binaries in alternating process order. Compute
 nearest-rank percentiles per run and report paired ratios. Retain raw XML, UTC

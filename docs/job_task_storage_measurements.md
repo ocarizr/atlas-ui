@@ -32,7 +32,8 @@ profiler. Builds and tests were stopped during collection.
 
 Baseline production revision: `2a63e39`, including the #43 wakeup changes.
 An isolated checkout received only this delivery's benchmark sources and CMake
-entry. Candidate production is the implementation accompanying this report.
+entry. Candidate production is retained in
+`06284393bd6cb25eee6dd640314bd1a2074de079`.
 Both used the same final probe, 128 bodies per producer, three warmups, 100
 timing waves per case and one separate allocation census. Seven process pairs
 alternated baseline-first/candidate-first order; all 24 cases retained raw XML
@@ -81,7 +82,8 @@ its lazy-initialization correction; obtaining the final origin token allocates z
 Origin and creator identities now copy scalars instead of retaining shared/weak
 owners. Ordinary tasks never allocate the optional notification record. Late
 registration creates a separate task; it does not retrofit source storage or
-require an opt-in at source creation. Successor/cycle nodes, payload binding,
+require an opt-in at source creation. Registration can still publish subscriber
+links on unfinished sources. Successor/cycle nodes, payload binding,
 queue entries, public result state and generic multi-prerequisite validation
 still allocate. These request totals are not live bytes, retained memory or RSS;
 first-thread token/mailbox startup is excluded by warmup. No pooling was added.
@@ -122,16 +124,16 @@ pooled percentiles.
 With four workers/four producers and 128 useful rounds, paired P50 ratios are
 0.981 for roots, 0.959 for chains and 0.989 for callbacks. All seven chain P50
 ratios were below one (0.902–0.983); root/callback ranges cross one.
-This supports a local useful-work benefit for chains
-beyond allocation counts, including competing producers. It does not establish
+This supports a local useful-work benefit for chains beyond allocation counts,
+including competing producers. It does not establish
 an improvement for every worker/workload combination.
 
 One worker/one producer with zero arithmetic rounds regressed for chains:
 P50 1.008, P95 1.044 and P99 1.131 (0.597–1.348). Zero-round roots on that
 topology had P99 1.095 (0.858–1.234). Useful chains on four workers/four
 producers had P99 1.007 (0.884–1.145), despite their improved P50.
-These regressions and broad ranges remain visible; lower
-allocation counts do not establish better tails. No universal timing budget or
+These regressions and broad ranges remain visible; lower allocation counts do
+not establish better tails. No universal timing budget or
 claim of eliminated contention is inferred from these unpinned local runs.
 
 ## Producer batch submission
@@ -178,8 +180,8 @@ allocated single-predecessor storage before implementation. A further allocation
 test reproduced the empty-index cost before its early-return correction.
 Native tests cover zero-allocation fresh origin identity, optional delivery state,
 unique/exhausted thread tokens, late registration on successful/failed/cancelled
-sources, callbacks on callbacks,
-post-teardown handles and rejected foreign dependencies. Existing tests retain
+sources, callbacks on callbacks, post-teardown handles and rejected foreign
+dependencies. Existing tests retain
 cycle rejection, joins, cancellation, failure selection, trace/observer affinity
 and cleanup coverage. Origin-thread allocation faults cover 40 boundaries for
 both single-dependency admission and notification registration, with reservation
@@ -204,6 +206,6 @@ Seeded Release stress repeated 92 callback/cycle/dependency/wakeup/join tests 30
 times (2,760 executions) and all 82 storage/fault tests ten times (820 executions),
 with shuffle seed 4205; every execution passed.
 
-The workload does not establish consumer-specific budgets, full-frame/streaming throughput or minimum
-profitable grain size. #42 remains open for those gates and its remaining bulk
+The workload does not establish consumer-specific budgets, full-frame/streaming
+throughput or minimum profitable grain size. #42 remains open for those gates and its remaining bulk
 storage/publication work; the measurements do not close #35 or #43.

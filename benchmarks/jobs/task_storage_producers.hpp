@@ -27,7 +27,7 @@ struct options
 {
     std::size_t workers;   ///< Persistent worker count.
     std::size_t producers; ///< Persistent origin-thread count.
-    std::size_t rounds;    ///< Zero isolates orchestration; nonzero checks useful work.
+    std::size_t rounds;    ///< Arithmetic iterations; zero still declares access and writes output.
     topology shape;        ///< Every producer uses the same topology.
 };
 
