@@ -104,6 +104,10 @@ historical experiment, measurements and decision to retain the current allocator
 
 ### Allocation counter
 
+The [range orchestration experiment](job_range_study.md) additionally compares
+public chunk dispatch with static and dynamically claiming bounded runners using
+persistent producers. Its raw timing/census schema is separate from both modes above.
+
 The census replaces ordinary/array/aligned C++ new/delete only in this executable.
 It counts successful requests routed through those replacements during the
 selected interval, including requests on worker and producer threads. Allocations
