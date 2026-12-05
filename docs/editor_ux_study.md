@@ -9,6 +9,19 @@ and official product references. It is a desk study, not a usability test. The A
 application was not launched for this study. Reference screenshots illustrate product
 structure; they do not establish usability or identical behavior across releases.
 
+## Selected visual direction
+
+The editor uses shallow chipped-stone panel edges, restrained ochre active controls
+and smooth readable fields. These references show the intended complete UI Designer
+layout in both themes; the project preview keeps its own independent palette.
+
+![Light chipped-stone UI Designer reference](images/editor_ux/ui_designer_light.png)
+
+![Dark chipped-stone UI Designer reference](images/editor_ux/ui_designer_dark.png)
+
+See the [visual gallery](images/editor_ux/README.md) for image scope and related issues.
+Static image details do not override the behavioral and compatibility rules below.
+
 [ViewModels, bindings and Play In Editor](editor_ux_behavior_study.md) extends this
 proposal with behavior authoring, widget-owned Lua event handlers and reversible
 runtime testing. These are required parts of the proposed editor experience.

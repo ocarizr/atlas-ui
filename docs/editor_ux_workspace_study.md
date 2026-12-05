@@ -5,6 +5,11 @@ implemented project generator or debug integration. A project includes a ready-t
 Visual Studio Code workspace for both Lua behavior and HLSL shader authoring.
 No live editor, VS Code session or debugger was exercised for this study.
 
+The [UI Designer reference](images/editor_ux/ui_designer_light.png) shows the ribbon's
+Open widget script entry point; the [Material Inspector reference](images/editor_ux/material_inspector_dark.png)
+shows Open source for HLSL. Both use the same project workspace specified here. These
+images illustrate editor entry points, not a separate VS Code/debugger screenshot.
+
 ## Current foundation
 
 [Lua development](lua_development.md) documents the embedded interpreter, pinned LuaLS,

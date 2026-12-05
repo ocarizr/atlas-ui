@@ -21,6 +21,22 @@ state belong to GitHub issues rather than a second versioned backlog.
 | [Materials and source editing](editor_ux_material_study.md) | Add menu, material Inspector, HLSL templates, VS Code opening and source refresh. |
 | [Project workspace and debugging](editor_ux_workspace_study.md) | Shared Lua/HLSL workspace, generated configuration, PIE/development-package debugging and source mapping. |
 
+## Visual references
+
+The [versioned visual gallery](images/editor_ux/README.md) complements the design with
+the selected chipped-stone appearance and representative layouts.
+
+| Reference | Design focus |
+| --- | --- |
+| [UI Designer: light](images/editor_ux/ui_designer_light.png) | Ribbon, typed element library/hierarchy, contextual Inspector and split bottom dock. |
+| [UI Designer: dark](images/editor_ux/ui_designer_dark.png) | Dark stone, light text and independent project-preview palette. |
+| [ViewModels and widget Events](images/editor_ux/viewmodels_light.png) | Typed declarations, property references and whole-widget Lua routes. |
+| [Material Inspector and Add menu](images/editor_ux/material_inspector_dark.png) | Shader inputs, material preview and explicit creation/import choices. |
+
+Use these images for composition and visual identity, and the written designs for
+behavior, ownership and failures. They depict intended functionality, not evidence
+that the current editor implements it or that every workspace/state has been illustrated.
+
 ## Implementation coverage
 
 | Capability | Delivery issue | Design section |
@@ -68,8 +84,9 @@ items require explicit decisions or observed validation in their delivery issues
   RTL preview. Distinguish the editor's accessibility from tools that inspect authored UI.
 
 No live Atlas walkthrough, complete clickable prototype or formative user study has
-validated this full design. The local illustrative layout covers only an early subset
-and is not a production acceptance artifact. Record representative task outcomes and
+validated this full design. The visual references cover selected final-design states;
+the earlier interactive illustration covers only an initial subset. Neither is a
+production acceptance artifact. Record representative task outcomes and
 unresolved findings in #206; do not close it merely because documentation is merged.
 
 For production changes, use failing tests first, validate actual affected consumers and

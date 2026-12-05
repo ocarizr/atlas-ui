@@ -2,8 +2,13 @@
 
 Status: design extension to the [editor UX study](editor_ux_study.md), not implemented
 editor behavior. Materials use the existing Inspector; no separate material workspace
-is required. The illustrative layout predates this extension. No live Atlas session
-or usability test was run for this extension.
+is required. No live Atlas session or usability test was run for this extension.
+
+![Material Inspector, UI-quad preview and Content Browser creation choices](images/editor_ux/material_inspector_dark.png)
+
+The reference shows an edited shared material with inputs and the Add menu open.
+New materials still begin without user-assigned inputs. The [visual gallery](images/editor_ux/README.md)
+distinguishes proposed shader metadata from the existing fixed ABI.
 
 ## Current foundation and capability gaps
 

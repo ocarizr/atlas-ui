@@ -1,8 +1,14 @@
 # Editor behavior authoring and Play In Editor UX study
 
 Status: required design extension to the [editor UX study](editor_ux_study.md),
-not an implemented editor contract. The existing illustrative layout predates this
-extension. No live Atlas session or usability test was run for this extension.
+not an implemented editor contract. No live Atlas session or usability test was run
+for this extension.
+
+![ViewModel schema editing and whole-widget Lua Event routing reference](images/editor_ux/viewmodels_light.png)
+
+This visual reference illustrates the intended final schema/binding workflow and
+widget-level route owner. It does not establish that every pictured property adapter
+already exists. The [visual gallery](images/editor_ux/README.md) defines its scope.
 
 ## Existing foundation and remaining work
 
