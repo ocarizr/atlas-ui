@@ -28,7 +28,7 @@ void sample_case(std::ostream& output, const range_detail::case_options& options
     const std::size_t repetitions = smoke ? 2 : 100;
     for (std::size_t sample = 0; sample < repetitions; ++sample)
     {
-        // Pairs start at sequential, partitions, then claim_1; odd samples reverse traversal.
+        // Rotate the starting strategy and alternate traversal direction.
         // Allocation censuses run after all timed samples.
         for (std::size_t position = 0; position < strategies.size(); ++position)
         {
@@ -47,7 +47,7 @@ void sample_case(std::ostream& output, const range_detail::case_options& options
         const auto result = producer_set.wave(strategies[index], true);
         const auto chunks = size / grain + (size % grain != 0);
         const auto children =
-            size <= grain
+            size <= grain || strategies[index] == strategy::single_task
                 ? 0
                 : (strategies[index] == strategy::chunks ? chunks : std::min(chunks, workers));
         const auto expected =
@@ -87,7 +87,7 @@ void sample_case(std::ostream& output, const range_detail::case_options& options
 void write_range_study(std::ostream& output, bool smoke)
 {
     verify_allocation_counter();
-    output << "<job_range_study schema_version=\"1\" compiler=\"" << ATLAS_BENCHMARK_COMPILER
+    output << "<job_range_study schema_version=\"2\" compiler=\"" << ATLAS_BENCHMARK_COMPILER
            << "\" configuration=\"" << ATLAS_BENCHMARK_CONFIGURATION << "\" hardware_threads=\""
            << std::thread::hardware_concurrency() << "\" job_sanitizer=\"" << ATLAS_JOBS_SANITIZER
            << "\" seed=\"42\" warmups=\"3\">\n";
@@ -103,7 +103,7 @@ void write_range_study(std::ostream& output, bool smoke)
     {
         for (const auto grain : (smoke ? std::vector{32U} : std::vector{32U, 512U}))
         {
-            for (const auto rounds : (smoke ? std::vector{8U} : std::vector{0U, 32U}))
+            for (const auto rounds : (smoke ? std::vector{8U} : std::vector{0U, 8U, 32U, 128U}))
             {
                 for (const auto workers : {1U, 4U})
                 {

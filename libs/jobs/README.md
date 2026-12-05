@@ -8,6 +8,8 @@ This is a generic preflight check; existing wait APIs retain their own validatio
 
 A reusable C++20 CPU-job library with persistent workers, dependency handles,
 scoped children, parallel ranges and an optional declared-access sanitizer.
+Ranges accept an [explicit execution policy](../../docs/job_range_policy.md)
+for per-chunk jobs or serial bounded callbacks inside one scheduled scope.
 Composition roots may set `job_system_options::max_admission_records`; overload
 throws `job_capacity_exceeded` immediately, including inside worker callbacks.
 Completed handles retain capacity until their result/metadata storage is released.

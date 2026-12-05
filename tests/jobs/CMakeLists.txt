@@ -1,7 +1,7 @@
 add_executable(atlas_jobs_tests execution_tests.cpp failure_tests.cpp lifecycle_tests.cpp
     graph_execution_tests.cpp graph_failure_tests.cpp graph_validation_tests.cpp
     graph_lifecycle_tests.cpp graph_concurrency_tests.cpp dispatch_tests.cpp child_task_tests.cpp
-    task_lifetime_tests.cpp task_cycle_tests.cpp range_task_tests.cpp task_lifecycle_tests.cpp
+    task_lifetime_tests.cpp task_cycle_tests.cpp range_task_tests.cpp range_policy_tests.cpp task_lifecycle_tests.cpp
     task_failure_tests.cpp context_dispatch_tests.cpp access_sanitizer_tests.cpp
     range_sanitizer_tests.cpp sanitizer_lifecycle_tests.cpp scratch_tests.cpp trace_tests.cpp
     phased_workload_tests.cpp scratch_concurrency_tests.cpp incremental_workload_tests.cpp

@@ -457,6 +457,7 @@ components:
     - content
   jobs:
     paths:
+    - docs/job_range_policy.md
     - docs/job_admission.md
     - docs/job_wakeup_measurements.md
     - docs/job_task_storage.md

@@ -261,6 +261,16 @@ class job_dispatcher
     task_handle parallel_for(job_label label, std::span<T> values, std::size_t grain,
                              Function function) const;
 
+    /// @brief Schedule a borrowed range using an explicit grain and execution policy.
+    /// @param label Owned diagnostic scope name.
+    /// @param values Borrowed input retained by the caller through all descendant joins.
+    /// @param policy Positive maximum callback size and explicit execution mode.
+    /// @param function Capture-free callback invoked on a worker with declared chunk access.
+    template <typename T, typename Function>
+        requires job_function<Function, std::span<T>>
+    task_handle parallel_for(job_label label, std::span<T> values, range_policy policy,
+                             Function function) const;
+
   private:
     friend class job_system;
     friend class job_context;
@@ -475,6 +485,16 @@ class job_context
     template <typename T, typename Function>
         requires job_function<Function, std::span<T>>
     task_handle parallel_for(job_label label, std::span<T> values, std::size_t grain,
+                             Function function) const;
+
+    /// @brief Attach a range scope using an explicit grain and execution policy.
+    /// @param label Owned diagnostic scope name.
+    /// @param values Borrowed input retained by the caller through all descendant joins.
+    /// @param policy Positive maximum callback size and explicit execution mode.
+    /// @param function Capture-free callback invoked on a worker with declared chunk access.
+    template <typename T, typename Function>
+        requires job_function<Function, std::span<T>>
+    task_handle parallel_for(job_label label, std::span<T> values, range_policy policy,
                              Function function) const;
 
   private:

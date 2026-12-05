@@ -46,7 +46,7 @@ template <typename T, typename Function> struct range_payload
     /// @brief Metric/workload storage owned by this scope or borrowed span input where specified.
     std::span<T> values;
     /// @brief Caller-selected number of elements per dispatched range chunk.
-    std::size_t grain;
+    range_policy policy;
     /// @brief Capture-free callable retained with its explicit payload.
     Function function;
 };
@@ -64,7 +64,7 @@ void run_ranges(job_context& context, range_payload<T, Function>& payload)
         return;
     }
 
-    if (payload.values.size() <= payload.grain)
+    if (payload.values.size() <= payload.policy.grain)
     {
         range_chunk<T, Function> chunk{payload.values, payload.function};
         run_chunk(context, chunk);
@@ -74,13 +74,35 @@ void run_ranges(job_context& context, range_payload<T, Function>& payload)
     for (std::size_t start = 0; start < payload.values.size();)
     {
         context.throw_if_cancelled();
-        const auto count = std::min(payload.grain, payload.values.size() - start);
-        context.spawn(
-            job_label{payload.label.name + " [" + std::to_string(start) + "]",
-                      payload.label.category},
-            range_chunk<T, Function>{payload.values.subspan(start, count), payload.function},
-            &run_chunk<T, Function>);
+        const auto count = std::min(payload.policy.grain, payload.values.size() - start);
+        range_chunk<T, Function> chunk{payload.values.subspan(start, count), payload.function};
+        if (payload.policy.execution == range_execution::single_task)
+        {
+            run_chunk(context, chunk);
+        }
+        else
+        {
+            context.spawn(job_label{payload.label.name + " [" + std::to_string(start) + "]",
+                                    payload.label.category},
+                          std::move(chunk), &run_chunk<T, Function>);
+        }
+
         start += count;
+    }
+}
+
+/// @brief Reject invalid policies before scheduler admission, including for empty input.
+inline void require_range_policy(range_policy policy)
+{
+    if (policy.grain == 0)
+    {
+        throw std::invalid_argument{"ParallelFor grain must be positive"};
+    }
+
+    if (policy.execution != range_execution::chunks &&
+        policy.execution != range_execution::single_task)
+    {
+        throw std::invalid_argument{"ParallelFor execution policy is invalid"};
     }
 }
 } // namespace atlas::jobs::detail
@@ -103,14 +125,7 @@ template <typename T, typename Function>
 task_handle job_dispatcher::parallel_for(job_label label, std::span<T> values, std::size_t grain,
                                          Function function) const
 {
-    if (grain == 0)
-    {
-        throw std::invalid_argument{"ParallelFor grain must be positive"};
-    }
-
-    detail::range_payload<T, Function> payload{label, values, grain, std::move(function)};
-    detail::require_function(payload.function);
-    return run(std::move(label), std::move(payload), &detail::run_ranges<T, Function>);
+    return parallel_for(std::move(label), values, range_policy{grain}, std::move(function));
 }
 
 /// @brief Split a borrowed span into disjoint grains and return a handle joining every admitted
@@ -129,12 +144,37 @@ template <typename T, typename Function>
 task_handle job_context::parallel_for(job_label label, std::span<T> values, std::size_t grain,
                                       Function function) const
 {
-    if (grain == 0)
-    {
-        throw std::invalid_argument{"ParallelFor grain must be positive"};
-    }
+    return parallel_for(std::move(label), values, range_policy{grain}, std::move(function));
+}
 
-    detail::range_payload<T, Function> payload{label, values, grain, std::move(function)};
+/// @brief Validate policy and asynchronously submit a joining range root.
+/// @param label Owned scope name used for diagnostics.
+/// @param values Borrowed storage kept alive through descendant completion.
+/// @param policy Positive maximum chunk size and explicit assignment.
+/// @param function Capture-free callback copied for each logical chunk.
+template <typename T, typename Function>
+    requires job_function<Function, std::span<T>>
+task_handle job_dispatcher::parallel_for(job_label label, std::span<T> values, range_policy policy,
+                                         Function function) const
+{
+    detail::require_range_policy(policy);
+    detail::range_payload<T, Function> payload{label, values, policy, std::move(function)};
+    detail::require_function(payload.function);
+    return run(std::move(label), std::move(payload), &detail::run_ranges<T, Function>);
+}
+
+/// @brief Validate policy and attach a joining range scope to the executing parent.
+/// @param label Owned scope name used for diagnostics.
+/// @param values Borrowed storage kept alive through descendant completion.
+/// @param policy Positive maximum chunk size and explicit assignment.
+/// @param function Capture-free callback copied for each logical chunk.
+template <typename T, typename Function>
+    requires job_function<Function, std::span<T>>
+task_handle job_context::parallel_for(job_label label, std::span<T> values, range_policy policy,
+                                      Function function) const
+{
+    detail::require_range_policy(policy);
+    detail::range_payload<T, Function> payload{label, values, policy, std::move(function)};
     detail::require_function(payload.function);
     return spawn(std::move(label), std::move(payload), &detail::run_ranges<T, Function>);
 }

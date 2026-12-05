@@ -13,6 +13,10 @@ jobs submitted inside another job do not become children implicitly. Joined rang
 cover independent disjoint work. Sealed DAG submission is available for explicit
 batch construction. Both APIs use the same workers and draining lifecycle.
 
+Ranges offer an [explicit grain and execution policy](job_range_policy.md):
+retain per-chunk jobs or execute bounded callbacks serially inside one scheduled
+scope. Both preserve asynchronous submission and the maximum callback size.
+
 Prerequisites make a task runnable only when their completion conditions permit it.
 Waiting dependents do not occupy a worker. Mutex exclusion is distinct from ordered
 dependency execution. Worker-side blocking waits are rejected; coordinators use

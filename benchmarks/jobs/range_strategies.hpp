@@ -20,14 +20,16 @@ enum class strategy : std::uint8_t
     partitions, ///< Bounded runners owning contiguous chunk intervals.
     cyclic,     ///< Bounded runners owning strided chunk indices without shared claims.
     claim_1,    ///< Bounded runners claiming one chunk per relaxed atomic increment.
-    claim_8     ///< Bounded runners claiming eight chunks per relaxed atomic increment.
+    claim_8,    ///< Bounded runners claiming eight chunks per relaxed atomic increment.
+    single_task ///< Supported explicit policy executing logical chunks on a scheduled root.
 };
 /// @brief Base traversal order; sample_case applies offsets and alternating traversal directions.
 constexpr std::array strategies{strategy::sequential, strategy::chunks,  strategy::partitions,
-                                strategy::cyclic,     strategy::claim_1, strategy::claim_8};
+                                strategy::cyclic,     strategy::claim_1, strategy::claim_8,
+                                strategy::single_task};
 /// @brief Stable XML values; never derived from implementation type names.
-constexpr std::array<std::string_view, 6> names{"sequential", "chunks",  "partitions",
-                                                "cyclic",     "claim_1", "claim_8"};
+constexpr std::array<std::string_view, 7> names{"sequential", "chunks",  "partitions", "cyclic",
+                                                "claim_1",    "claim_8", "single_task"};
 
 /// @brief Named experiment dimensions prevent swapping adjacent integer constructor arguments.
 struct case_options
@@ -40,7 +42,7 @@ struct case_options
     bool uneven;         ///< Cluster heavy work in the first quarter.
 };
 
-/// @brief Identical input/output layout and arithmetic for all six alternatives.
+/// @brief Identical input/output layout and arithmetic for every alternative.
 struct element
 {
     std::uint64_t seed;   ///< Repeatable logical index plus explicit seed.
@@ -177,10 +179,12 @@ inline void run_root(job_context& context, runner_input& root)
 /// @brief Submit public chunk dispatch or an experimental runner root; sequential work bypasses it.
 inline task_handle submit(const job_dispatcher& jobs, range_input& input, strategy mode)
 {
-    if (mode == strategy::chunks)
+    if (mode == strategy::chunks || mode == strategy::single_task)
     {
         // The supported API remains the baseline, including its labels and individual task states.
-        return jobs.parallel_for("range", input.values, input.grain,
+        const auto execution =
+            mode == strategy::single_task ? range_execution::single_task : range_execution::chunks;
+        return jobs.parallel_for("range", input.values, range_policy{input.grain, execution},
                                  [](job_context& context, std::span<element> values)
                                  {
                                      context.throw_if_cancelled();
