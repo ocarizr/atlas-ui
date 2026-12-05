@@ -6,6 +6,36 @@
 
 namespace atlas::jobs::tests
 {
+/// @brief Binding small borrowed/scalar inputs should not allocate a shared payload object.
+TEST(storage_allocation_tests, small_trivial_task_binding_does_not_allocate)
+{
+    const auto before = allocation_requests();
+    auto body = detail::bind_job(std::uint64_t{42},
+                                 [](job_context&, std::uint64_t&)
+                                 {
+                                 });
+    const auto requests = allocation_requests() - before;
+    EXPECT_TRUE(static_cast<bool>(body));
+    EXPECT_EQ(requests, 0U);
+}
+
+/// @brief Completion delivery needs source ownership, not a separate scalar-payload allocation.
+TEST(storage_allocation_tests, small_trivial_callback_binding_does_not_allocate)
+{
+    job_system pool{1};
+    auto source = pool.dispatcher().fence("source", {});
+    source.wait();
+    pool.wait_idle();
+    const auto before = allocation_requests();
+    auto body = detail::bind_callback(completion_event::complete, source, std::uint64_t{42},
+                                      [](job_context&, const task_handle&, std::uint64_t&)
+                                      {
+                                      });
+    const auto requests = allocation_requests() - before;
+    EXPECT_TRUE(static_cast<bool>(body));
+    EXPECT_EQ(requests, 0U);
+}
+
 /// @brief Plain task origin identity must not initialize a callback mailbox registry on a new
 /// thread.
 TEST(storage_allocation_tests, fresh_origin_identity_does_not_allocate_callback_registry)

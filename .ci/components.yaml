@@ -459,6 +459,7 @@ components:
     - content
   jobs:
     paths:
+    - docs/job_orchestration.md
     - docs/job_range_policy.md
     - docs/job_range_policy_measurements.md
     - docs/job_admission.md

@@ -33,6 +33,8 @@ delivery metadata is allocated only for separate notification tasks. Empty and
 single-predecessor submissions bypass the generic dependency index. See the
 [storage contract and probe](../../docs/job_task_storage.md) and its
 [measurements](../../docs/job_task_storage_measurements.md).
+Small trivial payloads use direct callable storage and active-context checks
+avoid redundant shared ownership; see [orchestration costs](../../docs/job_orchestration.md).
 
 The [follow-up backlog](https://github.com/ocarizr/atlas-ui/issues/24) records outstanding
 production contracts, safety/observability limits and deferred optimization gates.
