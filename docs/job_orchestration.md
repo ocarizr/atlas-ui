@@ -42,6 +42,15 @@ after runtime teardown. Registered guards retain the registry and existing
 conflict/escape detection; these changes do not disable the checker or relax
 callback-context validation.
 
+Submission scaffolding also prepares transient link lists only when needed.
+Prerequisite submissions construct their pending/retired lists before acquiring
+the commit mutex; attached children similarly construct a parent-edge list before
+publication. Independent roots with no prerequisites construct neither. This
+avoids empty-list sentinel allocations on the validated standard library without
+moving allocation or user destruction into scheduler critical sections.
+Task-owned lists still support late dependencies, notifications and descendants.
+Admission charges and partial child admission are unchanged.
+
 ## Validation and comparison
 
 Test-first checks exposed the old scalar binding allocations and zero-token

@@ -86,6 +86,9 @@ void scheduler::prepare_task(task_submission& prepared, job_label label, task_bo
         return;
     }
 
+    prepared.links.emplace();
+    prepared.retired_links.emplace();
+
     if (prerequisites.size() == 1)
     {
         const auto& handle = prerequisites.front();
@@ -95,7 +98,7 @@ void scheduler::prepare_task(task_submission& prepared, job_label label, task_bo
         }
 
         prepared.single_dependency = handle.state_;
-        prepared.links.push_back({task, 0, {}});
+        prepared.links->push_back({task, 0, {}});
         task->waits_for.push_back(handle.state_->marker);
         return;
     }
@@ -110,7 +113,7 @@ void scheduler::prepare_task(task_submission& prepared, job_label label, task_bo
 
         if (unique.insert(handle.state_.get()).second)
         {
-            prepared.links.push_back({task, prepared.dependencies.size(), {}});
+            prepared.links->push_back({task, prepared.dependencies.size(), {}});
             prepared.dependencies.push_back(handle.state_);
             task->waits_for.push_back(handle.state_->marker);
         }
@@ -145,7 +148,8 @@ task_handle scheduler::submit_task(job_label label, task_body body,
     prepare_trace(prepared, parent);
     if (parent)
     {
-        prepared.parent_edge.push_back(prepared.task->marker);
+        prepared.parent_edge.emplace();
+        prepared.parent_edge->push_back(prepared.task->marker);
     }
 
     {
@@ -210,7 +214,7 @@ void scheduler::publish_task(task_submission& prepared, const std::shared_ptr<ta
         task->parent = parent;
         task->child_order = parent->next_child++;
         ++parent->unfinished;
-        parent->waits_for.splice(parent->waits_for.end(), prepared.parent_edge);
+        parent->waits_for.splice(parent->waits_for.end(), *prepared.parent_edge);
     }
 
     task->submitted = task_clock::now();
@@ -218,7 +222,7 @@ void scheduler::publish_task(task_submission& prepared, const std::shared_ptr<ta
     for (std::size_t index = 0; index < dependencies.size(); ++index)
     {
         const auto& prerequisite = dependencies[index];
-        auto& links = prepared.links;
+        auto& links = *prepared.links;
         if (terminal(prerequisite->status.load()))
         {
             if (!task->notification)
@@ -226,7 +230,8 @@ void scheduler::publish_task(task_submission& prepared, const std::shared_ptr<ta
                 inherit_failure(*task, prerequisite, index, links.front().retired);
             }
 
-            prepared.retired_links.splice(prepared.retired_links.end(), links, links.begin());
+            auto& retired = *prepared.retired_links;
+            retired.splice(retired.end(), links, links.begin());
         }
         else
         {

@@ -1,4 +1,5 @@
 /** @file @brief Fail each origin-side preparation allocation without publishing partial work. */
+#include "../../libs/jobs/src/task_state.hpp"
 #include "../../libs/jobs/src/thread_identity.hpp"
 #include "allocation_faults.hpp"
 #include <atlas/jobs/job_system.hpp>
@@ -6,6 +7,18 @@
 
 namespace atlas::jobs::tests
 {
+/// @brief Empty submission scaffolding needs no list heads before dependency/parent use is known.
+TEST(storage_allocation_tests, empty_submission_does_not_allocate_link_lists)
+{
+    auto before = allocation_requests();
+    std::vector<std::shared_ptr<detail::task_state>> owners;
+    const auto vector_requests = allocation_requests() - before;
+    before = allocation_requests();
+    detail::task_submission prepared;
+    const auto prepared_requests = allocation_requests() - before;
+    EXPECT_EQ(prepared_requests, vector_requests);
+}
+
 /// @brief Binding small borrowed/scalar inputs should not allocate a shared payload object.
 TEST(storage_allocation_tests, small_trivial_task_binding_does_not_allocate)
 {
@@ -72,8 +85,11 @@ TEST(storage_allocation_tests, roots_avoid_empty_dependency_index)
     auto dependent = jobs.fence("next", std::span{&source, 1});
     const auto dependent_requests = allocation_requests() - before;
     dependent.wait();
-    // One successor-link node and one cycle-edge node are still required for an explicit edge.
-    EXPECT_EQ(dependent_requests, root_requests + 2);
+    before = allocation_requests();
+    std::list<detail::dependency_link> links, retired;
+    const auto link_heads = allocation_requests() - before;
+    // An edge needs two link-list heads plus successor and cycle nodes; roots need neither head.
+    EXPECT_EQ(dependent_requests, root_requests + 2 + link_heads);
 }
 
 /// @brief Reentrant observation during payload destruction detects cleanup under scheduler locks.
