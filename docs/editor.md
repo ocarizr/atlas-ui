@@ -1,5 +1,9 @@
 # Atlas Editor
 
+[Editor UX study](editor_ux_study.md) proposes the future workspace layout and
+authoring interactions. It is a design study; the behavior below describes the
+current implementation.
+
 Run `atlas_editor --document path/to/view.xml` to open an authored viewport UI
 document. A missing file starts a generic document, and Save creates it at that
 path. The default path is `atlas-ui.xml` in the launch directory. Use `--warp`

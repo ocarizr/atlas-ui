@@ -1,0 +1,293 @@
+# Editor UX study
+
+Status: design proposal for discussion, not an implemented editor contract.
+
+This study combines the requested authoring workflow, a source/documentation audit,
+and official product references. It is a desk study, not a usability test. The Atlas
+application was not launched for this study. Reference screenshots illustrate product
+structure; they do not establish usability or identical behavior across releases.
+
+## Findings in the current editor
+
+| Evidence | Current experience | Design consequence |
+| --- | --- | --- |
+| `assets/editor_tools/shell.xml` | Fixed-position command buttons and three main regions. | Introduce a shared ribbon and resizable workspace regions. |
+| `apps/editor/document_session.cpp` | New documents start as a vertical stack; Add child creates a painted leaf. | Let authors choose an explicit root and a typed element to insert. |
+| `apps/editor/panels.cpp` | Hierarchy rows display IDs and use pagination; width uses step buttons. | Display name and type in a tree; edit numeric values directly. |
+| [Editor](editor.md#asset-workspace) | Browser cycles types, pages seven rows and imports into type roots. | Add folder navigation, simultaneous filters and an explicit import destination. |
+| [Flow](editor_flow.md) | Separate graph, history, recovery, bindings and applied preview. | Preserve ownership while making graph editing familiar. |
+| [Accessibility](accessibility.md) | Element semantics already have a dedicated staged inspector. | Expand from isolated fields into an inspection and testing workspace. |
+| [Localization](localization.md) | Tables, plurals, fallback and locale-aware text exist in libraries. | A translation workspace needs authoring UI; library support is not that UI. |
+
+The generic child is a typed layout leaf internally, but lacks an author-facing
+component classification. The current leaf guard already prevents children on leaves.
+Vertical placement comes from the default parent, not a horizontal child type.
+These findings narrow the reported problem without invalidating the usability issue.
+
+## Reference patterns
+
+| Reference | Observed pattern | Proposed Atlas adaptation |
+| --- | --- | --- |
+| [Microsoft 365 ribbon](https://support.microsoft.com/en-us/office/foundations-experiences/show-or-hide-the-ribbon-in-office) | Tabs expose grouped commands; the command area can collapse. | Use labeled graphical commands and a collapsible ribbon. |
+| [UMG Widget Editor](https://dev.epicgames.com/documentation/en-us/unreal-engine/widget-blueprints-in-umg-for-unreal-engine) | Palette, hierarchy, designer, details and animation tracks. | Adopt the spatial organization and direct manipulation. |
+| [Unity UI Builder](https://docs.unity.com/en-us/engine/6000.6/manual/uitoolkits/uielements/uibuilder/uib-interface-overview) | Library, typed hierarchy, viewport and selection inspector. | Separate built-in elements from reusable project widgets. |
+| [Unreal filters](https://dev.epicgames.com/documentation/en-us/unreal-engine/filters-and-collections-in-unreal-engine) | Multiple type filters selected from a search-adjacent dropdown. | Use checkbox filters with visible active state. |
+| [Unreal search](https://dev.epicgames.com/documentation/en-us/unreal-engine/advanced-search-syntax-in-unreal-engine) | Metadata keys and operators refine asset searches. | Define a small Atlas grammar; do not imply syntax compatibility. |
+| [Unity String Tables](https://docs.unity3d.com/Packages/com.unity.localization@1.5/manual/StringTables.html) | Shared keys identify localized string entries. | Use a translation matrix and a focused entry editor. |
+| [Accessibility Insights](https://accessibilityinsights.io/docs/windows/overview/) | Semantic inspection, automated checks and assisted keyboard checks. | Combine semantic tree, preview overlays and actionable findings. |
+
+The requested Microsoft pattern is a ribbon. File remains a tab in Office;
+the useful distinction is task-oriented graphical commands instead of classic
+dropdown menu bars. Atlas should adopt the interaction pattern rather than copy
+an entire Office command inventory.
+
+## Shared application shell
+
+Use four stable layers: project/document identity, ribbon tabs and command groups,
+document tabs, and the active workspace. Mark unsaved documents in their tabs.
+Keep Save, Undo and Redo discoverable without opening unrelated command groups.
+
+Recommended ribbon tabs:
+
+- Project: New, Open, Save, Save all, Import, Export and Package.
+- Edit: clipboard, Undo, Redo, Duplicate, Delete and selection operations.
+- Workspace: direct choices for UI Designer, Flow, Localization and Accessibility.
+- View: panel visibility, layout reset, preview resolution, zoom and ribbon collapse.
+- Contextual tabs: Layout or Animation when relevant to the current workspace.
+
+The workspace picker belongs in the Workspace tab and may also have a compact
+always-visible shortcut displaying the current mode. Mode switching must never
+require cycling through unknown destinations. Ribbon tabs choose commands;
+workspace selection changes the working surface; document tabs choose an owner.
+
+Each mode remembers its panel arrangement and selection. Switching preserves
+unsaved drafts, graph pan/zoom, asset folder/search and the selected animation.
+Global Save and Undo must identify their target; changing focus to the asset browser
+must not silently redirect a document undo into catalog history.
+
+Use icons with labels, tooltips and keyboard access. Allow ribbon collapse and
+restore-default-layout. Start with resizable dock regions and collapse controls;
+free docking and detachable windows are a later capability, not a prerequisite.
+
+## UI Designer layout
+
+```text
+Project / current workspace / Save / Undo / Redo
+Project | Edit | Workspace | View | contextual tabs
+Grouped ribbon commands
+Open document tabs
++------------------+--------------------------------+---------------------+
+| Element library  |                                | Inspector           |
+| Built-in/Widgets |          Design preview        | Element identity    |
+| Search          |                                | Parent slot         |
++------------------+                                | Layout / Transform  |
+| Hierarchy        |                                | Appearance / Input  |
+| Name + type      |                                | Accessibility       |
++------------------+--------------------------------+---------------------+
+| Content Browser                 | Animations: list + timeline           |
++---------------------------------+---------------------------------------+
+Status / selection path / diagnostics
+```
+
+The bottom region spans the workspace width and starts with a 50/50 split between
+Content Browser and Animations. The left upper region starts evenly split between
+library and hierarchy. These are adjustable defaults, not rigid proportions.
+Keep the preview dominant; allow either bottom panel to collapse or maximize.
+Smaller windows may tab the bottom panels without losing their state.
+
+### Element library and hierarchy
+
+Group the library into Layout, Visual, Input and Project Widgets. Only expose
+supported components. Dragging from the library or using Add inserts a chosen type;
+there is no unclassified Add child operation. A widget reference represents an
+instance of a reusable source, not an editable copy of its internal hierarchy.
+
+Insertion rules:
+
+- Exactly one root; any supported element can be the root.
+- A leaf root, including Image, is a valid one-element UI.
+- Canvas, Overlay, stacks and Grid accept children according to their contracts.
+- Single-content containers accept one child; generated containers have distinct rules.
+- Reject drops onto leaves, self/descendant cycles and invalid container slots.
+- Show the candidate parent, insertion position and rejection reason before release.
+- An empty document asks for a root; a root preset may default to Canvas explicitly.
+- Wrap with container preserves the subtree and is one undoable transaction.
+- Provide keyboard Add, Move into, Move before/after and Wrap alternatives to dragging.
+
+Rows show an icon, authored name and type, such as `logo [Image]`,
+`actions [Horizontal layout]` or `header [Widget: navigation_header]`.
+Selection is synchronized with the preview and Inspector. Support expand/collapse,
+rename, search, duplicate and reorder without paging through tree fragments.
+Distinguish editor-only locking/hiding from runtime visibility properties.
+
+For Overlay, earlier siblings appear behind later siblings. Dragging a row changes
+paint order among siblings; moving inside a stack also changes its layout order.
+Do not imply a global Z coordinate or that nodes in different parents share an order.
+
+Compatibility issue: [painting](ui_paint.md#appearance-and-stacking) currently has
+explicit sibling `layer` values, with smaller values in front. Equal values preserve
+insertion order, independently of stack layout order. Hierarchy-only ordering is a
+proposed authoring policy. Preserve old rendering until an explicit migration can
+normalize layers and reconcile layout/paint order; never silently erase old values.
+
+### Contextual Inspector
+
+Keep sections stable: Identity, Parent slot, Layout, Visual transform, Appearance,
+Interaction, Accessibility and Events. Show applicable fields and explain derived
+read-only results. A property imposed by the parent is not an editable local value.
+
+| Selection context | Editable controls | Derived or absent controls |
+| --- | --- | --- |
+| Root | Root layout, sizing policy and visual transform. | No parent slot or parent-relative anchors. |
+| Canvas child | Anchors, pivot, offsets, sizing and alignment. | Show resolved rectangle and coordinate space. |
+| Stack child | Order, alignment, margin, grow/shrink and supported size constraints. | Position follows the parent layout. |
+| Auto-sized Grid cell | Row/column, spans, alignment, fill, margin and desired size. | Position follows track calculation. |
+| Fixed Grid cell | Row/column, spans, alignment, fill and margin. | Cell dimensions are derived; expose sizing only if supported. |
+| Overlay child | Alignment, margin, supported size policy and sibling order. | No global layer coordinate. |
+| Image | Material, texture, tint, fit/UV and compatible appearance fields. | No child-insertion controls. |
+| SDF visual | Supported shape and mathematical parameters. | Not available until the corresponding feature exists. |
+| Widget instance | Source reference and explicitly exposed instance properties. | Internal children remain owned by their source. |
+
+Use text-editable numeric fields with units, clipboard, caret/selection and clear
+validation. Enter commits and Escape cancels. Invalid values preserve the last valid
+preview. A completed gesture or field edit creates one undo transaction. Multi-select
+shows common fields and an explicit mixed-value state, never an invented zero.
+
+Separate layout position from post-layout visual translation, scale, rotation and
+transform origin. A Grid child lacks a freely positioned Canvas slot, but can still
+have a visual transform origin. Do not remove that capability by conflating pivots.
+
+Canvas geometry can later offer `Position + Size` and `Bounds` presentations in the
+Inspector. Bounds means left/top/right/bottom for the same axis-aligned rectangle.
+Four independently movable corner points mean a deformable quad; that is a different
+rendering, hit-testing and serialization feature. Do not promise equivalence or add
+it as a simple enum. If retained for exploration, scope it explicitly to Canvas.
+
+### Content Browser
+
+Show the assets-root folder tree, breadcrumb, search, Filters dropdown, Import and
+asset grid/list. Start with everything visible. Checkbox types combine with OR;
+folder, type and name constraints combine with AND. Search stays within the current
+folder subtree unless the author explicitly selects the entire assets root.
+
+Proposed Atlas query examples:
+
+| Query | Meaning |
+| --- | --- |
+| `button` | Case-insensitive partial name match. |
+| `type:texture name:button` | Textures whose names contain button. |
+| `name-glob:button_texture*glow` | Names starting with button_texture and ending in glow. |
+| `name-regex:^button_texture.*glow$` | The same structural pattern using explicit regex. |
+
+`*` is a glob wildcard; regex uses `.*`. Never infer regex from punctuation in an
+ordinary name. Quoted values allow spaces. Dropdown and typed type constraints edit
+the same canonical type selection, with visible removable chips. Malformed queries
+show an inline diagnostic and are not presented as a valid empty result. Bound regex
+execution or use a bounded engine so a query cannot freeze the editor.
+
+Import targets the currently displayed folder and shows the resolved destination
+before accepting files. Filters do not select the import destination. Report name
+collisions and unsupported files without overwriting existing content. Show progress,
+cancel and per-file failure. Moving assets preserves persistent IDs and references.
+
+The current catalog organizes storage by type and restricts moves to a type root.
+Mixed folders and cross-folder moves require a deliberate storage/catalog change or
+a logical-folder abstraction. A source-explorer view must distinguish registered
+assets, unregistered files and unsupported files rather than silently hiding them.
+
+### Animations
+
+The panel has a named animation list, Create/Rename/Duplicate/Delete and the selected
+animation's tracks, keyframes, playhead and transport. Label the owning widget.
+Show only animations declared in that owner; nested widget animations stay in their
+source. Opening a nested widget changes the document explicitly. Preview scrubbing
+does not write sampled values into the base document; recording is an explicit state.
+Authoring/timeline support is proposed and requires a separate capability audit.
+
+## Flow workspace
+
+Use a graph-centered surface with a small region/node outline on the left, Inspector
+on the right and collapsible validation/preview observations below. Omit the Content
+Browser. Add node is available from the ribbon and graph context menu; a node needs
+a stable ID/key, readable label, kind and the relevant screen association.
+
+Screen association uses a searchable typed field in the Inspector, not asset browsing
+across the workspace. Existing runtime destinations still reference Menu, Submenu,
+Popup or compatible legacy UI content. Reusable Widgets are not destinations.
+
+Dragging an outgoing connector to another node creates a transition. The target label
+supplies its initial caption; reconnecting updates the caption without changing the
+route's stable ID. Existing bindings depend on route identity, not the displayed name.
+Multiple transitions to one target can have different guards or operations, so provide
+optional semantic labels to distinguish them. Do not require manual output naming
+before connecting, or collapse distinct transitions merely because targets match.
+
+Select a node to edit its properties; select an edge to edit conditions, enabled state
+and navigation/history operation. Show nested regions explicitly. History Back is a
+different operation from a forward edge. Keep source editing, Apply, running snapshot,
+Restart and Stop distinct. Applying a draft must not silently save unrelated UI assets.
+
+This is a navigation graph, not a proposal to replace Atlas Flow with a gameplay
+state-machine runtime. [Existing Flow contracts](editor_flow.md) remain authoritative.
+
+## Localization workspace
+
+Use collections/languages on the left, a key-by-language matrix in the center and a
+focused entry/context editor on the right. Freeze the key and source-language columns;
+choose visible target languages. Support keyboard cell navigation, multiline editing,
+search and missing-translation filters. Show raw text separately from resolved fallback.
+
+The entry editor shows plurals, source text, referenced UI elements and a preview in
+the selected language. Distinguish missing translation, intentionally empty text and
+fallback text. Fallback language owns the complete key schema; translation cells must
+not silently introduce unknown keys. Preserve Unicode and locale direction, including
+RTL. Show whether text fits in context rather than relying only on a string length.
+
+Translation review status, comments, CSV interchange and pseudo-localization are useful
+later proposals, not existing runtime features. Import requires an explicit key mapping
+and conflict preview. Do not inherit Unity Smart String formatting without an Atlas
+formatting contract. A spreadsheet layout alone is insufficient for plural forms.
+
+## Accessibility workspace
+
+Use a semantic tree on the left, the UI preview with optional name/role/focus overlays
+in the center and a semantic Inspector on the right. Findings occupy a bottom region;
+selecting a finding selects its element and describes a concrete correction.
+
+Keep basic accessibility properties in the ordinary UI Inspector too. This dedicated
+mode helps authors inspect the whole experience: accessible name/description and their
+localization keys, role, decorative status, focusability, states and supported actions.
+Do not confuse the semantic tree with the authored visual hierarchy.
+
+Offer a keyboard/gamepad navigation walkthrough and visible focus path, plus checks
+for missing names, unresolved localization, invalid descriptors and supported navigation
+failures. Contrast checks and assistive-technology integration need separate capability
+validation. Simulations and automated checks do not certify accessibility or replace
+manual screen-reader testing. A clean diagnostics list must state its check scope.
+
+## Delivery and usability validation
+
+1. Validate this workspace structure with a clickable prototype and representative tasks.
+2. Establish editable text/numeric controls, focus behavior and resizable panels.
+3. Implement typed insertion, hierarchy operations and contextual parent-slot inspection.
+4. Add folder browsing, coherent filters/search and destination-aware import.
+5. Rework Flow while retaining stable routes, recovery and isolated preview.
+6. Add Localization and Accessibility workspaces; scope animation authoring separately.
+
+Before production UI, retain the streamer foundation and job-system UI-readiness gate
+required by the architecture. The design is not an exemption from those prerequisites.
+Keep authoring drafts separate from preview, platform SDK types private and libraries
+independent of editor composition. New production behavior follows test-first development;
+new targets/dependencies/labels require component registration and affected-consumer checks.
+
+Run the same representative tasks in the current editor and prototype: create a menu
+with an Overlay root; add and reorder images; attempt an invalid Image child; wrap a
+subtree; edit Canvas versus Grid placement; import into a nested folder; find an asset
+by type/pattern; edit an owner-local animation; connect guarded Flow routes; correct a
+missing translation; diagnose and repair keyboard navigation. Repeat without dragging.
+
+Record completion, wrong-parent drops, corrections, command discovery, time and recovery
+from mistakes. Start with 4-6 representative authors for a formative round; report the
+sample and observed outcomes rather than claiming statistical proof. Check 1366x768 and
+1920x1080, high DPI, long labels, RTL preview, unsaved mode switches, empty states, invalid
+input and import failure. No usability measurements have been collected for this study.
