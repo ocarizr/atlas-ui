@@ -102,9 +102,13 @@ scheduler::scheduler(job_system_options options)
 void scheduler::start_task(task_state& task, std::size_t worker_index, bool caller)
 {
     task.worker_index = worker_index;
-    task.caller_thread = caller;
+    if (task.notification)
+    {
+        task.notification->caller_thread = caller;
+    }
+
     task.dispatch_index =
-        (caller || (task.target && !task.delivery_abandoned)) ? 0 : queue.dispatch_count;
+        (caller || (task.notification && !task.delivery_abandoned())) ? 0 : queue.dispatch_count;
     task.own_cancelled = !task.skipped && task.options.cancellation.stop_requested();
     task.started = task_clock::now();
     task.body_suppressed = task.own_cancelled;

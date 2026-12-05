@@ -11,9 +11,9 @@ namespace atlas::jobs::detail
 /// @brief Execute a task body and preserve its original failure while retiring access guards.
 std::exception_ptr scheduler::invoke_task(const std::shared_ptr<task_state>& task)
 {
-    if (task->delivery_abandoned)
+    if (task->delivery_abandoned())
     {
-        return task->delivery_error;
+        return task->notification->delivery_error;
     }
 
     if (task->skipped || task->body_suppressed)

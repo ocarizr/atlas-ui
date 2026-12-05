@@ -25,8 +25,8 @@ is not obtained by doing less transformation work than the reference.
 
 `atlas_jobs_benchmark` is an independent CMake/CI component linking only jobs and
 the standard library. CI imports the same-run jobs product and runs phased-workload,
-allocation-study, admission-study, range-study, empty-input, invalid-argument and
-help checks. CI checks correctness without timing thresholds. Package delivery
+allocation-study, admission-study, range-study, task-storage-study, empty-input,
+invalid-argument and help checks. CI checks correctness without timing thresholds. Package delivery
 still selects the game/editor/content-tool products; the benchmark is a development tool.
 
 ```powershell
@@ -51,8 +51,13 @@ Use `--range-study` alone for the [range orchestration experiment](job_range_stu
 which compares public chunk dispatch with static and dynamically claiming runners.
 CI uses `--range-study-smoke` for its shorter correctness matrix.
 
+Use `--task-storage-study` alone to compare roots, chains without callbacks and
+registered callbacks. Its [storage and probe guide](job_task_storage.md) defines
+batch submission timing, retained handles and separate allocation censuses.
+CI uses `--task-storage-study-smoke` with all 24 cases and two timing waves each.
+
 The configurable sizes, seed, repetitions and machine label apply only to the
-phased mode; the three fixed study modes use their own matrices.
+phased mode; the four fixed study modes use their own matrices.
 
 Use a Release build with `ATLAS_JOB_SANITIZER=OFF` or default AUTO. ASan, coverage,
 static-analysis builds and the job checker are validation configurations, not

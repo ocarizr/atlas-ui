@@ -26,6 +26,11 @@ pool or change scoped scratch ownership.
 The [range dispatch experiment](../../docs/job_range_study.md) compares benchmark-only
 runner assignments with the supported `parallel_for`; its
 [measurements](../../docs/job_range_measurements.md) do not select a production policy.
+Ordinary tasks retain scalar origin/creator identities for late registration;
+delivery metadata is allocated only for separate notification tasks. Empty and
+single-predecessor submissions bypass the generic dependency index. See the
+[storage contract and probe](../../docs/job_task_storage.md) and its
+[measurements](../../docs/job_task_storage_measurements.md).
 
 The [follow-up backlog](https://github.com/ocarizr/atlas-ui/issues/24) records outstanding
 production contracts, safety/observability limits and deferred optimization gates.

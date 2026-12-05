@@ -67,5 +67,7 @@ Outstanding work is tracked in [Jobs](https://github.com/ocarizr/atlas-ui/issues
 - [Task/link allocation measurements and decision](job_allocation_measurements.md)
 - [Range dispatch experiment and measurement contract](job_range_study.md)
 - [Range dispatch measurements and limits](job_range_measurements.md)
+- [Direct-task storage, dependencies and probe](job_task_storage.md)
+- [Direct-task storage measurements](job_task_storage_measurements.md)
 - [Declared-access safety and standalone reuse](../libs/jobs/README.md)
 - [Diagnostics integration](diagnostics.md)

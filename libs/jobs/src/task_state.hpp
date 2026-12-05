@@ -7,6 +7,7 @@
 
 #include "graph_state.hpp"
 #include "scratch_resource.hpp"
+#include "thread_identity.hpp"
 #include <atlas/jobs/job_dispatcher.hpp>
 
 #include <atomic>
@@ -19,17 +20,17 @@ namespace atlas::jobs::detail
 /// @brief Origin-thread notification queue with explicit owner-exit and affine delivery state.
 struct callback_mailbox;
 
-/// @brief Unique retained owner token with the OS thread ID used only for diagnostic attribution.
-struct thread_identity
+/// @brief Delivery-only storage created before admitting an origin-affine notification task.
+struct notification_state
 {
-    /// @brief OS thread ID captured when the unique owner token is created; ID equality alone does
-    /// not establish ownership.
-    std::thread::id value{std::this_thread::get_id()};
+    std::shared_ptr<callback_mailbox>
+        target; ///< Retain the delivery mailbox through task teardown.
+    std::exception_ptr
+        delivery_error; ///< Prepared owner-exit error; released outside scheduler locks.
+    std::thread::id origin{std::this_thread::get_id()}; ///< Diagnostic OS identity, not ownership.
+    bool abandoned{false};                              ///< Origin exited before delivery.
+    bool caller_thread{false}; ///< Dispatched by a caller rather than a pool worker.
 };
-
-/// @brief Retain a unique owner token so recycled OS thread IDs cannot claim old notification
-/// queues.
-std::shared_ptr<const thread_identity> current_thread_identity();
 
 /// @brief Steady clock used by direct-task submission/execution timing.
 using task_clock = std::chrono::steady_clock;
@@ -75,22 +76,26 @@ struct task_state
     std::shared_ptr<void> admission;
     /// @brief Weak runtime reference used by retained task handles.
     std::weak_ptr<scheduler> runtime;
-    /// @brief Unique retained origin token that survives OS thread-ID reuse.
-    std::shared_ptr<const thread_identity> creator_thread;
-    /// @brief Weak source scope used for notification ownership validation.
-    std::weak_ptr<task_state> creator;
-    /// @brief Whether this task participates in its parent's descendant join.
-    bool scoped_child{false};
-    /// @brief Whether this task represents delivery of a source completion notification.
-    bool observes_completion{false};
-    /// @brief Whether the origin exited before its notification could be delivered.
-    bool delivery_abandoned{false};
-    /// @brief Whether the callback executed through its caller-owned notification queue.
-    bool caller_thread{false};
-    /// @brief Original failure caused by abandoning origin-affine notification delivery.
-    std::exception_ptr delivery_error;
-    /// @brief Retained origin mailbox for affine notification dispatch.
-    std::shared_ptr<callback_mailbox> target;
+    /// @brief Immutable origin token permits late registration without retaining a thread object.
+    std::uint64_t creator_thread{0};
+    /// @brief Immutable submitting scope ID, or zero for independent roots; IDs never repeat per
+    /// runtime.
+    std::uint64_t creator{0};
+    /// @brief Null for ordinary tasks, including sources to which callbacks are later attached.
+    std::unique_ptr<notification_state> notification;
+
+    /// @brief Ordinary tasks cannot have abandoned affine delivery.
+    bool delivery_abandoned() const noexcept
+    {
+        return notification && notification->abandoned;
+    }
+
+    /// @brief Only notification tasks can execute on an origin coordinator.
+    bool caller_thread() const noexcept
+    {
+        return notification && notification->caller_thread;
+    }
+
     /// @brief Owned diagnostic task name retained through observation.
     std::string name;
     /// @brief Owned diagnostic category; categories do not select priority.
@@ -195,6 +200,15 @@ struct task_submission
     std::shared_ptr<task_state> task;
     /// @brief Validated prerequisite states retained through publication.
     std::vector<std::shared_ptr<task_state>> dependencies;
+    /// @brief Inline retained predecessor for the common one-dependency path.
+    std::shared_ptr<task_state> single_dependency;
+
+    /// @brief Borrow validated owners in stable registration order without allocating for one edge.
+    std::span<const std::shared_ptr<task_state>> prerequisites() const noexcept
+    {
+        return single_dependency ? std::span{&single_dependency, 1} : std::span{dependencies};
+    }
+
     /// @brief Prepared successor edges for allocation-safe admission.
     std::list<dependency_link> links;
     /// @brief Detached dependency edges whose user-owned state is destroyed after unlocking.
