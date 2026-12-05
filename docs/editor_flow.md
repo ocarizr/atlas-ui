@@ -1,5 +1,10 @@
 # Flow graph documents
 
+[Flow workspace UX](editor_ux_study.md#flow-workspace) defines the intended graph-editing
+experience; [behavior and PIE UX](editor_ux_behavior_study.md) defines draft-aware runtime
+testing. See the [design issue map](editor_ux.md) for delivery owners. These studies do
+not change the implemented contracts below.
+
 `atlas::editor_flow` is the portable editor-owned graph-document library. The
 `editor-flow` CMake component exports `atlas::editor_flow`. It depends on shared
 UI content contracts and has no dependency on editor application classes or native

@@ -1,5 +1,9 @@
 # ViewModels, bindings and authored definitions
 
+[Editor behavior UX](editor_ux_behavior_study.md) defines the intended visual schema,
+property-binding and widget Event-to-Lua workflow. Delivery owners are linked in the
+[UX design index](editor_ux.md); the runtime contracts below remain authoritative.
+
 `atlas::mvvm` owns reusable observable state and action/event protocols. It links
 diagnostics and has no UI, input, renderer, scheduler, editor or storage dependency.
 `atlas::mvvm_content` adds XML authoring and C++ factory generation. `atlas::ui_mvvm`
