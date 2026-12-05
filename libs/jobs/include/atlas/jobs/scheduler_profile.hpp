@@ -34,7 +34,8 @@ struct duration_distribution
     std::array<std::uint64_t, 64> buckets{}; ///< Bounded counts; percentiles are bucket intervals.
 };
 
-/// @brief Independent concurrent observations; shutdown makes lock/wakeup samples quiescent.
+/// @brief Concurrent diagnostic observations; stop producers and finish shutdown for stable counts.
+/// Disabled profiling returns zero counters and distributions with enabled=false.
 struct scheduler_profile_report
 {
     /// @brief Histogram/counter allocation bytes, excluding pool control fields and allocator
@@ -43,12 +44,14 @@ struct scheduler_profile_report
     bool enabled{false}; ///< Whether optional scheduler cost attribution is enabled.
     /// @brief Wall distributions in scheduler_metric order.
     std::array<duration_distribution, static_cast<std::size_t>(scheduler_metric::count)> metrics{};
-    std::uint64_t notify_one{0};   ///< Explicit scheduler available-condition notify_one calls.
-    std::uint64_t notify_all{0};   ///< Explicit scheduler available-condition notify_all calls.
+    std::uint64_t notify_one{0};   ///< Worker-condition notify_one calls, not awakened threads.
+    std::uint64_t notify_all{0};   ///< Worker-condition broadcasts, excluding stop-token wakes.
     std::uint64_t worker_parks{0}; ///< Initially ineligible wait calls, not an OS parking count.
     /// @brief Eligibility checks after condition-wait reacquisition; excludes predicate-only
     /// retries.
     std::uint64_t worker_wake_checks{0};
     std::uint64_t empty_wake_checks{0}; ///< Reevaluations finding no shared or origin-affine work.
+    /// @brief Coordinator completion/drain/caller-mailbox broadcasts with registered waiters.
+    std::uint64_t coordinator_notify_all{0};
 };
 } // namespace atlas::jobs

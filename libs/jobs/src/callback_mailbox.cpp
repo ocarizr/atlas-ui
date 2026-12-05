@@ -99,13 +99,26 @@ std::shared_ptr<callback_mailbox> scheduler::current_mailbox(bool create)
     return target;
 }
 
-/// @brief Link an eligible task into its priority or affine queue using prepared storage.
+/// @brief Under mutex, link prepared work and signal affine delivery; callers signal shared work.
 void scheduler::enqueue_task(const std::shared_ptr<task_state>& task)
 {
     if (task->target && !task->target->closed)
     {
         ++affine_queued[static_cast<std::size_t>(task->options.priority)];
         task->target->ready.push(task->entry, task->options.priority);
+        // Only the origin can deliver this notification. A shared worker condition
+        // must broadcast; notify_one could choose an ineligible worker.
+        if (task->target->worker_owned)
+        {
+            if (parked_workers)
+            {
+                notify_available();
+            }
+        }
+        else
+        {
+            notify_progress();
+        }
     }
     else
     {
@@ -114,13 +127,13 @@ void scheduler::enqueue_task(const std::shared_ptr<task_state>& task)
     }
 }
 
-/// @brief Retire an exited owner's undelivered notifications without invoking them on another
-/// thread.
+/// @brief Close a caller mailbox and queue abandoned deliveries for cleanup without invocation.
 void scheduler::close_mailbox(const std::shared_ptr<callback_mailbox>& mailbox)
 {
     const std::lock_guard lock{mutex};
     mailbox->closed = true;
     auto& entries = mailbox->transfer;
+    const auto ready_before = queue.size();
     while (!mailbox->ready.empty())
     {
         mailbox->ready.take(entries);
@@ -130,6 +143,6 @@ void scheduler::close_mailbox(const std::shared_ptr<callback_mailbox>& mailbox)
         queue.push(entries, task->options.priority);
     }
 
-    notify_available();
+    notify_ready(queue.size() - ready_before);
 }
 } // namespace atlas::jobs::detail

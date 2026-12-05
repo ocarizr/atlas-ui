@@ -88,14 +88,22 @@ Payload binding precedes scheduler preparation; the isolated allocation-path pro
 below measures it separately. Body execution and arbitrary cleanup outside the
 mutex are outside these under-lock distributions.
 
-Notification counters cover explicit `available` condition `notify_one` and
-`notify_all` calls, including coordinator/result and affine waiters. They are not
-counts of threads actually woken. Worker wait counters distinguish initially
-ineligible waits and eligibility checks after mutex reacquisition; predicate
+Notification counters `notify_one` and `notify_all` cover explicit worker
+`available` condition calls. `coordinator_notify_all` separately counts broadcasts
+on the coordinator completion/drain/caller-mailbox condition when coordinators
+are waiting. Before the wait-domain separation, the worker counters also included
+coordinator/result and affine waiters; historical totals need that context.
+These counters do not count threads actually woken. Worker wait counters distinguish
+initially ineligible waits and eligibility checks after mutex reacquisition; predicate
 retries without releasing the mutex do not count as wakes. Empty checks include
 spurious, unrelated-affinity and shutdown observations. They do not identify why
 the OS scheduled a worker. The native recorder's per-worker body totals help
 separate work imbalance from contention.
+
+The [notification contract](job_scheduling.md#worker-and-coordinator-notifications)
+defines shared-work signal limits, affine broadcasts and coordinator progress.
+The [wakeup measurements](job_wakeup_measurements.md) compare both signal domains
+and document performance regressions and remaining acceptance work.
 
 Instrumentation is intrusive: diagnostic clocks, relaxed histogram atomics and
 the measured `try_lock` path change contention. Fixed histogram storage is
@@ -142,12 +150,13 @@ All outputs equal the same sequential kernel.
 
 ```powershell
 . ./scripts/initialize_toolchain.ps1
-cmake --preset windows-msvc -B build/job-profile '-DATLAS_COMPONENTS=jobs;diagnostics;jobs-diagnostics' -DATLAS_PROFILING=on
-cmake --build build/job-profile --config Release --target atlas_jobs_overhead_benchmark
-./build/job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe > build/job-overhead.xml
-./build/job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe --scopes > build/job-scopes.xml
-./build/job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe --allocation-paths > build/job-allocation-paths.xml
-./build/job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe --trace > build/job-causal.json
+cmake --preset windows-msvc -B ../atlas-job-profile '-DATLAS_COMPONENTS=jobs;diagnostics;jobs-diagnostics' -DATLAS_PROFILING=on
+cmake --build ../atlas-job-profile --config Release --target atlas_jobs_overhead_benchmark
+$probe = '../atlas-job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe'
+& $probe > ../atlas-job-profile/job-overhead.xml
+& $probe --scopes > ../atlas-job-profile/job-scopes.xml
+& $probe --allocation-paths > ../atlas-job-profile/job-allocation-paths.xml
+& $probe --trace > ../atlas-job-profile/job-causal.json
 ```
 
 Keep the selected configuration's vendor DLLs on PATH. The ordinary timing mode
@@ -189,11 +198,16 @@ CLI explicitly; validation never downloads it. The known trace combines two
 runtimes, dependency chains, fan-in and child joins, and requires every flow to
 import without errors.
 
-For before/after evidence, compile identical benchmark sources against both
-implementations and alternate whole-executable order:
+For before/after evidence, keep the workload, sampling parameters and build policy
+identical and alternate whole-executable order. Prefer identical benchmark sources;
+document any reporting-only changes between revisions.
 
 ```powershell
-python -m scripts.dev.job_profile_report --before build/reference/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe --after build/job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe --runs 7 --machine "CPU, OS, power policy and build configuration" --output build/job-comparison
+python -m scripts.dev.job_profile_report `
+  --before ../atlas-job-reference/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe `
+  --after ../atlas-job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_overhead_benchmark.exe `
+  --runs 7 --machine 'CPU, OS, power policy and build configuration' `
+  --output ../atlas-job-comparison
 ```
 
 The output retains raw XML, binary SHA-256 values, build policy, per-run

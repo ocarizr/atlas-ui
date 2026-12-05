@@ -161,9 +161,10 @@ task_handle scheduler::submit_task(job_label label, task_body body,
                 throw std::overflow_error{"Task identities exhausted"};
             }
         }
+        const auto ready_before = queue.size();
         publish_task(prepared, parent);
+        notify_ready(queue.size() - ready_before);
     }
-    notify_available();
     return task_handle{std::move(prepared.task)};
 }
 
@@ -226,7 +227,7 @@ void scheduler::publish_task(task_submission& prepared, const std::shared_ptr<ta
     }
 }
 
-/// @brief Make an eligible task runnable without occupying a worker on unmet prerequisites.
+/// @brief Under mutex, mark and enqueue eligible work; callers signal the shared publication group.
 void scheduler::queue_task(const std::shared_ptr<task_state>& task)
 {
     const scheduler_profile_scope measurement{profile.get(), scheduler_metric::ready_publication};

@@ -52,7 +52,9 @@ struct scheduler_profile
         std::chrono::steady_clock; ///< Extra diagnostic clock, separate from public timing.
     /// @brief Fixed per-stage histograms allocated only for profiled runtimes.
     std::array<atomic_distribution, static_cast<std::size_t>(scheduler_metric::count)> metrics;
-    std::atomic<std::uint64_t> notify_one{0}, notify_all{0}; ///< Available-condition notifications.
+    std::atomic<std::uint64_t> notify_one{0}, notify_all{0}; ///< Explicit worker-condition signals.
+    /// @brief Separate coordinator progress-condition broadcasts.
+    std::atomic<std::uint64_t> coordinator_notify_all{0};
     std::atomic<std::uint64_t> parks{0}, wake_checks{0},
         empty_checks{0}; ///< Worker wait observations.
 
@@ -79,6 +81,7 @@ struct scheduler_profile
         result.worker_parks = parks.load(std::memory_order_relaxed);
         result.worker_wake_checks = wake_checks.load(std::memory_order_relaxed);
         result.empty_wake_checks = empty_checks.load(std::memory_order_relaxed);
+        result.coordinator_notify_all = coordinator_notify_all.load(std::memory_order_relaxed);
         return result;
     }
 };

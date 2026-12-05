@@ -18,6 +18,8 @@ struct callback_mailbox
     ready_queue transfer;
     /// @brief Prepared entries retained while origin-affine callbacks execute.
     ready_queue executing;
+    /// @brief Fixed before worker startup; selects worker rather than coordinator delivery signals.
+    bool worker_owned{false};
     /// @brief Whether the origin mailbox can no longer accept or deliver notifications.
     bool closed{false};
 };

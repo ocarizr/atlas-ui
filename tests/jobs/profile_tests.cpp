@@ -51,7 +51,7 @@ TEST(profile_tests, instrumentation_preserves_callback_and_failure_lifecycle)
     EXPECT_EQ(failed.status(), job_status::failed);
     const auto report = pool.profile_report();
     EXPECT_GT(report.storage_bytes, 0U);
-    EXPECT_GE(report.notify_all, 5U);
+    EXPECT_EQ(report.notify_all, 0U);
 }
 
 /// @brief Disabled diagnostics retain no histogram samples while public timing stays available.
@@ -142,6 +142,6 @@ TEST(profile_tests, enabled_profile_attributes_submission_dispatch_and_completio
     EXPECT_EQ(measured(scheduler_metric::completion).count, 3U);
     EXPECT_EQ(measured(scheduler_metric::parent_join).count, 1U);
     EXPECT_GT(measured(scheduler_metric::lock_wait).count, 0U);
-    EXPECT_GE(report.notify_all, 3U);
+    EXPECT_EQ(report.notify_all, 0U);
 }
 } // namespace atlas::jobs::tests

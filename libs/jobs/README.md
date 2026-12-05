@@ -211,6 +211,12 @@ See [causal profiling and instrumentation cost](../../docs/job_profiling.md) for
 combined runtime snapshots and opt-in scheduler lock/stage distributions.
 Task timing remains available with those diagnostics disabled.
 
+Worker readiness and coordinator completion/drain waits use separate conditions.
+Shared-ready publication limits notification calls to new entries and waiting workers;
+worker-affine callbacks retain broadcasts to reach their origin. See the
+[notification contract](../../docs/job_scheduling.md#worker-and-coordinator-notifications)
+for waiter accounting and delivery rules.
+
 ## Build, install and reuse
 
 The complete library and checker live in this directory. Copy it or add it as a

@@ -7,9 +7,11 @@
 #include "execution_context.hpp"
 #include "scheduler_state.hpp"
 
+#include <algorithm>
+
 namespace atlas::jobs::detail
 {
-/// @brief Count explicit available-condition notifications without changing waiter semantics.
+/// @brief Signal only workers; count explicit calls rather than threads actually awakened.
 void scheduler::notify_available(bool all)
 {
     if (profile)
@@ -24,6 +26,30 @@ void scheduler::notify_available(bool all)
     else
     {
         available.notify_one();
+    }
+}
+
+/// @brief Limit shared-work signals to new entries and registered worker waits, under mutex.
+void scheduler::notify_ready(std::size_t count)
+{
+    const auto notifications = std::min(count, parked_workers);
+    for (std::size_t index = 0; index < notifications; ++index)
+    {
+        notify_available(false);
+    }
+}
+
+/// @brief Under mutex, broadcast to coordinators with distinct completion/mailbox predicates.
+void scheduler::notify_progress()
+{
+    if (progress_waiters)
+    {
+        if (profile)
+        {
+            profile->coordinator_notify_all.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        progress.notify_all();
     }
 }
 
@@ -57,6 +83,7 @@ scheduler::scheduler(job_system_options options)
     for (std::size_t index = 0; index < count; ++index)
     {
         worker_mailboxes.push_back(std::make_shared<callback_mailbox>());
+        worker_mailboxes.back()->worker_owned = true;
     }
 
     scratch_resource validate_scratch{scratch_config};
@@ -105,30 +132,32 @@ void scheduler::run(const std::stop_token& stop, ready_queue& work, std::size_t 
             std::unique_lock lock{mutex};
             bool initial_check = true;
             auto previous_acquisition = mutex.acquisition_sequence();
-            if (!available.wait(
-                    lock, stop,
-                    [&]
+            ++parked_workers;
+            const bool eligible = available.wait(
+                lock, stop,
+                [&]
+                {
+                    const bool eligible = !queue.empty() || !mailbox->ready.empty();
+                    if (profile)
                     {
-                        const bool eligible = !queue.empty() || !mailbox->ready.empty();
-                        if (profile)
+                        if (initial_check)
                         {
-                            if (initial_check)
-                            {
-                                profile->parks.fetch_add(eligible ? 0U : 1U,
-                                                         std::memory_order_relaxed);
-                            }
-                            else if (previous_acquisition != mutex.acquisition_sequence())
-                            {
-                                profile->wake_checks.fetch_add(1, std::memory_order_relaxed);
-                                profile->empty_checks.fetch_add(eligible ? 0U : 1U,
-                                                                std::memory_order_relaxed);
-                            }
+                            profile->parks.fetch_add(eligible ? 0U : 1U, std::memory_order_relaxed);
                         }
+                        else if (previous_acquisition != mutex.acquisition_sequence())
+                        {
+                            profile->wake_checks.fetch_add(1, std::memory_order_relaxed);
+                            profile->empty_checks.fetch_add(eligible ? 0U : 1U,
+                                                            std::memory_order_relaxed);
+                        }
+                    }
 
-                        initial_check = false;
-                        previous_acquisition = mutex.acquisition_sequence();
-                        return eligible;
-                    }))
+                    initial_check = false;
+                    previous_acquisition = mutex.acquisition_sequence();
+                    return eligible;
+                });
+            --parked_workers;
+            if (!eligible)
             {
                 break;
             }
@@ -159,7 +188,7 @@ void scheduler::run(const std::stop_token& stop, ready_queue& work, std::size_t 
         {
             const std::lock_guard lock{mutex};
             --retiring;
-            notify_available();
+            notify_progress();
         }
     }
 
@@ -178,6 +207,7 @@ void scheduler::finish_legacy(ready_queue& retired, const std::exception_ptr& er
     failed += error ? 1U : 0U;
     if (work.graph)
     {
+        const auto ready_before = queue.size();
         const auto result = work.graph->finish(work.graph, work.index, error,
                                                {.ready = queue.normal(), .retired = retired});
         waiting -= result.released;
@@ -188,7 +218,7 @@ void scheduler::finish_legacy(ready_queue& retired, const std::exception_ptr& er
             work.graph->completion.set_value();
         }
 
-        notify_available();
+        notify_ready(queue.size() - ready_before);
     }
     else if (work.completion)
     {
@@ -206,12 +236,7 @@ void scheduler::finish_legacy(ready_queue& retired, const std::exception_ptr& er
         std::terminate();
     }
 
-    if (is_idle())
-    {
-        idle.notify_all();
-    }
-
-    notify_available();
+    notify_progress();
 }
 
 /// @brief Serialize shutdown, drain accepted work and signal/join persistent workers.
