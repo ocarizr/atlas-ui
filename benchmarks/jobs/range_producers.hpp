@@ -22,7 +22,7 @@ struct wave_result
     long long submission; ///< Slowest producer's root submit (or sequential kernel) interval.
     std::size_t tasks;    ///< Actual submitted task delta, including roots.
     std::size_t remaining_records; ///< Admission records after idle and result release.
-    std::size_t peak_records;      ///< Nonzero in separate bounded-admission lifecycle checks.
+    std::size_t peak_records; ///< Cumulative runtime peak; meaningful only with bounded admission.
     allocation_counts allocations; ///< Populated only for a separate census wave.
 };
 
@@ -30,7 +30,9 @@ struct wave_result
 class producers
 {
   public:
-    /// @brief Preallocate per-producer inputs and start coordinators outside measured intervals.
+    /// @brief Prepare borrowed inputs and start persistent producers outside measured intervals.
+    /// @param options Fixed range, useful-work and producer/worker dimensions for this case.
+    /// @param bounded Enable the 65,536-record budget for separate lifecycle validation.
     explicit producers(const case_options& options, bool bounded = false)
         : pool_{runtime_options(options.workers, bounded)},
           start_{static_cast<std::ptrdiff_t>(options.count + 1)},
@@ -93,7 +95,13 @@ class producers
         }
     }
 
-    /// @brief Run equivalent work, then validate every element outside timing and census windows.
+    /// @brief Join one wave and release handles before checking output against the shared kernel.
+    ///
+    /// Elapsed time includes barriers, submission, joins, idle and handle release. Output poisoning
+    /// and verification are outside timing and census windows. Producer/job errors are rethrown
+    /// on the coordinator after accepted work drains.
+    /// @param mode Assignment used by every producer in this wave.
+    /// @param census Count allocation requests in this separate wave; ignore its timing fields.
     wave_result wave(strategy mode, bool census = false)
     {
         mode_ = mode;

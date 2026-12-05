@@ -1,4 +1,4 @@
-/** @file @brief Counterbalanced range orchestration experiments with separate allocation waves. */
+/** @file @brief Range strategy comparisons with alternating order and separate allocation waves. */
 #include "range_study.hpp"
 #include "range_producers.hpp"
 
@@ -28,7 +28,8 @@ void sample_case(std::ostream& output, const range_detail::case_options& options
     const std::size_t repetitions = smoke ? 2 : 100;
     for (std::size_t sample = 0; sample < repetitions; ++sample)
     {
-        // Rotate first position and reverse each round; census never interrupts timed rotations.
+        // Pairs start at sequential, partitions, then claim_1; odd samples reverse traversal.
+        // Allocation censuses run after all timed samples.
         for (std::size_t position = 0; position < strategies.size(); ++position)
         {
             const auto index =

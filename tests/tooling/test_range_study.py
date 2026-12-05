@@ -10,7 +10,7 @@ import pytest
 
 @pytest.fixture
 def report():
-    """Run a selected native binary; ordinary tooling CI has no compiled products."""
+    """Parse native smoke output; skip when no benchmark binary is explicitly selected."""
     if "ATLAS_JOBS_BENCHMARK" not in os.environ:
         pytest.skip("Set ATLAS_JOBS_BENCHMARK to exercise a compiled benchmark")
     executable = Path(os.environ["ATLAS_JOBS_BENCHMARK"])
@@ -25,7 +25,7 @@ def report():
 
 
 def test_range_matrix_checks_outputs_and_releases_records(report):
-    """Keep raw evidence complete and check bounded lifetime outside primary timing."""
+    """Check smoke schema, dimensions and bounded admission-record release."""
     assert report.tag == "job_range_study"
     assert report.attrib["schema_version"] == "1"
     cases = report.findall("case")
@@ -65,7 +65,7 @@ def test_range_matrix_checks_outputs_and_releases_records(report):
 
 @pytest.mark.parametrize("strategy", ["partitions", "cyclic", "claim_1", "claim_8"])
 def test_runner_count_is_bounded_without_losing_work(report, strategy):
-    """Verify actual task counts rather than assuming each runner covers its work."""
+    """Check task counts for empty, single-chunk and multi-runner ranges."""
     for case in report.findall("case"):
         size = int(case.attrib["size"])
         grain = int(case.attrib["grain"])

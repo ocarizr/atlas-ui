@@ -2,11 +2,11 @@
 
 ## Decision
 
-Bounded runners are a promising experiment for fine-grain ranges. Fixed contiguous
-partitions and fixed eight-chunk claims both regress uneven coarse-grain work.
-Keep the supported production range implementation while designing batch admission,
-logical chunk diagnostics and failure/cancellation semantics. These results advance
-[#42](https://github.com/ocarizr/atlas-ui/issues/42) without completing it or
+Bounded runners reduced elapsed time in the measured fine-grain ranges. Fixed
+contiguous partitions and eight-chunk claims both regressed uneven coarse-grain
+work. The production range implementation remains unchanged; the experiment does
+not validate replacement admission, diagnostics or failure/cancellation semantics.
+These results advance [#42](https://github.com/ocarizr/atlas-ui/issues/42) without completing it or
 [#35's consumer acceptance](https://github.com/ocarizr/atlas-ui/issues/35).
 
 This is a comparison of benchmark-local ownership/assignment alternatives using
@@ -21,14 +21,16 @@ affinity. MSVC 19.44.35229.0, CMake 3.31.6, Release, pinned manifest dependencie
 AUTO declared-access checker disabled, no observer, native trace or scheduler
 profiler. Builds and tests were stopped during collection.
 
-Production sources are `04f54e94794f83d9316894f866ff911998a126c1`, with the
-benchmark sources accompanying this report.
+Production sources are `04f54e94794f83d9316894f866ff911998a126c1`. The benchmark
+implementation is retained in `4222af233c82aea8485c0bff4dfb69c2768ca054`.
 The executable SHA-256 was
 `e2f4130bbb44235ad9e134fc998efd70839f5ae7553b0b7860f88f36f6053eb6`.
 Seven consecutive full-mode processes retained all raw XML outside tracked source.
 Each process has 68 cases, 100 samples per strategy/case, three warmups per
 strategy and separate census/lifecycle waves. The [probe guide](job_range_study.md)
-defines intervals, strategy rotation, workload equivalence and schema.
+defines intervals, traversal order, workload equivalence and schema. Paired samples
+reverse traversal, but only three of the six strategies occupy the first position;
+the collection does not fully balance starting positions.
 
 Times below are medians of seven run-level nearest-rank percentiles, in
 microseconds. Ratios are medians of seven within-run strategy/baseline ratios;
@@ -59,9 +61,11 @@ Fine-grain claim-8 P50 ratios versus public chunks:
 - Four producers, regular: 0.133 (0.130–0.142).
 - Four producers, uneven: 0.323 (0.314–0.345).
 
-Fewer full scheduler tasks substantially help these cases, including competing
-producers. Four-producer regular runner timings still do not establish a
-useful-work advantage over the concurrent sequential reference.
+The runner alternatives are faster than public chunk dispatch in these cases,
+including competing producers. They also change task ownership and diagnostics;
+the comparison does not isolate task count as the sole cause. Four-producer
+regular runner timings do not establish a useful-work advantage over the
+concurrent sequential reference.
 
 | Producers / shape / strategy | P50 | P95 | P99 | Root submission P50 |
 | --- | ---: | ---: | ---: | ---: |
@@ -101,7 +105,7 @@ to choose production policy.
 
 For four regular producers at grain 32, cyclic assignment's ratio was
 0.148 (0.145–0.158), versus 0.158 (0.153–0.165)
-for claim 1. Atomic claiming is not free and does not dominate static assignment.
+for claim 1. Single-chunk claiming had the higher median ratio in this case.
 This experiment does not isolate cache coherence, queueing, work placement or
 counter contention as causal components.
 
@@ -133,27 +137,25 @@ The out-of-tree MSVC Release build passed 236 CTest checks: 229 jobs tests and
 seven benchmark checks. Debug ASan with the declared-access checker and Release
 MSVC `/analyze` each passed all seven benchmark checks. Clang-tidy analysis
 explicitly included the new benchmark headers and passed after review fixes.
-Selected pytest schema,
-allocation-impact and profiling-report tests passed 31 cases. Pinned source
-formatting/documentation and repository checks also passed.
+Selected pytest schema, allocation-impact and profiling-report tests passed 31
+cases. Pinned source formatting/documentation and repository checks also passed.
 
 These checks validate the experiment and existing scheduler behavior. They do not
 validate new production range behavior, since none is introduced here.
 
-## Remaining acceptance
+## Acceptance limits
 
-No production candidate is selected by this report. In particular, no fixed
-claim width or static partition policy meets every case. A future batch path
-must preserve or explicitly redefine chunk observation/failure contracts and
+The measured tradeoffs do not select a universal assignment policy. A production
+batch path must preserve or explicitly redefine chunk observation/failure contracts and
 validate allocation-failure cleanup, atomic/partial admission, descendant input
 and scratch lifetimes, retained handles, cancellation and urgent-priority work.
 The public path currently permits partial chunk admission; a production change
 must coordinate reservations with [#34](https://github.com/ocarizr/atlas-ui/issues/34)
 and publication/notification with [#43](https://github.com/ocarizr/atlas-ui/issues/43).
 
-Numeric consumer improvement targets and acceptable regression budgets have not
-yet been agreed/recorded by #35. This synthetic comparison cannot supply those
-requirements. It also does not sweep enough useful-work values to establish the
-minimum profitable chunk size, reproduce resize/reflow or renderer behavior, or
+This comparison did not apply consumer improvement targets or regression budgets;
+those acceptance requirements belong to #35. It also does not sweep enough
+useful-work values to establish the minimum profitable chunk size, reproduce
+resize/reflow or renderer behavior, or
 measure competing storage. Keep #42 open through those gates and keep these
 experimental strategies out of the production API.

@@ -1,10 +1,11 @@
 # Range orchestration experiment
 
-This benchmark supports [#42](https://github.com/ocarizr/atlas-ui/issues/42).
-Its alternatives are local to the benchmark executable. The supported
-`parallel_for`, scheduler, admission policy and public observation contracts are
-unchanged. The earlier [allocation-pool study](job_allocation_measurements.md)
-remains separate evidence.
+`atlas_jobs_benchmark --range-study` compares the supported `parallel_for` with
+benchmark-only runner assignments for [#42](https://github.com/ocarizr/atlas-ui/issues/42).
+It records output equivalence, elapsed time, root submission time and allocation
+requests. Production scheduling and observation contracts remain unchanged.
+See the [results](job_range_measurements.md) for the measured tradeoffs and the
+[earlier allocation-pool study](job_allocation_measurements.md) for pooling evidence.
 
 ## Reproduction
 
@@ -28,10 +29,14 @@ workers and one/four producers. Ordinary CTest uses this mode for correctness,
 without timing thresholds. Python schema checks require the explicitly selected
 binary; repository tooling runs skip those checks when no binary is selected.
 
-Full mode sweeps 257/8192 elements, grains 32/512, zero/32 arithmetic rounds,
-one/four workers, one/four producers and regular/uneven work. Empty and tiny
-cases additionally use one worker/producer and eight rounds. Uneven work places
-eight times the arithmetic in the first quarter of the range. Inputs use seed 42.
+Full mode has 64 combinations of 257/8192 elements, grains 32/512, zero/32
+arithmetic rounds, one/four workers, one/four producers and regular/uneven work.
+Four additional cases cover 0/17 elements with both shapes, grain 32, eight rounds
+and one worker/producer. Smoke uses those four cases plus eight combinations of
+257 elements, grain 32, eight rounds, one/four workers and one/four producers.
+Uneven work multiplies arithmetic rounds by eight in the first quarter of the
+range. Each element's initial value is its zero-based index plus 42; no random
+generator is used. With zero rounds, regular and uneven kernels are identical.
 Every element is checked against the same sequential arithmetic kernel after
 every wave. Different producer counts scale total useful work with producer count;
 compare strategies within a case before comparing throughput across cases.
@@ -54,17 +59,17 @@ one counter per range; concurrent producers do not share a global claim counter.
 Runner count is per producer, so four producers can admit four times the worker
 count. Assignment does not assume a runner is pinned to a worker.
 
-The supported baseline retains its individual chunk labels, task states and join
-markers. Runners retain individual runner states with a shared borrowed range;
-they do not provide individually observable chunk handles. Their terminal
-identity, statistics and traces describe runners. A failure is attributed to the
-runner label, and parent error selection uses runner admission order. This differs
+The public API returns a joining root handle. Its baseline children retain
+individual chunk labels, task states and join markers, observable through task
+diagnostics. The alternatives create runner children over a shared borrowed range;
+their terminal identities, statistics and traces describe runners rather than
+logical chunks. A failure is attributed to the runner label, and parent error
+selection uses runner admission order. This differs
 from selecting the earliest failed chunk by chunk admission order. A runner also
 stops processing its remaining assigned chunks when its body throws.
 
-These differences prohibit substituting a runner implementation for the public
-range path based only on this throughput experiment. Any production proposal
-must specify logical chunk identity, failure selection and reporting, descendant
+These observation differences limit what the throughput comparison establishes.
+A production proposal must specify logical chunk identity, failure selection and reporting, descendant
 input/scratch ownership, observer/statistics accounting, cancellation responsiveness
 and capacity reservations. Existing public direct handles must still survive
 runtime teardown. Batched publication with preserved chunk identities has not
@@ -74,10 +79,11 @@ been implemented by this experiment.
 
 Each case owns persistent workers and producers. Input/output vectors, producer
 creation and worker startup are outside measurement. Three warmup waves per
-strategy precede two smoke or 100 full timing waves per strategy. Every sample
-rotates the first strategy and reverses order on alternating waves. No trace or
-scheduler profiler is enabled. Declared-access checking follows the reported build
-policy; Release AUTO disables it.
+strategy precede two smoke or 100 full timing waves per strategy. Each pair of
+samples starts at `sequential`, `partitions` or `claim_1` in turn; the second sample
+traverses the strategy list in reverse. Starting positions are restricted to
+those three strategies. No trace or scheduler profiler is enabled. Declared-access
+checking follows the reported build policy; Release AUTO disables it.
 
 `<job_range_study schema_version="1">` records compiler, configuration, logical
 hardware threads, checker policy, seed and warmup count. Each `<case>` records
@@ -86,8 +92,8 @@ records strategy, sample index, `elapsed_ns`, `submission_ns` and `verified="1"`
 
 Elapsed time starts before releasing producers and ends after waiting for root
 handles, runtime idle and result-handle cleanup. It includes coordinator barriers.
-Submission is the slowest producer's root API-call interval. For sequential work
-it is that producer's kernel duration. Root submission does **not** include all
+`submission_ns` is the maximum producer interval in that wave: the root API call
+for jobified work or the kernel for sequential work. Root submission excludes
 asynchronous child preparation/publication. Neither number is an exact
 decomposition of scheduler cost. Output poisoning, oracle work, verification and
 XML serialization are outside the intervals. The shared kernel permits a valid

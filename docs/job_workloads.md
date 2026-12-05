@@ -25,9 +25,9 @@ is not obtained by doing less transformation work than the reference.
 
 `atlas_jobs_benchmark` is an independent CMake/CI component linking only jobs and
 the standard library. CI imports the same-run jobs product and runs phased-workload,
-allocation-study, admission-study, empty-input, invalid-argument and help checks. Timing thresholds
-are deliberately absent from CI. Package delivery still selects the game/editor/content-tool
-products; the benchmark is a development tool.
+allocation-study, admission-study, range-study, empty-input, invalid-argument and
+help checks. CI checks correctness without timing thresholds. Package delivery
+still selects the game/editor/content-tool products; the benchmark is a development tool.
 
 ```powershell
 . ./scripts/initialize_toolchain.ps1
@@ -36,7 +36,7 @@ cmake --build --preset windows-release --target atlas_jobs_benchmark
 ./build/windows-msvc/benchmarks/jobs/Release/atlas_jobs_benchmark.exe --size 65536 --grain 512 --rounds 128 --workers 4 --repetitions 7 --seed 42 --machine "reference CPU" > build/jobs-report.xml
 ```
 
-Use `--help` for flags or `--smoke` for a small correctness run. Bounds are
+Use `--help` for flags or `--smoke` for a small phased correctness run. Phased-mode bounds are
 0..4,194,304 elements, 1..4,194,304 grain, 1..1,048,576 rounds, 1..256 workers and
 1..100 repetitions. Seed is an unsigned decimal integer. `--machine` supplies a
 human-readable hardware label, not a machine identifier or a local path.
@@ -47,8 +47,12 @@ unlimited admission, saturation/recovery waves and separate allocation censuses.
 CI uses `--admission-study-smoke` to run every case once with the same checks and
 censuses.
 See the [admission guide](job_admission.md) for its schema and recorded results.
-The configurable sizes, seed, repetitions and machine label apply to the phased
-mode; they cannot be combined with either fixed study mode.
+Use `--range-study` alone for the [range orchestration experiment](job_range_study.md),
+which compares public chunk dispatch with static and dynamically claiming runners.
+CI uses `--range-study-smoke` for its shorter correctness matrix.
+
+The configurable sizes, seed, repetitions and machine label apply only to the
+phased mode; the three fixed study modes use their own matrices.
 
 Use a Release build with `ATLAS_JOB_SANITIZER=OFF` or default AUTO. ASan, coverage,
 static-analysis builds and the job checker are validation configurations, not
@@ -103,10 +107,6 @@ check. The [task/link pool evaluation](job_allocation_measurements.md) records t
 historical experiment, measurements and decision to retain the current allocator.
 
 ### Allocation counter
-
-The [range orchestration experiment](job_range_study.md) additionally compares
-public chunk dispatch with static and dynamically claiming bounded runners using
-persistent producers. Its raw timing/census schema is separate from both modes above.
 
 The census replaces ordinary/array/aligned C++ new/delete only in this executable.
 It counts successful requests routed through those replacements during the

@@ -12,7 +12,7 @@
 
 namespace atlas::jobs::workloads::range_detail
 {
-/// @brief Deliberately explicit alternatives, independent of automatic execution policy.
+/// @brief Benchmark-only assignments; selecting a strategy does not change production policy.
 enum class strategy : std::uint8_t
 {
     sequential, ///< Equivalent useful work on the producer without scheduler admission.
@@ -22,7 +22,7 @@ enum class strategy : std::uint8_t
     claim_1,    ///< Bounded runners claiming one chunk per relaxed atomic increment.
     claim_8     ///< Bounded runners claiming eight chunks per relaxed atomic increment.
 };
-/// @brief Rotation order is reversed on alternating samples.
+/// @brief Base traversal order; sample_case applies offsets and alternating traversal directions.
 constexpr std::array strategies{strategy::sequential, strategy::chunks,  strategy::partitions,
                                 strategy::cyclic,     strategy::claim_1, strategy::claim_8};
 /// @brief Stable XML values; never derived from implementation type names.
@@ -45,7 +45,7 @@ struct element
 {
     std::uint64_t seed;   ///< Repeatable logical index plus explicit seed.
     std::size_t rounds;   ///< Uneven work is encoded outside measured intervals.
-    std::uint64_t output; ///< Checked against an independent sequential pass after every wave.
+    std::uint64_t output; ///< Checked by a separate pass using the same kernel after every wave.
 };
 
 /// @brief Fixed input and preallocated output retained through all producer/worker joins.
@@ -57,7 +57,7 @@ struct range_input
     std::atomic<std::size_t> next{0}; ///< One shared counter per producer, never global.
 };
 
-/// @brief Seed by logical index so results never depend on worker order.
+/// @brief Evaluate seeded arithmetic shared by the measured paths and the verification pass.
 inline std::uint64_t reference(const element& input)
 {
     auto value = input.seed;
@@ -69,7 +69,10 @@ inline std::uint64_t reference(const element& input)
     return value;
 }
 
-/// @brief One cancellation checkpoint and one declared-access guard per logical chunk.
+/// @brief Execute one logical chunk; jobified work checks cancellation and declares write access.
+/// @param context Executor context, or null for the sequential producer path without job checks.
+/// @param input Borrowed range whose elements remain alive until all workers join.
+/// @param chunk Valid zero-based chunk index within the fixed case's range.
 inline void execute_chunk(job_context* context, range_input& input, std::size_t chunk)
 {
     const auto start = chunk * input.grain;
@@ -100,7 +103,7 @@ struct runner_input
     range_input* input; ///< Producer storage outlives root and every descendant.
     strategy mode;      ///< Assignment algorithm; does not change the arithmetic kernel.
     std::size_t slot;   ///< Stable runner identity, distinct from a chunk index.
-    std::size_t count;  ///< At most the configured worker count.
+    std::size_t count;  ///< Runners for this range; zero in the root's unused assignment fields.
 };
 
 /// @brief Compare static assignment and amortized claims without altering scheduler code.
@@ -171,7 +174,7 @@ inline void run_root(job_context& context, runner_input& root)
     }
 }
 
-/// @brief Dispatch the supported baseline or an explicitly experimental bounded-runner scope.
+/// @brief Submit public chunk dispatch or an experimental runner root; sequential work bypasses it.
 inline task_handle submit(const job_dispatcher& jobs, range_input& input, strategy mode)
 {
     if (mode == strategy::chunks)
