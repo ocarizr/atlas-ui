@@ -90,6 +90,8 @@ in consumers. There is no portable numeric crossover default.
 
 The [range experiment](job_range_study.md) compares both supported policies with
 producer-sequential work and benchmark-only static/cyclic/claiming runners.
+The [policy measurements](job_range_policy_measurements.md) record repeated
+synthetic crossover observations and their acceptance limits.
 The [original measurements](job_range_measurements.md) show fewer tasks helping
 fine-grain work, but contiguous partitions and large claims regressing uneven
 coarse-grain work. Those runners remain experimental; `chunks` does not select

@@ -7,6 +7,8 @@ requests. Schema 2 adds the supported explicit `single_task` policy alongside
 `chunks`; see the [policy contract](job_range_policy.md).
 See the [results](job_range_measurements.md) for the measured tradeoffs and the
 [earlier allocation-pool study](job_allocation_measurements.md) for pooling evidence.
+The [schema-2 policy measurements](job_range_policy_measurements.md) compare the
+explicit single-task path with retained chunk dispatch across four work costs.
 
 ## Reproduction
 
