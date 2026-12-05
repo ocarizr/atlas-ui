@@ -31,7 +31,7 @@ void scheduler::prepare_trace(task_submission& prepared, const std::shared_ptr<t
         record.prerequisites.push_back(prerequisite->id);
     }
 
-    task->trace.emplace(std::move(record));
+    task->trace = std::make_unique<task_trace>(std::move(record));
 }
 
 /// @brief Commit terminal timing/outcome metadata into the task's admitted trace slot.
@@ -55,10 +55,12 @@ void scheduler::finish_trace(task_state& task, job_status status, task_clock::ti
     record.affinity_bound = task.target && !task.delivery_abandoned;
     record.status = status;
     record.submitted = offset(task.submitted);
+    record.queued = offset(task.queued);
     record.started = offset(task.started);
     record.body_finished = offset(task.body_finished);
     record.completed = offset(now);
     record.scratch = task.scratch_usage;
+    record.body_executed = !task.skipped && !task.body_suppressed && !task.delivery_abandoned;
     trace_records.push_back(std::move(record));
 }
 } // namespace atlas::jobs::detail

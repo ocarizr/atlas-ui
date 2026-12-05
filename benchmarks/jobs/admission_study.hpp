@@ -9,6 +9,6 @@
 
 namespace atlas::jobs::workloads
 {
-/// @brief Emit concurrent producer latency, recovery and separate allocation censuses.
-void write_admission_study(std::ostream& output);
+/// @brief Run the admission matrix once for smoke checks or seven times for measurements.
+void write_admission_study(std::ostream& output, bool smoke);
 } // namespace atlas::jobs::workloads

@@ -166,13 +166,14 @@ void census(std::ostream& output, std::size_t capacity)
 } // namespace
 
 /// @brief Emit raw samples; allocation instrumentation is disabled during latency measurements.
-void write_admission_study(std::ostream& output)
+void write_admission_study(std::ostream& output, bool smoke)
 {
     verify_allocation_counter();
     output << "<job_admission_study compiler=\"" << ATLAS_BENCHMARK_COMPILER
            << "\" configuration=\"" << ATLAS_BENCHMARK_CONFIGURATION << "\" hardware_threads=\""
            << std::thread::hardware_concurrency() << "\" attempts=\"" << attempts << "\">\n";
-    for (int repetition = 0; repetition < 7; ++repetition)
+    const int repetitions = smoke ? 1 : 7;
+    for (int repetition = 0; repetition < repetitions; ++repetition)
     {
         for (const auto producers : {1U, 4U})
         {

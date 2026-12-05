@@ -92,22 +92,22 @@ class observer final : public jobs::job_observer
     void completed(const jobs::task_event& event) noexcept override
     {
 #if ATLAS_PROFILING_ENABLED
-        const auto result = status_name(event.status);
-        diagnostics::event_context context;
-        context.id = event.id;
-        context.parent_id = event.parent_id;
-        context.result = result;
-        context.priority = static_cast<std::uint32_t>(event.priority);
-        context.dependency_wait =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(event.queued - event.submitted);
-        context.queue_wait =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(event.started - event.queued);
-        context.join = std::chrono::duration_cast<std::chrono::nanoseconds>(event.completed -
-                                                                            event.body_finished);
-        context.total =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(event.completed - event.submitted);
-        if (profile_)
+        if (profile_ && profile_->enabled())
         {
+            const auto result = status_name(event.status);
+            diagnostics::event_context context;
+            context.id = event.id;
+            context.parent_id = event.parent_id;
+            context.result = result;
+            context.priority = static_cast<std::uint32_t>(event.priority);
+            context.dependency_wait = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                event.queued - event.submitted);
+            context.queue_wait =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(event.started - event.queued);
+            context.join = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                event.completed - event.body_finished);
+            context.total = std::chrono::duration_cast<std::chrono::nanoseconds>(event.completed -
+                                                                                 event.submitted);
             const auto category =
                 event.category.empty() ? std::string_view{"jobs"} : event.category;
             // Suppressed bodies have dispatch/cleanup intervals, not executed CPU work.
@@ -149,12 +149,29 @@ std::shared_ptr<jobs::job_observer> make_observer(std::shared_ptr<diagnostics::l
         throw std::invalid_argument{"A jobs observer needs a destination"};
     }
 
+    if (profile && !profile->enabled())
+    {
+        profile.reset();
+        if (!log)
+        {
+            return {};
+        }
+    }
+
 #if !ATLAS_PROFILING_ENABLED
+    profile.reset();
     if (!log)
     {
         return {};
     }
 #endif
+
+    if (!profile && !log->enabled(diagnostics::log_level::debug, "jobs") &&
+        !log->enabled(diagnostics::log_level::warning, "jobs") &&
+        !log->enabled(diagnostics::log_level::error, "jobs"))
+    {
+        return {};
+    }
 
     return std::make_shared<observer>(std::move(log), std::move(profile));
 }

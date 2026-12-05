@@ -43,6 +43,7 @@ std::exception_ptr scheduler::invoke_task(const std::shared_ptr<task_state>& tas
 
     current_task = previous_task;
     current_scheduler = previous_scheduler;
+#if ATLAS_JOBS_SANITIZER
     try
     {
         if (sanitizer->finish(*task))
@@ -65,6 +66,7 @@ std::exception_ptr scheduler::invoke_task(const std::shared_ptr<task_state>& tas
         }
     }
 
+#endif
     return error;
 }
 

@@ -176,7 +176,7 @@ atlas::diagnostics::profiler capture;
 capture.write_chrome_trace(storage_stream);
 ```
 
-Scopes own their labels and borrow the profiler, which must outlive them. Manual
+Enabled scopes own their labels and borrow the profiler, which must outlive them. Manual
 duration, instant and finite numeric counter events are also available. Capture
 uses a steady-clock epoch and thread tracks. Complete events use Chrome `X`,
 instants `i`, and counters `C`; timestamps/durations are microseconds with
@@ -188,7 +188,9 @@ string bytes (default 8 MiB). Track count is bounded by event capacity. These ar
 logical capture limits, not process RSS or temporary export-copy budgets. Invalid
 UTF-8, intervals or counters increment errors; exhausted capacity increments
 dropped. Recording errors do not throw into the application. Check statistics.
-Disabled captures do not reserve their event array.
+Disabled captures do not reserve their event array or take the recording mutex.
+Their scope/instant/counter producers skip optional clocks; disabled scopes construct
+no owned labels, including with checked STL iterators.
 
 Export copies a snapshot before writing to the injected stream and reports output
 failure by exception. Export does not consume the capture. `clear()` resets records,

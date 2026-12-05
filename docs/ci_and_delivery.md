@@ -248,6 +248,10 @@ verifies run/revision/configuration provenance and creates ZIP/SHA256 artifacts
 without another native build. Game/editor also provide native graphics demonstrations;
 the content-tool entry points remain placeholders.
 
+Each application product needs exactly one `<component>.yaml` provenance record.
+The accompanying `<component>.reuse.yaml` payload-hash manifest is separate cache
+metadata; it does not count as provenance. Neither metadata file enters the ZIP.
+
 Only `vMAJOR.MINOR.PATCH` or `VMAJOR.MINOR.PATCH` tags qualify for publishing; no
 leading zeros, suffixes or partial versions. The gate peels annotated tags, verifies
 the checkout and membership in `origin/main` history, and rejects side-branch tags.

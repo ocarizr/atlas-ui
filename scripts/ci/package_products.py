@@ -22,7 +22,12 @@ def merge_products(roots, destination, revision, run):
     """Merge compatible component artifacts and reject conflicting binaries before packaging."""
     destination = Path(destination)
     for root in map(Path, roots):
-        metadata_files = list((root / "share/atlas/ci").glob("*.yaml"))
+        # Reuse hashes accompany cold-built products but are not current-run provenance.
+        metadata_files = [
+            path
+            for path in (root / "share/atlas/ci").glob("*.yaml")
+            if not path.name.endswith(".reuse.yaml")
+        ]
         if len(metadata_files) != 1:
             raise ValueError("Each application product needs exactly one provenance record")
         component = read_yaml(metadata_files[0])["component"]

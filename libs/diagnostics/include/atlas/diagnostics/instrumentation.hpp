@@ -60,9 +60,9 @@ class operation_scope
         }
 
 #if ATLAS_PROFILING_ENABLED
-        exceptions_ = std::uncaught_exceptions();
-        if (destinations_.profile)
+        if (destinations_.profile && destinations_.profile->enabled())
         {
+            exceptions_ = std::uncaught_exceptions();
             start_ = profiler::clock::now();
         }
 #endif
@@ -77,7 +77,7 @@ class operation_scope
         }
 
 #if ATLAS_PROFILING_ENABLED
-        if (destinations_.profile)
+        if (destinations_.profile && destinations_.profile->enabled())
         {
             event_context context;
             context.result = std::uncaught_exceptions() > exceptions_ ? "failed" : "succeeded";

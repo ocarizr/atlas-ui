@@ -84,6 +84,7 @@ void scheduler::publish_successors(const std::shared_ptr<task_state>& task)
 /// lock.
 std::shared_ptr<task_state> scheduler::finalize_task(const std::shared_ptr<task_state>& task)
 {
+    const scheduler_profile_scope measurement{profile.get(), scheduler_metric::completion};
     auto parent = std::move(task->parent);
     // Real failures outrank cooperative cancellation, then registration order.
     const bool use_own = task->own_error && (!task->own_cancelled || !task->inherited_error ||
@@ -105,7 +106,11 @@ std::shared_ptr<task_state> scheduler::finalize_task(const std::shared_ptr<task_
                          : task->outcome_cancelled ? job_status::cancelled
                          : task->outcome           ? job_status::failed
                                                    : job_status::succeeded;
-    finish_trace(*task, outcome, now);
+    if (task->trace)
+    {
+        finish_trace(*task, outcome, now);
+    }
+
     --waiting;
     ++completed;
     if (observer)
@@ -123,6 +128,8 @@ std::shared_ptr<task_state> scheduler::finalize_task(const std::shared_ptr<task_
     std::shared_ptr<task_state> next;
     if (parent)
     {
+        const scheduler_profile_scope join_measurement{profile.get(),
+                                                       scheduler_metric::parent_join};
         inherit_failure(*parent, task, task->child_order, task->retired_parent);
         if (--parent->unfinished == 0)
         {
@@ -130,7 +137,7 @@ std::shared_ptr<task_state> scheduler::finalize_task(const std::shared_ptr<task_
         }
     }
 
-    available.notify_all();
+    notify_available();
     if (is_idle())
     {
         idle.notify_all();

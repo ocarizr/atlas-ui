@@ -55,13 +55,11 @@ struct task_trace
     std::uint64_t dispatch_index{0};
     /// @brief Effective weighted dispatch class; it does not imply callback preemption.
     job_priority priority{job_priority::normal};
-    /// @brief Owned or call-scoped diagnostic name, according to the enclosing observation
-    /// contract.
+    /// @brief Owned diagnostic task name copied into the snapshot.
     std::string name;
-    /// @brief Diagnostic category, or grouped borrowed record views; categories do not imply
-    /// priority.
+    /// @brief Owned diagnostic category; categories do not select priority.
     std::string category;
-    /// @brief IDs/handles that must complete before this work becomes eligible.
+    /// @brief Runtime-local prerequisite IDs that gate ready publication.
     std::vector<std::uint64_t> prerequisites;
     /// @brief Original worker slot used for execution attribution.
     std::size_t worker_index{0};
@@ -81,12 +79,17 @@ struct task_trace
     std::chrono::nanoseconds completed{};
     /// @brief Terminal scratch statistics retained after task storage reclamation.
     scratch_statistics scratch;
+    /// @brief Nanoseconds from runtime creation to ready publication; appended for source
+    /// compatibility.
+    std::chrono::nanoseconds queued{};
+    /// @brief False for suppressed callbacks; scheduler dispatch/cleanup is not useful CPU work.
+    bool body_executed{false};
 };
 
 /// @brief Owning bounded trace snapshot with explicit pending and dropped counts.
 struct job_trace_report
 {
-    /// @brief Whether this explicitly configured capture/checker is active.
+    /// @brief Whether bounded direct-task recording is enabled.
     bool enabled;
     /// @brief Configured persistent worker count; must be positive.
     std::size_t worker_count;
@@ -96,5 +99,13 @@ struct job_trace_report
     std::size_t pending;
     /// @brief Owned bounded direct-task trace records.
     std::vector<task_trace> tasks;
+    /// @brief Process-local runtime identity, unique until process exit; task IDs are local to it.
+    std::uint64_t runtime_id{0};
+    /// @brief Steady-clock origin allowing captures from multiple live runtimes to share a
+    /// timeline.
+    std::chrono::steady_clock::time_point epoch{};
+    /// @brief Source runtime's reserved record-vector bytes at snapshot time, excluding
+    /// labels/edges.
+    std::size_t runtime_record_bytes{0};
 };
 } // namespace atlas::jobs

@@ -8,6 +8,7 @@
 #include "access_registry.hpp"
 #include "admission_budget.hpp"
 #include "priority_queue.hpp"
+#include "scheduler_profile.hpp"
 #include "task_state.hpp"
 #include <atlas/jobs/job_system.hpp>
 
@@ -23,6 +24,12 @@ struct scheduler : std::enable_shared_from_this<scheduler>
 {
     /// @brief Shared record budget retained by accepted work and its results.
     const std::shared_ptr<admission_budget> admission;
+    /// @brief Fixed diagnostic storage allocated only for explicitly profiled runtimes.
+    const std::unique_ptr<scheduler_profile> profile;
+    /// @brief Process-local identity assigned once, without adding per-task identity atomics.
+    const std::uint64_t runtime_id;
+    /// @brief Preserve notification semantics while counting explicitly requested instrumentation.
+    void notify_available(bool all = true);
     /// @brief Initialize protected worker-pool state shared by direct dispatch, legacy graphs and
     /// notification delivery.
     explicit scheduler(job_system_options options);
@@ -124,15 +131,15 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     std::shared_ptr<access_registry> sanitizer;
     /// @brief Stable owner token used for builder/runtime identity checks.
     std::shared_ptr<const void> identity{std::make_shared<const int>(0)};
-    /// @brief Synchronization for the enclosing shared registry/capture/execution state.
-    mutable std::mutex mutex;
+    /// @brief Protects scheduler queues, task transitions and native trace storage.
+    mutable scheduler_mutex mutex;
     /// @brief Mutex serializing worker-pool shutdown callers.
     std::mutex lifecycle_mutex;
     /// @brief Condition variable waking persistent workers when work or shutdown becomes available.
     std::condition_variable_any available;
-    /// @brief Condition variable used to observe accepted streaming operations retiring.
+    /// @brief Signals that accepted tasks, observers and cleanup have drained.
     mutable std::condition_variable idle;
-    /// @brief Pending accepted I/O operations or eligible work in the enclosing subsystem.
+    /// @brief Shared ready work grouped by weighted dispatch priority.
     priority_queue queue;
     /// @brief Per-worker affine queues preserving notification origin ownership.
     std::vector<std::shared_ptr<callback_mailbox>> worker_mailboxes;
@@ -149,20 +156,19 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     std::vector<ready_queue> worker_scratch;
     /// @brief Callbacks currently executing on CPU workers.
     std::size_t running{0};
-    /// @brief Submission timestamp or lifetime total of admitted work, as defined by the enclosing
-    /// record.
+    /// @brief Total accepted direct tasks and legacy callbacks.
     std::size_t submitted{0};
-    /// @brief Terminal completion time/count, including suppressed and failed outcomes.
+    /// @brief Total completed callbacks/tasks, including suppressed and failed outcomes.
     std::size_t completed{0};
     /// @brief Accepted tasks awaiting dependencies, descendants or scoped cleanup.
     std::size_t waiting{0};
     /// @brief Failed terminal outcomes, including parents inheriting descendant failures.
     std::size_t failed{0};
-    /// @brief Whether execution was suppressed, or the total suppressed outcomes in a snapshot.
+    /// @brief Total callbacks/tasks suppressed by inherited failure.
     std::size_t skipped{0};
     /// @brief Cooperative cancellation outcomes, including joined descendants.
     std::size_t cancelled{0};
-    /// @brief Whether new root submissions/requests/messages are still admitted.
+    /// @brief Whether new root jobs and graphs may be admitted.
     bool accepting{true};
     /// Workers stop/join before shared scheduling state is destroyed.
     std::vector<std::jthread> workers;

@@ -9,14 +9,41 @@
 
 namespace atlas::jobs::detail
 {
+/// @brief Count explicit available-condition notifications without changing waiter semantics.
+void scheduler::notify_available(bool all)
+{
+    if (profile)
+    {
+        (all ? profile->notify_all : profile->notify_one).fetch_add(1, std::memory_order_relaxed);
+    }
+
+    if (all)
+    {
+        available.notify_all();
+    }
+    else
+    {
+        available.notify_one();
+    }
+}
+
+namespace
+{
+/// @brief Distinguish combined captures without changing runtime-local task numbering.
+std::atomic<std::uint64_t> next_runtime_id{1};
+} // namespace
+
 /// @brief Initialize protected worker-pool state shared by direct dispatch, legacy graphs and
 /// notification delivery.
 scheduler::scheduler(job_system_options options)
     : admission{std::make_shared<admission_budget>(options.max_admission_records)},
+      profile{options.profile_scheduler ? std::make_unique<scheduler_profile>() : nullptr},
+      runtime_id{next_runtime_id.fetch_add(1, std::memory_order_relaxed)},
       worker_count{options.worker_count}, scratch_config{options.scratch},
       trace_capacity{options.trace_capacity}, observer{std::move(options.observer)},
       execution_threads(observer ? worker_count : 0),
-      sanitizer{std::make_shared<access_registry>(options.sanitizer)}, worker_scratch(worker_count)
+      sanitizer{std::make_shared<access_registry>(options.sanitizer)}, mutex{profile.get()},
+      worker_scratch(worker_count)
 {
     const auto count = worker_count;
     if (count == 0)
@@ -76,11 +103,32 @@ void scheduler::run(const std::stop_token& stop, ready_queue& work, std::size_t 
     {
         {
             std::unique_lock lock{mutex};
-            if (!available.wait(lock, stop,
-                                [&]
-                                {
-                                    return !queue.empty() || !mailbox->ready.empty();
-                                }))
+            bool initial_check = true;
+            auto previous_acquisition = mutex.acquisition_sequence();
+            if (!available.wait(
+                    lock, stop,
+                    [&]
+                    {
+                        const bool eligible = !queue.empty() || !mailbox->ready.empty();
+                        if (profile)
+                        {
+                            if (initial_check)
+                            {
+                                profile->parks.fetch_add(eligible ? 0U : 1U,
+                                                         std::memory_order_relaxed);
+                            }
+                            else if (previous_acquisition != mutex.acquisition_sequence())
+                            {
+                                profile->wake_checks.fetch_add(1, std::memory_order_relaxed);
+                                profile->empty_checks.fetch_add(eligible ? 0U : 1U,
+                                                                std::memory_order_relaxed);
+                            }
+                        }
+
+                        initial_check = false;
+                        previous_acquisition = mutex.acquisition_sequence();
+                        return eligible;
+                    }))
             {
                 break;
             }
@@ -111,7 +159,7 @@ void scheduler::run(const std::stop_token& stop, ready_queue& work, std::size_t 
         {
             const std::lock_guard lock{mutex};
             --retiring;
-            available.notify_all();
+            notify_available();
         }
     }
 
@@ -140,7 +188,7 @@ void scheduler::finish_legacy(ready_queue& retired, const std::exception_ptr& er
             work.graph->completion.set_value();
         }
 
-        available.notify_all();
+        notify_available();
     }
     else if (work.completion)
     {
@@ -163,7 +211,7 @@ void scheduler::finish_legacy(ready_queue& retired, const std::exception_ptr& er
         idle.notify_all();
     }
 
-    available.notify_all();
+    notify_available();
 }
 
 /// @brief Serialize shutdown, drain accepted work and signal/join persistent workers.

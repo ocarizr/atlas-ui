@@ -13,9 +13,9 @@ from scripts.ci.impact import select_components
     ["allocation_counter.cpp", "allocation_counter.hpp", "allocation_counter_check.cpp"],
     ids=["replacement-operators", "census-contract", "counter-self-check"],
 )
-def test_allocation_census_changes_validate_both_benchmark_consumers(name):
-    """A shared measurement helper must trigger UI and jobs benchmark validation together."""
+def test_allocation_census_changes_validate_all_benchmark_consumers(name):
+    """Shared census changes validate jobs, UI and diagnostics benchmark consumers."""
     root = Path(__file__).resolve().parents[2]
     config = read_yaml(root / ".ci/components.yaml")
     selected = select_components(config, [f"benchmarks/jobs/{name}"])
-    assert {"ui", "jobs-benchmark"} <= selected
+    assert {"ui", "jobs-benchmark", "jobs-diagnostics"} <= selected

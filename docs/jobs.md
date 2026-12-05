@@ -62,6 +62,7 @@ Outstanding work is tracked in [Jobs](https://github.com/ocarizr/atlas-ui/issues
 - [Admission limits, retained records and backpressure](job_admission.md)
 - [Callbacks](job_callbacks.md)
 - [Workloads and measurement](job_workloads.md)
+- [Causal profiling and instrumentation cost](job_profiling.md)
 - [Task/link allocation measurements and decision](job_allocation_measurements.md)
 - [Declared-access safety and standalone reuse](../libs/jobs/README.md)
 - [Diagnostics integration](diagnostics.md)

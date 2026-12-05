@@ -58,22 +58,29 @@ void scheduler::prepare_task(task_submission& prepared, job_label label, task_bo
         throw std::invalid_argument{"A task needs a nonempty name and function"};
     }
 
-    prepared.task = std::make_shared<task_state>();
-    auto& task = prepared.task;
-    task->marker->task = task;
-    task->name = std::move(label.name);
-    task->category = std::move(label.category);
-    task->body = std::move(body);
-    task->owner = identity;
-    task->runtime = weak_from_this();
-    task->creator_thread = current_thread_identity();
-    task->options = std::move(options);
-    if (task->options.cancellation.stop_possible())
     {
-        task->cancellation_error = std::make_exception_ptr(job_cancelled{});
-    }
+        const scheduler_profile_scope measurement{profile.get(),
+                                                  scheduler_metric::task_preparation};
+        prepared.task = std::make_shared<task_state>();
+        auto& task = prepared.task;
+        task->marker->task = task;
+        task->name = std::move(label.name);
+        task->category = std::move(label.category);
+        task->body = std::move(body);
+        task->owner = identity;
+        task->runtime = weak_from_this();
+        task->creator_thread = current_thread_identity();
+        task->options = std::move(options);
+        if (task->options.cancellation.stop_possible())
+        {
+            task->cancellation_error = std::make_exception_ptr(job_cancelled{});
+        }
 
-    task->entry.emplace_back();
+        task->entry.emplace_back();
+    }
+    const auto& task = prepared.task;
+    const scheduler_profile_scope measurement{profile.get(),
+                                              scheduler_metric::prerequisite_preparation};
     std::unordered_set<const task_state*> unique;
     for (const auto& handle : prerequisites)
     {
@@ -125,34 +132,38 @@ task_handle scheduler::submit_task(job_label label, task_body body,
 
     {
         const std::lock_guard lock{mutex};
-        if (parent)
         {
-            if (!parent->body_open)
+            const scheduler_profile_scope measurement{profile.get(),
+                                                      scheduler_metric::admission_validation};
+            if (parent)
             {
-                throw std::logic_error{"The parent job body has already closed"};
-            }
-
-            for (const auto& prerequisite : prepared.dependencies)
-            {
-                if (reaches(prerequisite, parent.get()))
+                if (!parent->body_open)
                 {
-                    throw std::invalid_argument{"Child dependency would create a completion cycle"};
+                    throw std::logic_error{"The parent job body has already closed"};
+                }
+
+                for (const auto& prerequisite : prepared.dependencies)
+                {
+                    if (reaches(prerequisite, parent.get()))
+                    {
+                        throw std::invalid_argument{
+                            "Child dependency would create a completion cycle"};
+                    }
                 }
             }
-        }
-        else if (!accepting)
-        {
-            throw std::logic_error{"The job system is shutting down"};
-        }
+            else if (!accepting)
+            {
+                throw std::logic_error{"The job system is shutting down"};
+            }
 
-        if (next_task_id == std::numeric_limits<std::uint64_t>::max())
-        {
-            throw std::overflow_error{"Task identities exhausted"};
+            if (next_task_id == std::numeric_limits<std::uint64_t>::max())
+            {
+                throw std::overflow_error{"Task identities exhausted"};
+            }
         }
-
         publish_task(prepared, parent);
     }
-    available.notify_all();
+    notify_available();
     return task_handle{std::move(prepared.task)};
 }
 
@@ -218,6 +229,7 @@ void scheduler::publish_task(task_submission& prepared, const std::shared_ptr<ta
 /// @brief Make an eligible task runnable without occupying a worker on unmet prerequisites.
 void scheduler::queue_task(const std::shared_ptr<task_state>& task)
 {
+    const scheduler_profile_scope measurement{profile.get(), scheduler_metric::ready_publication};
     task->skipped = static_cast<bool>(task->inherited_error);
     task->queued = task_clock::now();
     task->status.store(job_status::ready);

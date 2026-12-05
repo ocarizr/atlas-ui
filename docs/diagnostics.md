@@ -6,8 +6,8 @@
 and Chrome trace serialization. Its implementation uses spdlog and yaml-cpp; its headers expose only
 standard C++ types. `atlas::jobs` owns scheduling and a generic optional observer.
 `atlas::jobs_diagnostics` adapts terminal observations into structured logs and trace
-events. Applications compose these packages; neither foundational library depends
-on the application or editor.
+events, and exports causal graphs from native snapshots. Applications compose these
+packages; neither foundational library depends on the application or editor.
 
 This keeps diagnostics independently buildable and jobs reusable without spdlog.
 
@@ -77,6 +77,10 @@ cleanup, flush progress, YAML rejection, capture bounds/invalid values, escaping
 concurrent recording and export failure. Jobs tests cover callbacks, joins,
 original execution threads and observer draining outside pool locks. Standalone
 install/consumer checks exercise all three packages together, not just in-tree aliases.
+
+The [job profiling guide](job_profiling.md) defines runtime/batch correlation,
+dependency/join flows, bounded loss and opt-in scheduler cost histograms. Its probes
+separate ordinary timing, allocation censuses and instrumentation perturbation.
 
 Measure instrumentation overhead separately. Event timelines are observations,
 not deterministic replay input, sampled CPU utilization or proof of race freedom.
