@@ -67,7 +67,7 @@ void scheduler::publish_successors(const std::shared_ptr<task_state>& task)
     for (auto& link : task->subscribers)
     {
         const auto& successor = link.successor;
-        if (!successor->observes_completion)
+        if (!successor->notification)
         {
             inherit_failure(*successor, task, link.order, link.retired);
         }
@@ -98,7 +98,7 @@ std::shared_ptr<task_state> scheduler::finalize_task(const std::shared_ptr<task_
     };
     task->timing = {nanoseconds(task->queued - task->submitted),
                     nanoseconds(task->started - task->queued),
-                    (task->skipped || task->body_suppressed || task->delivery_abandoned)
+                    (task->skipped || task->body_suppressed || task->delivery_abandoned())
                         ? std::chrono::nanoseconds::zero()
                         : nanoseconds(task->body_finished - task->started),
                     nanoseconds(now - task->body_finished), nanoseconds(now - task->submitted)};

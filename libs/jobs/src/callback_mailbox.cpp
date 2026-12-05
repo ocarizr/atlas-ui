@@ -7,6 +7,8 @@
 #include "execution_context.hpp"
 #include "scheduler_state.hpp"
 
+#include <optional>
+
 namespace atlas::jobs::detail
 {
 namespace
@@ -48,14 +50,14 @@ struct callback_owner
 };
 
 /// @brief Per-thread registrations that retire undelivered notifications when their owner exits.
-thread_local std::list<callback_owner> owners;
+thread_local std::optional<std::list<callback_owner>> owners;
 } // namespace
 
-/// @brief Retain a unique owner token so recycled OS thread IDs cannot claim old notification
-/// queues.
-std::shared_ptr<const thread_identity> current_thread_identity()
+/// @brief Cache one allocation-free token per thread; OS thread-ID reuse cannot claim old sources.
+std::uint64_t current_thread_identity()
 {
-    thread_local auto identity = std::make_shared<const thread_identity>();
+    static std::atomic<std::uint64_t> next{1};
+    thread_local const auto identity = reserve_thread_identity(next);
     return identity;
 }
 
@@ -72,12 +74,22 @@ std::shared_ptr<callback_mailbox> scheduler::current_mailbox(bool create)
         return worker_mailboxes[current_worker_index];
     }
 
-    for (auto owner = owners.begin(); owner != owners.end();)
+    if (!owners)
+    {
+        if (!create)
+        {
+            return {};
+        }
+
+        owners.emplace();
+    }
+
+    for (auto owner = owners->begin(); owner != owners->end();)
     {
         const auto pool = owner->runtime.lock();
         if (!pool)
         {
-            owner = owners.erase(owner);
+            owner = owners->erase(owner);
         }
         else if (pool.get() == this)
         {
@@ -95,20 +107,21 @@ std::shared_ptr<callback_mailbox> scheduler::current_mailbox(bool create)
     }
 
     auto target = std::make_shared<callback_mailbox>();
-    owners.emplace_back(weak_from_this(), target);
+    owners->emplace_back(weak_from_this(), target);
     return target;
 }
 
 /// @brief Under mutex, link prepared work and signal affine delivery; callers signal shared work.
 void scheduler::enqueue_task(const std::shared_ptr<task_state>& task)
 {
-    if (task->target && !task->target->closed)
+    auto* notification = task->notification.get();
+    if (notification && !notification->target->closed)
     {
         ++affine_queued[static_cast<std::size_t>(task->options.priority)];
-        task->target->ready.push(task->entry, task->options.priority);
+        notification->target->ready.push(task->entry, task->options.priority);
         // Only the origin can deliver this notification. A shared worker condition
         // must broadcast; notify_one could choose an ineligible worker.
-        if (task->target->worker_owned)
+        if (notification->target->worker_owned)
         {
             if (parked_workers)
             {
@@ -122,7 +135,11 @@ void scheduler::enqueue_task(const std::shared_ptr<task_state>& task)
     }
     else
     {
-        task->delivery_abandoned = static_cast<bool>(task->target);
+        if (notification)
+        {
+            notification->abandoned = true;
+        }
+
         queue.push(task->entry, task->options.priority);
     }
 }
@@ -139,7 +156,7 @@ void scheduler::close_mailbox(const std::shared_ptr<callback_mailbox>& mailbox)
         mailbox->ready.take(entries);
         const auto& task = entries.front().task;
         --affine_queued[static_cast<std::size_t>(task->options.priority)];
-        task->delivery_abandoned = true;
+        task->notification->abandoned = true;
         queue.push(entries, task->options.priority);
     }
 

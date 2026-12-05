@@ -25,8 +25,8 @@ void scheduler::prepare_trace(task_submission& prepared, const std::shared_ptr<t
     record.name = task->name;
     record.category = task->category;
     record.parent_id = parent ? parent->id : 0;
-    record.prerequisites.reserve(prepared.dependencies.size());
-    for (const auto& prerequisite : prepared.dependencies)
+    record.prerequisites.reserve(prepared.prerequisites().size());
+    for (const auto& prerequisite : prepared.prerequisites())
     {
         record.prerequisites.push_back(prerequisite->id);
     }
@@ -51,8 +51,8 @@ void scheduler::finish_trace(task_state& task, job_status status, task_clock::ti
     record.priority = task.options.priority;
     record.dispatch_index = task.dispatch_index;
     record.worker_index = task.worker_index;
-    record.caller_thread = task.caller_thread;
-    record.affinity_bound = task.target && !task.delivery_abandoned;
+    record.caller_thread = task.caller_thread();
+    record.affinity_bound = task.notification && !task.delivery_abandoned();
     record.status = status;
     record.submitted = offset(task.submitted);
     record.queued = offset(task.queued);
@@ -60,7 +60,7 @@ void scheduler::finish_trace(task_state& task, job_status status, task_clock::ti
     record.body_finished = offset(task.body_finished);
     record.completed = offset(now);
     record.scratch = task.scratch_usage;
-    record.body_executed = !task.skipped && !task.body_suppressed && !task.delivery_abandoned;
+    record.body_executed = !task.skipped && !task.body_suppressed && !task.delivery_abandoned();
     trace_records.push_back(std::move(record));
 }
 } // namespace atlas::jobs::detail
