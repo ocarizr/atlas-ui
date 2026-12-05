@@ -14,6 +14,9 @@ runtime testing. These are required parts of the proposed editor experience.
 [Materials, shaders and external code editing](editor_ux_material_study.md) specifies
 the Content Browser add menu, material Inspector and VS Code entry points.
 
+[Project VS Code workspace and debugging](editor_ux_workspace_study.md) defines
+automatic project scaffolding, shared Lua/HLSL editing and development debug profiles.
+
 ## Findings in the current editor
 
 | Evidence | Current experience | Design consequence |
@@ -57,6 +60,7 @@ Keep Save, Undo and Redo discoverable without opening unrelated command groups.
 Recommended ribbon tabs:
 
 - Project: New, Open, Save, Save all, Import, Export and Package.
+- Project also exposes Open in VS Code for the generated project workspace.
 - Edit: clipboard, Undo, Redo, Duplicate, Delete and selection operations.
 - Workspace: direct choices for UI Designer, Flow, ViewModels, Localization and Accessibility.
 - View: panel visibility, layout reset, preview resolution, zoom and ribbon collapse.

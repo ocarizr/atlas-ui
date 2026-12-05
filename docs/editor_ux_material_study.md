@@ -106,6 +106,9 @@ Select the created shader in the browser. Double-click or keyboard Open launches
 actual source file in Visual Studio Code. The Shader Inspector can show source identity,
 supported inputs, compile status and Open source; it does not embed a shader graph editor.
 Do not open a generated copy whose edits cannot update the catalog source.
+Open it within the [project's generated VS Code workspace](editor_ux_workspace_study.md),
+shared with Lua scripts, tooling settings and debug profiles, rather than an isolated
+file window that loses the project configuration.
 
 Resolve the persisted asset ID to its authorized writable source at launch time so moves
 and renames keep working. Launch VS Code with a structured argument list, never shell
