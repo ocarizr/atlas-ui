@@ -255,3 +255,14 @@ fewer allocations cannot satisfy that gate. Complete scheduler live/retained
 memory, cold-I/O throughput and per-policy cancellation/urgent latency remain
 outside this measurement; controlled cancellation/failure/cleanup tests establish
 semantics, not latency bounds or absence of data races.
+
+## Orchestration follow-up
+
+The [binding, context and submission-list comparison](job_orchestration_measurements.md)
+measures production changes through `bb0703a` against `970fddd`, with unchanged
+consumer probes and goals. Independent-root allocation requests fall by 40% and
+root-wave latency improves. Dense UI also allocates less, but neither consumer
+meets the simultaneous 10% P50/P95 goal. Some P99 cases regress; the follow-up
+retains those observations and six further alternating pairs rather than treating
+allocation savings as acceptance. One quiet four-worker resize/chunks run reaches
+2505.2 microseconds P95, above the unchanged 2.5 ms limit. #46 remains open.

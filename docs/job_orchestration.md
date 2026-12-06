@@ -66,3 +66,8 @@ renderer workloads, preserving all execution overrides and performance goals.
 Alternate complete reference/candidate processes, retain raw samples and
 binary/source provenance, and separate allocation censuses from timing. Fewer
 requests alone do not establish useful-work or consumer acceptance.
+
+The [measured comparison](job_orchestration_measurements.md) records the complete
+task-wave matrix, consumer comparisons and repeated tail checks. Independent-root
+allocation requests fell by 40% on the validated target, with lower root-wave
+latency. Consumer goals remain unmet and some tail observations regress.
