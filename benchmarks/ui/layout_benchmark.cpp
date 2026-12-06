@@ -168,10 +168,13 @@ void report_trace(const std::shared_ptr<diagnostics::profiler>& capture)
 /// @brief Fine-panel comparison stays under the same 64-child cap; it is not unbounded fan-out.
 int run_layout_benchmark(bool smoke, bool profile)
 {
-    if (profile && !diagnostics::instrumentation_enabled)
+    if constexpr (!diagnostics::instrumentation_enabled)
     {
-        throw std::invalid_argument(
-            "layout profiling requires ATLAS_PROFILING=on or a profiling-enabled configuration");
+        if (profile)
+        {
+            throw std::invalid_argument("layout profiling requires ATLAS_PROFILING=on or a "
+                                        "profiling-enabled configuration");
+        }
     }
 
     jobs::workloads::verify_allocation_counter();

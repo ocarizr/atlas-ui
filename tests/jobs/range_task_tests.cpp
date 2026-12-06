@@ -105,8 +105,14 @@ TEST_F(job_system_fixture, range_failures_drain_sibling_chunks_and_name_the_fail
     }
 }
 
+/// @brief Exercise owned-parent cleanup under both explicit range assignments.
+class range_owner_tests : public job_system_fixture,
+                          public testing::WithParamInterface<range_execution>
+{
+};
+
 /// @brief Verify child ranges keep the parent owned buffer alive until cleanup.
-TEST_F(job_system_fixture, child_ranges_keep_the_parent_owned_buffer_alive_until_cleanup)
+TEST_P(range_owner_tests, child_ranges_keep_the_parent_owned_buffer_alive_until_cleanup)
 {
     /// @brief Scenario state for owned values, isolated per test and released through RAII.
     struct owned_values
@@ -117,6 +123,8 @@ TEST_F(job_system_fixture, child_ranges_keep_the_parent_owned_buffer_alive_until
         /// @brief Scenario-owned result used to observe behavior and cleanup without sharing
         /// mutable state between tests.
         std::shared_ptr<std::promise<std::vector<int>>> result;
+        /// @brief Explicit assignment selected independently for each ownership scenario.
+        range_execution execution;
 
         /// @brief Release owned values resources and complete its scoped cleanup.
         ~owned_values()
@@ -137,11 +145,13 @@ TEST_F(job_system_fixture, child_ranges_keep_the_parent_owned_buffer_alive_until
     auto data = std::make_unique<owned_values>();
     data->values.resize(257);
     data->result = result;
+    data->execution = GetParam();
     system.dispatcher()
         .run("owner", std::move(data),
              [](job_context& context, auto& owned)
              {
-                 context.parallel_for("children", std::span{owned->values}, 16,
+                 context.parallel_for("children", std::span{owned->values},
+                                      range_policy{16, owned->execution},
                                       [](job_context&, std::span<int> chunk)
                                       {
                                           for (auto& value : chunk)
@@ -153,6 +163,9 @@ TEST_F(job_system_fixture, child_ranges_keep_the_parent_owned_buffer_alive_until
         .wait();
     EXPECT_EQ(observed.get(), std::vector<int>(257, 1));
 }
+
+INSTANTIATE_TEST_SUITE_P(assignments, range_owner_tests,
+                         testing::Values(range_execution::chunks, range_execution::single_task));
 
 /// @brief Verify null range functions are rejected even for empty ranges.
 TEST_F(job_system_fixture, null_range_functions_are_rejected_even_for_empty_ranges)

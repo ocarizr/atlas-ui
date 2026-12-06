@@ -13,7 +13,8 @@ struct measure_work
     std::span<const measure_interval> ranges;  ///< Stable bounded disjoint intervals.
     std::stop_token stop;                      ///< Shared cooperative calculation token.
     const diagnostics::services* destinations; ///< Owner retains optional diagnostic services.
-    std::atomic<std::size_t> admitted{0};      ///< Actual accepted root/child task count.
+    jobs::range_execution assignment; ///< Keep the dependency frontier and select only assignment.
+    std::atomic<std::size_t> admitted{0}; ///< Actual accepted root/child task count.
 }; ///< Borrowed descriptors do not copy the tree or retain per-job shared_ptr control blocks.
 
 /// @brief One capture-free exclusive range descriptor, retained through attached completion.
@@ -44,9 +45,17 @@ void run_measure_root(jobs::job_context& context, measure_work*& work)
     for (const auto interval : work->ranges)
     {
         context.throw_if_cancelled();
-        (void)context.spawn({"ui.layout.subtree", "ui.cpu"}, measure_chunk{work, interval},
-                            run_measure_chunk);
-        work->admitted.fetch_add(1, std::memory_order_relaxed);
+        if (work->assignment == jobs::range_execution::single_task)
+        {
+            measure_chunk chunk{work, interval};
+            run_measure_chunk(context, chunk);
+        }
+        else
+        {
+            (void)context.spawn({"ui.layout.subtree", "ui.cpu"}, measure_chunk{work, interval},
+                                run_measure_chunk);
+            work->admitted.fetch_add(1, std::memory_order_relaxed);
+        }
     }
 }
 
@@ -100,7 +109,8 @@ measure_output measure_subtrees(measure_input source, const jobs::job_dispatcher
         stats.subtree_nodes += range.last - range.first;
     }
 
-    measure_work work{result.get(), plan.ranges, options.cancellation, &destinations};
+    measure_work work{result.get(), plan.ranges, options.cancellation, &destinations,
+                      limits.assignment};
     try
     {
         join_measure(work, dispatcher, options);

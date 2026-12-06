@@ -466,6 +466,7 @@ jobs:
     - vendor-graphics
     - renderer
     - jobs
+    - streaming
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'renderer-jobs') }}
     uses: ./.github/workflows/reusable_build.yml
     with:

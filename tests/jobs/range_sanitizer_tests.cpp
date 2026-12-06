@@ -9,8 +9,14 @@
 
 namespace atlas::jobs::tests
 {
+/// @brief Run automatic-access conflict coverage for both supported range assignments.
+class range_access_tests : public job_system_fixture,
+                           public testing::WithParamInterface<range_execution>
+{
+};
+
 /// @brief Verify parallel ranges automatically declare their chunk access.
-TEST_F(job_system_fixture, parallel_ranges_automatically_declare_their_chunk_access)
+TEST_P(range_access_tests, parallel_ranges_automatically_declare_their_chunk_access)
 {
     /// @brief Scenario state for input, isolated per test and released through RAII.
     struct input
@@ -37,7 +43,8 @@ TEST_F(job_system_fixture, parallel_ranges_automatically_declare_their_chunk_acc
                                             data.gate->wait();
                                         });
     EXPECT_EQ(ready.wait_for(std::chrono::seconds{3}), std::future_status::ready);
-    auto range = system.dispatcher().parallel_for("range", std::span<int>{values}, 1,
+    auto range = system.dispatcher().parallel_for("range", std::span<int>{values},
+                                                  range_policy{1, GetParam()},
                                                   [](job_context&, std::span<int> chunk)
                                                   {
                                                       ++chunk.front();
@@ -56,4 +63,7 @@ TEST_F(job_system_fixture, parallel_ranges_automatically_declare_their_chunk_acc
     root.wait();
     EXPECT_EQ(values.front(), enabled ? 0 : 1);
 }
+
+INSTANTIATE_TEST_SUITE_P(assignments, range_access_tests,
+                         testing::Values(range_execution::chunks, range_execution::single_task));
 } // namespace atlas::jobs::tests

@@ -66,6 +66,7 @@ struct work
     std::span<const interval> ranges;          ///< Bounded coordinator-created frontier.
     std::stop_token stop;                      ///< Calculation cancellation policy.
     const diagnostics::services* destinations; ///< Retained by engine through join.
+    jobs::range_execution assignment;     ///< Execute planned chunks serially or as attached jobs.
     std::atomic<std::size_t> admitted{0}; ///< Counts successful admission under partial failure.
 }; ///< One shared frame-local descriptor, not one shared subtree per task.
 
@@ -95,8 +96,16 @@ void run_root(jobs::job_context& context, work*& value)
     for (const auto range : value->ranges)
     {
         context.throw_if_cancelled();
-        (void)context.spawn({"ui.paint.chunk", "ui.cpu"}, chunk{value, range}, run_chunk);
-        value->admitted.fetch_add(1, std::memory_order_relaxed);
+        if (value->assignment == jobs::range_execution::single_task)
+        {
+            chunk part{value, range};
+            run_chunk(context, part);
+        }
+        else
+        {
+            (void)context.spawn({"ui.paint.chunk", "ui.cpu"}, chunk{value, range}, run_chunk);
+            value->admitted.fetch_add(1, std::memory_order_relaxed);
+        }
     }
 }
 } // namespace
@@ -133,7 +142,8 @@ void execute_paint(const paint_preparation& prepared, paint_data& output,
         return;
     }
 
-    work state{prepared.inputs, output.values, ranges, options.cancellation, &destinations};
+    work state{prepared.inputs,      output.values, ranges,
+               options.cancellation, &destinations, limits.assignment};
     try
     {
         const auto completion = dispatcher.with_options(options).run(

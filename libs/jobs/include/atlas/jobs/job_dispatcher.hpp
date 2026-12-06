@@ -78,21 +78,40 @@ template <typename Data, typename Function> task_body bind_job(Data data, Functi
 {
     require_function(function);
 
-    /// @brief Explicit callback input and function retained together until scoped cleanup.
-    struct payload
+    // Borrowed/scalar payloads need no separately shared stable storage. Keep
+    // nontrivial ownership and large/overaligned data on the existing path.
+    if constexpr (std::is_trivially_copyable_v<Data> && std::is_copy_constructible_v<Data> &&
+                  std::is_trivially_copyable_v<Function> &&
+                  std::is_copy_constructible_v<Function> &&
+                  // A borrowed pointer intentionally counts its pointer storage, not its target.
+                  // NOLINTNEXTLINE(bugprone-sizeof-expression)
+                  sizeof(Data) <= 3 * sizeof(void*) && alignof(Data) <= alignof(void*) &&
+                  sizeof(Function) <= sizeof(void*) && alignof(Function) <= alignof(void*))
     {
-        /// @brief Borrowed region address or explicit owned payload, as specified by the enclosing
-        /// type.
-        Data data;
-        /// @brief Capture-free callable retained with its explicit payload.
-        Function function;
-    };
+        return
+            [data = std::move(data), function = std::move(function)](job_context& context) mutable
+        {
+            std::invoke(function, context, data);
+        };
+    }
 
-    auto owned = std::make_shared<payload>(payload{std::move(data), std::move(function)});
-    return [owned = std::move(owned)](job_context& context)
+    else
     {
-        std::invoke(owned->function, context, owned->data);
-    };
+        /// @brief Explicit callback input and function retained together until scoped cleanup.
+        struct payload
+        {
+            /// @brief Borrowed region address or explicit owned payload.
+            Data data;
+            /// @brief Capture-free callable retained with its explicit payload.
+            Function function;
+        };
+
+        auto owned = std::make_shared<payload>(payload{std::move(data), std::move(function)});
+        return [owned = std::move(owned)](job_context& context)
+        {
+            std::invoke(owned->function, context, owned->data);
+        };
+    }
 }
 
 /// @brief Validate and adapt a capture-free context-only callback.
@@ -259,6 +278,16 @@ class job_dispatcher
     template <typename T, typename Function>
         requires job_function<Function, std::span<T>>
     task_handle parallel_for(job_label label, std::span<T> values, std::size_t grain,
+                             Function function) const;
+
+    /// @brief Schedule a borrowed range using an explicit grain and execution policy.
+    /// @param label Owned diagnostic scope name.
+    /// @param values Borrowed input retained by the caller through all descendant joins.
+    /// @param policy Positive maximum callback size and explicit execution mode.
+    /// @param function Capture-free callback invoked on a worker with declared chunk access.
+    template <typename T, typename Function>
+        requires job_function<Function, std::span<T>>
+    task_handle parallel_for(job_label label, std::span<T> values, range_policy policy,
                              Function function) const;
 
   private:
@@ -477,6 +506,16 @@ class job_context
     task_handle parallel_for(job_label label, std::span<T> values, std::size_t grain,
                              Function function) const;
 
+    /// @brief Attach a range scope using an explicit grain and execution policy.
+    /// @param label Owned diagnostic scope name.
+    /// @param values Borrowed input retained by the caller through all descendant joins.
+    /// @param policy Positive maximum callback size and explicit execution mode.
+    /// @param function Capture-free callback invoked on a worker with declared chunk access.
+    template <typename T, typename Function>
+        requires job_function<Function, std::span<T>>
+    task_handle parallel_for(job_label label, std::span<T> values, range_policy policy,
+                             Function function) const;
+
   private:
     friend struct detail::scheduler;
     /// @brief Bind an executor-created context to its runtime and currently executing parent scope.
@@ -484,6 +523,8 @@ class job_context
                 std::weak_ptr<detail::task_state> parent);
     /// @brief Validate that this executor-created context is used by its still-executing callback.
     std::shared_ptr<detail::task_state> active_task() const;
+    /// @brief Validate immutable task ownership against the currently retained executor scope.
+    detail::task_state& checked_task() const;
     /// @brief Submit a separate continuation gated on the active scope's terminal publication.
     ///
     /// @param label Owned diagnostic name and optional category for this work.

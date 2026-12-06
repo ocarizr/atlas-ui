@@ -64,6 +64,8 @@ components:
     - libs/ui_content/**
     - tests/ui_content/**
     - benchmarks/ui_content/**
+    - benchmarks/consumer_support/**
+    - tests/tooling/test_consumer_range_policy.py
     depends_on: [streaming, mvvm-content, ui-mvvm, ui-scripting]
     build_targets:
     - atlas_ui_content
@@ -457,6 +459,10 @@ components:
     - content
   jobs:
     paths:
+    - docs/job_orchestration.md
+    - docs/job_orchestration_measurements.md
+    - docs/job_range_policy.md
+    - docs/job_range_policy_measurements.md
     - docs/job_admission.md
     - docs/job_wakeup_measurements.md
     - docs/job_task_storage.md
@@ -591,6 +597,11 @@ components:
     - content
   renderer-jobs:
     paths:
+    - docs/job_consumer_acceptance.md
+    - benchmarks/consumer_support/**
+    - benchmarks/renderer/range_policy_study.*
+    - benchmarks/renderer/recording_workload.hpp
+    - tests/tooling/test_consumer_range_policy.py
     - libs/renderer_jobs/**
     - tests/renderer_jobs/**
     - tests/platform/windows/renderer_jobs/**
@@ -603,6 +614,7 @@ components:
     depends_on:
     - renderer
     - jobs
+    - streaming
     build_targets:
     - atlas_renderer_jobs
     - atlas_renderer_jobs_tests
@@ -613,6 +625,7 @@ components:
     build_requires:
     - renderer
     - jobs
+    - streaming
     vendors:
     - testing
     - graphics

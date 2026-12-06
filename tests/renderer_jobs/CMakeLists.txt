@@ -1,4 +1,4 @@
-add_executable(atlas_renderer_jobs_tests executor_tests.cpp)
+add_executable(atlas_renderer_jobs_tests executor_tests.cpp range_policy_tests.cpp)
 target_link_libraries(atlas_renderer_jobs_tests PRIVATE atlas::renderer_jobs GTest::gtest_main)
 if(ATLAS_BUILD_WINDOWS_INTEGRATION)
     target_include_directories(atlas_renderer_jobs_tests PRIVATE ${PROJECT_SOURCE_DIR}/libs/renderer/src

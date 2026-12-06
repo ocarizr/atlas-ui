@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <limits>
+#include <optional>
 #include <thread>
 
 namespace atlas::jobs::detail
@@ -210,10 +211,10 @@ struct task_submission
     }
 
     /// @brief Prepared successor edges for allocation-safe admission.
-    std::list<dependency_link> links;
+    std::optional<std::list<dependency_link>> links;
     /// @brief Detached dependency edges whose user-owned state is destroyed after unlocking.
-    std::list<dependency_link> retired_links;
+    std::optional<std::list<dependency_link>> retired_links;
     /// @brief Prepared weak cycle edge from the joining parent to this child.
-    std::list<std::shared_ptr<task_marker>> parent_edge;
+    std::optional<std::list<std::shared_ptr<task_marker>>> parent_edge;
 };
 } // namespace atlas::jobs::detail

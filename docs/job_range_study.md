@@ -3,9 +3,12 @@
 `atlas_jobs_benchmark --range-study` compares the supported `parallel_for` with
 benchmark-only runner assignments for [#42](https://github.com/ocarizr/atlas-ui/issues/42).
 It records output equivalence, elapsed time, root submission time and allocation
-requests. Production scheduling and observation contracts remain unchanged.
+requests. Schema 2 adds the supported explicit `single_task` policy alongside
+`chunks`; see the [policy contract](job_range_policy.md).
 See the [results](job_range_measurements.md) for the measured tradeoffs and the
 [earlier allocation-pool study](job_allocation_measurements.md) for pooling evidence.
+The [schema-2 policy measurements](job_range_policy_measurements.md) compare the
+explicit single-task path with retained chunk dispatch across four work costs.
 
 ## Reproduction
 
@@ -29,7 +32,7 @@ workers and one/four producers. Ordinary CTest uses this mode for correctness,
 without timing thresholds. Python schema checks require the explicitly selected
 binary; repository tooling runs skip those checks when no binary is selected.
 
-Full mode has 64 combinations of 257/8192 elements, grains 32/512, zero/32
+Full mode has 128 combinations of 257/8192 elements, grains 32/512, zero/8/32/128
 arithmetic rounds, one/four workers, one/four producers and regular/uneven work.
 Four additional cases cover 0/17 elements with both shapes, grain 32, eight rounds
 and one worker/producer. Smoke uses those four cases plus eight combinations of
@@ -47,6 +50,7 @@ compare strategies within a case before comparing throughput across cases.
 | --- | --- | --- |
 | `sequential` | Execute logical chunks on the producer | None |
 | `chunks` | Supported public `parallel_for` | Root plus one child per chunk |
+| `single_task` | Supported explicit policy, bounded callbacks on one worker | Root only |
 | `partitions` | Assign contiguous chunk intervals to runners | Root plus at most worker-count children |
 | `cyclic` | Assign strided chunk indices to runners | Root plus at most worker-count children |
 | `claim_1` | Claim one chunk per relaxed atomic increment | Root plus at most worker-count children |
@@ -79,13 +83,14 @@ been implemented by this experiment.
 
 Each case owns persistent workers and producers. Input/output vectors, producer
 creation and worker startup are outside measurement. Three warmup waves per
-strategy precede two smoke or 100 full timing waves per strategy. Each pair of
-samples starts at `sequential`, `partitions` or `claim_1` in turn; the second sample
-traverses the strategy list in reverse. Starting positions are restricted to
-those three strategies. No trace or scheduler profiler is enabled. Declared-access
+strategy precede two smoke or 100 full timing waves per strategy. The starting
+strategy rotates and odd samples traverse the list in reverse. With seven
+strategies, every strategy starts over fourteen samples. Schema 1 had six
+strategies and only three starting positions; historical reports retain that
+limitation. No trace or scheduler profiler is enabled. Declared-access
 checking follows the reported build policy; Release AUTO disables it.
 
-`<job_range_study schema_version="1">` records compiler, configuration, logical
+`<job_range_study schema_version="2">` records compiler, configuration, logical
 hardware threads, checker policy, seed and warmup count. Each `<case>` records
 size, grain, arithmetic rounds, worker/producer counts and shape. Its `<sample>`
 records strategy, sample index, `elapsed_ns`, `submission_ns` and `verified="1"`.
@@ -121,4 +126,4 @@ current local observations and their limits.
 
 The experiment does not exercise representative UI frames, competing storage,
 failure injection, urgent arrivals or measured cancellation latency. It does not
-choose a production policy or satisfy [#35's acceptance gate](https://github.com/ocarizr/atlas-ui/issues/35).
+choose an automatic production policy or satisfy [#35's acceptance gate](https://github.com/ocarizr/atlas-ui/issues/35).

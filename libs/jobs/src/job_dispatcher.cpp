@@ -47,7 +47,7 @@ job_dispatcher job_dispatcher::with_options(job_options options) const
 /// forcibly.
 bool job_context::stop_requested() const
 {
-    return active_task()->options.cancellation.stop_requested();
+    return checked_task().options.cancellation.stop_requested();
 }
 
 /// @brief Throw the cancellation cause when requested; prior writes are not rolled back.
@@ -62,7 +62,7 @@ void job_context::throw_if_cancelled() const
 /// @brief Read this task's effective scheduling class; categories do not set priority.
 job_priority job_context::priority() const
 {
-    return active_task()->options.priority;
+    return checked_task().options.priority;
 }
 
 /// @brief Validate the shared runtime and admit a root or explicit parent-linked task with this
@@ -119,20 +119,29 @@ task_handle job_context::submit(job_label label, detail::task_body body,
 /// @brief Validate that this executor-created context is used by its still-executing callback.
 std::shared_ptr<detail::task_state> job_context::active_task() const
 {
-    auto parent = parent_.lock();
-    if (!parent || detail::current_task != parent.get())
+    (void)checked_task();
+    return parent_.lock();
+}
+
+/// @brief The executor owns the live task; immutable weak-owner identity rejects stale/foreign
+/// contexts without creating temporary shared owners on each capability check.
+detail::task_state& job_context::checked_task() const
+{
+    auto* task = detail::current_task;
+    if (!task || parent_.owner_before(task->marker->task) ||
+        task->marker->task.owner_before(parent_))
     {
         throw std::logic_error{"A job context is usable only inside its originating callback"};
     }
 
-    return parent;
+    return *task;
 }
 
 /// @brief Return an independent default-policy client of the same pool; it does not attach new
 /// roots to this scope.
 job_dispatcher job_context::dispatcher() const
 {
-    (void)active_task();
+    (void)checked_task();
     return job_dispatcher{scheduler_};
 }
 
@@ -140,19 +149,15 @@ job_dispatcher job_context::dispatcher() const
 /// finish.
 std::pmr::memory_resource& job_context::scratch() const
 {
-    const auto task = active_task();
-    const auto scheduler = scheduler_.lock();
-    if (!scheduler)
+    auto& task = checked_task();
+    const auto& scheduler = *detail::current_scheduler;
+
+    if (!task.scratch)
     {
-        throw std::logic_error{"The job runtime is no longer available"};
+        task.scratch = std::make_unique<detail::scratch_resource>(scheduler.scratch_config);
     }
 
-    if (!task->scratch)
-    {
-        task->scratch = std::make_unique<detail::scratch_resource>(scheduler->scratch_config);
-    }
-
-    return *task->scratch;
+    return *task.scratch;
 }
 
 /// @brief Submit a separate continuation gated on the active scope's terminal publication.
@@ -168,15 +173,15 @@ task_handle job_context::continue_task(job_label label, detail::task_body body) 
 /// actual accesses.
 access_guard job_context::access(std::span<const memory_access> regions) const
 {
-    const auto task = active_task();
-    const auto scheduler = scheduler_.lock();
-    if (!scheduler)
+    const auto& task = checked_task();
+    const auto& registry = detail::current_scheduler->sanitizer;
+    const auto token = registry->acquire(task, regions);
+    if (token == 0)
     {
-        throw std::logic_error{"The job runtime is no longer available"};
+        return {};
     }
 
-    const auto token = scheduler->sanitizer->acquire(*task, regions);
-    return access_guard{scheduler->sanitizer, token};
+    return access_guard{registry, token};
 }
 
 /// @brief Register declared memory regions atomically and retain the returned guard through the

@@ -1,4 +1,5 @@
 /** @file @brief Fail each origin-side preparation allocation without publishing partial work. */
+#include "../../libs/jobs/src/task_state.hpp"
 #include "../../libs/jobs/src/thread_identity.hpp"
 #include "allocation_faults.hpp"
 #include <atlas/jobs/job_system.hpp>
@@ -6,6 +7,48 @@
 
 namespace atlas::jobs::tests
 {
+/// @brief Empty submission scaffolding needs no list heads before dependency/parent use is known.
+TEST(storage_allocation_tests, empty_submission_does_not_allocate_link_lists)
+{
+    auto before = allocation_requests();
+    std::vector<std::shared_ptr<detail::task_state>> owners;
+    const auto vector_requests = allocation_requests() - before;
+    before = allocation_requests();
+    detail::task_submission prepared;
+    const auto prepared_requests = allocation_requests() - before;
+    EXPECT_EQ(prepared_requests, vector_requests);
+}
+
+/// @brief Binding small borrowed/scalar inputs should not allocate a shared payload object.
+TEST(storage_allocation_tests, small_trivial_task_binding_does_not_allocate)
+{
+    const auto before = allocation_requests();
+    auto body = detail::bind_job(std::uint64_t{42},
+                                 [](job_context&, std::uint64_t&)
+                                 {
+                                 });
+    const auto requests = allocation_requests() - before;
+    EXPECT_TRUE(static_cast<bool>(body));
+    EXPECT_EQ(requests, 0U);
+}
+
+/// @brief Completion delivery needs source ownership, not a separate scalar-payload allocation.
+TEST(storage_allocation_tests, small_trivial_callback_binding_does_not_allocate)
+{
+    job_system pool{1};
+    auto source = pool.dispatcher().fence("source", {});
+    source.wait();
+    pool.wait_idle();
+    const auto before = allocation_requests();
+    auto body = detail::bind_callback(completion_event::complete, source, std::uint64_t{42},
+                                      [](job_context&, const task_handle&, std::uint64_t&)
+                                      {
+                                      });
+    const auto requests = allocation_requests() - before;
+    EXPECT_TRUE(static_cast<bool>(body));
+    EXPECT_EQ(requests, 0U);
+}
+
 /// @brief Plain task origin identity must not initialize a callback mailbox registry on a new
 /// thread.
 TEST(storage_allocation_tests, fresh_origin_identity_does_not_allocate_callback_registry)
@@ -42,8 +85,11 @@ TEST(storage_allocation_tests, roots_avoid_empty_dependency_index)
     auto dependent = jobs.fence("next", std::span{&source, 1});
     const auto dependent_requests = allocation_requests() - before;
     dependent.wait();
-    // One successor-link node and one cycle-edge node are still required for an explicit edge.
-    EXPECT_EQ(dependent_requests, root_requests + 2);
+    before = allocation_requests();
+    std::list<detail::dependency_link> links, retired;
+    const auto link_heads = allocation_requests() - before;
+    // An edge needs two link-list heads plus successor and cycle nodes; roots need neither head.
+    EXPECT_EQ(dependent_requests, root_requests + 2 + link_heads);
 }
 
 /// @brief Reentrant observation during payload destruction detects cleanup under scheduler locks.

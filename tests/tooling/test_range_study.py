@@ -27,7 +27,7 @@ def report():
 def test_range_matrix_checks_outputs_and_releases_records(report):
     """Check smoke schema, dimensions and bounded admission-record release."""
     assert report.tag == "job_range_study"
-    assert report.attrib["schema_version"] == "1"
+    assert report.attrib["schema_version"] == "2"
     cases = report.findall("case")
     assert {case.attrib["size"] for case in cases} == {"0", "17", "257"}
     assert {case.attrib["shape"] for case in cases} == {"regular", "uneven"}
@@ -35,10 +35,11 @@ def test_range_matrix_checks_outputs_and_releases_records(report):
     assert {case.attrib["producers"] for case in cases} == {"1", "4"}
     for case in cases:
         samples = case.findall("sample")
-        assert len(samples) == 12
+        assert len(samples) == 14
         assert {sample.attrib["strategy"] for sample in samples} == {
             "sequential",
             "chunks",
+            "single_task",
             "partitions",
             "cyclic",
             "claim_1",
@@ -49,13 +50,13 @@ def test_range_matrix_checks_outputs_and_releases_records(report):
             assert int(sample.attrib["submission_ns"]) >= 0
             assert sample.attrib["verified"] == "1"
         censuses = case.findall("census")
-        assert len(censuses) == 6
+        assert len(censuses) == 7
         for census in censuses:
             assert int(census.attrib["requests"]) >= 0
             assert int(census.attrib["requested_bytes"]) >= 0
             assert census.attrib["remaining_records"] == "0"
         lifecycles = case.findall("lifecycle")
-        assert len(lifecycles) == 6
+        assert len(lifecycles) == 7
         for lifecycle in lifecycles:
             assert lifecycle.attrib["capacity"] == "65536"
             assert lifecycle.attrib["remaining_records"] == "0"
@@ -80,3 +81,4 @@ def test_runner_count_is_bounded_without_losing_work(report, strategy):
             1 + (min(workers, chunks) if size > grain else 0)
         )
         assert censuses["sequential"].attrib["tasks"] == "0"
+        assert int(censuses["single_task"].attrib["tasks"]) == producers

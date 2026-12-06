@@ -1,5 +1,8 @@
 """Plan independent library profiles and transitive link inputs."""
 
+import re
+from pathlib import Path
+
 import pytest
 
 from scripts.ci.config import read_yaml
@@ -19,10 +22,10 @@ def test_jobs_producer_needs_testing_but_not_grpc(configuration):
     assert plan["prerequisites"]["jobs"] == []
 
 
-def test_renderer_jobs_adapter_preserves_independent_renderer(configuration):
-    """Only the optional adapter requires jobs; neither path acquires streaming or IPC."""
+def test_renderer_jobs_profile_includes_streamed_benchmark(configuration):
+    """The adapter profile builds streaming probes while the renderer stays independent."""
     renderer = plan_components(configuration, {"renderer"})
-    assert "jobs" not in renderer["components"]
+    assert not {"jobs", "streaming", "asset-catalog", "ipc"} & set(renderer["components"])
     adapter = plan_components(configuration, {"renderer-jobs"})
     assert set(adapter["components"]) == {
         "renderer-jobs",
@@ -31,9 +34,19 @@ def test_renderer_jobs_adapter_preserves_independent_renderer(configuration):
         "input",
         "window",
         "diagnostics",
+        "streaming",
+        "asset-catalog",
     }
-    assert "streaming" not in adapter["components"]
     assert "ipc" not in adapter["components"]
+
+
+def test_renderer_jobs_library_keeps_streaming_in_the_benchmark():
+    """The optional library links only renderer/jobs even when its probes load assets."""
+    root = Path(__file__).resolve().parents[2]
+    library = (root / "libs/renderer_jobs/CMakeLists.txt").read_text(encoding="utf-8")
+    links = re.findall(r"target_link_libraries\(atlas_renderer_jobs\s+([^)]*)\)", library)
+    assert len(links) == 1
+    assert links[0].split() == ["PUBLIC", "atlas::renderer", "atlas::jobs"]
 
 
 def test_editor_requires_link_inputs_without_selecting_game(configuration):

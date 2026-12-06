@@ -36,6 +36,20 @@ locals are allowed there. Work kernels are capture-free callables or nonnull fun
 pointers. They receive stable input and an equal-length exclusive output slice, its
 original index and a cooperative stop token.
 
+`frame_limits::assignment`, `layout_limits::assignment` and
+`paint_limits::assignment` select `jobs::range_execution::chunks` (default) or
+`single_task` for already eligible worker work. Existing thresholds, chunk caps,
+UI minimum grains and dependency-aware layout frontiers still select the work;
+this override changes only worker assignment. A single task visits the same
+planned intervals in order without merging callbacks. It remains asynchronous
+inside the engine's synchronous coordinator join. Below-threshold work retains
+its coordinator path; selecting this assignment does not force admission.
+An eligible single-task phase reports one admitted job and attributes callback
+failure to its root. It checks cancellation between intervals, stops on a
+throwing callback and publishes no partial output. Root scratch is shared
+across its callbacks. Running work does not yield to urgent jobs automatically.
+See [consumer goals and measurements](job_consumer_acceptance.md).
+
 ## Snapshot and publication contracts
 
 `tree.snapshot()` copies committed handles, parent/child/sibling links, requested

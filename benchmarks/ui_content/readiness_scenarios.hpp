@@ -1,11 +1,12 @@
 /** @file @brief Reproducible authored viewport workloads for the readiness probe. */
 #pragma once
 #include <atlas/ui_content/instance.hpp>
+#include <cstdint>
 
 namespace atlas::ui_content::readiness
 {
 /// @brief Changes applied once per frame to the same authored layout.
-enum class update
+enum class update : std::uint8_t
 {
     idle,     ///< Unchanged viewport and authored values.
     resize,   ///< Alternate nearby viewport extents.

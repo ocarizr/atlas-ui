@@ -131,24 +131,44 @@ callback_body bind_callback(completion_event event, task_handle source, Data dat
 {
     require_callback(function);
 
-    /// @brief Explicit callback input and function retained together until scoped cleanup.
-    struct payload
+    if constexpr (std::is_trivially_copyable_v<Data> && std::is_copy_constructible_v<Data> &&
+                  std::is_trivially_copyable_v<Function> &&
+                  std::is_copy_constructible_v<Function> &&
+                  // A borrowed pointer intentionally counts its pointer storage, not its target.
+                  // NOLINTNEXTLINE(bugprone-sizeof-expression)
+                  sizeof(Data) <= sizeof(void*) && alignof(Data) <= alignof(void*) &&
+                  sizeof(Function) <= sizeof(void*) && alignof(Function) <= alignof(void*))
     {
-        /// @brief Borrowed region address or explicit owned payload, as specified by the enclosing
-        /// type.
-        Data data;
-        /// @brief Capture-free callable retained with its explicit payload.
-        Function function;
-    };
-
-    auto owned = std::make_shared<payload>(payload{std::move(data), std::move(function)});
-    return [event, source = std::move(source), owned = std::move(owned)](job_context& context)
-    {
-        if (matches(event, source.status()))
+        return [event, source = std::move(source), data = std::move(data),
+                function = std::move(function)](job_context& context) mutable
         {
-            std::invoke(owned->function, context, source, owned->data);
-        }
-    };
+            if (matches(event, source.status()))
+            {
+                std::invoke(function, context, std::as_const(source), data);
+            }
+        };
+    }
+
+    else
+    {
+        /// @brief Explicit callback input and function retained together until scoped cleanup.
+        struct payload
+        {
+            /// @brief Borrowed region address or explicit owned payload.
+            Data data;
+            /// @brief Capture-free callable retained with its explicit payload.
+            Function function;
+        };
+
+        auto owned = std::make_shared<payload>(payload{std::move(data), std::move(function)});
+        return [event, source = std::move(source), owned = std::move(owned)](job_context& context)
+        {
+            if (matches(event, source.status()))
+            {
+                std::invoke(owned->function, context, source, owned->data);
+            }
+        };
+    }
 }
 } // namespace detail
 

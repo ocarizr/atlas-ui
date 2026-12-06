@@ -1,4 +1,6 @@
 /** @file @brief Measured UI owner frames with an exact sequential reference. */
+#include "../consumer_support/stream_load.hpp"
+#include "../jobs/allocation_counter.hpp"
 #include "../ui/layout_probe.hpp"
 #include "readiness_scenarios.hpp"
 #include <algorithm>
@@ -18,7 +20,10 @@ constexpr std::size_t warmups = 5;                    ///< Unretained frames per
 /// @brief Separate compositor work from host startup and optional trace capture.
 struct sample
 {
-    double us = 0;               ///< Owner frame wall time through paint completion.
+    double us = 0;       ///< Owner frame wall time through paint completion.
+    double dispatch = 0; ///< Owner model/input mutation interval.
+    double layout = 0;   ///< Capture, layout calculation and geometry publication interval.
+    double paint = 0;    ///< Paint capture, preparation, tessellation, join and packet replacement.
     std::size_t arranged = 0;    ///< Nodes recalculated in the most recent layout.
     std::size_t layout_jobs = 0; ///< Joined layout admissions.
     std::size_t paint_jobs = 0;  ///< Joined paint admissions.
@@ -31,11 +36,11 @@ struct fixture
                              assets::asset_type::material}; ///< Shared shape template.
     assets::asset_ref model{{source.id.space, 2}, assets::asset_type::view_model}; ///< Frame state.
     assets::asset_ref script{{source.id.space, 3}, assets::asset_type::script}; ///< UI dispatcher.
-    jobs::job_system pool{4};          ///< Fixed worker count; outlives the mount and all frames.
+    jobs::job_system pool;             ///< Selected worker count; outlives mount and all frames.
     streaming::catalog_streamer mount; ///< Typed material source for private compositions.
 
     /// @brief Build a typed source without adding permanent assets to either application.
-    fixture() : mount{make_mount()}
+    explicit fixture(std::size_t workers) : pool{workers}, mount{make_mount()}
     {
     }
 
@@ -78,14 +83,18 @@ class policy
   public:
     /// @brief Initialize caches and publish input geometry outside the timed interval.
     policy(const document& source, const construction& options, const jobs::job_dispatcher& workers,
-           update change, bool parallel)
+           update change, bool parallel,
+           jobs::range_execution assignment = jobs::range_execution::chunks)
         : view_{instance::build(source, options)},
-          layout_{workers, ui::layout_limits{4096, 256, parallel ? 8U : 1U, parallel ? 128U : 0U},
-                  options.memory, options.diagnostics},
+          layout_{
+              workers,
+              ui::layout_limits{4096, 256, parallel ? 8U : 1U, parallel ? 128U : 0U, assignment},
+              options.memory, options.diagnostics},
           paint_{workers,
                  ui::paint_limits{4096, 128, 8,
                                   parallel ? ui::paint_execution::chunks
-                                           : ui::paint_execution::sequential},
+                                           : ui::paint_execution::sequential,
+                                  assignment},
                  options.memory, options.diagnostics},
           geometry_{layout_.update(view_->tree(), viewport)}, change_{change}
     {
@@ -97,6 +106,7 @@ class policy
     {
         const auto begin = clock_type::now();
         dispatch(*view_, geometry_, index + 2);
+        const auto dispatched = clock_type::now();
         auto bounds = viewport;
         if (change_ == update::resize && index % 2 == 0)
         {
@@ -112,11 +122,17 @@ class policy
             throw std::runtime_error("A paint-only animation invalidated layout");
         }
 
+        const auto laid_out = clock_type::now();
         packet_ = paint_.calculate(tree.snapshot(), geometry_);
         const auto end = clock_type::now();
         const auto layout = layout_.statistics();
         return {std::chrono::duration<double, std::micro>(end - begin).count(),
-                layout.arranged_nodes, layout.admitted_jobs, paint_.statistics().admitted_jobs};
+                std::chrono::duration<double, std::micro>(dispatched - begin).count(),
+                std::chrono::duration<double, std::micro>(laid_out - dispatched).count(),
+                std::chrono::duration<double, std::micro>(end - laid_out).count(),
+                layout.arranged_nodes,
+                layout.admitted_jobs,
+                paint_.statistics().admitted_jobs};
     }
 
     /// @brief Check numeric geometry and complete painter order across owner identities.
@@ -177,23 +193,49 @@ void report(std::string_view name, std::span<const sample> samples)
     std::cout << name << " p50_us=" << percentile(0.50) << " p95_us=" << percentile(0.95)
               << " p99_us=" << percentile(0.99) << " max_arranged=" << arranged
               << " max_layout_jobs=" << layout_jobs << " max_paint_jobs=" << paint_jobs << '\n';
+    for (std::size_t index = 0; index < samples.size(); ++index)
+    {
+        const auto& value = samples[index];
+        std::cout << "sample policy=" << name << " index=" << index << " us=" << value.us
+                  << " dispatch_us=" << value.dispatch << " layout_us=" << value.layout
+                  << " paint_us=" << value.paint << '\n';
+    }
 }
 
 /// @brief Run an untimed, scoped PMR census and demand complete resource retirement.
 void census(const document& source, construction options, const jobs::job_dispatcher& workers,
-            update change, bool parallel)
+            update change, bool parallel,
+            jobs::range_execution assignment = jobs::range_execution::chunks)
 {
     const auto memory = std::make_shared<ui::benchmarks::probe_resource>();
     options.memory = memory;
     {
-        policy measured{source, options, workers, change, parallel};
+        policy measured{source, options, workers, change, parallel, assignment};
         (void)measured.frame(0);
         const auto retained = memory->live.load();
         memory->reset();
-        (void)measured.frame(1);
-        std::cout << (parallel ? "candidate" : "serial") << " pmr_retained_before=" << retained
+        jobs::workloads::begin_allocation_counting();
+        jobs::workloads::allocation_counts allocations;
+        try
+        {
+            (void)measured.frame(1);
+            allocations = jobs::workloads::end_allocation_counting();
+        }
+        catch (...)
+        {
+            (void)jobs::workloads::end_allocation_counting();
+            throw;
+        }
+
+        const auto name =
+            !parallel
+                ? "serial"
+                : (assignment == jobs::range_execution::single_task ? "single_task" : "candidate");
+        std::cout << name << " pmr_retained_before=" << retained
                   << " pmr_peak=" << memory->peak.load() << " pmr_calls=" << memory->calls.load()
-                  << " pmr_retained_after=" << memory->live.load() << '\n';
+                  << " pmr_retained_after=" << memory->live.load()
+                  << " cpp_requests=" << allocations.calls
+                  << " cpp_bytes=" << allocations.requested_bytes << '\n';
     }
 
     if (memory->live.load() != 0)
@@ -203,7 +245,8 @@ void census(const document& source, construction options, const jobs::job_dispat
 }
 
 /// @brief Reopen an authored document, alternate policy order and check every complete frame.
-void run(fixture& assets, scenario shape, std::size_t count, const diagnostics::services& sinks)
+void run(fixture& assets, scenario shape, std::size_t count, const diagnostics::services& sinks,
+         bool loaded)
 {
     const diagnostics::operation_scope scope{sinks, {shape.name, "readiness"}};
     const auto authored = make_document(
@@ -219,8 +262,11 @@ void run(fixture& assets, scenario shape, std::size_t count, const diagnostics::
     const auto workers = assets.pool.dispatcher();
     policy serial{source, options, workers, shape.change, false};
     policy parallel{source, options, workers, shape.change, true};
-    std::array<std::vector<sample>, 2> samples;
-    const std::array policies{&serial, &parallel};
+    policy single{source, options, workers, shape.change, true, jobs::range_execution::single_task};
+    std::array<std::vector<sample>, 3> samples;
+    const std::array policies{&serial, &parallel, &single};
+    const auto traffic =
+        loaded ? std::make_unique<atlas::benchmarks::stream_load>(assets.pool) : nullptr;
     for (std::size_t frame = 0; frame < count + warmups; ++frame)
     {
         for (std::size_t step = 0; step < policies.size(); ++step)
@@ -235,15 +281,33 @@ void run(fixture& assets, scenario shape, std::size_t count, const diagnostics::
 
         serial.check(serial, frame + 1);
         parallel.check(serial, frame + 1);
+        single.check(serial, frame + 1);
     }
 
-    if (!sinks.profile)
+    if (traffic)
+    {
+        const auto stats = traffic->finish();
+        std::cout << "stream_load reads=" << traffic->completed()
+                  << " bytes_per_read=262144 peak_resident=" << stats.peak_resident_bytes
+                  << " resident_after=" << stats.resident_bytes << '\n';
+        std::cout << "urgent samples=" << traffic->completed()
+                  << " p50_us=" << traffic->urgent_us(.5) << " p95_us=" << traffic->urgent_us(.95)
+                  << " p99_us=" << traffic->urgent_us(.99) << '\n';
+    }
+
+    if (!sinks.profile || count == 100)
     {
         std::cout << shape.name << " nodes=" << source.elements.size() << '\n';
         report("serial", samples.front());
-        report("candidate", samples.back());
-        census(source, options, workers, shape.change, false);
-        census(source, options, workers, shape.change, true);
+        report("candidate", samples[1]);
+        report("single_task", samples[2]);
+        if (!sinks.profile)
+        {
+            census(source, options, workers, shape.change, false);
+            census(source, options, workers, shape.change, true);
+            census(source, options, workers, shape.change, true,
+                   jobs::range_execution::single_task);
+        }
     }
 }
 } // namespace
@@ -255,29 +319,48 @@ int main(int argc, char** argv)
     using namespace atlas::ui_content::readiness;
     try
     {
-        const std::string_view mode = argc == 2 ? argv[1] : "";
-        if (argc > 2 || (argc == 2 && mode != "--smoke" && mode != "--trace"))
+        const std::string_view mode = argc >= 2 ? argv[1] : "";
+        const bool one_worker =
+            mode == "--workers=1" || (argc == 3 && std::string_view{argv[2]} == "--workers=1");
+        if (argc > 3 || (argc == 3 && !one_worker) ||
+            (argc >= 2 && mode != "--smoke" && mode != "--trace" && mode != "--load" &&
+             mode != "--load-smoke" && mode != "--profile" && mode != "--workers=1"))
         {
-            throw std::invalid_argument("use --smoke, --trace or no arguments");
+            throw std::invalid_argument(
+                "use --smoke, --trace, --profile, --load or --load-smoke; optional --workers=1");
         }
 
         const bool trace = mode == "--trace";
-        if (trace && !atlas::diagnostics::instrumentation_enabled)
+        const bool profile = mode == "--profile";
+        if constexpr (!atlas::diagnostics::instrumentation_enabled)
         {
-            throw std::invalid_argument("trace requires profiling instrumentation");
+            if (trace || profile)
+            {
+                throw std::invalid_argument("trace requires profiling instrumentation");
+            }
         }
 
-        fixture assets;
-        const auto capture = trace ? std::make_shared<atlas::diagnostics::profiler>() : nullptr;
+        fixture assets{one_worker ? 1U : 4U};
+        const auto capture = (trace || profile)
+                                 ? std::make_shared<atlas::diagnostics::profiler>(
+                                       atlas::diagnostics::profiling_options{
+                                           true, 1048576, std::size_t{128} * 1024U * 1024U, 1})
+                                 : nullptr;
         const atlas::diagnostics::services sinks{{}, capture};
-        const std::size_t count = mode.empty() ? 100 : 3;
-        const std::size_t panels = mode.empty() ? 24 : 4;
-        const std::size_t rows = mode.empty() ? 96 : 36;
+        const bool full = mode.empty() || mode == "--load" || mode == "--workers=1" || profile;
+        const bool loaded = mode == "--load" || mode == "--load-smoke";
+        const std::size_t count = full ? 100 : 3;
+        const std::size_t panels = full ? 24 : 4;
+        const std::size_t rows = full ? 96 : 36;
         if (!trace)
         {
             std::cout << "compiler=" << ATLAS_READINESS_COMPILER
                       << " config=" << ATLAS_READINESS_BUILD << " samples=" << count
-                      << " warmups=" << warmups << " workers=4 viewport=1920x1080"
+                      << " warmups=" << warmups << " workers=" << (one_worker ? 1 : 4)
+                      << " viewport=1920x1080"
+                      << " schema=2 stream_load=" << loaded
+                      << " profiling_compiled=" << atlas::diagnostics::instrumentation_enabled
+                      << " capture_enabled=" << profile
                       << " jobs_checker=" << assets.pool.sanitizer_report().enabled << '\n';
         }
 
@@ -288,10 +371,22 @@ int main(int argc, char** argv)
                                            scenario{"clipped_drawer", panels, rows, update::drawer},
                                            scenario{"layout_reflow", panels, rows, update::reflow}})
         {
-            run(assets, shape, count, sinks);
+            run(assets, shape, count, sinks, loaded);
+            if (profile)
+            {
+                const auto stats = capture->statistics();
+                if (stats.dropped != 0 || stats.errors != 0)
+                {
+                    throw std::runtime_error{"consumer policy capture is incomplete"};
+                }
+
+                std::cout << "capture events=" << stats.recorded << " dropped=" << stats.dropped
+                          << " errors=" << stats.errors << '\n';
+                capture->clear();
+            }
         }
 
-        if (capture)
+        if (trace)
         {
             if (capture->statistics().dropped != 0 || capture->statistics().errors != 0)
             {

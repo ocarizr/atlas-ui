@@ -9,10 +9,11 @@ namespace
 /// @brief Borrowed exclusively until the root's attached lifetime has completely joined.
 struct phase_work
 {
-    detail::phase_task* task;     ///< Typed storage/kernel on the executing coordinator's stack.
-    std::size_t count;            ///< Validated total element count.
-    std::size_t grain;            ///< Coarse chunk length chosen within the admission cap.
-    std::stop_token cancellation; ///< Same token used by the sequential path.
+    detail::phase_task* task; ///< Typed storage/kernel on the executing coordinator's stack.
+    std::size_t count;        ///< Validated total element count.
+    std::size_t grain;        ///< Coarse chunk length chosen within the admission cap.
+    jobs::range_execution assignment; ///< Preserve each planned callback range on either path.
+    std::stop_token cancellation;     ///< Same token used by the sequential path.
     const diagnostics::services* destinations; ///< Retained by the blocked coordinator.
     std::atomic<std::size_t> admitted{0}; ///< Actual accepted root/child count, not an estimate.
 };
@@ -42,9 +43,18 @@ void run_root(jobs::job_context& context, phase_work*& work)
     {
         context.throw_if_cancelled();
         const auto count = std::min(work->grain, work->count - first);
-        (void)context.spawn(jobs::job_label{"ui range " + std::to_string(first), "ui.phase"},
-                            chunk_work{work, first, count}, run_chunk);
-        work->admitted.fetch_add(1, std::memory_order_relaxed);
+        if (work->assignment == jobs::range_execution::single_task)
+        {
+            chunk_work chunk{work, first, count};
+            run_chunk(context, chunk);
+        }
+        else
+        {
+            (void)context.spawn(jobs::job_label{"ui range " + std::to_string(first), "ui.phase"},
+                                chunk_work{work, first, count}, run_chunk);
+            work->admitted.fetch_add(1, std::memory_order_relaxed);
+        }
+
         first += count;
     }
 }
@@ -86,7 +96,12 @@ void frame_executor::execute(std::string_view name, std::size_t count, std::size
             const auto grain = std::max(impl_->limits.grain,
                                         count / impl_->limits.max_chunks +
                                             (count % impl_->limits.max_chunks != 0 ? 1U : 0U));
-            phase_work work{&task, count, grain, impl_->options.cancellation, &impl_->destinations};
+            phase_work work{&task,
+                            count,
+                            grain,
+                            impl_->limits.assignment,
+                            impl_->options.cancellation,
+                            &impl_->destinations};
             try
             {
                 auto completion =

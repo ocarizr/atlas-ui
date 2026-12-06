@@ -5,12 +5,31 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <stop_token>
 
 namespace atlas::jobs
 {
+/// @brief Explicit range assignment; neither mode executes on the submitting coordinator.
+enum class range_execution : std::uint8_t
+{
+    /// @brief Schedule one child per chunk when the range exceeds the grain.
+    chunks,
+    /// @brief Execute bounded chunks in order inside one scheduled range task.
+    single_task
+};
+
+/// @brief Caller-tuned range policy without online calibration or element-count heuristics.
+struct range_policy
+{
+    /// @brief Positive maximum callback span size, preserved by every execution mode.
+    std::size_t grain;
+    /// @brief Legacy chunk fan-out by default; explicitly select single_task to avoid it.
+    range_execution execution{range_execution::chunks};
+};
+
 /// @brief Immediate overload result; no work from the rejected submission was published.
 /// Earlier accepted children remain joined. If this exception escapes an admitted task body,
 /// coordinator waits expose the selected failure through job_error rather than throwing it

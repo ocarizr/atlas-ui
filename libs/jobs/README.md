@@ -8,6 +8,8 @@ This is a generic preflight check; existing wait APIs retain their own validatio
 
 A reusable C++20 CPU-job library with persistent workers, dependency handles,
 scoped children, parallel ranges and an optional declared-access sanitizer.
+Ranges accept an [explicit execution policy](../../docs/job_range_policy.md)
+for per-chunk jobs or serial bounded callbacks inside one scheduled scope.
 Composition roots may set `job_system_options::max_admission_records`; overload
 throws `job_capacity_exceeded` immediately, including inside worker callbacks.
 Completed handles retain capacity until their result/metadata storage is released.
@@ -31,6 +33,8 @@ delivery metadata is allocated only for separate notification tasks. Empty and
 single-predecessor submissions bypass the generic dependency index. See the
 [storage contract and probe](../../docs/job_task_storage.md) and its
 [measurements](../../docs/job_task_storage_measurements.md).
+Small trivial payloads use direct callable storage and active-context checks
+avoid redundant shared ownership; see [orchestration costs](../../docs/job_orchestration.md).
 
 The [follow-up backlog](https://github.com/ocarizr/atlas-ui/issues/24) records outstanding
 production contracts, safety/observability limits and deferred optimization gates.

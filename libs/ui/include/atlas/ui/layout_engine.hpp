@@ -16,6 +16,8 @@ struct layout_limits
     std::size_t min_parallel_nodes = 4096; ///< Small forests stay on the coordinator.
     std::uint32_t max_chunks = 16;         ///< Root chunk cap; one disables job admission.
     std::size_t subtree_grain = 0; ///< Zero disables intra-root jobs; otherwise minimum split size.
+    jobs::range_execution assignment =
+        jobs::range_execution::chunks; ///< Explicit worker assignment.
 };
 
 /// @brief Observations of the latest calculation.
