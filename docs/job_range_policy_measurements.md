@@ -1,5 +1,11 @@
 # Explicit range policy measurements
 
+Historical report: mechanisms, timings and validation counts below describe the
+recorded revisions, not necessarily the current implementation. See the
+[final scheduler report](job_scheduler_revision_measurements.md) for the later
+changes, measured gains, accepted limitations and completion of #34, #35, #39,
+#42, #43 and #46. The original performance shortfalls remain documented.
+
 ## Decision and scope
 
 Expose [explicit range assignment](job_range_policy.md), retaining per-chunk
@@ -123,7 +129,7 @@ The single-task policy preserves the same logical callback spans while avoiding
 internal child task allocation. Callback-created descendants are outside these
 kernels. This census does not measure retained result state or peak live memory.
 
-## Validation and remaining acceptance
+## Validation and limits of this comparison
 
 Test-first native compilation rejected the missing policy API, and the schema
 test rejected schema 1 before the implementation changed. Out-of-tree Release,
@@ -144,7 +150,7 @@ The crossover is workload-, machine- and percentile-specific. No consumer
 improvement targets or regression budgets were established by this synthetic
 collection. It does not measure representative resize/reflow or renderer
 performance, competing streamer I/O, urgent arrivals, cancellation latency or
-live/retained memory. Keep consumer policy integration and its end-to-end
-acceptance open. Smaller task counts and single-task fallback do not demonstrate
+live/retained memory. Consumer integration and acceptance were outside this
+comparison. Smaller task counts and single-task fallback do not demonstrate
 the lower underlying parallel orchestration cost owned by #42/#43; the
 benchmark-only runners still have different observation/failure contracts.

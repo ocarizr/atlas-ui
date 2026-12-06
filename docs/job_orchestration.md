@@ -54,7 +54,7 @@ publishes the prepared prefix under one mutex acquisition. Direct-task capacity
 ownership lives inline in its existing cycle marker. See the
 [storage contract](job_task_storage.md) for lifetime and partial-failure semantics,
 and the [revision measurements](job_scheduler_revision_measurements.md) for costs
-and remaining acceptance.
+and the final acceptance decision.
 
 ## Validation and comparison
 
@@ -72,7 +72,12 @@ Alternate complete reference/candidate processes, retain raw samples and
 binary/source provenance, and separate allocation censuses from timing. Fewer
 requests alone do not establish useful-work or consumer acceptance.
 
-The [measured comparison](job_orchestration_measurements.md) records the complete
+The [earlier comparison](job_orchestration_measurements.md) records the complete
 task-wave matrix, consumer comparisons and repeated tail checks. Independent-root
 allocation requests fell by 40% on the validated target, with lower root-wave
-latency. Consumer goals remain unmet and some tail observations regress.
+latency. Those figures describe that earlier revision, not the current full
+implementation. The [final revision report](job_scheduler_revision_measurements.md)
+adds compact queues, inline capacity ownership and grouped publication. It
+records the accepted gains and limitations: the original consumer speedup goals
+remain unmet and some chain tails regress. The related issues are complete
+under the revised scope; these gaps are not outstanding delivery requirements.

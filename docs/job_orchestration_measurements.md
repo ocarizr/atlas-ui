@@ -1,5 +1,11 @@
 # Orchestration cost measurements
 
+Historical report: mechanisms, timings and validation counts below describe the
+recorded revisions, not necessarily the current implementation. See the
+[final scheduler report](job_scheduler_revision_measurements.md) for the later
+changes, measured gains, accepted limitations and completion of #34, #35, #39,
+#42, #43 and #46. The original performance shortfalls remain documented.
+
 The [binding and ownership changes](job_orchestration.md) reduce allocation
 requests and some task-wave latency. They do **not** satisfy the unchanged
 [consumer acceptance gate](job_consumer_acceptance.md). Some P99 observations
@@ -212,9 +218,9 @@ Separate dense UI censuses count 24 C++ requests/3,832 requested bytes for
 single-task and 160/23,160 for chunks, versus reference 32/4,248 and 216/26,648.
 The coordinator remains 10/1,512. Fewer requests do not establish a proportional
 frame-time benefit. No automatic grain/execution default changes are justified;
-#46 remains open. Further attribution of joins, queueing and worker handoffs,
-including the remaining chain tail regression, is required before claiming
-consumer acceptance. Complete scheduler memory and per-policy urgent/cancellation
+#46's original speedup targets were not met by this comparison. Further
+attribution of joins, queueing and worker handoffs was identified at this stage,
+including the remaining chain tail regression. Complete scheduler memory and per-policy urgent/cancellation
 latency are not measured here.
 
 ## Correctness and tooling validation

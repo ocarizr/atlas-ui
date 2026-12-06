@@ -106,7 +106,9 @@ separate work imbalance from contention.
 The [notification contract](job_scheduling.md#worker-and-coordinator-notifications)
 defines shared-work signal limits, affine broadcasts and coordinator progress.
 The [wakeup measurements](job_wakeup_measurements.md) compare both signal domains
-and document performance regressions and remaining acceptance work.
+and document performance regressions in that earlier implementation. The
+[final revision report](job_scheduler_revision_measurements.md) covers the
+current targeted waits and the acceptance decision.
 
 Instrumentation is intrusive: diagnostic clocks, relaxed histogram atomics and
 the measured `try_lock` path change contention. Fixed histogram storage is
@@ -261,8 +263,10 @@ into an isolated old source tree, add its benchmark subdirectory, and set
 and causal export; its scheduler histograms are zero. Compare the new scheduler
 probe against the candidate's uninstrumented mode, not that compatibility mode.
 
-The [recorded measurements](job_profiling_measurements.md) distinguish measured
-improvements, instrumentation perturbation and remaining acceptance limits.
-Representative consumer budgets remain owned by
-[#35](https://github.com/ocarizr/atlas-ui/issues/35). These synthetic measurements
-support that gate; they do not close its end-to-end performance requirements.
+The [original measurements](job_profiling_measurements.md) distinguish measured
+improvements, instrumentation perturbation and the limits of that synthetic
+probe. The [final revision report](job_scheduler_revision_measurements.md) adds
+matched workload traces, separate instrumentation/checker comparisons and
+requested-memory measurements. It records the acceptance decision for #35/#39
+alongside the consumer goals that did not pass. Synthetic evidence does not
+establish consumer speedups or an exact CPU critical path.

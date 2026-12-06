@@ -18,8 +18,9 @@ to keep those issues open until every relative performance target passes.
 Correctness, ownership, capacity and cleanup requirements remain in force;
 the documented chain regressions and unmet consumer targets are accepted
 limitations. No further optimization or benchmark cycle is required for these
-issues. This is a scope and acceptance decision, not evidence that additional
-optimization is impossible. PR integration remains a separate review/CI step.
+issues. Further optimization was deprioritized because its expected benefit
+did not justify further investigation cost. PR integration remains a separate
+review/CI step.
 
 ## Scope and recorded limits
 
@@ -36,10 +37,11 @@ timing began, additional local review limits were recorded at 2026-12-06
 | Useful-work crossover | Lower the profitable useful-work cost by a measured sweep step for regular and uneven multiworker ranges, retaining actual chunk execution |
 | Fixed-label bounded metadata | No peak/retained-byte growth; zero task bytes after complete retirement |
 
-These are workload-specific review goals, not universal scheduler deadlines.
+These were workload-specific review goals, not universal scheduler deadlines.
 The original UI single-task/chunks and native chunks/single-task improvement
-goals remain independent requirements. A fallback-only win, fewer allocations,
-or a successful correctness suite cannot close an unmet performance gate.
+goals were evaluated independently. A fallback-only win, fewer allocations,
+or a successful correctness suite does not establish that those goals passed.
+Their unmet results are accepted under the decision above.
 The first memory census is exploratory; its observed percentage reductions
 were not independently selected as percentage targets beforehand.
 

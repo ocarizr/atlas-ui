@@ -89,7 +89,9 @@ Explicit signal counts and worker eligibility checks are available through
 threads awakened by the OS. See the [wakeup measurements](job_wakeup_measurements.md)
 for measured costs, regressions and acceptance limits.
 The [consumer completion-wait comparison](job_completion_measurements.md) records
-the scoped reduction and the outstanding shared performance gate.
+the earlier sticky-wait-flag implementation. The
+[final revision report](job_scheduler_revision_measurements.md) measures the
+current targeted waits and records their gains, limitations and acceptance.
 
 ## Priorities and fairness
 

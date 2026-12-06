@@ -1,11 +1,17 @@
 # Completion-wait notification measurements
 
+Historical report: implementation descriptions, validation counts and acceptance
+status below apply to the recorded revisions. The
+[final scheduler report](job_scheduler_revision_measurements.md) supersedes this
+implementation and records the accepted completion of #34, #35, #39, #42, #43
+and #46. Original timing failures remain evidence, not current closure blockers.
+
 This is the preceding sticky-wait-flag comparison. The subsequent
 [three-revision report](job_scheduler_revision_measurements.md) records sentinel-free
 metadata, targeted coordinator waits, grouped ready publication and the expanded
 admission memory/latency evidence for #34 as well as the shared gate.
 
-The shared [consumer acceptance gate](job_consumer_acceptance.md) remains **unmet**.
+This comparison did not meet the original [consumer targets](job_consumer_acceptance.md).
 The candidate suppresses direct-task completion broadcasts that cannot satisfy
 a recorded task wait or the idle predicate. Controlled tests remove seven
 unnecessary broadcasts from a joined eight-child scope. This does not establish
@@ -21,13 +27,13 @@ the required consumer speedup, a lower profitable grain or a general tail gain.
 | #43 | Worker/coordinator separation and targeted direct-task completion signalling | Consumer gains and regression budgets under quiet/loaded competition |
 | #46 | Explicit policies, consumer overrides and measured native crossover | Simultaneous P50/P95 gains; sequential fallback alone is insufficient |
 
-Use the original [pre-comparison goals](job_consumer_acceptance.md#pre-comparison-scope-and-targets):
+This comparison used the original [pre-comparison goals](job_consumer_acceptance.md#pre-comparison-scope-and-targets):
 four-worker UI single-task/chunks P50 and P95 ratios at most 0.9 in both resize
 and reflow, P99 at most 1.1; dense P95 at most 2.5 ms, menu P95 at most 25 us,
 dense peak requested PMR at most 5 MiB. The native large-case chunks/single-task
 P50/P95 ratios must both be at most 0.9. These goals are unchanged. No new native
 P99 budget or universal timing threshold is invented by this comparison.
-Neither a GitHub closed state nor a merged implementation establishes acceptance.
+Issue closure and integration do not establish that these numeric targets passed.
 
 ## Candidate and provenance
 
@@ -310,7 +316,7 @@ completed successfully, with `goals_met=false` in every group.
 Final component-contract, impact and format-selection pytest checks passed all
 137 cases. Pinned jobs/Python formatting, repository checks and diff review passed.
 
-The shared gate must remain open. Required work includes a repeated useful-work,
+At this revision, the open acceptance work included a repeated useful-work,
 range/grain/worker/producer crossover sweep proving a lower profitable job size;
 separate preparation/queue/join attribution; resolving adverse task-wave tails;
 meeting the unchanged quiet/loaded consumer targets; and completing agreed
@@ -321,5 +327,5 @@ when another task with a registered wait completes. Any further wait-domain
 change must preserve mailbox affinity, multiple waiters, idle/observer retirement
 and shutdown liveness. No automatic policy/default change is justified here.
 Native Windows LLVM ThreadSanitizer remains unavailable; these checks do not
-prove absence of races. #35 and the dependent acceptance work cannot be closed
-on this evidence.
+prove absence of races. This evidence alone did not satisfy #35 or its dependent
+performance targets; the later acceptance decision is recorded in the final report.

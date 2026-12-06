@@ -36,6 +36,9 @@ single-predecessor submissions bypass the generic dependency index. See the
 Sentinel-free dependency/ready links, inline capacity ownership and bounded
 ready-range publication reduce metadata and commit-lock traffic while preserving
 individual chunks. See the [revision measurements](../../docs/job_scheduler_revision_measurements.md).
+That report records completion of #34, #35, #39, #42, #43 and #46 under the
+accepted scope, including measured gains, chain regressions and unmet consumer
+speedup targets. Further optimization is separate work.
 Small trivial payloads use direct callable storage and active-context checks
 avoid redundant shared ownership; see [orchestration costs](../../docs/job_orchestration.md).
 

@@ -58,13 +58,21 @@ automatic grain calibration. Short work can cost more to dispatch than to execut
 serially. Consumer budgets and publication/replay policies require their own evidence.
 Outstanding work is tracked in [Jobs](https://github.com/ocarizr/atlas-ui/issues/24).
 
+The optimization effort for #34, #35, #39, #42, #43 and #46 is complete under the
+[recorded acceptance decision](job_scheduler_revision_measurements.md).
+Its measured allocation, memory and root-latency gains were accepted together
+with the reported chain regressions and unmet consumer speedup targets.
+Historical reports retain their original results; they do not define additional
+work for those closed issues or justify changing consumer execution defaults.
+
 ## Guides
 
 - [Direct dispatch and child/range ownership](job_dispatch.md)
 - [Sealed graphs](job_graphs.md)
 - [Scheduling and cancellation](job_scheduling.md)
 - [Scheduler wakeup measurements and acceptance limits](job_wakeup_measurements.md)
-- [Consumer budgets and the shared acceptance gate](job_consumer_acceptance.md)
+- [Historical consumer budgets and policy comparisons](job_consumer_acceptance.md)
+- [Final scheduler measurements and acceptance decision](job_scheduler_revision_measurements.md)
 - [Completion-wait notification measurements](job_completion_measurements.md)
 - [Admission limits, retained records and backpressure](job_admission.md)
 - [Callbacks](job_callbacks.md)

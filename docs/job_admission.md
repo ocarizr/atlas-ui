@@ -197,8 +197,8 @@ even on rejection. Compare performance only in uninstrumented Release builds.
 This extends the short-task baseline shape from the
 [allocation study](job_allocation_measurements.md). It does not establish the
 consumer improvement targets or end-to-end frame budgets owned by
-[JOB-02](https://github.com/ocarizr/atlas-ui/issues/35), nor introduce the bulk or
-range-policy changes tracked in [#42](https://github.com/ocarizr/atlas-ui/issues/42)
+[JOB-02](https://github.com/ocarizr/atlas-ui/issues/35), nor measure the later
+grouped-publication and range-policy changes delivered under [#42](https://github.com/ocarizr/atlas-ui/issues/42)
 and [#46](https://github.com/ocarizr/atlas-ui/issues/46).
 
 ## Recorded metadata and admission cost
@@ -226,7 +226,10 @@ latency 9.6% higher with accounting. Baseline sample throughput ranged from
 434469 to 715934 attempts/s; enabled samples ranged from 404312 to 711160.
 These overlapping, noisy ranges do not establish absence of regression or an
 acceptable frame budget. The atomic reservation and bounded-mode cleanup lock
-have measured cost; consumer-specific acceptance targets remain owned by JOB-02.
+had measured cost in this historical comparison. The
+[final revision report](job_scheduler_revision_measurements.md) measures the
+current implementation against its preserved baseline and records the
+acceptance decision; the figures here are not current-version timings.
 
 | Capacity | Fill allocation requests | Fill requested bytes | Subsequent overload attempts | Overload allocation requests/bytes |
 | --- | --- | --- | --- | --- |

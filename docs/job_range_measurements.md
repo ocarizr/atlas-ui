@@ -1,5 +1,11 @@
 # Range orchestration measurements
 
+Historical report: mechanisms, timings and validation counts below describe the
+recorded revisions, not necessarily the current implementation. See the
+[final scheduler report](job_scheduler_revision_measurements.md) for the later
+changes, measured gains, accepted limitations and completion of #34, #35, #39,
+#42, #43 and #46. The original performance shortfalls remain documented.
+
 ## Decision
 
 Bounded runners reduced elapsed time in the measured fine-grain ranges. Fixed
@@ -157,5 +163,6 @@ This comparison did not apply consumer improvement targets or regression budgets
 those acceptance requirements belong to #35. It also does not sweep enough
 useful-work values to establish the minimum profitable chunk size, reproduce
 resize/reflow or renderer behavior, or
-measure competing storage. Keep #42 open through those gates and keep these
-experimental strategies out of the production API.
+measure competing storage. This evidence did not satisfy #42's original
+consumer targets. These experimental runner strategies remain outside the
+production API; see the final report for the later delivery and acceptance.

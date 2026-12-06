@@ -116,8 +116,11 @@ the renderer adapter passes its maximum callback size directly to this API.
 This API implements the explicit-policy portion of
 [#46](https://github.com/ocarizr/atlas-ui/issues/46). It does not establish an
 automatic algorithm, a reduced minimum profitable parallel job size or the
-representative consumer acceptance gate by itself. The consumer report defines
+representative consumer speedup targets by itself. The consumer report records
 resize/reflow, renderer and competing streamer comparisons against local
-latency/memory goals. Keep any unmet acceptance gate open;
-routing small work to one task does not establish the
-underlying scheduler improvements owned by #42/#43.
+latency/memory goals. Routing small work to one task does not establish lower
+parallel scheduler overhead. The
+[final revision report](job_scheduler_revision_measurements.md) records the
+measured scheduler improvements and the accepted limitations that concluded
+#35, #42, #43 and #46. No automatic policy or new consumer default follows from
+that acceptance decision.

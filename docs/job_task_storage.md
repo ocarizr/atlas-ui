@@ -83,7 +83,7 @@ after accepted children join. Buffering a later label/callable failure also flus
 the earlier buffered prefix; an earlier admission failure takes precedence.
 Partial writes remain visible. See the [notification contract](job_scheduling.md)
 for targeted coordinator waits and [the revision measurements](job_scheduler_revision_measurements.md)
-for allocation, contention, latency and remaining shared acceptance results.
+for allocation, contention, latency and the final acceptance decision.
 
 ## Probe
 

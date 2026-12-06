@@ -247,7 +247,7 @@ uncontrolled. A separate short trace retained 22,026 events with zero drops/erro
 the full captured processes also rejected incomplete captures. Primary decisions
 use profiling-compiled-out timing and separate, uninstrumented allocation censuses.
 
-## Validation and outstanding gate
+## Historical validation and target shortfalls
 
 Release, Debug ASan, MSVC `/analyze` and profiling-enabled Release each discovered
 775 CTest checks: 774 passed, one unsupported filesystem-link capability skipped.
@@ -258,13 +258,14 @@ Pinned formatting, documentation, repository checks and diff review passed.
 All full comparisons verified outputs/readback and complete load retirement.
 
 Integration, explicit overrides, representative measurement and scoped memory
-checks are now implemented. The performance gate remains **unmet**: neither
-resize/reflow nor renderer reaches the recorded 10% P50/P95 improvement target;
-full UI worker paths still lose to the coordinator reference. Do not close #46
-or promote an automatic policy on this evidence. The remaining work requires
-lower underlying parallel orchestration cost and phase attribution under #42/#43,
-followed by repeating these unchanged consumer goals. A fallback-only policy or
-fewer allocations cannot satisfy that gate. Complete scheduler live/retained
+checks were implemented in this comparison. The original targets were **unmet**: neither
+resize/reflow nor renderer reached the recorded 10% P50/P95 improvement target.
+The full UI worker paths also remained slower than the coordinator reference.
+This did not establish an automatic policy or satisfy #46's original speedup
+requirements. At that
+point, lower parallel orchestration cost and phase attribution under #42/#43
+were identified for further investigation. A fallback-only policy or fewer
+allocations did not establish that the goals passed. Complete scheduler live/retained
 memory, cold-I/O throughput and per-policy cancellation/urgent latency remain
 outside this measurement; controlled cancellation/failure/cleanup tests establish
 semantics, not latency bounds or absence of data races.
@@ -278,7 +279,8 @@ root-wave latency improves. Dense UI also allocates less, but neither consumer
 meets the simultaneous 10% P50/P95 goal. Some P99 cases regress; the follow-up
 retains those observations and six further alternating pairs rather than treating
 allocation savings as acceptance. One quiet four-worker resize/chunks run reaches
-2505.2 microseconds P95, above the unchanged 2.5 ms limit. #46 remains open.
+2505.2 microseconds P95, above the unchanged 2.5 ms limit. These are historical
+samples; the final report preserves the later collection and acceptance decision.
 
 ## Completion-wait follow-up
 
@@ -289,5 +291,7 @@ satisfy a registered wait or the idle predicate. It also supplies a local
 That evaluator checks the recorded policy timing goals only: it cannot certify
 output correctness, scheduler crossover, complete memory accounting or #35's
 shared acceptance. Synthetic correctness/schema tests do not enforce host timing
-thresholds in ordinary CI. The shared gate remains open until all agreed goals
-and outstanding evidence are satisfied.
+thresholds in ordinary CI. The
+[final revision report](job_scheduler_revision_measurements.md) records the
+subsequent measurements and the decision to accept the achieved gains with
+the remaining performance limitations, completing all six issues.
