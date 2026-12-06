@@ -148,10 +148,6 @@ task_handle job_context::parallel_for(job_label label, std::span<T> values, std:
 }
 
 /// @brief Validate policy and asynchronously submit a joining range root.
-/// @param label Owned scope name used for diagnostics.
-/// @param values Borrowed storage kept alive through descendant completion.
-/// @param policy Positive maximum chunk size and explicit assignment.
-/// @param function Capture-free callback copied for each logical chunk.
 template <typename T, typename Function>
     requires job_function<Function, std::span<T>>
 task_handle job_dispatcher::parallel_for(job_label label, std::span<T> values, range_policy policy,
@@ -164,10 +160,6 @@ task_handle job_dispatcher::parallel_for(job_label label, std::span<T> values, r
 }
 
 /// @brief Validate policy and attach a joining range scope to the executing parent.
-/// @param label Owned scope name used for diagnostics.
-/// @param values Borrowed storage kept alive through descendant completion.
-/// @param policy Positive maximum chunk size and explicit assignment.
-/// @param function Capture-free callback copied for each logical chunk.
 template <typename T, typename Function>
     requires job_function<Function, std::span<T>>
 task_handle job_context::parallel_for(job_label label, std::span<T> values, range_policy policy,
