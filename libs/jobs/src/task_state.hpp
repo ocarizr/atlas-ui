@@ -5,7 +5,9 @@
 
 #pragma once
 
+#include "admission_budget.hpp"
 #include "graph_state.hpp"
+#include "prepared_chain.hpp"
 #include "scratch_resource.hpp"
 #include "thread_identity.hpp"
 #include <atlas/jobs/job_dispatcher.hpp>
@@ -20,6 +22,7 @@ namespace atlas::jobs::detail
 {
 /// @brief Origin-thread notification queue with explicit owner-exit and affine delivery state.
 struct callback_mailbox;
+class coordinator_waiter; ///< Stack wait registrations protected by the scheduler mutex.
 
 /// @brief Delivery-only storage created before admitting an origin-affine notification task.
 struct notification_state
@@ -62,7 +65,7 @@ struct dependency_link
 struct task_marker
 {
     /// @brief Charge cycle metadata retained by unfinished parent/dependent scopes.
-    std::shared_ptr<void> admission;
+    admission_lease admission;
     /// @brief Weak task reference for cycle traversal without retaining user-owned state.
     std::weak_ptr<task_state> task;
     /// @brief Whether the marked task has published its terminal result.
@@ -74,7 +77,7 @@ struct task_marker
 struct task_state
 {
     /// @brief Release capacity after all task members and retained results are destroyed.
-    std::shared_ptr<void> admission;
+    std::shared_ptr<task_marker> marker{std::make_shared<task_marker>()};
     /// @brief Weak runtime reference used by retained task handles.
     std::weak_ptr<scheduler> runtime;
     /// @brief Immutable origin token permits late registration without retaining a thread object.
@@ -137,11 +140,9 @@ struct task_state
     ready_queue entry;
     /// @brief Prepared successor edges or completion registrations awaiting this task's terminal
     /// result.
-    std::list<dependency_link> subscribers;
-    /// @brief Shared cycle marker that may outlive terminal task storage.
-    std::shared_ptr<task_marker> marker{std::make_shared<task_marker>()};
+    prepared_chain<dependency_link> subscribers;
     /// @brief Dependency markers used to reject direct/implicit join cycles.
-    std::list<std::shared_ptr<task_marker>> waits_for;
+    prepared_chain<std::shared_ptr<task_marker>> waits_for;
     /// @brief Retained parent scope whose descendant join includes this task.
     std::shared_ptr<task_state> parent;
     /// @brief Stable child-registration order used to select deterministic failure causes.
@@ -158,6 +159,8 @@ struct task_state
     bool body_open{false};
     /// @brief Whether inherited failure suppressed this body at ready publication.
     bool skipped{false};
+    /// @brief Intrusive stack registrations; terminal publication signals only this task's waiters.
+    coordinator_waiter* completion_waiters{nullptr};
     /// @brief Original exception thrown by this task's callback.
     std::exception_ptr own_error;
     /// @brief Stable failure inherited from prerequisites or descendants.
@@ -211,10 +214,10 @@ struct task_submission
     }
 
     /// @brief Prepared successor edges for allocation-safe admission.
-    std::optional<std::list<dependency_link>> links;
+    prepared_chain<dependency_link> links;
     /// @brief Detached dependency edges whose user-owned state is destroyed after unlocking.
-    std::optional<std::list<dependency_link>> retired_links;
+    prepared_chain<dependency_link> retired_links;
     /// @brief Prepared weak cycle edge from the joining parent to this child.
-    std::optional<std::list<std::shared_ptr<task_marker>>> parent_edge;
+    prepared_chain<std::shared_ptr<task_marker>> parent_edge;
 };
 } // namespace atlas::jobs::detail

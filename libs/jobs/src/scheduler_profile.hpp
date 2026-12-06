@@ -4,6 +4,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 
 namespace atlas::jobs::detail
@@ -55,6 +56,10 @@ struct scheduler_profile
     std::atomic<std::uint64_t> notify_one{0}, notify_all{0}; ///< Explicit worker-condition signals.
     /// @brief Separate coordinator progress-condition broadcasts.
     std::atomic<std::uint64_t> coordinator_notify_all{0};
+    /// @brief Calls into the worker condition/stop-token wait machinery.
+    std::atomic<std::uint64_t> wait_calls{0};
+    /// @brief Per-waiter task/mailbox signals, distinct from idle-group broadcasts.
+    std::atomic<std::uint64_t> coordinator_notify_one{0};
     std::atomic<std::uint64_t> parks{0}, wake_checks{0},
         empty_checks{0}; ///< Worker wait observations.
 
@@ -82,6 +87,8 @@ struct scheduler_profile
         result.worker_wake_checks = wake_checks.load(std::memory_order_relaxed);
         result.empty_wake_checks = empty_checks.load(std::memory_order_relaxed);
         result.coordinator_notify_all = coordinator_notify_all.load(std::memory_order_relaxed);
+        result.worker_wait_calls = wait_calls.load(std::memory_order_relaxed);
+        result.coordinator_notify_one = coordinator_notify_one.load(std::memory_order_relaxed);
         return result;
     }
 };
@@ -174,6 +181,25 @@ class scheduler_mutex
     }
 
   private:
+    friend class coordinator_waiter; ///< Only unprofiled condition waits may adapt the native lock.
+
+    /// @brief Release/reacquire the already owned native mutex without an auxiliary heap lock.
+    void wait_unprofiled(std::condition_variable& condition)
+    {
+        std::unique_lock native{mutex_, std::adopt_lock};
+        try
+        {
+            condition.wait(native);
+        }
+        catch (...)
+        {
+            native.release();
+            throw;
+        }
+
+        native.release();
+    }
+
     scheduler_profile* profile_; ///< Immutable borrowed profile state; null in ordinary operation.
     std::mutex mutex_;           ///< Actual execution-state synchronization primitive.
     scheduler_profile::clock::time_point acquired_; ///< Protected by mutex ownership.

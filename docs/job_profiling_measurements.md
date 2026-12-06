@@ -1,5 +1,11 @@
 # Causal profiling and instrumentation measurements
 
+Historical report: mechanisms, timings and validation counts below describe the
+recorded revisions, not necessarily the current implementation. See the
+[final scheduler report](job_scheduler_revision_measurements.md) for the later
+changes, measured gains, accepted limitations and completion of #34, #35, #39,
+#42, #43 and #46. The original performance shortfalls remain documented.
+
 ## Method and provenance
 
 Collected on 2026-12-04: Intel Core Ultra 7 265KF, 20 logical threads,

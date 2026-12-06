@@ -11,6 +11,21 @@
 
 namespace atlas::jobs
 {
+namespace
+{
+/// @brief Observe the retained terminal result even if a pumped callback resets its public wrapper.
+void rethrow_task_failure(const std::shared_ptr<detail::task_state>& task)
+{
+    if (task->outcome)
+    {
+        const auto& source = task->outcome == task->own_error ? task
+                             : task->failure_source           ? task->failure_source
+                                                              : task;
+        throw job_error{source->name, task->outcome};
+    }
+}
+} // namespace
+
 /// @brief Create an empty handle or retain a direct task's execution result.
 task_handle::task_handle(std::shared_ptr<detail::task_state> state) : state_{std::move(state)}
 {
@@ -66,25 +81,25 @@ void task_handle::wait() const
     validate();
     // Terminal publication already releases the payload and makes result fields
     // visible. A completed handle needs neither a pool lock nor a second signal.
-    if (!ready())
+    if (ready())
     {
-        if (auto runtime = state_->runtime.lock())
-        {
-            runtime->wait_for(state_);
-        }
-        else if (!ready())
-        {
-            throw std::logic_error{"Task runtime expired before terminal publication"};
-        }
+        rethrow_task_failure(state_);
+        return;
     }
 
-    if (state_->outcome)
+    // Pending waits pump arbitrary origin callbacks. Retain the actual task across
+    // reentrancy rather than borrowing the wrapper's mutable shared_ptr member.
+    const auto task = state_;
+    if (auto runtime = task->runtime.lock())
     {
-        const auto& source = state_->outcome == state_->own_error ? state_
-                             : state_->failure_source             ? state_->failure_source
-                                                                  : state_;
-        throw job_error{source->name, state_->outcome};
+        runtime->wait_for(task);
     }
+    else if (!detail::terminal(task->status.load(std::memory_order_acquire)))
+    {
+        throw std::logic_error{"Task runtime expired before terminal publication"};
+    }
+
+    rethrow_task_failure(task);
 }
 
 /// @brief Return terminal dependency, queue, execution, join and total durations.

@@ -13,4 +13,6 @@ void scope_study(std::ostream& output, bool smoke);
 void allocation_paths(std::ostream& output);
 /// @brief Export two independent known causal graphs for schema and optional native import checks.
 void causal_study(std::ostream& output);
+/// @brief Export a representative four-producer range wave with exact output and complete joins.
+void workload_trace(std::ostream& output);
 } // namespace atlas::jobs_diagnostics::benchmarks

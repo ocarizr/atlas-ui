@@ -131,6 +131,7 @@ def main():
             raise ValueError("Known causal workload omitted dependency/spawn/join evidence")
         if args.trace_processor:
             validate_perfetto(trace_text, args.trace_processor.resolve())
+        validate_trace(invoke(args.validate.resolve(), "--workload-trace"))
         print("Validated overhead matrix and causal trace schema; no wall-time thresholds applied.")
     elif args.before and args.after and args.output and args.machine and 3 <= args.runs <= 100:
         compare(

@@ -35,9 +35,13 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     /// @param count Newly published shared-ready entries in this publication group.
     /// @pre The calling thread owns mutex.
     void notify_ready(std::size_t count);
-    /// @brief Broadcast completion, drain or caller-mailbox progress to registered coordinators.
+    /// @brief Broadcast only when the pool idle predicate can satisfy registered drain waits.
     /// @pre The calling thread owns mutex.
     void notify_progress();
+    /// @brief Signal the origin's registered task or drain wait after affine publication.
+    void notify_mailbox(callback_mailbox& mailbox);
+    /// @brief Wake each registered coordinator observing this task's terminal result.
+    void notify_task(task_state& task);
     /// @brief Initialize protected worker-pool state shared by direct dispatch, legacy graphs and
     /// notification delivery.
     explicit scheduler(job_system_options options);
@@ -77,6 +81,10 @@ struct scheduler : std::enable_shared_from_this<scheduler>
                             std::span<const task_handle> prerequisites,
                             const std::shared_ptr<task_state>& parent, job_options options,
                             std::shared_ptr<callback_mailbox> target = {});
+    /// @brief Publish bounded groups of ready children, committing a prepared prefix before
+    /// failure.
+    void submit_ready_batch(std::span<ready_task> requests,
+                            const std::shared_ptr<task_state>& parent);
     /// @brief Mark and enqueue eligible work; the caller groups shared-ready notification counts.
     /// @pre The calling thread owns mutex.
     void queue_task(const std::shared_ptr<task_state>& task);
@@ -151,9 +159,11 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     /// @brief Workers inside available.wait, including those awaiting mutex reacquisition.
     /// Protected by mutex; this is not an OS parking count.
     std::size_t parked_workers{0};
-    /// @brief Coordinators inside progress.wait, including those awaiting mutex reacquisition.
-    /// Protected by mutex; wait predicates may refer to different tasks or mailboxes.
+    /// @brief Coordinators registered in task/drain waits, including mutex reacquisition.
+    /// Protected by mutex; each registration also identifies its task or idle/mailbox predicate.
     std::size_t progress_waiters{0};
+    /// @brief Registered pool-drain waiters, a subset of progress_waiters.
+    std::size_t idle_waiters{0};
     /// @brief Shared ready work grouped by weighted dispatch priority.
     priority_queue queue;
     /// @brief Per-worker affine queues preserving notification origin ownership.

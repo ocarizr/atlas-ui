@@ -139,6 +139,9 @@ std::shared_ptr<task_state> scheduler::finalize_task(const std::shared_ptr<task_
         }
     }
 
+    // Child completion alone cannot satisfy a parent or idle wait. Mailbox
+    // publication signals separately; every waiter on this task still wakes.
+    notify_task(*task);
     notify_progress();
 
     return next;

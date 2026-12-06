@@ -27,6 +27,8 @@ struct admission_budget : std::enable_shared_from_this<admission_budget>
 
     /// @brief Reserve before preparing storage, or reject without waiting for workers.
     std::shared_ptr<admission_lease> reserve(std::size_t records);
+    /// @brief Reserve inline ownership for direct-task cycle metadata without a separate heap node.
+    admission_lease reserve_direct(std::size_t records);
 
     /// @brief Configured record limit, immutable after construction.
     const std::size_t limit;
@@ -41,6 +43,8 @@ struct admission_budget : std::enable_shared_from_this<admission_budget>
 /// @brief Release a reservation only after its last owning storage record is destroyed.
 struct admission_lease
 {
+    admission_lease() = default; ///< Unlimited admission owns no accounting state.
+
     /// @brief Retain an already acquired reservation without allocating more storage.
     admission_lease(std::shared_ptr<admission_budget> budget, std::size_t records)
         : owner{std::move(budget)}, count{records}
@@ -50,7 +54,10 @@ struct admission_lease
     /// @brief Return capacity after all associated storage has been released.
     ~admission_lease()
     {
-        owner->used.fetch_sub(count, std::memory_order_relaxed);
+        if (owner)
+        {
+            owner->used.fetch_sub(count, std::memory_order_relaxed);
+        }
     }
 
     /// @brief Reservations cannot be copied independently of their shared ownership.
@@ -58,14 +65,42 @@ struct admission_lease
     /// @brief Reservations cannot be reassigned.
     admission_lease& operator=(const admission_lease&) = delete;
 
+    /// @brief Transfer an acquired charge without another allocation or reservation.
+    admission_lease(admission_lease&& other) noexcept
+        : owner{std::move(other.owner)}, count{std::exchange(other.count, 0)}
+    {
+    }
+
+    /// @brief Release old ownership before adopting another acquired charge.
+    admission_lease& operator=(admission_lease&& other) noexcept
+    {
+        if (this != &other)
+        {
+            if (owner)
+            {
+                owner->used.fetch_sub(count, std::memory_order_relaxed);
+            }
+
+            owner = std::move(other.owner);
+            count = std::exchange(other.count, 0);
+        }
+
+        return *this;
+    }
+
+    explicit operator bool() const noexcept
+    {
+        return static_cast<bool>(owner);
+    } ///< Has a charge.
+
     /// @brief Accounting state retained independently of the worker pool.
-    const std::shared_ptr<admission_budget> owner;
+    std::shared_ptr<admission_budget> owner;
     /// @brief Total records reserved by this indivisible lease.
-    const std::size_t count;
+    std::size_t count{0};
 };
 
 /// @brief Reserve atomically before allocation and roll back allocation failures.
-inline std::shared_ptr<admission_lease> admission_budget::reserve(std::size_t records)
+inline admission_lease admission_budget::reserve_direct(std::size_t records)
 {
     if (!limit || !records)
     {
@@ -92,12 +127,24 @@ inline std::shared_ptr<admission_lease> admission_budget::reserve(std::size_t re
 
     try
     {
-        return std::make_shared<admission_lease>(shared_from_this(), records);
+        return admission_lease{shared_from_this(), records};
     }
     catch (...)
     {
         used.fetch_sub(records, std::memory_order_relaxed);
         throw;
     }
+}
+
+/// @brief Legacy graph/result owners share one heap lease; direct tasks retain theirs inline.
+inline std::shared_ptr<admission_lease> admission_budget::reserve(std::size_t records)
+{
+    auto reservation = reserve_direct(records);
+    if (!reservation)
+    {
+        return {};
+    }
+
+    return std::make_shared<admission_lease>(std::move(reservation));
 }
 } // namespace atlas::jobs::detail

@@ -140,6 +140,7 @@ components:
     - benchmarks/jobs/allocation_counter.cpp
     - benchmarks/jobs/allocation_counter.hpp
     - benchmarks/jobs/allocation_counter_check.cpp
+    - benchmarks/jobs/range_strategies.hpp
     depends_on:
     - jobs
     - diagnostics
@@ -147,6 +148,7 @@ components:
     - atlas_jobs_diagnostics
     - atlas_jobs_diagnostics_tests
     - atlas_jobs_overhead_benchmark
+    - atlas_jobs_memory_benchmark
     test_labels:
     - jobs-diagnostics
     build_requires:
@@ -158,6 +160,8 @@ components:
   jobs-benchmark:
     paths:
     - benchmarks/jobs/**
+    - scripts/dev/job_consumer_budget.py
+    - tests/tooling/test_job_consumer_budget.py
     - tests/tooling/test_range_study.py
     - tests/tooling/test_task_storage_study.py
     depends_on:
@@ -461,6 +465,8 @@ components:
     paths:
     - docs/job_orchestration.md
     - docs/job_orchestration_measurements.md
+    - docs/job_completion_measurements.md
+    - docs/job_scheduler_revision_measurements.md
     - docs/job_range_policy.md
     - docs/job_range_policy_measurements.md
     - docs/job_admission.md

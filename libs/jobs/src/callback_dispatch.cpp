@@ -4,11 +4,47 @@
  */
 
 #include "callback_mailbox.hpp"
+#include "coordinator_waiter.hpp"
 #include "execution_context.hpp"
 #include "scheduler_state.hpp"
 
 namespace atlas::jobs::detail
 {
+namespace
+{
+/// @brief Retire drain registration under the pool lock, including exceptional condition returns.
+struct idle_registration
+{
+    scheduler& runtime;        ///< Protected pool accounting outlives this wait.
+    callback_mailbox* mailbox; ///< Optional origin retained by the enclosing wait operation.
+
+    /// @brief Register the drain predicate before atomically releasing the pool mutex.
+    idle_registration(scheduler& pool, callback_mailbox* origin) : runtime{pool}, mailbox{origin}
+    {
+        ++runtime.progress_waiters;
+        ++runtime.idle_waiters;
+        if (mailbox)
+        {
+            mailbox->idle_waiting = true;
+        }
+    }
+
+    /// @brief Remove the registration before its enclosing lock is released.
+    ~idle_registration()
+    {
+        --runtime.progress_waiters;
+        --runtime.idle_waiters;
+        if (mailbox)
+        {
+            mailbox->idle_waiting = false;
+        }
+    }
+
+    idle_registration(const idle_registration&) = delete; ///< Unique registration ownership.
+    idle_registration& operator=(const idle_registration&) = delete; ///< No reassignment.
+};
+} // namespace
+
 /// @brief Check the pool's idle predicate while its scheduler state is protected.
 bool scheduler::is_idle() const
 {
@@ -105,6 +141,7 @@ std::size_t scheduler::dispatch_callbacks(std::size_t limit)
 void scheduler::wait_for(const std::shared_ptr<task_state>& task)
 {
     const auto mailbox = current_mailbox(false);
+    coordinator_waiter waiter{profile.get()};
     std::unique_lock lock{mutex};
     while (!terminal(task->status.load(std::memory_order_acquire)))
     {
@@ -116,14 +153,14 @@ void scheduler::wait_for(const std::shared_ptr<task_state>& task)
         }
         else
         {
-            ++progress_waiters;
-            progress.wait(lock,
-                          [&]
-                          {
-                              return terminal(task->status.load()) ||
-                                     (mailbox && !mailbox->ready.empty());
-                          });
-            --progress_waiters;
+            const coordinator_waiter::registration registration{waiter, task->completion_waiters,
+                                                                mailbox.get(), progress_waiters};
+            waiter.wait(lock,
+                        [&]
+                        {
+                            return terminal(task->status.load()) ||
+                                   (mailbox && !mailbox->ready.empty());
+                        });
         }
     }
 }
@@ -143,14 +180,40 @@ void scheduler::wait_for_idle()
         }
         else
         {
-            ++progress_waiters;
+            const idle_registration registration{*this, mailbox.get()};
             progress.wait(lock,
                           [&]
                           {
                               return is_idle() || (mailbox && !mailbox->ready.empty());
                           });
-            --progress_waiters;
         }
+    }
+}
+
+/// @brief Completion addresses only waiters of this task; all registrations hold the pool mutex.
+void scheduler::notify_task(task_state& task)
+{
+    for (auto* waiter = task.completion_waiters; waiter; waiter = waiter->next())
+    {
+        waiter->notify();
+    }
+}
+
+/// @brief Affine publication satisfies the origin's mailbox predicate independently of pool idle.
+void scheduler::notify_mailbox(callback_mailbox& mailbox)
+{
+    if (mailbox.waiting)
+    {
+        mailbox.waiting->notify();
+    }
+    else if (mailbox.idle_waiting)
+    {
+        if (profile)
+        {
+            profile->coordinator_notify_all.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        progress.notify_all();
     }
 }
 } // namespace atlas::jobs::detail

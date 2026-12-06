@@ -50,29 +50,48 @@ does not register synchronous stop callbacks or execute user cleanup from
 ## Worker and coordinator notifications
 
 Workers wait for shared-ready work or callbacks bound to their own worker.
-Coordinators use a separate condition for task completion, idle/drain waits and
-their own callback mailboxes. Queue publication, waiter counts and wait predicates
-are protected by the scheduler mutex.
+Coordinators register a stack-owned condition in the task they await. Pool
+idle/drain waits use a separate shared condition. Queue publication, intrusive
+registration, waiter counts and predicates share the scheduler mutex.
 
 For each group of newly published shared-ready entries, the scheduler issues
 `min(new_entries, waiting_workers)` calls to `notify_one`. Waiting workers include
 notified workers that have not yet reacquired the mutex; this count does not
 measure OS parking. A worker already running finds queued work on its next
 selection. Successors released by one task completion, legacy graph successors
-and legacy graph roots each form one notification group. This groups notification
-accounting; it does not provide bulk task admission.
+and legacy graph roots each form one notification group. Built-in ranges also
+publish prepared ready children in groups of at most eight; individual child
+charges and partial-admission semantics remain defined by the admission contract.
 
 Worker-affine callback publication broadcasts on the worker condition when workers
 are waiting, since only the origin worker can deliver the callback. Caller-affine
-publication signals coordinators. Terminal publication, observer delivery and
-bounded-record cleanup also signal waiting coordinators. Coordinator signals use
-broadcasts because waiters can have different task, idle or mailbox predicates.
+publication signals its origin's registered task wait, or the drain condition
+when that origin is waiting for idle. Direct-task terminal publication signals
+each waiter on that task with `notify_one`; it does not scan unrelated tasks or
+producers. A child becoming terminal cannot by itself satisfy its unfinished
+parent's wait. A coordinator unregisters before pumping its mailbox and checks
+the terminal predicate again before registering. This prevents lost wakeups
+without retaining stale waiter pointers. Pending waits retain the task state
+across callbacks that reset the original handle wrapper. Completed waits retain
+their lock-free result path.
+
+Legacy completion, observer delivery and bounded-record cleanup broadcast to
+registered drain waits only when the idle predicate becomes true. Mailbox
+publication also wakes a drain waiter when its origin must pump callbacks before
+the pool can become idle. Ordinary task wait conditions allocate no auxiliary
+heap storage; opt-in scheduler profiling uses a measured condition adapter so
+mutex reacquisition remains included in its lock histograms. Workers with ready
+work bypass stop-token wait registration and select the next ready entry directly.
 These progress events do not wake workers unless they also publish eligible work.
 
 Explicit signal counts and worker eligibility checks are available through
 [scheduler profiling](job_profiling.md#scheduler-attribution). They do not count
 threads awakened by the OS. See the [wakeup measurements](job_wakeup_measurements.md)
 for measured costs, regressions and acceptance limits.
+The [consumer completion-wait comparison](job_completion_measurements.md) records
+the earlier sticky-wait-flag implementation. The
+[final revision report](job_scheduler_revision_measurements.md) measures the
+current targeted waits and records their gains, limitations and acceptance.
 
 ## Priorities and fairness
 

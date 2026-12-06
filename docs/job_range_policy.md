@@ -44,10 +44,17 @@ Attached scopes inherit parent options. Running bodies are not preempted:
 `single_task` can occupy a worker for the entire range. Cancellation checkpoints
 do not yield the worker to urgent work. Account for this when selecting policy.
 
+Ready chunk publication stages at most eight children on the worker stack and
+commits each prepared prefix under one scheduler lock. Preparation/allocations
+and rejected payload cleanup remain outside that lock. Every logical chunk keeps
+its own task identity, indexed name, priority, access guard, trace and join; this
+is publication grouping, not a runner that claims multiple logical chunks.
+
 ## Failure, lifetime and observation
 
 Both modes check cancellation at scope entry. Multi-chunk loops check before
-each callback or child submission; children also use ordinary task-entry
+each callback or chunk preparation, and again while preparing a ready publication
+group; children also use ordinary task-entry
 cancellation. Callbacks remain responsible for checkpoints inside long chunks.
 A pre-cancelled scope invokes no callbacks. Writes already performed survive
 failure or cancellation.
@@ -60,7 +67,9 @@ through its handle. Logical chunks have no individual outcomes.
 
 Root admission rejection throws `job_capacity_exceeded` without running work.
 Attached-scope rejection throws in its submitting parent body. In `chunks`,
-later child admission may fail after partial publication; accepted children join
+later child admission may fail inside a publication group; its prepared prefix
+is committed before propagating the failure. Earlier buffered children also
+publish if a later label/callable copy fails. Accepted children join
 before the scope reports failure. `single_task` has no internal chunk admission
 and needs only the scope record. Callback-created descendants can still exhaust
 capacity in either mode; accepted descendants join even after a callback throws.
@@ -94,8 +103,9 @@ The [policy measurements](job_range_policy_measurements.md) record repeated
 synthetic crossover observations and their acceptance limits.
 The [original measurements](job_range_measurements.md) show fewer tasks helping
 fine-grain work, but contiguous partitions and large claims regressing uneven
-coarse-grain work. Those runners remain experimental; `chunks` does not select
-a compact bulk-publication implementation. `single_task` offers an explicit
+coarse-grain work. Those runner assignments remain experimental. Current `chunks`
+groups only ready publication and preserves separate logical task execution.
+`single_task` offers an explicit
 alternative preserving asynchronous submission and maximum callback size.
 
 UI frame/layout/paint engines and the renderer recording adapter expose
@@ -106,8 +116,11 @@ the renderer adapter passes its maximum callback size directly to this API.
 This API implements the explicit-policy portion of
 [#46](https://github.com/ocarizr/atlas-ui/issues/46). It does not establish an
 automatic algorithm, a reduced minimum profitable parallel job size or the
-representative consumer acceptance gate by itself. The consumer report defines
+representative consumer speedup targets by itself. The consumer report records
 resize/reflow, renderer and competing streamer comparisons against local
-latency/memory goals. Keep any unmet acceptance gate open;
-routing small work to one task does not establish the
-underlying scheduler improvements owned by #42/#43.
+latency/memory goals. Routing small work to one task does not establish lower
+parallel scheduler overhead. The
+[final revision report](job_scheduler_revision_measurements.md) records the
+measured scheduler improvements and the accepted limitations that concluded
+#35, #42, #43 and #46. No automatic policy or new consumer default follows from
+that acceptance decision.

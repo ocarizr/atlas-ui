@@ -44,11 +44,46 @@ Multiple prerequisites retain stable deduplication and ordering. Cycle markers
 remain separate weak-traversal records so retiring them under the scheduler lock
 cannot destroy user task state.
 
-Admission units and partial range admission are unchanged. Thrown preparation
-failures publish no task, release rejected input and restore their task-record
-reservations. Payload and propagated-error cleanup remains outside scheduler locks. Notification
-domains, signal grouping and waiter predicates from [#43](job_wakeup_measurements.md)
-are unchanged; this delivery adds no synchronization or wakeup policy.
+Subscriber/cycle chains now own only populated singly linked nodes. Empty chains
+and submission scaffolding allocate no sentinels. Ready queues use doubly linked
+prepared nodes so FIFO append, arbitrary pending-graph release and weighted
+selection remain O(1). Empty queues allocate no head node. Transfers preserve
+payload addresses and perform no callback copies or destruction. Queue and chain
+teardown is iterative; user-owned callbacks/errors retire outside scheduler locks.
+
+Direct-task admission ownership is inline in its existing cycle marker. The
+marker is the task state's first member so it releases its indivisible charge
+after the other members, or later if an unfinished parent/dependent retains it.
+This removes a separate heap lease and duplicate shared lease ownership without
+weakening capacity lifetime. Legacy callbacks and sealed graphs retain their
+shared leases. Record units and atomic reservation/rejection semantics remain
+defined by the [admission guide](job_admission.md).
+
+Trivially copyable payloads up to five pointer words, with pointer-compatible
+alignment and a small trivially copyable capture-free function, use direct binding.
+This fits the validated MSVC `std::function` inline budget, including a range
+root's span, policy and function. Nontrivial, larger and over-aligned inputs retain
+stable shared storage. Inline byte capacity is a toolchain observation, not a
+portable guarantee that every qualifying callable allocates zero bytes.
+
+Range roots borrow their immutable active task label instead of owning a duplicate
+label in their payload. Ready chunks are staged in groups of at most eight on the
+worker stack; preparation remains outside the scheduler mutex. One commit lock
+publishes each group's prepared prefix in original registration order and groups
+ready notifications. Every chunk remains a separate observable task with its own
+access guard, maximum grain and join contribution. No runner hides logical chunks.
+The adapter acquires active context/runtime ownership once per group and avoids
+constructing discarded return handles for internal chunks. The task states remain
+fully owned through execution, observation and parent joining.
+
+An individual failed submission still publishes no task and restores its charge.
+Within a ready range group, later preparation or identity failure commits the
+earlier prepared prefix, rejects the remaining entries and fails the parent only
+after accepted children join. Buffering a later label/callable failure also flushes
+the earlier buffered prefix; an earlier admission failure takes precedence.
+Partial writes remain visible. See the [notification contract](job_scheduling.md)
+for targeted coordinator waits and [the revision measurements](job_scheduler_revision_measurements.md)
+for allocation, contention, latency and the final acceptance decision.
 
 ## Probe
 

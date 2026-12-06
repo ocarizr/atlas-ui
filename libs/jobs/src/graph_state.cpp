@@ -16,7 +16,7 @@ void graph_state::make_ready(const std::shared_ptr<graph_state>& self, std::size
     auto& node = nodes[index];
     node.status = job_status::ready;
     node.entry->graph = self;
-    ready.splice(ready.end(), pending, node.entry);
+    ready.take(pending, node.entry);
 }
 
 /// @brief Publish prepared zero-prerequisite graph nodes into the ready queue.
@@ -64,7 +64,7 @@ graph_completion graph_state::finish(const std::shared_ptr<graph_state>& self, s
             {
                 node.status = job_status::skipped;
                 // Captured objects may run user cleanup. Release them after both locks.
-                queues.retired.splice(queues.retired.end(), pending, node.entry);
+                queues.retired.take(pending, node.entry);
                 ++terminal;
                 ++result.skipped;
                 propagation[tail++] = successor;

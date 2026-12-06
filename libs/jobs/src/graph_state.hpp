@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "prepared_queue.hpp"
 #include <atlas/jobs/job_graph.hpp>
 
 #include <future>
@@ -39,7 +40,7 @@ struct scheduled_job
 };
 
 /// @brief Spliceable prepared queue nodes reused during eligibility publication.
-using ready_queue = std::list<scheduled_job>;
+using ready_queue = prepared_queue<scheduled_job>;
 
 /// @brief Borrowed ready/retired queues used to publish graph successors without destroying user
 /// state in locks.

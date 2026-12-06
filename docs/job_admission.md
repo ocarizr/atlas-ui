@@ -63,6 +63,11 @@ Each submission's reservation is indivisible: a surviving marker retains the
 whole reservation, including that submission's prerequisite/join charges, even
 if its task object has already been destroyed.
 
+Direct tasks retain this charge inline in their existing cycle marker, shared
+by task/result and parent/dependency ownership. No additional heap lease is
+required. Legacy independent callbacks/results and graph snapshots retain their
+shared heap leases. These are storage mechanisms, not different charged units.
+
 Dropping handles and draining accepted work with `wait_idle()` returns capacity
 when no result/failure/marker owners remain. Bounded mode includes worker/caller
 dispatch storage cleanup in idle/shutdown draining. Concurrent producers can
@@ -93,8 +98,14 @@ prepared storage and return its reservation without changing accepted counts or
 parent joins. Cleanup stays outside scheduler locks.
 
 A sealed graph is reserved and snapshotted as one operation. Rejection never
-publishes a subset of nodes. Incremental child/range fan-out instead admits one
-child at a time. If a later child is rejected and the body does not catch the
+publishes a subset of nodes. Explicit incremental child calls admit individually.
+Built-in ready range fan-out prepares groups of at most eight children on the
+worker stack and publishes each prepared prefix under one commit lock. Capacity
+is still reserved per child; a group is not an indivisible budget unit. A later
+preparation, capacity or identity failure publishes the earlier prepared children,
+releases the rejected remainder and preserves registration/error ordering. A
+failure while buffering labels/callables also flushes its earlier buffered prefix.
+No worker waits for capacity. If a later child is rejected and the body does not catch the
 exception, the parent records it, joins every previously accepted child,
 releases owned input/scratch and then
 publishes failure. Accepted children may have written their disjoint outputs;
@@ -105,6 +116,13 @@ drops required work or executes rejected work inline. A rejected submission thro
 observed through `job_error` from its handle's `wait()`; inspect `cause()` or
 `exception()` for the selected original failure. Normal failure precedence still
 applies if other accepted descendants also fail.
+
+One active range scope can additionally hold at most eight buffered callable/label
+requests before their task-record reservations. These are fixed stack slots;
+their owned labels or nontrivial binding storage can allocate before reservation,
+just as individual API input binding can. The record limit does not bound those
+user-dependent bytes or worker stack storage. The measured fixed-label metadata
+census and its exclusions are in the [revision report](job_scheduler_revision_measurements.md).
 
 The same rule applies to notifications and continuations: registration itself can
 fail, and already accepted registrations still drain. Children admitted during
@@ -179,8 +197,8 @@ even on rejection. Compare performance only in uninstrumented Release builds.
 This extends the short-task baseline shape from the
 [allocation study](job_allocation_measurements.md). It does not establish the
 consumer improvement targets or end-to-end frame budgets owned by
-[JOB-02](https://github.com/ocarizr/atlas-ui/issues/35), nor introduce the bulk or
-range-policy changes tracked in [#42](https://github.com/ocarizr/atlas-ui/issues/42)
+[JOB-02](https://github.com/ocarizr/atlas-ui/issues/35), nor measure the later
+grouped-publication and range-policy changes delivered under [#42](https://github.com/ocarizr/atlas-ui/issues/42)
 and [#46](https://github.com/ocarizr/atlas-ui/issues/46).
 
 ## Recorded metadata and admission cost
@@ -208,7 +226,10 @@ latency 9.6% higher with accounting. Baseline sample throughput ranged from
 434469 to 715934 attempts/s; enabled samples ranged from 404312 to 711160.
 These overlapping, noisy ranges do not establish absence of regression or an
 acceptable frame budget. The atomic reservation and bounded-mode cleanup lock
-have measured cost; consumer-specific acceptance targets remain owned by JOB-02.
+had measured cost in this historical comparison. The
+[final revision report](job_scheduler_revision_measurements.md) measures the
+current implementation against its preserved baseline and records the
+acceptance decision; the figures here are not current-version timings.
 
 | Capacity | Fill allocation requests | Fill requested bytes | Subsequent overload attempts | Overload allocation requests/bytes |
 | --- | --- | --- | --- | --- |

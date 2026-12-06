@@ -130,7 +130,7 @@ void scheduler::enqueue_task(const std::shared_ptr<task_state>& task)
         }
         else
         {
-            notify_progress();
+            notify_mailbox(*notification->target);
         }
     }
     else

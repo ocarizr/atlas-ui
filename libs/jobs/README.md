@@ -33,6 +33,12 @@ delivery metadata is allocated only for separate notification tasks. Empty and
 single-predecessor submissions bypass the generic dependency index. See the
 [storage contract and probe](../../docs/job_task_storage.md) and its
 [measurements](../../docs/job_task_storage_measurements.md).
+Sentinel-free dependency/ready links, inline capacity ownership and bounded
+ready-range publication reduce metadata and commit-lock traffic while preserving
+individual chunks. See the [revision measurements](../../docs/job_scheduler_revision_measurements.md).
+That report records completion of #34, #35, #39, #42, #43 and #46 under the
+accepted scope, including measured gains, chain regressions and unmet consumer
+speedup targets. Further optimization is separate work.
 Small trivial payloads use direct callable storage and active-context checks
 avoid redundant shared ownership; see [orchestration costs](../../docs/job_orchestration.md).
 
@@ -221,6 +227,11 @@ combined runtime snapshots and opt-in scheduler lock/stage distributions.
 Task timing remains available with those diagnostics disabled.
 
 Worker readiness and coordinator completion/drain waits use separate conditions.
+Direct-task terminal publication signals only that task's registered coordinators.
+Stack-owned wait registrations also let mailbox publication address its origin.
+Idle waits retain a separate shared condition. Pending waits retain task ownership
+across pumped callbacks that reset the handle; completed waits need no extra owner.
+Observer retirement and bounded-record retirement signal satisfied drain predicates.
 Shared-ready publication limits notification calls to new entries and waiting workers;
 worker-affine callbacks retain broadcasts to reach their origin. See the
 [notification contract](../../docs/job_scheduling.md#worker-and-coordinator-notifications)

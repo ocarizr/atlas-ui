@@ -172,13 +172,15 @@ void run(std::ostream& out, study_case configuration)
         << "\" capture_strings=\"" << stats.string_bytes << "\" capture_dropped=\"" << stats.dropped
         << "\" capture_errors=\"" << stats.errors << "\" notify_all=\"" << profile.notify_all
         << "\" notify_one=\"" << profile.notify_one << "\" parks=\"" << profile.worker_parks
-        << "\" coordinator_notify_all=\"" << profile.coordinator_notify_all << "\" wake_checks=\""
-        << profile.worker_wake_checks << "\" empty_checks=\"" << profile.empty_wake_checks
-        << "\" log_dropped=\"" << logging_stats.dropped << "\" log_errors=\""
-        << logging_stats.errors << "\" native_records=\"" << native.tasks.size()
-        << "\" profile_storage_bytes=\"" << profile.storage_bytes << "\" native_record_bytes=\""
-        << record_bytes << "\" native_dropped=\"" << native.dropped << "\" native_pending=\""
-        << native.pending << "\"/>\n";
+        << "\" worker_wait_calls=\"" << profile.worker_wait_calls << "\" coordinator_notify_all=\""
+        << profile.coordinator_notify_all << "\" coordinator_notify_one=\""
+        << profile.coordinator_notify_one << "\" wake_checks=\"" << profile.worker_wake_checks
+        << "\" empty_checks=\"" << profile.empty_wake_checks << "\" log_dropped=\""
+        << logging_stats.dropped << "\" log_errors=\"" << logging_stats.errors
+        << "\" native_records=\"" << native.tasks.size() << "\" profile_storage_bytes=\""
+        << profile.storage_bytes << "\" native_record_bytes=\"" << record_bytes
+        << "\" native_dropped=\"" << native.dropped << "\" native_pending=\"" << native.pending
+        << "\"/>\n";
     report_workers_and_metrics(out, native, profile);
 
     if (stats.errors || logging_stats.errors || logging_stats.dropped || native.dropped ||

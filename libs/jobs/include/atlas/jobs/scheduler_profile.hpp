@@ -53,5 +53,9 @@ struct scheduler_profile_report
     std::uint64_t empty_wake_checks{0}; ///< Reevaluations finding no shared or origin-affine work.
     /// @brief Coordinator completion/drain/caller-mailbox broadcasts with registered waiters.
     std::uint64_t coordinator_notify_all{0};
+    /// @brief Worker condition-wait invocations, including calls finding work immediately ready.
+    std::uint64_t worker_wait_calls{0};
+    /// @brief Targeted coordinator condition notify_one calls, not awakened OS threads.
+    std::uint64_t coordinator_notify_one{0};
 };
 } // namespace atlas::jobs

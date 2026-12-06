@@ -1,5 +1,11 @@
 # Direct-task storage measurements
 
+Historical report: mechanisms, timings and validation counts below describe the
+recorded revisions, not necessarily the current implementation. See the
+[final scheduler report](job_scheduler_revision_measurements.md) for the later
+changes, measured gains, accepted limitations and completion of #34, #35, #39,
+#42, #43 and #46. The original performance shortfalls remain documented.
+
 This report supports [#42](https://github.com/ocarizr/atlas-ui/issues/42).
 The implementation reduces ordinary-task metadata and specializes empty/single
 dependency preparation. It preserves late completion registration and the
@@ -7,7 +13,7 @@ notification predicates/signals integrated by [#43](job_wakeup_measurements.md).
 The [storage/probe guide](job_task_storage.md) defines the current mechanisms,
 workload, intervals and XML schema.
 
-## Earlier deliveries and remaining scope
+## Earlier deliveries and scope at this revision
 
 [#198](https://github.com/ocarizr/atlas-ui/pull/198) measured a bounded task/link
 pool. Backing requests fell, but competing producers regressed and useful phased
@@ -19,8 +25,8 @@ logical chunk diagnostics. It did not change production storage or scheduling.
 
 This delivery implements compact direct-task storage and cheaper dependency
 preparation. Bulk/range publication, compact internal chunk results and consumer
-acceptance remain outside this implementation. Queue synchronization/wakeup work
-remains owned by #43, grain/execution policy by #46 and consumer targets by #35.
+acceptance were outside this revision. Queue synchronization/wakeup work was
+tracked under #43, grain/execution policy under #46 and consumer targets under #35.
 
 ## Method and provenance
 
@@ -207,5 +213,6 @@ times (2,760 executions) and all 82 storage/fault tests ten times (820 execution
 with shuffle seed 4205; every execution passed.
 
 The workload does not establish consumer-specific budgets, full-frame/streaming
-throughput or minimum profitable grain size. #42 remains open for those gates and its remaining bulk
-storage/publication work; the measurements do not close #35 or #43.
+throughput or minimum profitable grain size. These measurements alone did not
+satisfy the original #35/#42/#43 performance targets. Later storage/publication
+changes and the final acceptance decision are recorded in the final report.
