@@ -158,6 +158,9 @@ struct task_state
     bool body_open{false};
     /// @brief Whether inherited failure suppressed this body at ready publication.
     bool skipped{false};
+    /// @brief A pending coordinator wait was registered; sticky until terminal publication.
+    /// Protected by scheduler mutex and grouped with the other lifecycle flags.
+    bool completion_wait_requested{false};
     /// @brief Original exception thrown by this task's callback.
     std::exception_ptr own_error;
     /// @brief Stable failure inherited from prerequisites or descendants.

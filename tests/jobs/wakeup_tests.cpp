@@ -1,4 +1,6 @@
 /** @file @brief Controlled readiness notifications and parallel successor liveness. */
+#include "../../libs/jobs/src/execution_context.hpp"
+#include "../../libs/jobs/src/scheduler_state.hpp"
 #include <atlas/jobs/job_system.hpp>
 #include <gtest/gtest.h>
 
@@ -49,6 +51,101 @@ class promise_gate
     std::once_flag opened_; ///< Explicit release and destructor may both open the gate.
 };
 } // namespace
+
+/// @brief Both task waits and idle waits ignore intermediate descendant completions.
+class joined_wakeup_tests : public testing::TestWithParam<bool>
+{
+};
+
+/// @brief Unrelated leaf completion must not broadcast to a coordinator waiting on the join.
+TEST_P(joined_wakeup_tests, child_completion_does_not_notify_an_unfinished_parent_or_idle_wait)
+{
+    job_system_options options;
+    options.worker_count = 1;
+    options.profile_scheduler = true;
+    job_system pool{options};
+    promise_gate release_root;
+    promise_gate release_last;
+    std::promise<detail::scheduler*> entered;
+    auto runtime_ready = entered.get_future();
+    std::promise<void> children_retired;
+    auto last_started = children_retired.get_future();
+
+    /// @brief Test-owned signals remain alive until the controlled worker and waiter join.
+    struct input
+    {
+        std::promise<detail::scheduler*>* entered; ///< Publishes the protected waiter registry.
+        std::promise<void>* retired;   ///< Last FIFO body starts after earlier leaves retire.
+        std::shared_future<void> root; ///< Hold parent admission until the waiter registers.
+        std::shared_future<void> last; ///< Prevent root completion and idle during observation.
+    };
+
+    const auto root = pool.dispatcher().run(
+        "parent", input{&entered, &children_retired, release_root.future(), release_last.future()},
+        [](job_context& context, input& data)
+        {
+            data.entered->set_value(detail::current_scheduler);
+            data.root.wait();
+            for (int index = 0; index < 7; ++index)
+            {
+                context.spawn("leaf",
+                              [](job_context&)
+                              {
+                              });
+            }
+
+            context.spawn("last", &data,
+                          [](job_context&, input*& parent)
+                          {
+                              parent->retired->set_value();
+                              parent->last.wait();
+                          });
+        });
+    const auto entered_status = runtime_ready.wait_for(std::chrono::seconds{3});
+    if (entered_status != std::future_status::ready)
+    {
+        release_root.open();
+        release_last.open();
+        pool.shutdown();
+    }
+
+    ASSERT_EQ(entered_status, std::future_status::ready);
+    auto* runtime = runtime_ready.get();
+    std::jthread waiter{[&, idle = GetParam()]
+                        {
+                            if (idle)
+                            {
+                                pool.wait_idle();
+                            }
+                            else
+                            {
+                                root.wait();
+                            }
+                        }};
+    bool registered = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    while (!registered && std::chrono::steady_clock::now() < deadline)
+    {
+        {
+            const std::lock_guard lock{runtime->mutex};
+            registered = runtime->progress_waiters != 0;
+        }
+        std::this_thread::yield();
+    }
+
+    const auto before = pool.profile_report().coordinator_notify_all;
+    release_root.open();
+    const auto last_status = last_started.wait_for(std::chrono::seconds{3});
+    const auto after = pool.profile_report().coordinator_notify_all;
+    release_last.open();
+    waiter.join();
+    root.wait();
+    EXPECT_TRUE(registered);
+    EXPECT_EQ(last_status, std::future_status::ready);
+    EXPECT_EQ(after, before);
+}
+
+INSTANTIATE_TEST_SUITE_P(wait_kinds, joined_wakeup_tests, testing::Bool());
 
 /// @brief Busy workers need no wakeup, and an unmet prerequisite creates no eligible work.
 TEST(wakeup_tests, busy_worker_admission_does_not_notify_workers)

@@ -64,6 +64,8 @@ Outstanding work is tracked in [Jobs](https://github.com/ocarizr/atlas-ui/issues
 - [Sealed graphs](job_graphs.md)
 - [Scheduling and cancellation](job_scheduling.md)
 - [Scheduler wakeup measurements and acceptance limits](job_wakeup_measurements.md)
+- [Consumer budgets and the shared acceptance gate](job_consumer_acceptance.md)
+- [Completion-wait notification measurements](job_completion_measurements.md)
 - [Admission limits, retained records and backpressure](job_admission.md)
 - [Callbacks](job_callbacks.md)
 - [Workloads and measurement](job_workloads.md)

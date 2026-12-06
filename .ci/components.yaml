@@ -158,6 +158,8 @@ components:
   jobs-benchmark:
     paths:
     - benchmarks/jobs/**
+    - scripts/dev/job_consumer_budget.py
+    - tests/tooling/test_job_consumer_budget.py
     - tests/tooling/test_range_study.py
     - tests/tooling/test_task_storage_study.py
     depends_on:
@@ -461,6 +463,7 @@ components:
     paths:
     - docs/job_orchestration.md
     - docs/job_orchestration_measurements.md
+    - docs/job_completion_measurements.md
     - docs/job_range_policy.md
     - docs/job_range_policy_measurements.md
     - docs/job_admission.md

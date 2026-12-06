@@ -64,15 +64,23 @@ accounting; it does not provide bulk task admission.
 
 Worker-affine callback publication broadcasts on the worker condition when workers
 are waiting, since only the origin worker can deliver the callback. Caller-affine
-publication signals coordinators. Terminal publication, observer delivery and
-bounded-record cleanup also signal waiting coordinators. Coordinator signals use
-broadcasts because waiters can have different task, idle or mailbox predicates.
+publication signals coordinators. Direct-task terminal publication broadcasts
+only if coordinators are registered and either a pending wait was recorded on
+that task or the pool is idle. The task's wait flag remains set until terminal
+publication; a coordinator may pump its mailbox between waits. A child becoming
+terminal cannot by itself satisfy its unfinished parent's wait. Every waiter on
+the completed task remains eligible for the broadcast. Legacy completion,
+observer delivery and bounded-record cleanup retain their progress signals.
+Coordinator signals use broadcasts because waiters can have different task, idle
+or mailbox predicates.
 These progress events do not wake workers unless they also publish eligible work.
 
 Explicit signal counts and worker eligibility checks are available through
 [scheduler profiling](job_profiling.md#scheduler-attribution). They do not count
 threads awakened by the OS. See the [wakeup measurements](job_wakeup_measurements.md)
 for measured costs, regressions and acceptance limits.
+The [consumer completion-wait comparison](job_completion_measurements.md) records
+the scoped reduction and the outstanding shared performance gate.
 
 ## Priorities and fairness
 

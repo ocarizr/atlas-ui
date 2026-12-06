@@ -221,6 +221,10 @@ combined runtime snapshots and opt-in scheduler lock/stage distributions.
 Task timing remains available with those diagnostics disabled.
 
 Worker readiness and coordinator completion/drain waits use separate conditions.
+Direct-task terminal publication skips coordinator broadcasts when no pending
+wait was recorded on that task and the pool remains busy. A sticky per-task flag
+also covers coordinators temporarily pumping their mailboxes. Mailbox publication,
+observer retirement and bounded-record retirement retain their separate signals.
 Shared-ready publication limits notification calls to new entries and waiting workers;
 worker-affine callbacks retain broadcasts to reach their origin. See the
 [notification contract](../../docs/job_scheduling.md#worker-and-coordinator-notifications)

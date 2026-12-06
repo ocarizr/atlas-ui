@@ -117,6 +117,7 @@ void scheduler::wait_for(const std::shared_ptr<task_state>& task)
         else
         {
             ++progress_waiters;
+            task->completion_wait_requested = true;
             progress.wait(lock,
                           [&]
                           {

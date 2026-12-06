@@ -266,3 +266,15 @@ meets the simultaneous 10% P50/P95 goal. Some P99 cases regress; the follow-up
 retains those observations and six further alternating pairs rather than treating
 allocation savings as acceptance. One quiet four-worker resize/chunks run reaches
 2505.2 microseconds P95, above the unchanged 2.5 ms limit. #46 remains open.
+
+## Completion-wait follow-up
+
+The [completion-wait comparison](job_completion_measurements.md) repeats the same
+consumer goals after suppressing direct-task completion broadcasts that cannot
+satisfy a registered wait or the idle predicate. It also supplies a local
+`python -m scripts.dev.job_consumer_budget` evaluator for raw policy samples.
+That evaluator checks the recorded policy timing goals only: it cannot certify
+output correctness, scheduler crossover, complete memory accounting or #35's
+shared acceptance. Synthetic correctness/schema tests do not enforce host timing
+thresholds in ordinary CI. The shared gate remains open until all agreed goals
+and outstanding evidence are satisfied.
