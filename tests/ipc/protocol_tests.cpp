@@ -6,8 +6,39 @@
 #include <atlas/ipc/grpc_client.hpp>
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <grpc/grpc.h>
 #include <session.grpc.pb.h>
 #include <string>
+#include <thread>
+
+namespace
+{
+/// @brief Keep the runtime alive through client destruction and join its asynchronous cleanup.
+class grpc_protocol_tests : public ::testing::Test
+{
+  protected:
+    /// @brief Own one runtime reference before any channel or credentials are constructed.
+    void SetUp() override
+    {
+        grpc_init();
+    }
+
+    /// @brief Drain the runtime after test-local clients are gone, before process teardown.
+    void TearDown() override
+    {
+        grpc_shutdown();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while (grpc_is_initialized() != 0 && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+
+        EXPECT_EQ(grpc_is_initialized(), 0)
+            << "gRPC runtime cleanup did not finish before process exit";
+    }
+};
+} // namespace
 
 /// @brief Verify round trips the versioned session envelope.
 TEST(protocol_tests, round_trips_the_versioned_session_envelope)
@@ -29,7 +60,7 @@ TEST(protocol_tests, rejects_malformed_wire_data)
 }
 
 /// @brief Verify creates the generated grpc client without sending requests.
-TEST(protocol_tests, creates_the_generated_grpc_client_without_sending_requests)
+TEST_F(grpc_protocol_tests, creates_the_generated_grpc_client_without_sending_requests)
 {
     const auto channel = grpc::CreateChannel("localhost:1", grpc::InsecureChannelCredentials());
     const auto client = atlas::preview::PreviewControl::NewStub(channel);
