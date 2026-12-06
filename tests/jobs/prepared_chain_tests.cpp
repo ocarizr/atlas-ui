@@ -22,8 +22,11 @@ TEST(prepared_chain_tests, fifo_transfer_preserves_addresses_and_reuses_empty_so
     source.push_back(std::make_unique<int>(4));
     destination.append(source);
     auto moved = std::move(destination);
+    // Chain moves explicitly empty the source; verify that contract and immediate reuse.
+    // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     EXPECT_TRUE(destination.empty());
     destination.push_back(std::make_unique<int>(5));
+    // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     moved.append(destination);
     const std::array expected{3, 1, 2, 4, 5};
     std::size_t index = 0;
@@ -80,8 +83,11 @@ TEST(prepared_chain_tests, move_assignment_retires_destination_once)
         destination.push_back(std::make_unique<retirement>(&retired));
         destination = std::move(source);
         EXPECT_EQ(retired, 1U);
+        // Move assignment also guarantees an empty source that accepts new nodes.
+        // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         EXPECT_TRUE(source.empty());
         source.push_back(std::make_unique<retirement>(&retired));
+        // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     }
     EXPECT_EQ(retired, 3U);
 }
