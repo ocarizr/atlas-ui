@@ -90,8 +90,11 @@ mutex are outside these under-lock distributions.
 
 Notification counters `notify_one` and `notify_all` cover explicit worker
 `available` condition calls. `coordinator_notify_all` separately counts broadcasts
-on the coordinator completion/drain/caller-mailbox condition when coordinators
-are waiting. Before the wait-domain separation, the worker counters also included
+to registered idle/drain waits, including affine publication that requires the
+origin to pump its mailbox. `coordinator_notify_one` counts targeted task/mailbox
+signals. `worker_wait_calls` counts entries into the condition/stop-token wait
+machinery; ready workers bypass that machinery. Before the wait-domain separation,
+the worker counters also included
 coordinator/result and affine waiters; historical totals need that context.
 These counters do not count threads actually woken. Worker wait counters distinguish
 initially ineligible waits and eligibility checks after mutex reacquisition; predicate
@@ -110,6 +113,10 @@ the measured `try_lock` path change contention. Fixed histogram storage is
 allocated once per enabled runtime and reported separately. Disabled runtimes
 skip diagnostic clocks/updates and allocate no histogram storage.
 Basic scheduler synchronization and the public statistics/timing contract remain.
+Ordinary coordinator task waits use a stack-owned native condition without a
+heap auxiliary lock. Profiled task waits use a measured condition adapter, including
+its auxiliary allocation, to preserve lock hold/reacquisition attribution. These
+intrusive costs are excluded from the uninstrumented primary performance samples.
 
 ## Disabled paths and compatibility
 
@@ -157,6 +164,7 @@ $probe = '../atlas-job-profile/benchmarks/jobs_diagnostics/Release/atlas_jobs_ov
 & $probe --scopes > ../atlas-job-profile/job-scopes.xml
 & $probe --allocation-paths > ../atlas-job-profile/job-allocation-paths.xml
 & $probe --trace > ../atlas-job-profile/job-causal.json
+& $probe --workload-trace > ../atlas-job-profile/job-range-burst.json
 ```
 
 Keep the selected configuration's vendor DLLs on PATH. The ordinary timing mode
@@ -197,6 +205,36 @@ Add `--trace-processor <path>` to `python -m scripts.dev.job_profile_report
 CLI explicitly; validation never downloads it. The known trace combines two
 runtimes, dependency chains, fan-in and child joins, and requires every flow to
 import without errors.
+
+`--workload-trace` captures a separate four-producer burst of 8,192 elements per
+producer, grain 32 and eight arithmetic rounds, using the same seeded element
+kernel as the uninstrumented range study. It requires exactly 1,028 complete
+root/chunk records, zero dropped/pending records and exact output. Native capture
+is intrusive; this single burst is not a warmed steady-state timing distribution
+or CPU function sampling. Inspect its queue/body/join tracks and causal flows
+alongside the separately collected stage histograms. The schema check validates
+this export as well as the small dependency/parent graph.
+
+The separate `atlas_jobs_memory_benchmark` executable owns replacement new/delete
+with generation-tagged requested-byte ownership. It warms the pool, holds all
+workers behind controlled diagnostic latches, fills capacities 64/1,024, checks
+1,024 immediate rejections and then drains three recovery waves with one/four
+workers. It reports allocation calls, cumulative requested bytes, peak live bytes,
+terminal retained bytes and zero live task bytes after handles and worker storage
+retire. Pool setup uses a separate generation and must also drain on teardown.
+The observer self-check covers default and over-alignment, array requests and
+late frees after changing generations.
+
+This fixed-label/payload census excludes observer prefixes, alignment padding,
+allocator overhead, CRT/DLL/native allocations and process RSS. Its host handle
+array is allocated before the task census. The admission bound counts records,
+not arbitrary user payload bytes. The replacement allocator never links into
+primary timing executables. Checked-STL configurations can allocate temporary
+string proxies while forwarding labels before admission; rejection calls/bytes
+are reported separately and must leave no live bytes or admitted records. The
+unchecked primary configuration additionally requires zero rejection allocations.
+`jobs-memory.smoke` checks ownership/rejection/drain
+invariants without timing assertions.
 
 For before/after evidence, keep the workload, sampling parameters and build policy
 identical and alternate whole-executable order. Prefer identical benchmark sources;

@@ -180,7 +180,7 @@ std::shared_ptr<detail::graph_state> job_graph::snapshot() const
         }
 
         state->pending.emplace_back();
-        node.entry = std::prev(state->pending.end());
+        node.entry = state->pending.last();
         node.entry->callback = source.callback;
         node.entry->index = index;
     }

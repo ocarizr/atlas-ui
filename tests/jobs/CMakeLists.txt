@@ -17,7 +17,10 @@ add_executable(atlas_jobs_tests execution_tests.cpp failure_tests.cpp lifecycle_
     completion_wait_tests.cpp
     observer_tests.cpp admission_tests.cpp admission_scope_tests.cpp
     admission_concurrency_tests.cpp profile_tests.cpp wakeup_tests.cpp task_storage_tests.cpp
-    late_callback_storage_tests.cpp context_ownership_tests.cpp
+    late_callback_storage_tests.cpp context_ownership_tests.cpp worker_wait_tests.cpp prepared_chain_tests.cpp
+    targeted_wait_tests.cpp
+    range_admission_tests.cpp
+    prepared_queue_tests.cpp
     "${PROJECT_SOURCE_DIR}/benchmarks/jobs/phased_workload.cpp")
 target_include_directories(atlas_jobs_tests PRIVATE "${PROJECT_SOURCE_DIR}/benchmarks/jobs")
 target_link_libraries(atlas_jobs_tests PRIVATE atlas::jobs GTest::gtest_main)
@@ -28,7 +31,7 @@ gtest_discover_tests(atlas_jobs_tests
     PROPERTIES LABELS jobs TIMEOUT 20)
 
 # Allocation failure interception is confined to this executable and its origin thread.
-add_executable(atlas_jobs_storage_failure_tests storage_failure_tests.cpp allocation_faults.cpp)
+add_executable(atlas_jobs_storage_failure_tests storage_failure_tests.cpp range_storage_failure_tests.cpp allocation_faults.cpp)
 target_link_libraries(atlas_jobs_storage_failure_tests PRIVATE atlas::jobs GTest::gtest_main)
 atlas_configure_test(atlas_jobs_storage_failure_tests)
 gtest_discover_tests(atlas_jobs_storage_failure_tests

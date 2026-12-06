@@ -13,15 +13,26 @@ int main(int argc, char** argv)
         const bool smoke = argc == 2 && std::string_view{argv[1]} == "--smoke";
         const bool scope = argc == 2 && std::string_view{argv[1]} == "--scopes";
         const bool trace = argc == 2 && std::string_view{argv[1]} == "--trace";
+        const bool workload_trace = argc == 2 && std::string_view{argv[1]} == "--workload-trace";
         const bool allocation = argc == 2 && std::string_view{argv[1]} == "--allocation-paths";
         const bool scope_smoke = argc == 2 && std::string_view{argv[1]} == "--scopes-smoke";
-        if (argc > 2 || (argc == 2 && !smoke && !scope && !trace && !allocation && !scope_smoke))
+        if (argc > 2 || (argc == 2 && !smoke && !scope && !trace && !workload_trace &&
+                         !allocation && !scope_smoke))
         {
-            throw std::invalid_argument{"use --smoke, --scopes, --scopes-smoke, "
-                                        "--allocation-paths, --trace or no arguments"};
+            throw std::invalid_argument{
+                "use --smoke, --scopes, --scopes-smoke, "
+                "--allocation-paths, --trace, --workload-trace or no arguments"};
         }
 
-        if (trace)
+        if (workload_trace)
+        {
+#ifdef ATLAS_OVERHEAD_BASELINE
+            throw std::invalid_argument{"Workload trace is unavailable in the legacy baseline"};
+#else
+            atlas::jobs_diagnostics::benchmarks::workload_trace(std::cout);
+#endif
+        }
+        else if (trace)
         {
 #ifdef ATLAS_OVERHEAD_BASELINE
             throw std::invalid_argument{"Causal export is unavailable in the baseline"};

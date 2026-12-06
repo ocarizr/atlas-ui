@@ -63,6 +63,11 @@ Each submission's reservation is indivisible: a surviving marker retains the
 whole reservation, including that submission's prerequisite/join charges, even
 if its task object has already been destroyed.
 
+Direct tasks retain this charge inline in their existing cycle marker, shared
+by task/result and parent/dependency ownership. No additional heap lease is
+required. Legacy independent callbacks/results and graph snapshots retain their
+shared heap leases. These are storage mechanisms, not different charged units.
+
 Dropping handles and draining accepted work with `wait_idle()` returns capacity
 when no result/failure/marker owners remain. Bounded mode includes worker/caller
 dispatch storage cleanup in idle/shutdown draining. Concurrent producers can
@@ -93,8 +98,14 @@ prepared storage and return its reservation without changing accepted counts or
 parent joins. Cleanup stays outside scheduler locks.
 
 A sealed graph is reserved and snapshotted as one operation. Rejection never
-publishes a subset of nodes. Incremental child/range fan-out instead admits one
-child at a time. If a later child is rejected and the body does not catch the
+publishes a subset of nodes. Explicit incremental child calls admit individually.
+Built-in ready range fan-out prepares groups of at most eight children on the
+worker stack and publishes each prepared prefix under one commit lock. Capacity
+is still reserved per child; a group is not an indivisible budget unit. A later
+preparation, capacity or identity failure publishes the earlier prepared children,
+releases the rejected remainder and preserves registration/error ordering. A
+failure while buffering labels/callables also flushes its earlier buffered prefix.
+No worker waits for capacity. If a later child is rejected and the body does not catch the
 exception, the parent records it, joins every previously accepted child,
 releases owned input/scratch and then
 publishes failure. Accepted children may have written their disjoint outputs;
@@ -105,6 +116,13 @@ drops required work or executes rejected work inline. A rejected submission thro
 observed through `job_error` from its handle's `wait()`; inspect `cause()` or
 `exception()` for the selected original failure. Normal failure precedence still
 applies if other accepted descendants also fail.
+
+One active range scope can additionally hold at most eight buffered callable/label
+requests before their task-record reservations. These are fixed stack slots;
+their owned labels or nontrivial binding storage can allocate before reservation,
+just as individual API input binding can. The record limit does not bound those
+user-dependent bytes or worker stack storage. The measured fixed-label metadata
+census and its exclusions are in the [revision report](job_scheduler_revision_measurements.md).
 
 The same rule applies to notifications and continuations: registration itself can
 fail, and already accepted registrations still drain. Children admitted during

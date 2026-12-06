@@ -1,5 +1,10 @@
 # Completion-wait notification measurements
 
+This is the preceding sticky-wait-flag comparison. The subsequent
+[three-revision report](job_scheduler_revision_measurements.md) records sentinel-free
+metadata, targeted coordinator waits, grouped ready publication and the expanded
+admission memory/latency evidence for #34 as well as the shared gate.
+
 The shared [consumer acceptance gate](job_consumer_acceptance.md) remains **unmet**.
 The candidate suppresses direct-task completion broadcasts that cannot satisfy
 a recorded task wait or the idle predicate. Controlled tests remove seven

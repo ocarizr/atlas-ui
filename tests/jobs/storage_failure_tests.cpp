@@ -1,4 +1,5 @@
 /** @file @brief Fail each origin-side preparation allocation without publishing partial work. */
+#include "../../libs/jobs/src/coordinator_waiter.hpp"
 #include "../../libs/jobs/src/task_state.hpp"
 #include "../../libs/jobs/src/thread_identity.hpp"
 #include "allocation_faults.hpp"
@@ -7,6 +8,35 @@
 
 namespace atlas::jobs::tests
 {
+/// @brief Ordinary pending waits need no heap-owned auxiliary condition/mutex storage.
+TEST(storage_allocation_tests, unprofiled_coordinator_wait_storage_does_not_allocate)
+{
+    const auto before = allocation_requests();
+    detail::coordinator_waiter waiter{nullptr};
+    EXPECT_EQ(allocation_requests(), before);
+}
+
+/// @brief Empty links must not allocate sentinels before a dependency exists.
+template <typename Chain> class empty_dependency_storage_tests : public testing::Test
+{
+};
+
+/// @brief Both dependency directions must remain allocation-free when empty.
+using dependency_chains =
+    testing::Types<decltype(detail::task_state::subscribers),
+                   decltype(detail::task_state::waits_for), detail::ready_queue>;
+TYPED_TEST_SUITE(empty_dependency_storage_tests, dependency_chains);
+
+/// @brief Retained roots pay only for populated metadata, regardless of toolchain list layout.
+TYPED_TEST(empty_dependency_storage_tests, empty_chain_allocates_no_storage)
+{
+    const auto before = allocation_requests();
+    TypeParam links;
+    const auto after = allocation_requests();
+    EXPECT_TRUE(links.empty());
+    EXPECT_EQ(after, before);
+}
+
 /// @brief Empty submission scaffolding needs no list heads before dependency/parent use is known.
 TEST(storage_allocation_tests, empty_submission_does_not_allocate_link_lists)
 {
@@ -27,6 +57,64 @@ TEST(storage_allocation_tests, small_trivial_task_binding_does_not_allocate)
                                  [](job_context&, std::uint64_t&)
                                  {
                                  });
+    const auto requests = allocation_requests() - before;
+    EXPECT_TRUE(static_cast<bool>(body));
+    EXPECT_EQ(requests, 0U);
+}
+
+/// @brief A range root's span, policy and capture-free callback fit the validated inline budget.
+TEST(storage_allocation_tests, five_word_trivial_binding_does_not_allocate)
+{
+    const auto before = allocation_requests();
+    auto body = detail::bind_job(
+        std::array<std::uintptr_t, 5>{},
+        +[](job_context&, std::array<std::uintptr_t, 5>&)
+        {
+        });
+    const auto requests = allocation_requests() - before;
+    EXPECT_TRUE(static_cast<bool>(body));
+    EXPECT_EQ(requests, 0U);
+}
+
+/// @brief Direct-task capacity ownership resides in already required task/cycle storage.
+TEST(storage_allocation_tests, bounded_roots_need_no_separate_heap_lease)
+{
+    std::array<std::size_t, 2> requests{};
+    for (std::size_t index = 0; index < requests.size(); ++index)
+    {
+        job_system_options options;
+        options.worker_count = 1;
+        options.max_admission_records = index ? 64 : 0;
+        job_system pool{options};
+        auto jobs = pool.dispatcher();
+        jobs.fence("warm", {}).wait();
+        pool.wait_idle();
+        const auto before = allocation_requests();
+        auto task = jobs.fence("root", {});
+        requests[index] = allocation_requests() - before;
+        task.wait();
+        pool.wait_idle();
+        task = {};
+        EXPECT_EQ(pool.statistics().admission_records, 0U);
+    }
+
+    EXPECT_EQ(requests[1], requests[0]);
+}
+
+/// @brief Single-task range roots need the same origin allocations as an ordinary borrowed root.
+TEST(storage_allocation_tests, range_root_does_not_allocate_a_duplicate_label_or_payload)
+{
+    std::array<int, 2> values{};
+    const auto function = +[](job_context&, std::span<int>&)
+    {
+    };
+    using payload_type = detail::range_payload<int, decltype(function)>; ///< Actual built-in root.
+    // Bind the actual root payload without counting checked-STL string proxies
+    // created by the public API's extra forwarding level.
+    EXPECT_LE(sizeof(payload_type), 5 * sizeof(void*));
+    const auto before = allocation_requests();
+    auto body = detail::bind_job(payload_type{values, {1}, function},
+                                 &detail::run_ranges<int, decltype(function)>);
     const auto requests = allocation_requests() - before;
     EXPECT_TRUE(static_cast<bool>(body));
     EXPECT_EQ(requests, 0U);
@@ -85,11 +173,8 @@ TEST(storage_allocation_tests, roots_avoid_empty_dependency_index)
     auto dependent = jobs.fence("next", std::span{&source, 1});
     const auto dependent_requests = allocation_requests() - before;
     dependent.wait();
-    before = allocation_requests();
-    std::list<detail::dependency_link> links, retired;
-    const auto link_heads = allocation_requests() - before;
-    // An edge needs two link-list heads plus successor and cycle nodes; roots need neither head.
-    EXPECT_EQ(dependent_requests, root_requests + 2 + link_heads);
+    // An edge needs only its successor and cycle nodes, without empty container allocations.
+    EXPECT_EQ(dependent_requests, root_requests + 2);
 }
 
 /// @brief Reentrant observation during payload destruction detects cleanup under scheduler locks.

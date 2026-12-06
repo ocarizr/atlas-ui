@@ -26,7 +26,7 @@ class priority_queue
     void push(ready_queue& entries, job_priority priority) noexcept
     {
         auto& destination = queues_[static_cast<std::size_t>(priority)];
-        destination.splice(destination.end(), entries);
+        destination.append(entries);
     }
 
     /// @brief Return current ready-entry counts indexed by high/normal/background priority.
@@ -61,7 +61,7 @@ class priority_queue
                     --credits_[index];
                     ++dispatched[index];
                     ++dispatch_count;
-                    destination.splice(destination.end(), source, source.begin());
+                    destination.take(source, source.begin());
                     return;
                 }
             }

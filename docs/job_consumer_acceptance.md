@@ -1,5 +1,10 @@
 # Range policy consumer acceptance
 
+The [subsequent scheduler revisions](job_scheduler_revision_measurements.md)
+repeat these unchanged consumer goals alongside admission, metadata, queue and
+useful-work crossover measurements. Their correctness and allocation results
+must be assessed separately from this timing gate.
+
 ## Pre-comparison scope and targets
 
 The policy comparison uses the authored 2,329-node resize/reflow preview and

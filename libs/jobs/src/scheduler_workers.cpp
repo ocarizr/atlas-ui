@@ -39,10 +39,10 @@ void scheduler::notify_ready(std::size_t count)
     }
 }
 
-/// @brief Under mutex, broadcast to coordinators with distinct completion/mailbox predicates.
+/// @brief Under mutex, broadcast when registered drain waits can observe the idle predicate.
 void scheduler::notify_progress()
 {
-    if (progress_waiters)
+    if (idle_waiters && is_idle())
     {
         if (profile)
         {
@@ -134,33 +134,44 @@ void scheduler::run(const std::stop_token& stop, ready_queue& work, std::size_t 
     {
         {
             std::unique_lock lock{mutex};
-            bool initial_check = true;
-            auto previous_acquisition = mutex.acquisition_sequence();
-            ++parked_workers;
-            const bool eligible = available.wait(
-                lock, stop,
-                [&]
+            bool eligible = !queue.empty() || !mailbox->ready.empty();
+            if (!eligible)
+            {
+                bool initial_check = true;
+                auto previous_acquisition = mutex.acquisition_sequence();
+                ++parked_workers;
+                if (profile)
                 {
-                    const bool eligible = !queue.empty() || !mailbox->ready.empty();
-                    if (profile)
-                    {
-                        if (initial_check)
-                        {
-                            profile->parks.fetch_add(eligible ? 0U : 1U, std::memory_order_relaxed);
-                        }
-                        else if (previous_acquisition != mutex.acquisition_sequence())
-                        {
-                            profile->wake_checks.fetch_add(1, std::memory_order_relaxed);
-                            profile->empty_checks.fetch_add(eligible ? 0U : 1U,
-                                                            std::memory_order_relaxed);
-                        }
-                    }
+                    profile->wait_calls.fetch_add(1, std::memory_order_relaxed);
+                }
 
-                    initial_check = false;
-                    previous_acquisition = mutex.acquisition_sequence();
-                    return eligible;
-                });
-            --parked_workers;
+                eligible = available.wait(
+                    lock, stop,
+                    [&]
+                    {
+                        const bool eligible = !queue.empty() || !mailbox->ready.empty();
+                        if (profile)
+                        {
+                            if (initial_check)
+                            {
+                                profile->parks.fetch_add(eligible ? 0U : 1U,
+                                                         std::memory_order_relaxed);
+                            }
+                            else if (previous_acquisition != mutex.acquisition_sequence())
+                            {
+                                profile->wake_checks.fetch_add(1, std::memory_order_relaxed);
+                                profile->empty_checks.fetch_add(eligible ? 0U : 1U,
+                                                                std::memory_order_relaxed);
+                            }
+                        }
+
+                        initial_check = false;
+                        previous_acquisition = mutex.acquisition_sequence();
+                        return eligible;
+                    });
+                --parked_workers;
+            }
+
             if (!eligible)
             {
                 break;

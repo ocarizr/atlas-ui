@@ -4,7 +4,7 @@
 
 Small trivially copyable task inputs can live directly inside their type-erased
 callable. The binding path no longer creates a separate shared payload for
-inputs up to three pointer slots (24 bytes on the validated x64 target).
+inputs up to five pointer slots (40 bytes on the validated x64 target).
 Completion binding uses one pointer slot because it also retains the source
 handle and outcome filter. Both paths require copyable, trivially copyable
 input/callable types, pointer-compatible alignment and a callable no larger than
@@ -42,14 +42,19 @@ after runtime teardown. Registered guards retain the registry and existing
 conflict/escape detection; these changes do not disable the checker or relax
 callback-context validation.
 
-Submission scaffolding also prepares transient link lists only when needed.
-Prerequisite submissions construct their pending/retired lists before acquiring
-the commit mutex; attached children similarly construct a parent-edge list before
-publication. Independent roots with no prerequisites construct neither. This
-avoids empty-list sentinel allocations on the validated standard library without
-moving allocation or user destruction into scheduler critical sections.
-Task-owned lists still support late dependencies, notifications and descendants.
-Admission charges and partial child admission are unchanged.
+Submission scaffolding and task-owned dependency chains allocate only populated
+links. Ready queues likewise avoid heap sentinels and transfer stable prepared
+nodes in O(1), including arbitrary pending graph entries. No allocation or user
+destruction moves into scheduler critical sections. Late dependencies,
+notifications and descendants retain their ownership rules.
+
+Range roots borrow their active label and fit the expanded inline payload budget.
+Ready chunk admission stages at most eight children on the worker stack, then
+publishes the prepared prefix under one mutex acquisition. Direct-task capacity
+ownership lives inline in its existing cycle marker. See the
+[storage contract](job_task_storage.md) for lifetime and partial-failure semantics,
+and the [revision measurements](job_scheduler_revision_measurements.md) for costs
+and remaining acceptance.
 
 ## Validation and comparison
 

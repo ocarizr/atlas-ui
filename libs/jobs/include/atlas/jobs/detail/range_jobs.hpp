@@ -41,8 +41,6 @@ void run_chunk(job_context& context, range_chunk<T, Function>& payload)
 /// @brief Owned range-dispatch metadata retained until all chunks join.
 template <typename T, typename Function> struct range_payload
 {
-    /// @brief Owned diagnostic label used when publishing the task.
-    job_label label;
     /// @brief Metric/workload storage owned by this scope or borrowed span input where specified.
     std::span<T> values;
     /// @brief Caller-selected number of elements per dispatched range chunk.
@@ -71,23 +69,58 @@ void run_ranges(job_context& context, range_payload<T, Function>& payload)
         return;
     }
 
-    for (std::size_t start = 0; start < payload.values.size();)
+    if (payload.policy.execution == range_execution::single_task)
     {
-        context.throw_if_cancelled();
-        const auto count = std::min(payload.policy.grain, payload.values.size() - start);
-        range_chunk<T, Function> chunk{payload.values.subspan(start, count), payload.function};
-        if (payload.policy.execution == range_execution::single_task)
+        for (std::size_t start = 0; start < payload.values.size();)
         {
+            context.throw_if_cancelled();
+            const auto count = std::min(payload.policy.grain, payload.values.size() - start);
+            range_chunk<T, Function> chunk{payload.values.subspan(start, count), payload.function};
             run_chunk(context, chunk);
-        }
-        else
-        {
-            context.spawn(job_label{payload.label.name + " [" + std::to_string(start) + "]",
-                                    payload.label.category},
-                          std::move(chunk), &run_chunk<T, Function>);
+            start += count;
         }
 
-        start += count;
+        return;
+    }
+
+    const auto label = range_access::label(context);
+    std::array<ready_task, ready_batch_capacity> requests;
+    std::size_t prepared = 0;
+    try
+    {
+        for (std::size_t start = 0; start < payload.values.size();)
+        {
+            context.throw_if_cancelled();
+            const auto count = std::min(payload.policy.grain, payload.values.size() - start);
+            range_chunk<T, Function> chunk{payload.values.subspan(start, count), payload.function};
+            requests[prepared] = {
+                job_label{std::string{label.first} + " [" + std::to_string(start) + "]",
+                          std::string{label.second}},
+                bind_job(std::move(chunk), &run_chunk<T, Function>)};
+            ++prepared;
+            start += count;
+            if (prepared == requests.size())
+            {
+                range_access::submit(context,
+                                     std::span{requests}.first(std::exchange(prepared, 0)));
+            }
+        }
+    }
+    catch (...)
+    {
+        // A later label/callable failure cannot discard earlier buffered children.
+        // Clear the count before publication: a failed partial admission must not retry them.
+        if (prepared)
+        {
+            range_access::submit(context, std::span{requests}.first(std::exchange(prepared, 0)));
+        }
+
+        throw;
+    }
+
+    if (prepared)
+    {
+        range_access::submit(context, std::span{requests}.first(prepared));
     }
 }
 
@@ -154,7 +187,7 @@ task_handle job_dispatcher::parallel_for(job_label label, std::span<T> values, r
                                          Function function) const
 {
     detail::require_range_policy(policy);
-    detail::range_payload<T, Function> payload{label, values, policy, std::move(function)};
+    detail::range_payload<T, Function> payload{values, policy, std::move(function)};
     detail::require_function(payload.function);
     return run(std::move(label), std::move(payload), &detail::run_ranges<T, Function>);
 }
@@ -166,7 +199,7 @@ task_handle job_context::parallel_for(job_label label, std::span<T> values, rang
                                       Function function) const
 {
     detail::require_range_policy(policy);
-    detail::range_payload<T, Function> payload{label, values, policy, std::move(function)};
+    detail::range_payload<T, Function> payload{values, policy, std::move(function)};
     detail::require_function(payload.function);
     return spawn(std::move(label), std::move(payload), &detail::run_ranges<T, Function>);
 }

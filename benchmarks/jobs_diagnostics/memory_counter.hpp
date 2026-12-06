@@ -1,0 +1,24 @@
+/** @file @brief Requested-byte census isolated from all primary timing executables. */
+#pragma once
+#include <cstddef>
+
+namespace atlas::jobs_diagnostics::benchmarks
+{
+/// @brief Requested C++ allocation bytes, excluding headers, allocator overhead and native memory.
+struct memory_snapshot
+{
+    std::size_t calls;     ///< Allocations belonging to this census generation.
+    std::size_t requested; ///< Cumulative requested bytes, not live memory.
+    std::size_t live;      ///< Requested bytes whose matching delete has not run.
+    std::size_t peak;      ///< Highest simultaneous requested-byte ownership.
+};
+
+/// @brief Start a distinct census; previous generations keep accounting for late releases.
+std::size_t begin_memory_census();
+/// @brief Stop charging new allocations without forgetting outstanding generations.
+void pause_memory_census() noexcept;
+/// @brief Read one generation after controlled task/worker joins for a stable observation.
+memory_snapshot read_memory_census(std::size_t generation);
+/// @brief Report the fixed observer header cost separately from requested allocation bytes.
+std::size_t memory_observer_header_bytes() noexcept;
+} // namespace atlas::jobs_diagnostics::benchmarks

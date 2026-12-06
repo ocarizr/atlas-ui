@@ -10,6 +10,7 @@
 #include <atlas/jobs/task_handle.hpp>
 
 #include <algorithm>
+#include <array>
 #include <concepts>
 #include <functional>
 #include <initializer_list>
@@ -54,6 +55,24 @@ namespace detail
 {
 /// @brief Type-erased executor callback; explicit input ownership is established before admission.
 using task_body = std::function<void(job_context&)>;
+/// @brief Bounded stack staging amortizes publication without changing logical chunk identity.
+inline constexpr std::size_t ready_batch_capacity = 8;
+
+/// @brief One ready child prepared by the built-in range adapter, without prerequisites.
+struct ready_task
+{
+    job_label label{""}; ///< Child owns its diagnostic name and category through observation.
+    task_body body;      ///< Bound input prepared outside scheduler publication locks.
+};
+
+/// @brief Internal range adapter borrows scope labels and stages ready children in bounded groups.
+struct range_access
+{
+    /// @brief Borrow immutable labels while the active callback and its descendants live.
+    static std::pair<std::string_view, std::string_view> label(const job_context& context);
+    /// @brief Prepare/publish at most eight ready children, joining every admitted prefix.
+    static void submit(const job_context& context, std::span<ready_task> requests);
+};
 
 /// @brief Reject null callback pointers before any work is admitted.
 ///
@@ -85,7 +104,7 @@ template <typename Data, typename Function> task_body bind_job(Data data, Functi
                   std::is_copy_constructible_v<Function> &&
                   // A borrowed pointer intentionally counts its pointer storage, not its target.
                   // NOLINTNEXTLINE(bugprone-sizeof-expression)
-                  sizeof(Data) <= 3 * sizeof(void*) && alignof(Data) <= alignof(void*) &&
+                  sizeof(Data) <= 5 * sizeof(void*) && alignof(Data) <= alignof(void*) &&
                   sizeof(Function) <= sizeof(void*) && alignof(Function) <= alignof(void*))
     {
         return
@@ -518,6 +537,7 @@ class job_context
 
   private:
     friend struct detail::scheduler;
+    friend struct detail::range_access;
     /// @brief Bind an executor-created context to its runtime and currently executing parent scope.
     job_context(std::weak_ptr<detail::scheduler> scheduler,
                 std::weak_ptr<detail::task_state> parent);
