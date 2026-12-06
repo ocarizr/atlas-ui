@@ -1,5 +1,13 @@
 # Range policy consumer acceptance
 
+On 2026-12-06, the project owner accepted the measured jobs-library gains and
+concluded #34, #35, #39, #42, #43 and #46 without requiring the remaining relative
+performance targets. See the [final acceptance decision](job_scheduler_revision_measurements.md).
+The original targets, failures and open-gate statements below are historical
+evidence, superseded for issue closure by that decision. Correctness and
+resource-lifetime requirements remain in force; no target is reclassified as
+passing and further optimization is separate work.
+
 The [subsequent scheduler revisions](job_scheduler_revision_measurements.md)
 repeat these unchanged consumer goals alongside admission, metadata, queue and
 useful-work crossover measurements. Their correctness and allocation results

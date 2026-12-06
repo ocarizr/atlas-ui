@@ -6,11 +6,20 @@ This report follows the completion-wait baseline in
 probes, tests and contracts. UI/renderer/streamer bodies, workload seeds, output
 checks, primary benchmark algorithms and execution-policy overrides are unchanged.
 
-The shared acceptance gate remains **unmet**. Four-worker/four-producer roots
+The original shared performance targets remain **unmet**. Four-worker/four-producer roots
 meet the selected 10% P50/P95 improvement goals and every admission comparison
 meets its recorded regression budget. Two chain configurations exceed their
-budgets; all four consumer policy-goal groups remain unmet. The candidate stays
-in a draft PR and the dependent issues remain open.
+budgets; all four consumer policy-goal groups remain unmet.
+
+On 2026-12-06, the project owner explicitly accepted the measured gains as
+sufficient to complete #34, #35, #39, #42, #43 and #46 and ended this optimization
+effort after three reviews. This decision supersedes the original requirement
+to keep those issues open until every relative performance target passes.
+Correctness, ownership, capacity and cleanup requirements remain in force;
+the documented chain regressions and unmet consumer targets are accepted
+limitations. No further optimization or benchmark cycle is required for these
+issues. This is a scope and acceptance decision, not evidence that additional
+optimization is impossible. PR integration remains a separate review/CI step.
 
 ## Scope and recorded limits
 
@@ -405,7 +414,11 @@ remains there. Requiring a 5% margin leaves regular at 128 while moving uneven
 from 128 to 32. That sensitivity criterion was selected during analysis. The
 grid does not establish a robust lower profitable minimum for both shapes.
 
-| Issue | Delivered here | Remaining acceptance |
+The following table preserves the technical disposition before the owner's
+acceptance decision above. Its timing gaps are accepted limitations rather
+than outstanding requirements for closing these issues.
+
+| Issue | Delivered here | Original acceptance gaps |
 | --- | --- | --- |
 | #34 | Capacity/recovery correctness, transient-failure lifetime, repeated requested-memory and admission measurements within the recorded limits | Integration/review alongside the shared delivery |
 | #35 | Three optimization reviews, corrected-source retest, complete synthetic/consumer reports | Chain regression budgets, profitable-work evidence and simultaneous consumer goals |
@@ -414,7 +427,8 @@ grid does not establish a robust lower profitable minimum for both shapes.
 | #43 | Targeted task/mailbox waits and ready-worker fast path | Shared latency/consumer budgets; no general wakeup-count win is claimed |
 | #46 | Explicit policies/overrides retained with complete crossover matrix | Simultaneous consumer improvements and robust useful-work crossover |
 
-This draft closes none of these issues. Further work must explain the chain
-regressions and satisfy or explicitly revise the acceptance scope. The recorded
-targets and client bodies remain unchanged. Ordinary CI validates correctness
-and schemas without host wall-time assertions.
+All six issues are considered complete under the revised acceptance scope.
+The recorded targets and measured results remain unchanged for historical
+comparison; they must not be reported as passing. Any future optimization is
+separate work. Ordinary CI validates correctness and schemas without host
+wall-time assertions.
