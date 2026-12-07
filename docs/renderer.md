@@ -58,6 +58,7 @@ optimization evidence are tracked in
 - [GPU resources](renderer_resources.md)
 - [Pipelines and passes](renderer_passes.md)
 - [Parallel recording](renderer_recording.md)
+- [Adjacent geometry and instance batching study](renderer_batching_study.md)
 - [Content preparation](renderer_content.md)
 - [Render host and readiness](render_host.md)
 - [Diagnostics policy](diagnostics_policy.md)
