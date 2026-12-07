@@ -42,6 +42,12 @@ uses 64 quads and three measured samples; the full run uses 64/1024/4096 quads a
 between samples; each sample completes its GPU fence before the next starts.
 No timing threshold is imposed in CI.
 
+The component's common build targets are `atlas_renderer` and `atlas_renderer_tests`.
+Native renderer tests depend on the study executable so their labelled smoke test
+is always built. `windows-portable` omits that dependency and the native study;
+it builds and runs the SDK-free renderer contracts without requesting a missing
+native target.
+
 All scenarios use a 1024 by 1024 RGBA8 target and groups of four overlapping
 translucent rectangles with different colors. `alpha` has one compatible run;
 `texture-clip-runs` changes sampled resource and scissor every 16 quads;
