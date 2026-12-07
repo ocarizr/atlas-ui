@@ -85,6 +85,7 @@ if(renderer-jobs IN_LIST atlas_requested_components OR renderer-readiness IN_LIS
 endif()
 if(renderer IN_LIST atlas_requested_components)
     add_subdirectory(benchmarks/renderer_batching)
+    add_subdirectory(benchmarks/renderer_uploads)
 endif()
 if(BUILD_TESTING)
     foreach(component accessibility localization editor-flow ui-content ui-scripting scripting ui-mvvm mvvm-content mvvm input ui-images ui-text ui window accessibility-host render-host renderer ui-renderer renderer-readiness memory memory-integration diagnostics asset-catalog jobs renderer-jobs jobs-diagnostics streaming renderer-content ipc dependencies application windows)

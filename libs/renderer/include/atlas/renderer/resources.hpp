@@ -6,6 +6,8 @@
 #include <atlas/renderer/renderer.hpp>
 #include <cstddef>
 #include <span>
+#include <stop_token>
+#include <variant>
 
 namespace atlas::renderer
 {
@@ -28,6 +30,13 @@ template <class Tag> struct resource_handle
 using buffer_handle = resource_handle<buffer_tag>;         ///< Typed GPU buffer identity.
 using texture_handle = resource_handle<texture_tag>;       ///< Typed 2D texture identity.
 using descriptor_handle = resource_handle<descriptor_tag>; ///< Typed texture SRV identity.
+
+/// @brief Borrowed full payload; copied before upload returns, in caller order.
+struct resource_upload
+{
+    std::variant<buffer_handle, texture_handle> destination; ///< Store-local target.
+    std::span<const std::byte> bytes; ///< Exact tight payload, including all texture mips.
+};
 
 /// @brief Device-wide queue completion value; unrelated to CPU job completion.
 struct completion_token
@@ -95,7 +104,7 @@ struct resource_limits
     std::uint64_t max_allocation_bytes =
         256ULL * 1024 * 1024; ///< Sum of aligned resource allocation requirements.
     std::uint64_t max_staging_bytes =
-        16ULL * 1024 * 1024; ///< Sum of in-flight upload footprint bytes.
+        16ULL * 1024 * 1024; ///< Retained upload ring capacity, including placement padding.
     void validate() const;   ///< Reject empty capacities and unrepresentable configurations.
 };
 
@@ -109,10 +118,12 @@ struct resource_statistics
     std::size_t retired_descriptors = 0; ///< SRV slots waiting for GPU completion.
     std::uint64_t allocation_bytes =
         0; ///< Charged aligned allocation ranges, including retired resources.
-    std::uint64_t staging_bytes = 0;   ///< Pending upload footprints.
+    std::uint64_t staging_bytes = 0;   ///< Occupied upload ring ranges, including batch padding.
     std::size_t pending_transfers = 0; ///< Retained command allocators/lists and optional staging.
     std::uint64_t reserved_heap_bytes =
         0; ///< Device-wide D3D12MA heap reservation; not the admission quota.
+    std::uint64_t staging_allocations = 0; ///< Cumulative upload ring allocations (zero or one).
+    std::uint64_t upload_submissions = 0;  ///< Cumulative accepted upload batches.
 };
 
 /// @brief SDK-free resource registry; all calls/destruction belong to the device coordinator.
@@ -137,6 +148,9 @@ class resource_store
         std::span<const std::byte> bytes); ///< Snapshot an exact payload into retained GPU staging.
     completion_token upload(texture_handle texture,
                             std::span<const std::byte> bytes); ///< Upload all mips in level order.
+    completion_token upload(std::span<const resource_upload> requests,
+                            std::stop_token cancellation = {}); ///< Atomic bounded batch; duplicate
+                                                                ///< targets and empty batches fail.
     completion_token
     transition(buffer_handle buffer,
                resource_state target); ///< Schedule an explicit resource-state transition.

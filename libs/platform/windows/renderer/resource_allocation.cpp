@@ -163,7 +163,7 @@ void native_resources::collect(std::uint64_t complete)
 
         staging_bytes -= iterator->bytes;
         iterator->destination.reset();
-        iterator->staging.Reset();
+        iterator->destinations.clear();
         iterator->bytes = 0;
         reusable.push_back(std::move(*iterator));
         iterator = pending.erase(iterator);
@@ -178,6 +178,8 @@ resource_statistics native_resources::statistics() const
     resource_statistics result;
     result.pending_transfers = pending.size();
     result.staging_bytes = staging_bytes;
+    result.staging_allocations = upload_ring ? 1U : 0U;
+    result.upload_submissions = upload_submissions;
     result.reserved_heap_bytes = local.Stats.BlockBytes + remote.Stats.BlockBytes;
     return result;
 }

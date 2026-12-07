@@ -56,6 +56,7 @@ optimization evidence are tracked in
 ## Reference guides
 
 - [GPU resources](renderer_resources.md)
+- [Upload batching and staging reuse study](renderer_upload_study.md)
 - [Pipelines and passes](renderer_passes.md)
 - [Parallel recording](renderer_recording.md)
 - [Adjacent geometry and instance batching study](renderer_batching_study.md)

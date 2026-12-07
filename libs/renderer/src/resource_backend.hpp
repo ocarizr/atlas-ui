@@ -12,6 +12,14 @@ class gpu_resource
     virtual ~gpu_resource() = default; ///< Release native allocation after its last safe owner.
 };
 
+/// @brief Validated target and scheduled state for a full upload.
+struct gpu_upload
+{
+    std::shared_ptr<gpu_resource> resource; ///< Retained destination.
+    resource_state before;                  ///< State before this batch.
+    std::span<const std::byte> bytes;       ///< Borrowed until snapshot completes.
+};
+
 /// @brief Platform transfer boundary; no storage access or worker-owned GPU waits.
 class resource_backend
 {
@@ -28,8 +36,8 @@ class resource_backend
     virtual void view(const std::shared_ptr<gpu_resource>& resource,
                       std::uint32_t index) = 0; ///< Create texture SRV at a reserved slot.
     virtual std::uint64_t
-    upload(const std::shared_ptr<gpu_resource>& resource, resource_state before,
-           std::span<const std::byte> bytes) = 0; ///< Retain staging and submit full upload.
+    upload(std::span<const gpu_upload> requests,
+           std::stop_token cancellation) = 0; ///< Snapshot and atomically submit a bounded batch.
     virtual std::uint64_t transition(const std::shared_ptr<gpu_resource>& resource,
                                      resource_state before,
                                      resource_state after) = 0; ///< Submit explicit barrier.

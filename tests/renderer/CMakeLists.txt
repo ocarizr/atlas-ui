@@ -3,8 +3,12 @@ target_sources(atlas_renderer_tests PRIVATE recording_plan_tests.cpp)
 target_include_directories(atlas_renderer_tests PRIVATE ${PROJECT_SOURCE_DIR}/libs/renderer/src)
 target_link_libraries(atlas_renderer_tests PRIVATE atlas::renderer GTest::gtest_main)
 if(ATLAS_BUILD_WINDOWS_INTEGRATION)
+    target_sources(atlas_renderer_tests PRIVATE ../platform/windows/renderer/upload_batch_tests.cpp)
+    target_sources(atlas_renderer_tests PRIVATE ../platform/windows/renderer/upload_ring_tests.cpp)
+    target_sources(atlas_renderer_tests PRIVATE ../platform/windows/renderer/upload_cancellation_tests.cpp)
     # Native profiles build the study before running its renderer-labelled smoke test.
     add_dependencies(atlas_renderer_tests atlas_renderer_batching_study)
+    add_dependencies(atlas_renderer_tests atlas_renderer_upload_study)
     target_sources(atlas_renderer_tests PRIVATE ../platform/windows/renderer/batching_geometry_tests.cpp
         ../platform/windows/renderer_batching/geometry.cpp)
     target_include_directories(atlas_renderer_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests/platform/windows/renderer_batching)
