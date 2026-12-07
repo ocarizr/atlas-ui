@@ -582,6 +582,9 @@ components:
     - content
   renderer:
     paths:
+    - benchmarks/renderer_batching/**
+    - tests/platform/windows/renderer_batching/**
+    - docs/renderer_batching_study.md
     - libs/renderer/**
     - libs/platform/windows/renderer/**
     - tests/renderer/**
