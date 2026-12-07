@@ -33,6 +33,10 @@ struct gpu_timing_statistics
 {
     std::uint64_t completed_frames = 0; ///< Fence-completed measured pass submissions.
     double last_duration_us = 0; ///< Latest completed GPU timestamp interval in microseconds.
+    std::uint64_t completed_passes = 0;  ///< Calibrated per-pass intervals exported successfully.
+    std::uint64_t dropped_intervals = 0; ///< Query, calibration, cancellation or capture losses.
+    std::uint64_t calibration_failures = 0; ///< Frames whose CPU alignment was rejected.
+    std::uint64_t cancelled_frames = 0;     ///< Instrumented frames abandoned before publication.
 };
 
 /// @brief One exclusive operation, borrowed until the executor joins all accepted work.

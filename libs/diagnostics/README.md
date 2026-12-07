@@ -183,6 +183,20 @@ instants `i`, and counters `C`; timestamps/durations are microseconds with
 nanosecond fractions. Chrome Trace Event JSON is a tool export format, independent
 of XML application content and YAML configuration. Open it in Perfetto's trace UI.
 
+`event_context::device_track` selects a separate `Device queue <id>` track for explicitly
+calibrated device intervals. Zero retains CPU thread attribution. Producers must
+translate timestamps into the profiler's steady-clock domain before calling
+`duration`; a device track does not perform clock conversion. `operation_scope`
+accepts optional borrowed correlation metadata whose text must outlive the scope.
+`flow` records explicit Chrome `s`/`f` endpoints. Export assigns numeric document-local
+IDs to each `(origin, id)` pair, retaining provenance in event arguments. CPU and
+device tracks share a numeric capture-local registry so neither aliases the other.
+Supply the same name, category and identity at both ends. Each endpoint shares
+the capture budgets; dropped endpoints remain visible in capture loss statistics.
+Export orders events by timestamp, placing complete slices before same-time flow
+endpoints so importers can bind connections. Device track names are export metadata
+in addition to the bounded recorded-event payload.
+
 Capture is thread-safe and bounded by event count (default 65,536) and captured
 string bytes (default 8 MiB). Track count is bounded by event capacity. These are
 logical capture limits, not process RSS or temporary export-copy budgets. Invalid

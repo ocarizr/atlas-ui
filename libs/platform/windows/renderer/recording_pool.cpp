@@ -48,7 +48,7 @@ void native_passes::collect()
             continue;
         }
 
-        if (const auto sample = iterator->timer.collect())
+        if (const auto sample = iterator->timer.collect(*resources->context, timings))
         {
             ++timings.completed_frames;
             timings.last_duration_us = *sample;
