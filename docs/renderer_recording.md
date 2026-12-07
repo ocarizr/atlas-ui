@@ -169,6 +169,20 @@ inspection verified numeric tracks/flow IDs, distinct CPU/GPU tracks, frame/pass
 parent identities and submission-to-GPU ordering. This small four-pass workload
 waited between frames; it validates correlation rather than GPU throughput.
 
+Both captures were also imported into Perfetto Trace Processor v59.1. Its `slice`
+table contained 20 GPU frames and 80 GPU passes per capture, and its `flow` table
+reconstructed all 20 `renderer.queue.submit` to `renderer.gpu.frame` connections.
+No nonzero error/fatal importer statistics were reported. Check reconstructed
+connections rather than only checking that JSON contains flow endpoints:
+
+```sql
+SELECT source.name AS source, destination.name AS destination, COUNT(*) AS count
+FROM flow
+JOIN slice AS source ON source.id = flow.slice_out
+JOIN slice AS destination ON destination.id = flow.slice_in
+GROUP BY source.name, destination.name;
+```
+
 ## Measurement and validation
 
 Build `atlas_renderer_benchmark` in Release and run directly for hardware or with
