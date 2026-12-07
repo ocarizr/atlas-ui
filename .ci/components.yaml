@@ -621,6 +621,7 @@ components:
     - renderer
     - jobs
     - streaming
+    - jobs-diagnostics
     build_targets:
     - atlas_renderer_jobs
     - atlas_renderer_jobs_tests
@@ -632,6 +633,7 @@ components:
     - renderer
     - jobs
     - streaming
+    - jobs-diagnostics
     vendors:
     - testing
     - graphics

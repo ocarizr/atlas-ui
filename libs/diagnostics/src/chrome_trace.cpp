@@ -5,6 +5,7 @@
 
 #include "profiling_state.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <locale>
 #include <ostream>
@@ -107,6 +108,22 @@ void write_json_string(std::ostream& output, std::string_view value)
 
 namespace
 {
+/// @brief Complete slices precede flow endpoints sharing their timestamp in importer order.
+int phase_order(char phase)
+{
+    switch (phase)
+    {
+        case 'X':
+            return 0;
+        case 's':
+            return 1;
+        case 'f':
+            return 2;
+        default:
+            return 3;
+    }
+}
+
 /// @brief Serialize nanosecond timestamps as microseconds without losing fractional precision.
 void write_microseconds(std::ostream& output, std::int64_t nanoseconds)
 {
@@ -116,7 +133,8 @@ void write_microseconds(std::ostream& output, std::int64_t nanoseconds)
 } // namespace
 
 /// @brief Serialize one captured event with phase-specific fields and timing metadata.
-void write_event(std::ostream& output, const captured_event& event, std::uint32_t process)
+void write_event(std::ostream& output, std::uint32_t process, const captured_event& event,
+                 std::uint64_t flow)
 {
     output << "{\"name\":";
     write_json_string(output, event.name);
@@ -134,6 +152,15 @@ void write_event(std::ostream& output, const captured_event& event, std::uint32_
     if (event.phase == 'i')
     {
         output << ",\"s\":\"t\"";
+    }
+
+    if (event.phase == 's' || event.phase == 'f')
+    {
+        output << ",\"id\":" << flow;
+        if (event.phase == 'f')
+        {
+            output << ",\"bp\":\"e\"";
+        }
     }
 
     output << ",\"args\":{";
@@ -154,6 +181,11 @@ void write_event(std::ostream& output, const captured_event& event, std::uint32_
         output << "\"id\":" << event.id << ",\"parent_id\":" << event.parent_id
                << ",\"priority\":" << event.priority << ",\"result\":";
         write_json_string(output, event.result);
+        if (event.device_track)
+        {
+            output << ",\"device_track\":" << event.device_track;
+        }
+
         if (!event.origin.empty())
         {
             output << ",\"origin\":";
@@ -176,17 +208,57 @@ namespace atlas::diagnostics
 void profiler::write_chrome_trace(std::ostream& output) const
 {
     std::vector<detail::captured_event> events;
+    std::map<std::uint64_t, std::uint64_t> devices;
     profile_statistics counts;
     {
         const std::lock_guard lock{impl_->mutex};
         events = impl_->events;
+        devices = impl_->devices;
         counts = impl_->counts;
     }
+    // Durations must precede same-time endpoints so importers can bind flows to their slices.
+    std::stable_sort(events.begin(), events.end(),
+                     [](const auto& left, const auto& right)
+                     {
+                         if (left.timestamp != right.timestamp)
+                         {
+                             return left.timestamp < right.timestamp;
+                         }
+
+                         const auto left_order = detail::phase_order(left.phase);
+                         const auto right_order = detail::phase_order(right.phase);
+                         if (left_order != right_order)
+                         {
+                             return left_order < right_order;
+                         }
+
+                         if (left.phase == 'X' && left.duration != right.duration)
+                         {
+                             return left.duration > right.duration;
+                         }
+
+                         return false;
+                     });
+    // Numeric flow IDs are document-local; provenance remains in the bounded event arguments.
+    std::map<std::pair<std::string_view, std::uint64_t>, std::uint64_t> flows;
     // A local classic-locale stream avoids mutating caller formatting or emitting grouped numbers.
     std::ostringstream document;
     document.imbue(std::locale::classic());
     document << "{\"traceEvents\":[";
     bool first = true;
+    for (const auto& [identity, track] : devices)
+    {
+        if (!first)
+        {
+            document << ',';
+        }
+
+        first = false;
+        document << "{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":" << impl_->options.process_id
+                 << ",\"tid\":" << track << ",\"args\":{\"name\":\"Device queue " << identity
+                 << "\"}}";
+    }
+
     for (const auto& event : events)
     {
         if (!first)
@@ -195,7 +267,16 @@ void profiler::write_chrome_trace(std::ostream& output) const
         }
 
         first = false;
-        detail::write_event(document, event, impl_->options.process_id);
+        std::uint64_t flow = 0;
+        if (event.phase == 's' || event.phase == 'f')
+        {
+            flow = flows
+                       .emplace(std::pair<std::string_view, std::uint64_t>{event.origin, event.id},
+                                flows.size() + 1)
+                       .first->second;
+        }
+
+        detail::write_event(document, impl_->options.process_id, event, flow);
     }
 
     document << "],\"displayTimeUnit\":\"ms\",\"metadata\":{\"dropped\":" << counts.dropped

@@ -33,7 +33,8 @@ class alignas(64) native_recording_task final : public recording_task
     void record() override
     {
         const diagnostics::operation_scope scope{destinations_,
-                                                 {"renderer.record.batch", "renderer.cpu_record"}};
+                                                 {"renderer.record.batch", "renderer.cpu_record"},
+                                                 timing_.timer.context()};
         if (timing_.first)
         {
             timing_.timer.begin(*context_.commands.Get());
@@ -43,7 +44,22 @@ class alignas(64) native_recording_task final : public recording_task
         context_.commands->SetDescriptorHeaps(1, heaps);
         for (const auto& section : sections_)
         {
+#if ATLAS_PROFILING_ENABLED
+            const auto measured = section.pass < gpu_frame_timer::max_passes;
+            const auto query = static_cast<std::uint32_t>(section.pass + 1);
+            if (measured && section.first)
+            {
+                timing_.timer.begin(*context_.commands.Get(), query);
+            }
+
+#endif
             owner_.record(context_, passes_[section.pass], section);
+#if ATLAS_PROFILING_ENABLED
+            if (measured && section.last)
+            {
+                timing_.timer.end(*context_.commands.Get(), query);
+            }
+#endif
         }
 
         if (timing_.last)
@@ -71,8 +87,6 @@ std::uint64_t native_passes::submit(std::span<const resolved_pass> passes,
                                     recording_executor* executor, recording_options options,
                                     const diagnostics::services& destinations)
 {
-    const diagnostics::operation_scope scope{destinations,
-                                             {"renderer.record.join", "renderer.cpu"}};
     resources->context->ensure_healthy("submit graphics passes");
     if (!executor)
     {
@@ -90,54 +104,70 @@ std::uint64_t native_passes::submit(std::span<const resolved_pass> passes,
 
     const auto groups = plan_recording(counts, options);
     auto frame = begin(groups.size());
-    frame.timer.prepare(*resources->context, destinations);
-    std::vector<std::unique_ptr<native_recording_task>> owners;
-    std::vector<recording_task*> tasks;
-    std::vector<ID3D12CommandList*> lists;
-    owners.reserve(groups.size());
-    tasks.reserve(groups.size());
-    lists.reserve(groups.size());
-    for (std::size_t index = 0; index < groups.size(); ++index)
-    {
-        owners.push_back(std::make_unique<native_recording_task>(
-            *this, frame.batches[index], passes, groups[index], destinations,
-            query_section{frame.timer, index == 0, index + 1 == groups.size()}));
-        tasks.push_back(owners.back().get());
-        lists.push_back(frame.batches[index].commands.Get());
-    }
-
-    const bool parallel = tasks.size() > 1;
-    if (parallel && executor)
-    {
-        executor->execute(tasks);
-    }
-    else
-    {
-        tasks.front()->run();
-    }
-
-    for (const auto* task : tasks)
-    {
-        task->verify();
-    }
-
-    resources->context->ensure_healthy("execute graphics passes");
-    resources->context->queue->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
+    frame.timer.prepare(*resources->context, destinations, passes.size(), timings);
+    const diagnostics::operation_scope scope{
+        destinations, {"renderer.record.join", "renderer.cpu"}, frame.timer.context()};
     try
     {
-        frame.fence = resources->context->signal();
+        std::vector<std::unique_ptr<native_recording_task>> owners;
+        std::vector<recording_task*> tasks;
+        std::vector<ID3D12CommandList*> lists;
+        owners.reserve(groups.size());
+        tasks.reserve(groups.size());
+        lists.reserve(groups.size());
+        for (std::size_t index = 0; index < groups.size(); ++index)
+        {
+            owners.push_back(std::make_unique<native_recording_task>(
+                *this, frame.batches[index], passes, groups[index], destinations,
+                query_section{frame.timer, index == 0, index + 1 == groups.size()}));
+            tasks.push_back(owners.back().get());
+            lists.push_back(frame.batches[index].commands.Get());
+        }
+
+        const bool parallel = tasks.size() > 1;
+        if (parallel && executor)
+        {
+            executor->execute(tasks);
+        }
+        else
+        {
+            tasks.front()->run();
+        }
+
+        for (const auto* task : tasks)
+        {
+            task->verify();
+        }
+
+        resources->context->ensure_healthy("execute graphics passes");
+        {
+            const diagnostics::operation_scope submission{
+                destinations, {"renderer.queue.submit", "renderer.cpu"}, frame.timer.context()};
+            frame.timer.mark_submission();
+            resources->context->queue->ExecuteCommandLists(static_cast<UINT>(lists.size()),
+                                                           lists.data());
+        }
+        try
+        {
+            frame.fence = resources->context->signal();
+        }
+        catch (...)
+        {
+            resources->drain();
+            throw;
+        }
+
+        const auto fence = frame.fence;
+        pending.push_back(std::move(frame));
+        statistics = {static_cast<std::uint32_t>(tasks.size()),
+                      parallel ? static_cast<std::uint32_t>(tasks.size()) : 0, draws};
+        return fence;
     }
     catch (...)
     {
-        resources->drain();
+        frame.timer.cancel(timings);
         throw;
     }
-
-    const auto fence = frame.fence;
-    pending.push_back(std::move(frame));
-    statistics = {static_cast<std::uint32_t>(tasks.size()),
-                  parallel ? static_cast<std::uint32_t>(tasks.size()) : 0, draws};
-    return fence;
 }
 
 /// @brief Select the native adapter without creating another queue or scheduler.

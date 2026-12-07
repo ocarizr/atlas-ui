@@ -22,7 +22,9 @@ enum class event_phase : char
     /// @brief Point-in-time observation with no implied execution duration.
     instant = 'i',
     /// @brief Cumulative numeric aggregation or a profiling counter event in its enclosing enum.
-    counter = 'C'
+    counter = 'C',
+    flow_begin = 's', ///< Source of a namespaced causal edge.
+    flow_end = 'f'    ///< Destination of a namespaced causal edge.
 };
 
 /// @brief Borrowed validated event input used only while appending one profiling observation.
@@ -54,6 +56,8 @@ struct captured_event
     std::int64_t timestamp{0}, duration{0};
     /// @brief Thread/capture identity used for diagnostic attribution by this enclosing type.
     std::uint64_t thread{0}, id{0}, parent_id{0};
+    /// @brief Device queue identity; independent of observed CPU thread identities.
+    std::uint64_t device_track{0};
     /// @brief Optional numeric scheduling-class metadata copied into the event.
     std::uint32_t priority{0};
     /// @brief Current numeric observation or explicit scenario/workload value, according to its
@@ -69,7 +73,8 @@ bool valid_utf8(std::string_view text) noexcept;
 /// @brief Escape a validated UTF-8 string for JSON without changing caller stream formatting.
 void write_json_string(std::ostream& output, std::string_view value);
 /// @brief Serialize one captured event with phase-specific fields and timing metadata.
-void write_event(std::ostream& output, const captured_event& event, std::uint32_t process);
+void write_event(std::ostream& output, std::uint32_t process, const captured_event& event,
+                 std::uint64_t flow);
 } // namespace atlas::diagnostics::detail
 
 namespace atlas::diagnostics
@@ -95,6 +100,8 @@ struct profiler::impl
     std::vector<detail::captured_event> events;
     /// @brief Map from observed OS threads to stable capture-local numeric tracks.
     std::map<std::thread::id, std::uint64_t> threads;
+    /// @brief Device identities share capture-local numeric tracks without aliasing CPU threads.
+    std::map<std::uint64_t, std::uint64_t> devices;
     /// @brief Retained profiling event, loss, error and string-byte accounting.
     profile_statistics counts;
 };

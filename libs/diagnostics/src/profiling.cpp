@@ -63,6 +63,13 @@ bool profiler::impl::record(std::string_view name, std::string_view category,
         return false;
     }
 
+    if ((phase == detail::event_phase::flow_begin || phase == detail::event_phase::flow_end) &&
+        (!context.id || context.origin.empty()))
+    {
+        ++counts.errors;
+        return false;
+    }
+
     const auto remaining = options.max_string_bytes - counts.string_bytes;
     if (events.size() == options.max_events || name.size() > remaining ||
         category.size() > remaining - name.size() ||
@@ -88,16 +95,28 @@ bool profiler::impl::record(std::string_view name, std::string_view category,
 bool profiler::impl::append(const detail::capture_request& request)
 {
     const auto& [name, category, start, end, context, thread, phase, value] = request;
-    auto found = threads.find(thread);
-    if (found == threads.end())
+    const auto identify = [&](auto& registry, const auto& identity) -> std::uint64_t
     {
-        if (threads.size() == options.max_events)
+        auto found = registry.find(identity);
+        if (found != registry.end())
         {
-            ++counts.dropped;
-            return false;
+            return found->second;
         }
 
-        found = threads.emplace(thread, threads.size() + 1).first;
+        const auto count = threads.size() + devices.size();
+        if (count == options.max_events)
+        {
+            return 0;
+        }
+
+        return registry.emplace(identity, count + 1).first->second;
+    };
+    const auto track =
+        context.device_track ? identify(devices, context.device_track) : identify(threads, thread);
+    if (!track)
+    {
+        ++counts.dropped;
+        return false;
     }
 
     detail::captured_event event;
@@ -108,7 +127,8 @@ bool profiler::impl::append(const detail::capture_request& request)
     event.phase = static_cast<char>(phase);
     event.timestamp = std::chrono::duration_cast<std::chrono::nanoseconds>(start - epoch).count();
     event.duration = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
-    event.thread = found->second;
+    event.thread = track;
+    event.device_track = context.device_track;
     event.id = context.id;
     event.parent_id = context.parent_id;
     event.priority = context.priority;
@@ -160,6 +180,27 @@ bool profiler::counter(std::string_view name, std::string_view category, double 
                          detail::event_phase::counter, value);
 }
 
+/// @brief Explicit clock alignment keeps deferred device flows on the CPU epoch.
+bool profiler::flow(std::string_view name, std::string_view category, clock::time_point at,
+                    flow_phase phase, event_context context, std::thread::id thread) noexcept
+{
+    if (phase != flow_phase::begin && phase != flow_phase::end)
+    {
+        if (enabled())
+        {
+            const std::lock_guard lock{impl_->mutex};
+            ++impl_->counts.errors;
+        }
+
+        return false;
+    }
+
+    return impl_->record(name, category, at, at, context, thread,
+                         phase == flow_phase::begin ? detail::event_phase::flow_begin
+                                                    : detail::event_phase::flow_end,
+                         0);
+}
+
 /// @brief Return an observational snapshot of this instance's counters without resetting them.
 profile_statistics profiler::statistics() const
 {
@@ -173,6 +214,7 @@ void profiler::clear()
     const std::lock_guard lock{impl_->mutex};
     impl_->events.clear();
     impl_->threads.clear();
+    impl_->devices.clear();
     impl_->counts = {};
 }
 

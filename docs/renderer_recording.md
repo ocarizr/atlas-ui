@@ -114,6 +114,75 @@ Inherited diagnostics expose `renderer.record.batch` on recording threads and
 These are CPU scopes, not GPU timestamps. Failures retain operation labels and
 the job system's named original-cause diagnostics.
 
+## Calibrated GPU timeline
+
+With compiled and injected profiling enabled, each submitted frame has a fresh
+`GetClockCalibration` GPU/QPC anchor. A measured QPC/steady-clock bridge aligns it
+with CPU and job events without assuming common epochs. After the existing frame
+fence completes, collection samples another anchor and rejects reversed,
+out-of-bracket, stale (over 60 seconds), or drifting clock pairs. The maximum
+endpoint discrepancy is 2 ms plus both CPU bridge widths; either bridge exceeding
+1 ms is rejected. These are capture rejection tolerances, not an accuracy guarantee.
+GPU clocks can pause during idle. No stable-power setting or GPU wait is added.
+See Microsoft's [timestamp and calibration contract](https://learn.microsoft.com/en-us/windows/win32/direct3d12/timing).
+
+`renderer.gpu.frame` and zero-based `renderer.gpu.pass.<index>` are complete
+intervals on `Device queue <queue identity>`, separate from CPU threads. Pass boundaries
+span the first and last ordered sections even when different workers record them.
+`renderer.record.batch`, `renderer.record.join` and `renderer.queue.submit` carry
+the frame's `id` and `origin: renderer.frame`; GPU pass events carry that frame as
+`parent_id` and have distinct renderer identities. Job observer events retain
+their own job identities. Correlate their original thread and body intervals with
+the enclosed recording scopes; renderer IDs are not job IDs. Inject the same
+profiler into the renderer and `jobs_diagnostics::make_observer` for one timeline.
+The `renderer.queue.gpu` flow connects the original coordinator submission instant
+to the calibrated GPU start using an export-local numeric flow ID assigned to the
+`(renderer.frame, frame id)` pair. Numeric track IDs keep CPU and device queues
+separate in Perfetto; device identity and producer provenance remain in arguments.
+Mappings preceding CPU submission are rejected. Both flow endpoints are deferred
+until successful collection, so cancelled recording creates no dangling GPU link.
+
+Each in-flight frame owns at most 130 queries and 1040 readback payload bytes:
+one frame pair and 64 pass pairs. Additional passes still render and increment
+`gpu_timing_statistics::dropped_intervals`. Query allocation/readback failures,
+invalid timestamps, rejected calibrations, cancelled recording and rejected trace
+events also count as lost intervals. `calibration_failures` counts frames whose
+alignment was rejected, `cancelled_frames` counts abandoned instrumented frames,
+and `completed_passes` counts exported pass intervals. Inspect these statistics
+alongside profiler loss/error counts; a partial capture is not a complete chain.
+The `renderer.gpu.duration_us` counter and completed-frame duration remain available
+when valid GPU ticks cannot be aligned to CPU time. Its timestamp denotes collection.
+
+Call `pass_renderer::collect()` after fence completion, before exporting. Collection
+does not wait and consumes a sample once, before context reuse. Failed/cancelled
+recording releases optional capture ownership without reading unsubmitted queries.
+Disabled captures allocate no query/readback resources. The known-chain WARP test
+checks joined job bodies, queue submission, frame/pass identity and GPU ordering;
+clock tests cover drift, stale anchors and large tick offsets. These observations
+provide measurement infrastructure and do not claim a throughput improvement.
+
+Local Windows x64 validation on 2026-12-06 also used an installed-library Debug
+consumer on a GeForce RTX 5070 Ti and WARP, with native validation active. Each
+capture contained 20 frames, 80 pass intervals and 20 CPU/GPU flow pairs, with
+zero calibration failures, query/capture losses or native debug errors. JSON
+inspection verified numeric tracks/flow IDs, distinct CPU/GPU tracks, frame/pass
+parent identities and submission-to-GPU ordering. This small four-pass workload
+waited between frames; it validates correlation rather than GPU throughput.
+
+Both captures were also imported into Perfetto Trace Processor v59.1. Its `slice`
+table contained 20 GPU frames and 80 GPU passes per capture, and its `flow` table
+reconstructed all 20 `renderer.queue.submit` to `renderer.gpu.frame` connections.
+No nonzero error/fatal importer statistics were reported. Check reconstructed
+connections rather than only checking that JSON contains flow endpoints:
+
+```sql
+SELECT source.name AS source, destination.name AS destination, COUNT(*) AS count
+FROM flow
+JOIN slice AS source ON source.id = flow.slice_out
+JOIN slice AS destination ON destination.id = flow.slice_in
+GROUP BY source.name, destination.name;
+```
+
 ## Measurement and validation
 
 Build `atlas_renderer_benchmark` in Release and run directly for hardware or with

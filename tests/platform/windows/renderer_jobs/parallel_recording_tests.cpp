@@ -255,6 +255,15 @@ TEST_F(parallel_recording_test, failure_before_join_preserves_gpu_and_resource_s
     EXPECT_EQ(native->next_fence, before);
     EXPECT_FALSE(resources.ready(target));
     EXPECT_EQ(resources.state(target), renderer::resource_state::copy_destination);
+    EXPECT_EQ(renderer.gpu_timing().cancelled_frames,
+              diagnostics::instrumentation_enabled ? 1U : 0U);
+    EXPECT_EQ(renderer.gpu_timing().completed_frames, 0U);
+    EXPECT_EQ(renderer.gpu_timing().dropped_intervals,
+              diagnostics::instrumentation_enabled ? 2U : 0U);
+    std::ostringstream rejected;
+    profile->write_chrome_trace(rejected);
+    EXPECT_EQ(rejected.str().find("renderer.queue.submit"), std::string::npos);
+    EXPECT_EQ(rejected.str().find("renderer.gpu.frame"), std::string::npos);
     EXPECT_NO_THROW(resources.wait(renderer.submit(renderer::frame_plan{passes})));
 }
 

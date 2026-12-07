@@ -22,15 +22,18 @@ def test_jobs_producer_needs_testing_but_not_grpc(configuration):
     assert plan["prerequisites"]["jobs"] == []
 
 
-def test_renderer_jobs_profile_includes_streamed_benchmark(configuration):
-    """The adapter profile builds streaming probes while the renderer stays independent."""
+def test_renderer_jobs_profile_includes_streaming_and_causal_capture(configuration):
+    """The adapter validates streaming and causal capture without adding renderer dependencies."""
     renderer = plan_components(configuration, {"renderer"})
-    assert not {"jobs", "streaming", "asset-catalog", "ipc"} & set(renderer["components"])
+    assert not {"jobs", "jobs-diagnostics", "streaming", "asset-catalog", "ipc"} & set(
+        renderer["components"]
+    )
     adapter = plan_components(configuration, {"renderer-jobs"})
     assert set(adapter["components"]) == {
         "renderer-jobs",
         "renderer",
         "jobs",
+        "jobs-diagnostics",
         "input",
         "window",
         "diagnostics",

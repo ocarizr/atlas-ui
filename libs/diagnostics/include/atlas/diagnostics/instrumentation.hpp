@@ -51,8 +51,10 @@ class operation_scope
 {
   public:
     /// @brief Destinations and label storage must outlive the measured operation.
-    operation_scope(const services& destinations, operation_label label) noexcept
-        : destinations_(destinations), name_(label.name), category_(label.category)
+    operation_scope(const services& destinations, operation_label label,
+                    event_context context = {}) noexcept
+        : destinations_(destinations), name_(label.name), category_(label.category),
+          context_(context)
     {
         if (destinations_.log)
         {
@@ -79,7 +81,7 @@ class operation_scope
 #if ATLAS_PROFILING_ENABLED
         if (destinations_.profile && destinations_.profile->enabled())
         {
-            event_context context;
+            auto context = context_;
             context.result = std::uncaught_exceptions() > exceptions_ ? "failed" : "succeeded";
             (void)destinations_.profile->duration(name_, category_, start_, profiler::clock::now(),
                                                   context);
@@ -94,6 +96,7 @@ class operation_scope
     [[maybe_unused]] std::string_view name_;               ///< Borrowed stable operation label.
     [[maybe_unused]] std::string_view category_;           ///< Borrowed CPU category.
     [[maybe_unused]] profiler::clock::time_point start_{}; ///< Start, untouched when disabled.
-    [[maybe_unused]] int exceptions_ = 0; ///< Unwinding baseline for observed failures.
+    [[maybe_unused]] int exceptions_ = 0;    ///< Unwinding baseline for observed failures.
+    [[maybe_unused]] event_context context_; ///< Borrowed metadata must outlive this scope.
 };
 } // namespace atlas::diagnostics

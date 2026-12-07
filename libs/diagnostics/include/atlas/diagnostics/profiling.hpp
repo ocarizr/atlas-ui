@@ -65,6 +65,15 @@ struct event_context
     std::chrono::nanoseconds total{};
     /// @brief Optional borrowed producer provenance copied into the capture's string budget.
     std::string_view origin{};
+    /// @brief Nonzero device queue identity uses a separate device track; zero selects CPU thread.
+    std::uint64_t device_track{0};
+};
+
+/// @brief Source and destination endpoints of a namespaced causal connection.
+enum class flow_phase : std::uint8_t
+{
+    begin, ///< Source endpoint of a causal connection.
+    end    ///< Destination endpoint, bound to its enclosing duration.
 };
 
 /// @brief Require positive event/string budgets and process identity.
@@ -118,6 +127,12 @@ class profiler
     /// @param category UTF-8 grouping label; empty is allowed.
     /// @param value Finite numeric trace observation; negative values are allowed.
     bool counter(std::string_view name, std::string_view category, double value) noexcept;
+    /// @brief Record one causal endpoint at an explicit steady-clock instant.
+    /// @details Context requires a nonzero id and nonempty origin to namespace the flow.
+    /// Both endpoints use the same name/category/origin/id. Inspect loss counts for partial flows.
+    bool flow(std::string_view name, std::string_view category, clock::time_point at,
+              flow_phase phase, event_context context,
+              std::thread::id thread = std::this_thread::get_id()) noexcept;
     /// @brief Return an observational snapshot of this instance's counters without resetting them.
     [[nodiscard]] profile_statistics statistics() const;
     /// @brief Clear events/tracks and counts while retaining the epoch and event capacity.
