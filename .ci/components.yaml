@@ -597,7 +597,6 @@ components:
     build_targets:
     - atlas_renderer
     - atlas_renderer_tests
-    - atlas_renderer_upload_study
     test_labels:
     - renderer
     build_requires:
