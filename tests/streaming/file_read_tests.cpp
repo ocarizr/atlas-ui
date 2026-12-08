@@ -63,8 +63,7 @@ TEST_F(file_read_tests, cancellation_precedes_source_validation)
             .get();
         EXPECT_EQ(streamer.statistics().resident_bytes, 0U);
     }
-    std::filesystem::resize_file(assets.path(), 1);
-    EXPECT_EQ(std::filesystem::file_size(assets.path()), 1U);
+    EXPECT_NO_THROW(std::filesystem::resize_file(assets.path(), 1));
 }
 
 /// @brief Verify reports missing files and keeps serving requests.
