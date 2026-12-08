@@ -123,7 +123,7 @@ TEST_F(asset_repository_test, ImportMoveReopenAndUndoPreserveIdentity)
     EXPECT_EQ(repository.snapshot().document().records.front().reference, ref);
     EXPECT_EQ(repository.snapshot().document().records.front().source.path, "moved.bin");
     asset_repository reopened{assets::read_xml({store->xml}), store};
-    EXPECT_EQ(reopened.snapshot().resolve(ref).revision, 2U);
+    EXPECT_EQ(reopened.snapshot().resolve(ref).revision, 1U);
     ASSERT_TRUE(repository.undo());
     EXPECT_EQ(repository.snapshot().document().records.front().source.path, "first.bin");
     ASSERT_TRUE(repository.undo());
@@ -189,6 +189,24 @@ TEST_F(asset_repository_test, BrowseAndRejectedPathsPreserveThePublishedCatalog)
     EXPECT_THROW(repository.begin({"external", {"audio", "wrong"}, ref.type}),
                  std::invalid_argument);
     EXPECT_EQ(repository.snapshot().document().records.size(), 1U);
+}
+
+/// @brief A late refresh preserves the settings transaction and the old immutable catalog.
+TEST_F(asset_repository_test, LateRefreshCannotOverwriteNewImporterSettings)
+{
+    const auto ref = import_asset("icon.bin");
+    const auto previous = repository.snapshot();
+    store->delivery->ready = false;
+    repository.begin({{}, {"texture", "icon.bin"}, ref.type, ref, false});
+    repository.configure(ref, 2);
+    const auto published = store->xml;
+    store->delivery->payload.digest = std::string(64, 'b');
+    store->delivery->ready = true;
+    EXPECT_FALSE(repository.poll());
+    EXPECT_EQ(store->xml, published);
+    EXPECT_EQ(previous.resolve(ref).revision, 1U);
+    EXPECT_EQ(repository.snapshot().resolve(ref).revision, 2U);
+    EXPECT_EQ(repository.snapshot().document().records.front().source_hash, std::string(64, 'a'));
 }
 
 /// @brief Unchanged refreshes preserve revisions and do not add redundant undo steps.

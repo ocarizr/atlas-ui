@@ -8,8 +8,8 @@ namespace atlas::streaming::detail
 {
 /// @brief Retain logical ownership before opening the native identity.
 iocp_read::iocp_read(iocp_api& calls, std::shared_ptr<read_operation> work,
-                     const std::filesystem::path& path)
-    : api{calls}, operation{std::move(work)}, file{api.open_file(path)}
+                     const asset_source& source)
+    : api{calls}, operation{std::move(work)}, file{api.open_file(source)}
 {
 }
 
@@ -35,7 +35,7 @@ std::exception_ptr io_error(DWORD error) noexcept
 
 /// @brief Perform every potentially allocating step before calling ReadFile.
 std::optional<read_result> iocp_backend::start(const std::shared_ptr<read_operation>& operation,
-                                               const std::filesystem::path& path)
+                                               const asset_source& source)
 {
     if (failure_)
     {
@@ -47,7 +47,7 @@ std::optional<read_result> iocp_backend::start(const std::shared_ptr<read_operat
         throw jobs::job_cancelled{};
     }
 
-    auto request = std::make_unique<iocp_read>(*api_, operation, path);
+    auto request = std::make_unique<iocp_read>(*api_, operation, source);
     validate_range(api_->file_size(request->file), operation->request);
     request->output = allocate_buffer(operation->reservation);
     if (operation->options.cancellation.stop_requested())

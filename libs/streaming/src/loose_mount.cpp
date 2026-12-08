@@ -1,27 +1,12 @@
 /** @file @brief Resolve trusted source-root configuration at the storage boundary. */
-#include "mount_file.hpp"
 #include <algorithm>
 #include <atlas/streaming/catalog_streamer.hpp>
-#include <fstream>
 #include <map>
 #include <set>
 #include <stdexcept>
 
 namespace atlas::streaming
 {
-/// @brief Query readable file length without copying any asset bytes.
-std::optional<std::uint64_t> detail::mount_file_extent(const std::filesystem::path& path)
-{
-    std::ifstream file{path, std::ios::binary | std::ios::ate};
-    const auto end = file.tellg();
-    if (end < 0)
-    {
-        return std::nullopt;
-    }
-
-    return static_cast<std::uint64_t>(end);
-}
-
 namespace
 {
 /// @brief Validate and canonicalize configured roots independently of process working directory.
@@ -67,12 +52,6 @@ std::filesystem::path resolve_loose(const std::filesystem::path& root,
                                     record.source.path);
     }
 
-    if (detail::mount_file_extent(path) != record.byte_size)
-    {
-        throw std::invalid_argument("Loose asset length differs from catalog metadata: " +
-                                    assets::format_id(record.reference.id));
-    }
-
     return path;
 }
 } // namespace
@@ -106,7 +85,13 @@ storage_mount prepare_loose_mount(const assets::catalog& catalog,
                 "Multiple catalog entries resolve to the same loose source: " + key);
         }
 
-        result.sources.emplace(key, loose_file_asset{std::move(path)});
+        file_snapshot snapshot{path};
+        if (snapshot.size() != record.byte_size)
+        {
+            throw std::invalid_argument("Loose asset length differs from catalog metadata: " + key);
+        }
+
+        result.sources.emplace(key, std::move(snapshot));
         result.routes.push_back({record.reference, record.revision, key, 0});
     }
 

@@ -34,24 +34,6 @@ std::string asset_source_hash(std::span<const std::uint8_t> bytes)
 
 namespace
 {
-/// @brief Probe native metadata without opening a content acquisition channel.
-std::uint64_t source_size(const std::filesystem::path& path)
-{
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data))
-    {
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
-                                "Inspect editor asset source");
-    }
-
-    if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-    {
-        throw std::invalid_argument("Editor asset sources must be regular files");
-    }
-
-    return (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-}
-
 /// @brief Future completion is the publication barrier for this mailbox.
 struct prepared_source
 {
@@ -65,8 +47,9 @@ class source_read final : public asset_read
     /// @brief Inspect metadata on the coordinator, then leave I/O to the storage implementation.
     source_read(const std::filesystem::path& path, assets::asset_type type, jobs::job_system& jobs,
                 const diagnostics::services& sinks)
+        : source_{path}
     {
-        const auto size = source_size(path);
+        const auto size = source_.size();
         if (!size || size > std::uint64_t{16} * 1024 * 1024)
         {
             throw std::length_error("Editor imports accept nonempty sources up to 16 MiB");
@@ -75,8 +58,7 @@ class source_read final : public asset_read
         streaming::streamer_limits limits;
         limits.max_read_bytes = std::size_t{16} * 1024 * 1024;
         reader_ = std::make_unique<streaming::asset_streamer>(
-            jobs, streaming::asset_catalog{{"source", streaming::loose_file_asset{path}}}, limits,
-            nullptr, sinks);
+            jobs, streaming::asset_catalog{{"source", source_}}, limits, nullptr, sinks);
         future_ = reader_->read(
             {"source", 0, static_cast<std::size_t>(size)},
             [output = output_, type, token = stop_.get_token(),
@@ -119,6 +101,7 @@ class source_read final : public asset_read
     asset_payload take() override
     {
         future_.get();
+        source_.validate();
         return std::move(output_->payload);
     } ///< Propagate ready-job failure without publishing partial metadata.
 
@@ -127,7 +110,8 @@ class source_read final : public asset_read
         stop_.request_stop();
     } ///< Real I/O cancellation through the streamer.
   private:
-    std::stop_source stop_; ///< Shared with I/O and CPU inspection.
+    streaming::file_snapshot source_; ///< Rechecked on the owner before publishing prepared bytes.
+    std::stop_source stop_;           ///< Shared with I/O and CPU inspection.
     std::shared_ptr<prepared_source> output_ = std::make_shared<prepared_source>(); ///< Mailbox.
     std::unique_ptr<streaming::asset_streamer> reader_; ///< Persistent I/O for one accepted input.
     std::future<void> future_; ///< Release/acquire synchronization for prepared bytes.

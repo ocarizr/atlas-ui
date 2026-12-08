@@ -105,8 +105,8 @@ std::future<void> asset_streamer::read(read_request request, read_completion com
         operation->reservation = detail::reserve_buffer(state.memory, operation->request.size,
                                                         state.limits.max_resident_bytes);
         const auto source = state.catalog.find(operation->request.asset_id);
-        file = source != state.catalog.end() &&
-               std::holds_alternative<loose_file_asset>(source->second);
+        file =
+            source != state.catalog.end() && !std::holds_alternative<memory_asset>(source->second);
         if (file)
         {
             storage_failure = state.storage_failure;

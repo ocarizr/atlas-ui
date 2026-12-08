@@ -15,6 +15,7 @@
 #include <future>
 #include <memory>
 #include <memory_resource>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <unordered_map>
@@ -40,8 +41,50 @@ struct loose_file_asset
     std::filesystem::path path;
 };
 
-/// @brief Registered memory or authorized loose-file source, hidden from media consumers.
-using asset_source = std::variant<memory_asset, loose_file_asset>;
+namespace detail
+{
+/// @brief Private backend access to the registered file version.
+struct snapshot_access;
+} // namespace detail
+
+/// @brief A versioned read found a different generation at its registered path.
+class source_changed : public std::runtime_error
+{
+  public:
+    /// @brief Report invalidation through the existing acquisition-error channel.
+    source_changed() : std::runtime_error{"Registered asset source changed"}
+    {
+    }
+};
+
+/// @brief One loose-file generation captured by the storage owner before publication.
+class file_snapshot
+{
+  public:
+    /// @brief Capture a readable regular file or throw before accepting any work.
+    explicit file_snapshot(const std::filesystem::path& path);
+    file_snapshot(const file_snapshot&) = default; ///< Share ownership of the captured generation.
+    file_snapshot& operator=(const file_snapshot&) = default; ///< Retain another generation.
+
+    /// @brief Recheck the registered path at coordinator publication, throwing on change or I/O
+    /// failure.
+    void validate() const;
+
+    /// @brief Exact extent of the captured generation.
+    [[nodiscard]] std::uint64_t size() const noexcept
+    {
+        return size_;
+    }
+
+  private:
+    friend struct detail::snapshot_access;
+    struct impl;                        ///< Platform-specific file identity and version.
+    std::shared_ptr<const impl> state_; ///< Registration shared across prepared mounts.
+    std::uint64_t size_{};              ///< Extent of the registered generation.
+};
+
+/// @brief Registered memory, live path or captured file generation.
+using asset_source = std::variant<memory_asset, loose_file_asset, file_snapshot>;
 /// @brief Immutable logical asset-ID to registered source mapping.
 using asset_catalog = std::unordered_map<std::string, asset_source>;
 

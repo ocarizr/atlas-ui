@@ -12,7 +12,7 @@ TEST_F(iocp_test, native_cancel_drains_actual_overlapped_read_even_when_completi
     assets.write();
     backend = detail::make_file_io();
     std::stop_source stop;
-    EXPECT_FALSE(backend->start(operation(4, stop.get_token()), assets.path()));
+    EXPECT_FALSE(backend->start(operation(4, stop.get_token()), loose_file_asset{assets.path()}));
     stop.request_stop();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
     std::optional<detail::file_completion> done;

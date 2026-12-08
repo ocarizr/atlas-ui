@@ -42,6 +42,30 @@ TEST_F(file_read_tests, loads_only_the_requested_range_from_a_loose_asset)
     EXPECT_TRUE(std::filesystem::remove(assets.path()));
 }
 
+/// @brief Cancellation releases reservations even when the registered generation has changed.
+TEST_F(file_read_tests, cancellation_precedes_source_validation)
+{
+    assets.write();
+    {
+        asset_streamer streamer{jobs, {{"source", file_snapshot{assets.path()}}}};
+        std::filesystem::resize_file(assets.path(), 2);
+        std::stop_source stop;
+        stop.request_stop();
+        streamer
+            .read({"source", 0, 4},
+                  [](const read_result& result)
+                  {
+                      ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
+                      EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
+                                   jobs::job_cancelled);
+                  },
+                  {.cancellation = stop.get_token()})
+            .get();
+        EXPECT_EQ(streamer.statistics().resident_bytes, 0U);
+    }
+    EXPECT_NO_THROW(std::filesystem::resize_file(assets.path(), 1));
+}
+
 /// @brief Verify reports missing files and keeps serving requests.
 TEST_F(file_read_tests, reports_missing_files_and_keeps_serving_requests)
 {

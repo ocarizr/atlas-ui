@@ -54,6 +54,64 @@ TEST(typed_catalog_streaming, ResolvesEquivalentLooseAndPackRanges)
     }
 }
 
+/// @brief Replacement invalidates prepared reads and truncation preserves previously delivered
+/// bytes.
+TEST(typed_catalog_streaming, PreparedLooseGenerationRejectsReplacementAndTruncation)
+{
+    temporary_assets files;
+    files.write();
+    const auto modified = std::filesystem::file_time_type::clock::now();
+    std::filesystem::last_write_time(files.path(), modified);
+    jobs::job_system pool{1};
+    const auto catalog = example_catalog();
+    const auto reference = catalog.document().records.front().reference;
+    const auto directory = files.path().parent_path();
+    const std::array roots{source_root{"ui", directory}};
+    auto prepared = prepare_loose_mount(catalog, roots);
+    const auto replacement = directory / "replacement.bin";
+    std::ofstream{replacement, std::ios::binary} << "WXYZ";
+    std::filesystem::last_write_time(replacement, modified);
+    std::filesystem::rename(replacement, files.path());
+    catalog_streamer previous{pool, catalog, std::move(prepared)};
+    auto draft = catalog.document();
+    ++draft.records.front().revision;
+    const auto updated = assets::catalog::compile(std::move(draft));
+    catalog_streamer current{pool, updated, prepare_loose_mount(updated, roots)};
+    const auto expect_stale = [](const read_result& result)
+    {
+        ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
+        EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)), source_changed);
+    };
+    previous
+        .read({reference, 0, 1},
+              [&](read_stamp stamp, const read_result& result)
+              {
+                  EXPECT_FALSE(current.accepts(stamp));
+                  expect_stale(result);
+              })
+        .get();
+    std::shared_ptr<const asset_bytes> retained;
+    current
+        .read({reference, 1, 2},
+              [&](read_stamp stamp, read_result result)
+              {
+                  EXPECT_TRUE(current.accepts(stamp));
+                  retained = std::get<std::shared_ptr<const asset_bytes>>(std::move(result));
+              })
+        .get();
+    std::filesystem::resize_file(files.path(), 1);
+    EXPECT_THROW((void)prepare_loose_mount(updated, roots), std::invalid_argument);
+    current
+        .read({reference, 0, 1},
+              [&](read_stamp, const read_result& result)
+              {
+                  expect_stale(result);
+              })
+        .get();
+    ASSERT_TRUE(retained);
+    EXPECT_EQ(*retained, (asset_bytes{'X', 'Y'}));
+}
+
 /// @brief A ready result from the previous mount cannot publish after a same-revision replacement.
 TEST(typed_catalog_streaming, RejectsStaleCompletionAtPublication)
 {

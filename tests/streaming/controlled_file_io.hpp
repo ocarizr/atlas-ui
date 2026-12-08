@@ -13,7 +13,7 @@ class controlled_file_io final : public detail::file_io
   public:
     /// @brief Record actual concurrent submissions, then retain them as pending storage work.
     std::optional<read_result> start(const std::shared_ptr<detail::read_operation>& work,
-                                     const std::filesystem::path&) override
+                                     const asset_source&) override
     {
         const std::lock_guard lock{mutex};
         ++starts;

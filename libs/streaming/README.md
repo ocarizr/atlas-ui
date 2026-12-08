@@ -176,15 +176,17 @@ still occur on the storage owner; they are not themselves fully asynchronous.
 The SDK-free reference remains serial and cannot interrupt a blocked OS read.
 
 Each active native read owns one file handle, closed after its terminal packet.
-There is no idle handle cache: reopening preserves fresh loose-file identity after
-replacement. Handle reuse needs an explicit identity/invalidation policy first.
+Live-path registrations follow replacements. Typed mounts and explicit
+`file_snapshot` registrations verify the captured source generation on each
+read. Version checks and cancellation retire through the same completion path.
+See [source generations](../../docs/streaming.md#source-generations).
 Large native transfers split into DWORD-sized chunks, with exact-range validation
 and 64-bit offsets. Short reads fail without publishing partial data. If the port
 fails, the owner cancels and drains every pending native operation before releasing
 its storage. Queued and later file requests receive the retained backend failure;
 memory sources remain usable. A bounded wait watchdog covers failed wake posts.
 
-Further work includes bundle indexes/ranges, request generations, storage priority,
+Further work includes bundle indexes/ranges, storage priority,
 cache/prefetch policy, handle reuse, storage timing/telemetry adapters and a
 workload-specific performance gate. Bounded concurrency is not a measured disk
 speedup claim; tune the cap on representative devices and assets.

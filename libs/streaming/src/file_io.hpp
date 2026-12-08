@@ -39,7 +39,7 @@ class file_io
     /// @brief Start a read, return an immediate result or retain ownership until poll; throws only
     /// before OS admission.
     virtual std::optional<read_result> start(const std::shared_ptr<read_operation>& operation,
-                                             const std::filesystem::path& path) = 0;
+                                             const asset_source& source) = 0;
     /// @brief Return one completed request or a wake event; blocking is permitted only on the I/O
     /// owner.
     virtual std::optional<file_completion> poll(bool block) noexcept = 0;
