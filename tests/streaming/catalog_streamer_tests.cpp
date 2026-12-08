@@ -60,6 +60,8 @@ TEST(typed_catalog_streaming, PreparedLooseGenerationRejectsReplacementAndTrunca
 {
     temporary_assets files;
     files.write();
+    const auto modified = std::filesystem::file_time_type::clock::now();
+    std::filesystem::last_write_time(files.path(), modified);
     jobs::job_system pool{1};
     const auto catalog = example_catalog();
     const auto reference = catalog.document().records.front().reference;
@@ -68,7 +70,7 @@ TEST(typed_catalog_streaming, PreparedLooseGenerationRejectsReplacementAndTrunca
     auto prepared = prepare_loose_mount(catalog, roots);
     const auto replacement = directory / "replacement.bin";
     std::ofstream{replacement, std::ios::binary} << "WXYZ";
-    std::filesystem::last_write_time(replacement, std::filesystem::last_write_time(files.path()));
+    std::filesystem::last_write_time(replacement, modified);
     std::filesystem::rename(replacement, files.path());
     catalog_streamer previous{pool, catalog, std::move(prepared)};
     auto draft = catalog.document();
