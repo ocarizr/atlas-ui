@@ -218,11 +218,13 @@ The full catalog must validate before publication. Explicit menu/submenu/popup/w
 sources also validate their XML presentation kind against the selected category. Other types are registered
 as raw sources; registration does not decode images, compile shaders or execute
 scripts. Source acquisition and hashing use the streamer and the application's
-shared job pool, with one accepted import at a time. **Cancel** invalidates its
-publication generation before requesting I/O cancellation.
+shared job pool, with one accepted import at a time. The owner rechecks the
+acquired file generation before publishing the prepared bytes. **Cancel**
+invalidates its publication generation before requesting I/O cancellation.
 
 **Move** selects a new filename inside the same type root, preserving the asset
-ID. It also performs renames. **Relink** selects replacement bytes for that ID.
+ID and revision when the bytes and dependencies are unchanged. It also performs
+renames. **Relink** selects replacement bytes for that ID.
 **Refresh** re-reads an existing source and compares its SHA-256 fingerprint,
 byte length and dependencies; an unchanged source does not add a revision.
 Changed sources and **Settings +** advance revisions and invalidate transitive

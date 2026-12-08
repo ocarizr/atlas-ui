@@ -91,9 +91,7 @@ void streamer_state::run_io()
             peak_io_in_flight.store(std::max(active, peak_io_in_flight.load()));
             try
             {
-                const auto& source =
-                    std::get<loose_file_asset>(catalog.at(operation->request.asset_id));
-                auto ready = files->start(operation, source.path);
+                auto ready = files->start(operation, catalog.at(operation->request.asset_id));
                 if (ready)
                 {
                     --active;

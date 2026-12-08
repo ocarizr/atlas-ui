@@ -1,5 +1,4 @@
 /** @file @brief Validate mount routes and forward stamped typed reads to the existing streamer. */
-#include "mount_file.hpp"
 #include <atlas/streaming/catalog_streamer.hpp>
 #include <atomic>
 #include <limits>
@@ -33,7 +32,7 @@ std::uint64_t next_mount_generation()
 }
 
 /// @brief Validate the registered backing once, before starting asynchronous acquisition.
-std::uint64_t backing_extent(const asset_source& source, std::string_view key)
+std::uint64_t backing_extent(asset_source& source, std::string_view key)
 {
     if (const auto* memory = std::get_if<memory_asset>(&source))
     {
@@ -45,20 +44,19 @@ std::uint64_t backing_extent(const asset_source& source, std::string_view key)
         return memory->bytes->size();
     }
 
-    const auto& path = std::get<loose_file_asset>(source).path;
-    std::error_code error;
-    if (!path.is_absolute() || !std::filesystem::is_regular_file(path, error) || error)
+    if (const auto* loose = std::get_if<loose_file_asset>(&source))
     {
-        throw std::invalid_argument("Missing or unauthorized file backing for " + std::string{key});
+        std::error_code error;
+        if (!loose->path.is_absolute() || !std::filesystem::is_regular_file(loose->path, error))
+        {
+            throw std::invalid_argument("Missing or unauthorized file backing for " +
+                                        std::string{key});
+        }
+
+        source = file_snapshot{loose->path};
     }
 
-    const auto size = detail::mount_file_extent(path);
-    if (!size)
-    {
-        throw std::invalid_argument("Cannot read file backing length for " + std::string{key});
-    }
-
-    return *size;
+    return std::get<file_snapshot>(source).size();
 }
 
 /// @brief A complete prepared mount has one checked route per record and bounded backing metadata.

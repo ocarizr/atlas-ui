@@ -7,7 +7,7 @@ namespace atlas::streaming::tests
 TEST_F(iocp_test, cancellation_retains_request_until_abort_acknowledgment)
 {
     std::stop_source stop;
-    EXPECT_FALSE(backend->start(operation(4, stop.get_token()), "unused"));
+    EXPECT_FALSE(backend->start(operation(4, stop.get_token()), loose_file_asset{"unused"}));
     stop.request_stop();
     EXPECT_FALSE(backend->poll(false));
     EXPECT_FALSE(backend->poll(false));
@@ -33,7 +33,7 @@ TEST_P(cancel_status_test, failed_cancel_waits_for_successful_completion)
 {
     api->cancel_status = GetParam();
     std::stop_source stop;
-    EXPECT_FALSE(backend->start(operation(4, stop.get_token()), "unused"));
+    EXPECT_FALSE(backend->start(operation(4, stop.get_token()), loose_file_asset{"unused"}));
     stop.request_stop();
     EXPECT_FALSE(backend->poll(false));
     EXPECT_FALSE(api->handles.empty());
@@ -53,7 +53,8 @@ TEST_F(iocp_test, cancelled_admission_has_no_native_side_effects)
 {
     std::stop_source stop;
     stop.request_stop();
-    EXPECT_THROW(backend->start(operation(4, stop.get_token()), "unused"), jobs::job_cancelled);
+    EXPECT_THROW(backend->start(operation(4, stop.get_token()), loose_file_asset{"unused"}),
+                 jobs::job_cancelled);
     EXPECT_EQ(api->reads, 0);
     EXPECT_TRUE(api->handles.empty());
 }

@@ -2,7 +2,7 @@
  * @brief SDK-free serial reference backend preserving the asynchronous pump contract.
  */
 #include "file_io.hpp"
-#include "asset_reader.hpp"
+#include "file_snapshot.hpp"
 #include "streamer_state.hpp"
 
 namespace atlas::streaming::detail
@@ -13,9 +13,16 @@ class standard_file_io final : public file_io
   public:
     /// @brief Produce a ready exact-range result through the standard-library reader.
     std::optional<read_result> start(const std::shared_ptr<read_operation>& operation,
-                                     const std::filesystem::path& path) override
+                                     const asset_source& source) override
     {
-        return read_file_asset(loose_file_asset{path}, operation->request, operation->reservation);
+        if (const auto* snapshot = std::get_if<file_snapshot>(&source))
+        {
+            return snapshot_access::read(*snapshot, operation->request, operation->reservation,
+                                         operation->options.cancellation);
+        }
+
+        return read_file_asset(std::get<loose_file_asset>(source), operation->request,
+                               operation->reservation);
     }
 
     /// @brief Wait for a persistent wake flag, preventing queue/shutdown notification loss.

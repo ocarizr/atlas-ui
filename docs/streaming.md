@@ -46,7 +46,35 @@ selection does not guarantee zero fragmentation or bound metadata, third-party
 heaps, allocator retention or OS caches. Raw read futures remain ordinary future
 objects; coordinators must avoid consuming them twice.
 
-There is no bundle backend, storage-priority scheduler, source-generation model,
+## Source generations
+
+A typed asset keeps its persistent ID across moves. Its catalog revision advances
+when its bytes or importer settings change. Every mount also has a distinct
+process-local generation. A publication owner checks the completion stamp against
+its **current** mount immediately before installing the result, on the same owner
+that replaces mounts. A completed buffer and its original catalog stay valid for
+existing owners after replacement.
+
+Loose mount preparation captures a file version and its extent together. On
+Windows, each read checks the volume, file ID, creation time, last write time,
+change time and size on the overlapped handle that will serve the request. A
+writer can replace or truncate the source between reads. During a versioned
+read, the handle excludes concurrent writers until native completion. A changed
+version delivers `source_changed` through the callback, even for a range that
+still fits. Filesystems must support querying the native file ID and change
+metadata for versioned registrations. An unavailable file delivers its
+acquisition error. Remount after refreshing the catalog to read the new generation.
+
+The SDK-free reference scans the full file at registration and during a
+versioned read, checking length, modification time and a 64-bit FNV-1a content
+fingerprint. It copies the requested range from that same scan. Both backends
+use bounded temporary memory. These runtime checks detect changes relative to
+registration. The editor's persisted SHA-256 identifies authored content across
+imports. Legacy string-keyed `loose_file_asset` registrations continue to
+resolve the path on each read. A composition root can register a `file_snapshot`
+when it needs version checks on a string-keyed read.
+
+There is no bundle backend, storage-priority scheduler,
 idle-handle cache or aggregate decoded-media budget. Full-asset renderer requests
 currently require caller-provided encoded byte counts. See the
 [streaming API](../libs/streaming/README.md) for quotas, cancellation, diagnostics

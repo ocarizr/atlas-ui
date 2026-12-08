@@ -14,7 +14,7 @@ struct iocp_read
 {
     /// @brief Open last so a throwing constructor cannot leak a native handle.
     iocp_read(iocp_api& calls, std::shared_ptr<read_operation> operation,
-              const std::filesystem::path& path);
+              const asset_source& source);
     /// @brief Close only after the owner consumes completion or explicitly drains the kernel.
     ~iocp_read();
     /// @brief Native request identity cannot be copied while referenced by the kernel.
@@ -51,7 +51,7 @@ class iocp_backend final : public file_io
     ~iocp_backend() override;
     /// @brief Validate/open/allocate before submitting any OS-owned request.
     std::optional<read_result> start(const std::shared_ptr<read_operation>& operation,
-                                     const std::filesystem::path& path) override;
+                                     const asset_source& source) override;
     /// @brief Advance chunks or return one terminal request after OS acknowledgment.
     std::optional<file_completion> poll(bool block) noexcept override;
 

@@ -202,19 +202,6 @@ bool asset_repository::poll()
     }
 
     std::ranges::sort(payload.dependencies);
-    if (accepted.request.asset && !accepted.request.copy)
-    {
-        const auto& records = current_.document().records;
-        const auto& previous =
-            *std::ranges::find(records, *accepted.request.asset, &assets::asset_record::reference);
-        if (previous.source == accepted.request.target && previous.source_hash == payload.digest &&
-            previous.byte_size == payload.bytes->size() &&
-            previous.dependencies == payload.dependencies)
-        {
-            return false;
-        }
-    }
-
     auto draft = current_.document();
     draft.next_local = watermark_;
     auto ref = accepted.request.asset;
@@ -225,7 +212,16 @@ bool asset_repository::poll()
     }
     else
     {
-        invalidate(draft, *ref);
+        const auto& previous = record(draft, *ref);
+        if (previous.source_hash != payload.digest || previous.byte_size != payload.bytes->size() ||
+            previous.dependencies != payload.dependencies)
+        {
+            invalidate(draft, *ref);
+        }
+        else if (!accepted.request.copy && previous.source == accepted.request.target)
+        {
+            return false;
+        }
     }
 
     auto& item = record(draft, *ref);

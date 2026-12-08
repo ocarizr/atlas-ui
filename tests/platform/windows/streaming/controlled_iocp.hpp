@@ -21,7 +21,7 @@ class controlled_iocp final : public detail::iocp_api
     }
 
     /// @brief Allocate a distinct logical handle or inject an open failure.
-    HANDLE open_file(const std::filesystem::path&) override
+    HANDLE open_file(const asset_source&) override
     {
         if (fail_open)
         {

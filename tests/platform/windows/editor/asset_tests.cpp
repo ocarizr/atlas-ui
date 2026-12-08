@@ -1,4 +1,5 @@
 /** @file @brief Native asset acquisition, durable identity and authoring references. */
+#include "../../../../libs/platform/windows/editor/asset_acquisition.hpp"
 #include "../../../streaming/temporary_assets.hpp"
 #include "asset_files.hpp"
 #include "asset_panel.hpp"
@@ -40,6 +41,24 @@ class native_assets_test : public testing::Test
     jobs::job_system workers{2};              ///< One shared application worker pool.
     std::filesystem::path root = files.path().parent_path() / "content"; ///< Private origin.
 };
+
+/// @brief A replacement between worker completion and owner collection cannot publish old metadata.
+TEST_F(native_assets_test, SourceReplacementAfterReadyInvalidatesPreparedImport)
+{
+    write_editor_source(files.path(), "abc");
+    auto read = acquire_editor_asset(files.path(), assets::asset_type::texture, workers, {});
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (!read->ready() && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::yield();
+    }
+
+    ASSERT_TRUE(read->ready());
+    const auto replacement = files.path().parent_path() / "incoming.bin";
+    write_editor_source(replacement, "xyz");
+    std::filesystem::rename(replacement, files.path());
+    EXPECT_THROW((void)read->take(), streaming::source_changed);
+}
 
 /// @brief Equal-length source changes are fingerprinted and reopening preserves typed identity.
 TEST_F(native_assets_test, ImportsReopensRefreshesAndRetainsMoveRecovery)
