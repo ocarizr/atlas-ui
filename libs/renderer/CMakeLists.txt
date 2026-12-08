@@ -1,4 +1,5 @@
 add_library(atlas_renderer STATIC src/renderer.cpp src/resource_store.cpp)
+target_sources(atlas_renderer PRIVATE src/upload_batch.cpp)
 target_sources(atlas_renderer PRIVATE src/device_status.cpp)
 target_sources(atlas_renderer PRIVATE src/recording.cpp src/recording_plan.cpp)
 target_sources(atlas_renderer PRIVATE src/pass_contract.cpp src/pass_renderer.cpp src/pass_validation.cpp)
@@ -19,6 +20,7 @@ if(ATLAS_TARGET_PLATFORM STREQUAL "windows" AND ATLAS_BUILD_WINDOWS_INTEGRATION)
         ../platform/windows/renderer/readback.cpp)
     target_sources(atlas_renderer PRIVATE ../platform/windows/renderer/resource_allocation.cpp
         ../platform/windows/renderer/resource_transfer.cpp ../platform/windows/renderer/resource_capture.cpp)
+    target_sources(atlas_renderer PRIVATE ../platform/windows/renderer/upload_batch.cpp)
     target_sources(atlas_renderer PRIVATE ../platform/windows/renderer/pass_pipeline.cpp
         ../platform/windows/renderer/pass_execution.cpp ../platform/windows/renderer/pass_shaders.cpp)
     target_sources(atlas_renderer PRIVATE ../platform/windows/renderer/surface_copy.cpp)

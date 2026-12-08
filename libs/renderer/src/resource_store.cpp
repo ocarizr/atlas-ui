@@ -139,13 +139,15 @@ descriptor_handle resource_store::create_view(texture_handle texture)
 /// @brief Copy exact source bytes into retained staging and publish the protecting queue fence.
 completion_token resource_store::upload(buffer_handle value, std::span<const std::byte> bytes)
 {
-    return impl_->upload(value, bytes);
+    const resource_upload request{value, bytes};
+    return upload(std::span{&request, 1});
 }
 
 /// @brief Copy exact source bytes into retained staging and publish the protecting queue fence.
 completion_token resource_store::upload(texture_handle value, std::span<const std::byte> bytes)
 {
-    return impl_->upload(value, bytes);
+    const resource_upload request{value, bytes};
+    return upload(std::span{&request, 1});
 }
 
 /// @brief Schedule an explicit native state change and extend the resource lifetime.

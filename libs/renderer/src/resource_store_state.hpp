@@ -172,30 +172,6 @@ class resource_store::impl
         return {identity, static_cast<std::uint32_t>(found - entries.begin()), found->generation};
     }
 
-    /// @brief Copy exact source bytes into retained staging and publish the protecting queue fence.
-    template <class Tag>
-    completion_token upload(resource_handle<Tag> handle, std::span<const std::byte> bytes)
-    {
-        auto& entry = get(handle);
-        const diagnostics::operation_scope scope{destinations, {"resource.upload", "renderer.cpu"}};
-        if (bytes.size() != entry.payload)
-        {
-            throw std::invalid_argument("upload must initialize the exact full resource payload");
-        }
-
-        if (entry.texture && entry.description.role == texture_role::depth_target)
-        {
-            throw std::invalid_argument("depth targets are initialized by render passes");
-        }
-
-        const auto fence = backend->upload(entry.allocation, entry.state, bytes);
-        entry.last_use = fence;
-        entry.initialized = true;
-        entry.initialization = fence;
-        entry.state = resource_state::shader_read;
-        return {device->identity, fence};
-    }
-
     /// @brief Schedule an explicit native state change and extend the resource lifetime.
     template <class Tag>
     completion_token transition(resource_handle<Tag> handle, resource_state target)

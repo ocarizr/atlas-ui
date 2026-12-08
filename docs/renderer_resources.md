@@ -45,8 +45,9 @@ heap reservation separately. It excludes memory owned outside this allocator,
 including swapchain buffers, and does not prove zero fragmentation.
 
 Other limits bound resource slots, descriptor slots, in-flight command batches and
-logical upload footprint bytes. Native allocation failure preserves the original
-exception and does not publish a handle or consume the charged allocation budget.
+upload ring bytes, including native placement padding within each batch. Native
+allocation failure preserves the original exception and does not publish a handle
+or consume the charged allocation budget.
 No unbounded queue or silent eviction is used. Call `collect` at coordinator sync
 points, then retry admission when appropriate.
 
@@ -78,6 +79,40 @@ staging before returning. Source buffers may then be released; command allocator
 lists, staging and destination references remain pinned through the returned fence.
 Texture rows use native copy footprints rather than assuming a tightly packed GPU
 row pitch. Completed command objects are recycled only after their protecting fence.
+
+`upload(span<const resource_upload>, stop_token)` snapshots a nonempty batch of at
+most `max_resources` distinct buffer/texture targets, in caller order, into one
+command list and one queue submission/fence. Individual overloads use the same path.
+All handles, exact payload sizes and target roles are validated before native
+admission; an invalid later entry cannot partially initialize an earlier target.
+Duplicate destinations are rejected. The shared fence initializes and protects
+every destination, including handles released immediately after submission.
+
+```cpp
+const std::array batch{
+    atlas::renderer::resource_upload{vertices, vertex_bytes},
+    atlas::renderer::resource_upload{texture, tight_rgba_bytes}};
+const auto uploaded = resources.upload(batch, cancellation);
+```
+
+The first accepted upload lazily allocates one `max_staging_bytes` upload buffer.
+Later uploads reuse free contiguous ranges; texture placements align to 512 bytes,
+and native row/mip padding remains part of admission. The ring tries its current
+tail, then wraps to zero. Fragmentation or an in-flight overlap rejects the whole
+batch with `length_error`, even if disjoint free bytes would suffice. Transfer slot
+exhaustion throws `overflow_error`. Neither path waits or silently splits a batch.
+`collect` releases protected ranges after their fences; the allocation stays owned
+until store destruction. `staging_bytes` reports occupied ranges, including internal
+padding, rather than retained ring capacity; `staging_allocations` and
+`upload_submissions` expose cumulative allocation and accepted-batch counts.
+
+Cancellation is checked before resolution, before staging allocation and immediately
+before submission. A requested stop throws `runtime_error` without publishing a
+fence, changing resource states/readiness, advancing the ring cursor or retaining
+an in-flight range. A late cancellation may leave the reusable ring allocation
+created. After submission, releasing/cancelling a consumer retires its handles;
+it cannot undo queued copies or recycle their staging before completion. Caller
+payloads and request spans need only remain valid until the call returns.
 
 `ready` tracks the latest full-upload fence, separately from the resource's last
 GPU-use fence. Later draws/reads must not make initialized textures appear to be

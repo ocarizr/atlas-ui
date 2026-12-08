@@ -23,12 +23,17 @@ class native_resource final : public gpu_resource
 /// @brief All command resources remain alive until the protecting queue fence completes.
 struct transfer_batch
 {
+    explicit transfer_batch(std::pmr::memory_resource* memory) : destinations(memory)
+    {
+    } ///< Retain batch destinations in the device PMR domain.
+
     com_ptr<ID3D12CommandAllocator> allocator;   ///< Exclusive recording allocator.
     com_ptr<ID3D12GraphicsCommandList> commands; ///< Recorded transfer commands.
     std::shared_ptr<gpu_resource> destination;   ///< Retained destination allocation.
-    com_ptr<D3D12MA::Allocation> staging;        ///< Optional upload allocation.
-    std::uint64_t fence = 0;                     ///< Protects every object in this batch.
-    std::uint64_t bytes = 0;                     ///< Charged upload footprint bytes.
+    std::pmr::vector<std::shared_ptr<gpu_resource>> destinations; ///< Batch upload lifetimes.
+    std::uint64_t fence = 0;  ///< Protects every object in this batch.
+    std::uint64_t bytes = 0;  ///< Charged upload footprint bytes.
+    std::uint64_t offset = 0; ///< Start of the protected contiguous ring range.
 };
 
 /// @brief Bounded upload queue and shader-visible descriptor heap on the device coordinator.
@@ -55,8 +60,17 @@ class native_resources final : public resource_backend
     /// @brief Write the texture SRV into a previously reserved native descriptor slot.
     void view(const std::shared_ptr<gpu_resource>& resource, std::uint32_t index) override;
     /// @brief Copy exact source bytes into retained staging and publish the protecting queue fence.
+    std::uint64_t upload(std::span<const gpu_upload> requests,
+                         std::stop_token cancellation) override;
+
+    /// @brief Adapt native diagnostic studies to the same single-entry batch path.
     std::uint64_t upload(const std::shared_ptr<gpu_resource>& resource, resource_state before,
-                         std::span<const std::byte> bytes) override;
+                         std::span<const std::byte> bytes)
+    {
+        const gpu_upload request{resource, before, bytes};
+        return upload(std::span{&request, 1}, {});
+    }
+
     /// @brief Schedule an explicit native state change and extend the resource lifetime.
     std::uint64_t transition(const std::shared_ptr<gpu_resource>& resource, resource_state before,
                              resource_state after) override;
@@ -110,6 +124,9 @@ class native_resources final : public resource_backend
     std::pmr::vector<transfer_batch>
         reusable;                    ///< Completed allocators/lists, reset only after their fence.
     std::uint64_t staging_bytes = 0; ///< In-flight logical upload footprint bytes.
+    com_ptr<D3D12MA::Allocation> upload_ring; ///< Lazily allocated fixed-capacity upload storage.
+    std::uint64_t upload_cursor = 0;      ///< Next candidate byte; wraps only into a free range.
+    std::uint64_t upload_submissions = 0; ///< Accepted upload batch count.
 };
 
 D3D12_RESOURCE_DESC buffer_desc(std::uint64_t size); ///< Describe a byte-addressed buffer.
