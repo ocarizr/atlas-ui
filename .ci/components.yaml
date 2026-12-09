@@ -502,7 +502,6 @@ components:
     build_targets:
     - atlas_streaming
     - atlas_streaming_tests
-    - atlas_streaming_file_read_study
     test_labels:
     - streaming
     build_requires:
