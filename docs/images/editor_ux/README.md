@@ -22,7 +22,9 @@ uses a Vertical layout slot; its Inspector has no Canvas anchors or global Z coo
 The illustration shows Elements, Alignment and Code groups in Edit. The shared
 command strip owns document history in the current ribbon design.
 Both UI Designer references show the earlier Layout tab. The current design puts
-layout commands in **View** and animation authoring in the **Animations** panel.
+layout commands in **View**. The bottom **Animations** panel groups all widget
+animation authoring and clip preview tools, with the clip list at left and the
+timeline at right. [Animations design](../../editor_ux_study.md#animations).
 
 ## UI Designer: dark
 

@@ -284,15 +284,25 @@ assets, unregistered files and unsupported files rather than silently hiding the
 
 ### Animations
 
-The Animations panel owns the widget's animation commands and labels the owning
-widget. The clip list offers **New Clip**, **Rename Clip**, **Duplicate Clip**,
-and **Delete Clip**. The selected clip's timeline offers **Add Track**,
-**Add Keyframe**, **Delete Keyframes**, and **Interpolation**. Keep clip preview
-transport, playhead, and **Record** together in the timeline.
-Show only animations declared in that owner; nested widget animations stay in their
-source. Opening a nested widget changes the document explicitly. Preview scrubbing
-does not write sampled values into the base document; recording is an explicit state.
-Authoring/timeline support is proposed and requires a separate capability audit.
+Place all widget animation authoring and clip preview controls in **Animations**,
+in the bottom dock next to **Content Browser**. The panel header names the owning
+widget. Keep the clip list on the left and the selected clip's timeline on the
+right, as shown in the [UI Designer concept](images/editor_ux/ui_designer_light.png).
+
+- The clip list owns **New Clip**, **Rename Clip**, **Duplicate Clip**, and
+  **Delete Clip**.
+- The timeline owns track and keyframe creation and editing, target and property
+  selection, curves and interpolation, and event or sound keys where supported.
+  Open clip, track, and keyframe detail editors inside this panel.
+- The timeline owns clip playback, the playhead, scrubbing, **Record**, and
+  explicit event or sound audition when supported. Show the sampled pose in the
+  Design Preview. Scrubbing preserves authored base values.
+
+Show only animations declared in the active widget. Opening a nested widget
+changes the document owner explicitly. Keep clip selection and playhead state
+when the author collapses the panel or switches workspaces. Validate that an
+author can create a clip, add a track and a keyframe, edit interpolation, and
+preview the result using the bottom panel. [Timeline delivery #102](https://github.com/ocarizr/atlas-ui/issues/102).
 
 ## Flow workspace
 
