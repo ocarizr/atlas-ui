@@ -75,21 +75,6 @@ the shared command strip, with the current history owner named in each command.
 The graph toolbar carries graph operations. The Content Browser labels its
 separate catalog history explicitly.
 
-Recommended ribbon tabs:
-
-- Project owns document lifecycle, Save All, import, export, packaging and opening
-  the generated project in VS Code. Save All acts on multiple owners.
-- Edit groups clipboard, duplication, deletion and selection commands for the
-  active authoring surface. Widget editing can add a contextual Source group.
-- Workspace keeps the direct choices for UI Designer, Flow, ViewModels,
-  Localization and Accessibility in a predictable order. Additional groups
-  can reflect the active workspace when they have their own distinct purpose.
-- View owns panel visibility, layout reset and preview display preferences on
-  workspaces that supply those controls. Ribbon collapse stays on the tab strip.
-- Contextual tabs appear only where their commands apply. For example, Layout
-  can handle dock sizing in docked workspaces and Animation can handle track
-  authoring when the animation tools are available.
-
 Keep Play, Pause, Step and Stop accessible in shared chrome, with a visible PIE
 state and start target. PIE is a session state, not another authoring workspace.
 While a widget document is active, expose Open widget script in the contextual
@@ -109,6 +94,52 @@ must not silently redirect a document undo into catalog history.
 Use icons with labels, tooltips and keyboard access. Allow ribbon collapse and
 restore-default-layout. Start with resizable dock regions and collapse controls;
 free docking and detachable windows are a later capability, not a prerequisite.
+
+### Ribbon tabs and command groups
+
+Use the following command placement for the next ribbon concepts. Group labels
+identify the task. Button labels below are proposed captions for the design.
+
+| Tab | Group | Buttons and behavior |
+| --- | --- | --- |
+| **Project** | Documents | **New**, **Open**, **Reopen**, **Close**. New and Open ask for a document type or source. Reopen and Close name the open document they affect and preserve its recovery contract. |
+| **Project** | Save and recovery | **Save All** shows the affected dirty documents and reports failures by owner. **Recover Draft** opens the recovery choice for the active document when a checkpoint is available. |
+| **Project** | Delivery | **Validate Project** checks the project and its dependency closure. **Export**, **Cook Content**, and **Package** use their explicit target and output when supported by the project tools. |
+| **Project** | Development | **Open in VS Code** opens the generated project workspace. |
+| **Edit** | Clipboard | **Cut**, **Copy**, **Paste** use the selection and the active surface's accepted types. Paste indicates its destination before committing. |
+| **Edit** | Selection | **Select All**, **Clear Selection**, **Duplicate**, **Delete** act on the active authoring selection. Include only commands assigned to Edit for that surface. |
+| **Edit** | Elements | **Add Element**, **Wrap in Container**, **Move Before**, **Move After** appear in UI Designer. Add opens the typed library and identifies the destination. |
+| **Edit** | Alignment | **Align** offers **Left**, **Horizontal Center**, **Right**, **Top**, **Vertical Center**, and **Bottom** where the selected elements share a compatible coordinate space. |
+| **Edit** | Source | **Open Widget Script** appears for an explicit widget owner and opens that widget's Lua source. The Inspector shows the source next to its owning widget and event routes. |
+| **Workspace** | Switch Workspace | **UI Designer**, **Flow**, **ViewModels**, **Localization**, **Accessibility** are direct choices in a stable order. |
+| **Workspace** | Graph validation | In Flow, **Validate Graph** checks the active graph draft. |
+| **Workspace** | Schema validation | In ViewModels, **Validate Schema** checks the active declarations and references. |
+| **Workspace** | Translation validation | In Localization, **Validate Translations** checks the active collection. |
+| **Workspace** | Inspection | In Accessibility, **Run Checks** inspects the active document. **Start Walkthrough** changes to **End Walkthrough** while active. |
+| **View** | Panels | Toggle the panels supplied by the active workspace. **Restore Default Layout** restores that workspace's layout. |
+| **View** | Viewport | UI previews offer **Resolution**, **DPI**, **Fit**, **Zoom**, and **Preview Locale** when supported. Flow offers graph **Fit** and **Zoom** for the canvas. Canvas and preview headers can show the current values. |
+| **View** | Overlays | Offer workspace display toggles such as **Layout Bounds** in UI Designer and **Semantic Names**, **Roles**, and **Focus Path** in Accessibility. |
+| **Layout** | Side Docks | In UI Designer, resize **Left Dock**, **Inspector**, and the **Library / Hierarchy** split. |
+| **Layout** | Bottom Dock | In UI Designer, resize **Bottom Dock** and the **Content Browser / Animations** split. Keyboard adjustments target the same splits as pointer dragging. |
+| **Animation** | Clips | **New Clip**, **Rename Clip**, **Duplicate Clip**, **Delete Clip** act on the selected widget's animation list. |
+| **Animation** | Tracks and keys | **Add Track**, **Add Keyframe**, **Delete Keyframes**, and **Interpolation** act on the selected clip, track, or keys. |
+| **Animation** | Recording | **Record** starts and ends explicit authoring capture. The timeline owns the clip preview transport and playhead. |
+
+Show Layout when the workspace has adjustable docks. Show Animation when the
+active widget and timeline supply those commands. In UI Designer, the Workspace
+tab needs only its destination group until a separate contextual task warrants space.
+Hide groups that a workspace does not supply. An available command that cannot
+act on the current selection can stay in place with a reason in its tooltip.
+On narrow windows, keep group names and place folded commands in that group's
+overflow. Keyboard shortcuts and context menus can reach the same command and owner.
+Ribbon collapse stays on the tab strip.
+
+The Content Browser's **Add** menu owns external import and material or shader
+creation at a chosen folder. Its history stays with the catalog. Flow node and
+route operations stay in the graph toolbar and graph context menu. Graph **Apply
+Preview** builds the running Flow snapshot from the graph draft and saved catalog
+content. Shared PIE controls run an isolated session against the selected PIE start
+target. Use distinct labels for these preview operations.
 
 ## UI Designer layout
 
@@ -244,8 +275,9 @@ assets, unregistered files and unsupported files rather than silently hiding the
 
 ### Animations
 
-The panel has a named animation list, Create/Rename/Duplicate/Delete and the selected
-animation's tracks, keyframes, playhead and transport. Label the owning widget.
+The panel has a named animation list and the selected animation's tracks,
+keyframes, playhead and transport. The Animation ribbon groups the clip, track
+and keyframe commands. Label the owning widget.
 Show only animations declared in that owner; nested widget animations stay in their
 source. Opening a nested widget changes the document explicitly. Preview scrubbing
 does not write sampled values into the base document; recording is an explicit state.
@@ -255,8 +287,8 @@ Authoring/timeline support is proposed and requires a separate capability audit.
 
 Use a graph-centered surface with a small region/node outline on the left, Inspector
 on the right and collapsible validation/preview observations below. Omit the Content
-Browser. Add node is available from the ribbon and graph context menu; a node needs
-a stable ID/key, readable label, kind and the relevant screen association.
+Browser. Add node is available from the graph toolbar and graph context menu.
+A node needs a stable ID/key, readable label, kind and the relevant screen association.
 
 Screen association uses a searchable typed field in the Inspector, not asset browsing
 across the workspace. Existing runtime destinations still reference Menu, Submenu,
@@ -333,6 +365,9 @@ with an Overlay root; add and reorder images; attempt an invalid Image child; wr
 subtree; edit Canvas versus Grid placement; import into a nested folder; find an asset
 by type/pattern; edit an owner-local animation; connect guarded Flow routes; correct a
 missing translation; diagnose and repair keyboard navigation. Repeat without dragging.
+During ribbon walkthroughs, ask authors to find document save, widget source,
+graph validation, dock sizing and clip playback after switching workspaces.
+Record which tab or panel they look in first and which owner they expect to affect.
 
 Record completion, wrong-parent drops, corrections, command discovery, time and recovery
 from mistakes. Start with 4-6 representative authors for a formative round; report the
