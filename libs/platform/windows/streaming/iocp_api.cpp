@@ -116,9 +116,15 @@ class windows_iocp_api final : public iocp_api
 };
 } // namespace
 
+/// @brief Reuse the native adapter in the owner-thread file read study.
+std::shared_ptr<iocp_api> make_windows_iocp_api()
+{
+    return std::make_shared<windows_iocp_api>();
+}
+
 /// @brief Select the sole Windows storage backend.
 std::unique_ptr<file_io> make_file_io()
 {
-    return make_iocp_backend(std::make_shared<windows_iocp_api>());
+    return make_iocp_backend(make_windows_iocp_api());
 }
 } // namespace atlas::streaming::detail

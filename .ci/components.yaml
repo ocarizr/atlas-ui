@@ -492,6 +492,8 @@ components:
     - libs/platform/windows/streaming/**
     - tests/streaming/**
     - tests/platform/windows/streaming/**
+    - benchmarks/streaming/**
+    - docs/streaming_file_read_study.md
     depends_on:
     - jobs
     - dependencies
