@@ -116,18 +116,13 @@ identify the task. Button labels below are proposed captions for the design.
 | **Workspace** | Schema validation | In ViewModels, **Validate Schema** checks the active declarations and references. |
 | **Workspace** | Translation validation | In Localization, **Validate Translations** checks the active collection. |
 | **Workspace** | Inspection | In Accessibility, **Run Checks** inspects the active document. **Start Walkthrough** changes to **End Walkthrough** while active. |
-| **View** | Panels | Toggle the panels supplied by the active workspace. **Restore Default Layout** restores that workspace's layout. |
+| **View** | Panels | Show or hide the panels supplied by the active workspace. Checkmarks indicate the current visibility. |
+| **View** | Layout | **Restore Default Layout**, **Load Layout**, and **Save Layout As** manage arrangements for the active workspace. Dock splitter handles and keyboard adjustments resize the current arrangement. |
 | **View** | Viewport | UI previews offer **Resolution**, **DPI**, **Fit**, **Zoom**, and **Preview Locale** when supported. Flow offers graph **Fit** and **Zoom** for the canvas. Canvas and preview headers can show the current values. |
 | **View** | Overlays | Offer workspace display toggles such as **Layout Bounds** in UI Designer and **Semantic Names**, **Roles**, and **Focus Path** in Accessibility. |
-| **Layout** | Side Docks | In UI Designer, resize **Left Dock**, **Inspector**, and the **Library / Hierarchy** split. |
-| **Layout** | Bottom Dock | In UI Designer, resize **Bottom Dock** and the **Content Browser / Animations** split. Keyboard adjustments target the same splits as pointer dragging. |
-| **Animation** | Clips | **New Clip**, **Rename Clip**, **Duplicate Clip**, **Delete Clip** act on the selected widget's animation list. |
-| **Animation** | Tracks and keys | **Add Track**, **Add Keyframe**, **Delete Keyframes**, and **Interpolation** act on the selected clip, track, or keys. |
-| **Animation** | Recording | **Record** starts and ends explicit authoring capture. The timeline owns the clip preview transport and playhead. |
 
-Show Layout when the workspace has adjustable docks. Show Animation when the
-active widget and timeline supply those commands. In UI Designer, the Workspace
-tab needs only its destination group until a separate contextual task warrants space.
+In UI Designer, the Workspace tab needs only its destination group until a
+separate contextual task warrants space.
 Hide groups that a workspace does not supply. An available command that cannot
 act on the current selection can stay in place with a reason in its tooltip.
 On narrow windows, keep group names and place folded commands in that group's
@@ -141,11 +136,25 @@ Preview** builds the running Flow snapshot from the graph draft and saved catalo
 content. Shared PIE controls run an isolated session against the selected PIE start
 target. Use distinct labels for these preview operations.
 
+### Workspace layout presets
+
+The Layout group in **View** lists named presets for the active workspace.
+**Save Layout As** names the current arrangement and asks before replacing a
+preset with the same name in that workspace. **Load Layout** applies the selected
+preset. **Restore Default Layout** applies the built-in arrangement and preserves
+the named presets.
+
+A preset stores panel visibility, dock proportions, and the active tab in each
+tabbed dock. Applying it leaves documents, drafts, selection, and preview state
+in their existing owners. Keep the current arrangement and named presets in
+per-user workspace preferences. Adapt the displayed arrangement to the current
+window size and DPI while retaining the saved proportions.
+
 ## UI Designer layout
 
 ```text
 Project / current workspace / Save / Undo / Redo
-Project | Edit | Workspace | View | contextual tabs
+Project | Edit | Workspace | View
 Grouped ribbon commands
 Open document tabs
 +------------------+--------------------------------+---------------------+
@@ -275,9 +284,11 @@ assets, unregistered files and unsupported files rather than silently hiding the
 
 ### Animations
 
-The panel has a named animation list and the selected animation's tracks,
-keyframes, playhead and transport. The Animation ribbon groups the clip, track
-and keyframe commands. Label the owning widget.
+The Animations panel owns the widget's animation commands and labels the owning
+widget. The clip list offers **New Clip**, **Rename Clip**, **Duplicate Clip**,
+and **Delete Clip**. The selected clip's timeline offers **Add Track**,
+**Add Keyframe**, **Delete Keyframes**, and **Interpolation**. Keep clip preview
+transport, playhead, and **Record** together in the timeline.
 Show only animations declared in that owner; nested widget animations stay in their
 source. Opening a nested widget changes the document explicitly. Preview scrubbing
 does not write sampled values into the base document; recording is an explicit state.

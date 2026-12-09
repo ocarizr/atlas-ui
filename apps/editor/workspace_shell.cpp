@@ -12,6 +12,8 @@ constexpr float gap = 6;         ///< Logical splitter thickness.
 constexpr float minimum = 0.10F; ///< Smallest persisted split proportion.
 constexpr float maximum = 0.75F; ///< Largest persisted split proportion.
 constexpr unsigned hidden_mask = (1U << (dock_names.size() + 1)) - 1U; ///< Known collapse bits.
+constexpr std::size_t view_tab = 3;       ///< Current home of the layout controls.
+constexpr std::size_t old_layout_tab = 4; ///< Layout tab in earlier version-one preferences.
 
 /// @brief Split the available space without introducing negative sizes in small windows.
 float pane(float available, float fraction, float preferred_minimum, float preferred_remainder)
@@ -79,8 +81,7 @@ bool workspace_preferences::ribbon_available(std::size_t tab) const noexcept
     {
         case 1:
             return active == workspace_mode::designer;
-        case 3:
-        case 4:
+        case view_tab:
             return active == workspace_mode::designer || active == workspace_mode::accessibility;
         default:
             return tab < ribbon_names.size();
@@ -198,6 +199,11 @@ workspace_preferences parse_workspace_preferences(std::string_view bytes)
 
         result.active = static_cast<workspace_mode>(mode - workspace_keys.begin());
         result.ribbon = root["ribbon"].as<std::size_t>();
+        if (result.ribbon == old_layout_tab)
+        {
+            result.ribbon = view_tab;
+        }
+
         result.ribbon_collapsed = root["ribbon_collapsed"].as<bool>();
         const auto docks = root["docks"];
         require_keys(docks, workspace_keys);

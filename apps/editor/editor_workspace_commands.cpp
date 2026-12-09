@@ -193,6 +193,12 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
         return true;
     }
 
+    if (operation == "dock-sizing")
+    {
+        dock_sizing_open = !dock_sizing_open;
+        return true;
+    }
+
     auto& docks = next.docks[index];
     if (operation == "reset")
     {

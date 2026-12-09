@@ -78,7 +78,7 @@ void background(panel_plan& plan, ui::layout_rect rect, std::string title = {})
 
 /// @brief Compose workspace-specific ribbon groups above the document strip.
 void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool can_close,
-                     bool recovery_pending, bool has_flow)
+                     bool recovery_pending, bool has_flow, bool sizing_open)
 {
     switch (state.ribbon)
     {
@@ -105,10 +105,11 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
 
             break;
         case 3:
-            row.add(154, "Restore default layout", shell_command, "reset");
+        {
+            const auto& layout = state.docks[static_cast<std::size_t>(state.active)];
+            row.add(60, "Panels");
             for (std::size_t index = 0; index < dock_names.size(); ++index)
             {
-                const auto& layout = state.docks[static_cast<std::size_t>(state.active)];
                 const auto dock = static_cast<workspace_dock>(index);
                 row.add(154,
                         std::string{layout.collapsed(dock) ? "Show " : "Hide "} + dock_names[index],
@@ -116,23 +117,27 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
             }
 
             row.add(154,
-                    state.docks[static_cast<std::size_t>(state.active)].collapsed(
-                        workspace_dock::animations)
-                        ? "Show Animations"
-                        : "Hide Animations",
+                    layout.collapsed(workspace_dock::animations) ? "Show Animations"
+                                                                 : "Hide Animations",
                     shell_command, "toggle:" + std::to_string(dock_names.size()));
-            break;
-        case 4:
-            for (std::size_t index = 0; index < dock_names.size(); ++index)
+            row.add(60, "Layout");
+            row.add(154, "Restore default layout", shell_command, "reset");
+            row.add(105, sizing_open ? "Hide sizing" : "Resize docks", shell_command,
+                    "dock-sizing");
+            if (sizing_open)
             {
-                row.add(117, dock_names[index]);
-                row.add(27, "-", shell_command, "narrow:" + std::to_string(index), true, false,
-                        std::string{"Shrink "} + dock_names[index]);
-                row.add(27, "+", shell_command, "widen:" + std::to_string(index), true, false,
-                        std::string{"Grow "} + dock_names[index]);
+                for (std::size_t index = 0; index < dock_names.size(); ++index)
+                {
+                    row.add(117, dock_names[index]);
+                    row.add(27, "-", shell_command, "narrow:" + std::to_string(index), true, false,
+                            std::string{"Shrink "} + dock_names[index]);
+                    row.add(27, "+", shell_command, "widen:" + std::to_string(index), true, false,
+                            std::string{"Grow "} + dock_names[index]);
+                }
             }
 
             break;
+        }
         default:
             throw std::logic_error("Unknown ribbon group");
     }
@@ -202,7 +207,8 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     {
         ribbon_row groups{plan, bounds.width, y};
         ribbon_commands(groups, state, workspace && workspace->size() > 1,
-                        workspace && workspace->recovery_pending(), flow != nullptr);
+                        workspace && workspace->recovery_pending(), flow != nullptr,
+                        dock_sizing_open);
         y = groups.end();
     }
 

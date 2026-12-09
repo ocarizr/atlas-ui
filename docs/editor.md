@@ -22,9 +22,9 @@ and #81 readiness work.
   revisions. The document strip marks dirty sources with `*` and supports direct
   activation. The current document is named in the shared Save, Undo and Redo
   controls. Catalog history is labeled in the Content Browser.
-- **Workspace** keeps the same destination list across modes. **View** and
-  **Layout** appear when the current prototype workspace offers their dock
-  controls. The prototype's **Edit** tab carries widget source commands in
+- **Workspace** keeps the same destination list across modes. **View**
+  appears when the current prototype workspace offers dock controls.
+  The prototype's **Edit** tab carries widget source commands in
   UI Designer. In Flow, the shared command strip owns graph Save, Undo and
   Redo, and the graph toolbar contains graph-specific actions.
 - Designer places the Element Library above the typed hierarchy, with the design
@@ -32,8 +32,9 @@ and #81 readiness work.
   Browser and Animations side by side below. With `--asset-root`, the browser
   exposes typed rows, text search and catalog history. The Accessibility
   workspace opens the existing staged text and numeric semantics inspector.
-- **View** collapses docks and restores their defaults. Drag the splitters or
-  use **Layout** to adjust the splits by keyboard. Dock proportions and the
+- In **View**, use **Panels** to show or hide docks. The **Layout** group has
+  **Restore default layout** and **Resize docks** for keyboard sizing. Pointer
+  resizing uses the dock splitters. Dock proportions and the
   current workspace/ribbon selection are stored in a per-user
   `AtlasUI/workspace.yaml` preference file. Drafts still use document recovery.
   On a small viewport, the layout keeps the preview visible and may collapse

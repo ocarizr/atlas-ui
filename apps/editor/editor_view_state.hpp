@@ -144,6 +144,7 @@ class editor_view::impl
     std::optional<control_action> restored_focus{}; ///< One-shot focus override after a transition.
     workspace_regions workspace_geometry{};         ///< Last arranged splitter extents.
     std::size_t document_page = 0;                  ///< Page in the document tab strip.
+    bool dock_sizing_open = false;                  ///< Expanded keyboard sizing controls in View.
     std::uint64_t tab_owner = 0; ///< Scroll the active tab into view after owner changes.
 };
 

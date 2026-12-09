@@ -21,6 +21,8 @@ Layout and property-binding reference for #207, #208, #209 and #102. The selecte
 uses a Vertical layout slot; its Inspector has no Canvas anchors or global Z coordinate.
 The illustration shows Elements, Alignment and Code groups in Edit. The shared
 command strip owns document history in the current ribbon design.
+Both UI Designer references show the earlier Layout tab. The current design puts
+layout commands in **View** and animation authoring in the **Animations** panel.
 
 ## UI Designer: dark
 

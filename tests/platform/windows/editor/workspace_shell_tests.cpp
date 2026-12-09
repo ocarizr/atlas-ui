@@ -189,14 +189,20 @@ TEST_F(workspace_shell_test, SavesTheExplicitFlowOwner)
     EXPECT_FALSE(flow->edit().dirty());
     EXPECT_TRUE(documents.active().dirty());
 
-    auto previous_preferences = parse_workspace_preferences(preferences);
-    previous_preferences.ribbon = 4;
-    view->enable_workspace_shell(write_workspace_preferences(previous_preferences));
+    auto previous_preferences = preferences;
+    const auto ribbon = previous_preferences.find("ribbon: 2");
+    ASSERT_NE(ribbon, std::string::npos);
+    previous_preferences.replace(ribbon, std::string_view{"ribbon: 2"}.size(), "ribbon: 4");
+    view->enable_workspace_shell(previous_preferences);
     frame();
     EXPECT_TRUE(node("Workspace").selected);
     invoke("first.xml *");
     EXPECT_TRUE(node("UI Designer").selected);
-    EXPECT_TRUE(node("Layout").enabled);
+    EXPECT_TRUE(node("View").enabled);
+    const auto designer_controls = channel->read();
+    const auto designer_nodes = designer_controls->nodes();
+    EXPECT_EQ(std::ranges::find(designer_nodes, "Layout", &accessibility::node::name),
+              designer_nodes.end());
     EXPECT_EQ(documents.active_id(), first);
 }
 
@@ -215,7 +221,6 @@ TEST_F(workspace_shell_test, TraversesRibbonWithKeyboardAndSkipsUnavailableComma
     EXPECT_TRUE(node("Workspace").focused);
     key(input::key::enter);
     EXPECT_TRUE(node("Workspace").selected);
-    key(input::key::tab);
     key(input::key::tab);
     key(input::key::tab);
     key(input::key::tab);
@@ -266,16 +271,34 @@ TEST_F(workspace_shell_test, PersistsAndResetsDocksAcrossDisplayChanges)
     EXPECT_TRUE(hidden.docks[0].collapsed(workspace_dock::inspector));
     EXPECT_FALSE(hidden.docks[4].collapsed(workspace_dock::inspector));
     EXPECT_EQ(node("Show Inspector").name, "Show Inspector");
-    view->enable_workspace_shell(preferences,
+    auto legacy_preferences = preferences;
+    const auto ribbon = legacy_preferences.find("ribbon: 3");
+    ASSERT_NE(ribbon, std::string::npos);
+    legacy_preferences.replace(ribbon, std::string_view{"ribbon: 3"}.size(), "ribbon: 4");
+    view->enable_workspace_shell(legacy_preferences,
                                  [&](std::string_view bytes)
                                  {
                                      preferences = bytes;
                                  });
     state = {1920, 1350, 1.5F};
     frame();
+    EXPECT_TRUE(node("View").selected);
+    EXPECT_TRUE(node("Show Inspector").enabled);
     invoke("Restore default layout");
     EXPECT_EQ(parse_workspace_preferences(preferences).docks[0], dock_preferences{});
     EXPECT_NEAR(node("Inspector").bounds.x, initial.x * 1.5, 1.0);
+
+    invoke("Resize docks");
+    const auto sizing = channel->read();
+    const auto sizing_nodes = sizing->nodes();
+    const auto grow =
+        std::ranges::find(sizing_nodes, "Grow Inspector", &accessibility::node::description);
+    ASSERT_NE(grow, sizing_nodes.end());
+    ASSERT_TRUE(channel->request({grow->id, accessibility::action::focus}));
+    frame();
+    key(input::key::enter);
+    EXPECT_GT(parse_workspace_preferences(preferences).docks[0].fractions[1],
+              dock_preferences{}.fractions[1]);
     EXPECT_EQ(documents.active_id(), second);
     EXPECT_FALSE(documents.active().dirty());
 }
