@@ -22,6 +22,11 @@ and #81 readiness work.
   revisions. The document strip marks dirty sources with `*` and supports direct
   activation. The current document is named in the shared Save, Undo and Redo
   controls. Catalog history is labeled in the Content Browser.
+- **Workspace** keeps the same destination list across modes. **View** and
+  **Layout** appear when the current prototype workspace offers their dock
+  controls. The prototype's **Edit** tab carries widget source commands in
+  UI Designer. In Flow, the shared command strip owns graph Save, Undo and
+  Redo, and the graph toolbar contains graph-specific actions.
 - Designer places the Element Library above the typed hierarchy, with the design
   preview in the middle, the contextual Inspector at right, and the Content
   Browser and Animations side by side below. With `--asset-root`, the browser

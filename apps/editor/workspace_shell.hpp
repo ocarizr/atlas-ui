@@ -58,6 +58,8 @@ struct workspace_preferences
     bool ribbon_collapsed = false;                    ///< Hide group commands while retaining tabs.
     std::array<dock_preferences, workspace_names.size()> docks{};  ///< One profile per workspace.
     bool operator==(const workspace_preferences&) const = default; ///< Skip unchanged writes.
+    [[nodiscard]] bool ribbon_available(std::size_t tab) const noexcept; ///< Nonempty groups.
+    void restore_ribbon_context() noexcept; ///< Fall back to the stable workspace picker.
 };
 
 /// @brief Final logical regions and splitter hit rectangles for one workspace.

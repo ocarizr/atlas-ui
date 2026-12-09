@@ -80,8 +80,6 @@ void background(panel_plan& plan, ui::layout_rect rect, std::string title = {})
 void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool can_close,
                      bool recovery_pending, bool has_flow)
 {
-    const bool has_docks =
-        state.active == workspace_mode::designer || state.active == workspace_mode::accessibility;
     switch (state.ribbon)
     {
         case 0:
@@ -107,14 +105,14 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
 
             break;
         case 3:
-            row.add(154, "Restore default layout", shell_command, "reset", has_docks);
+            row.add(154, "Restore default layout", shell_command, "reset");
             for (std::size_t index = 0; index < dock_names.size(); ++index)
             {
                 const auto& layout = state.docks[static_cast<std::size_t>(state.active)];
                 const auto dock = static_cast<workspace_dock>(index);
                 row.add(154,
                         std::string{layout.collapsed(dock) ? "Show " : "Hide "} + dock_names[index],
-                        shell_command, "toggle:" + std::to_string(index), has_docks);
+                        shell_command, "toggle:" + std::to_string(index));
             }
 
             row.add(154,
@@ -122,15 +120,15 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
                         workspace_dock::animations)
                         ? "Show Animations"
                         : "Hide Animations",
-                    shell_command, "toggle:" + std::to_string(dock_names.size()), has_docks);
+                    shell_command, "toggle:" + std::to_string(dock_names.size()));
             break;
         case 4:
             for (std::size_t index = 0; index < dock_names.size(); ++index)
             {
                 row.add(117, dock_names[index]);
-                row.add(27, "-", shell_command, "narrow:" + std::to_string(index), has_docks, false,
+                row.add(27, "-", shell_command, "narrow:" + std::to_string(index), true, false,
                         std::string{"Shrink "} + dock_names[index]);
-                row.add(27, "+", shell_command, "widen:" + std::to_string(index), has_docks, false,
+                row.add(27, "+", shell_command, "widen:" + std::to_string(index), true, false,
                         std::string{"Grow "} + dock_names[index]);
             }
 
@@ -190,8 +188,11 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     ribbon_row tabs{plan, bounds.width, identity.end()};
     for (std::size_t tab = 0; tab < ribbon_names.size(); ++tab)
     {
-        tabs.add(92, ribbon_names[tab], shell_command, "ribbon:" + std::to_string(tab), true,
-                 tab == state.ribbon && !state.ribbon_collapsed, {}, accessibility::role::tab);
+        if (state.ribbon_available(tab))
+        {
+            tabs.add(92, ribbon_names[tab], shell_command, "ribbon:" + std::to_string(tab), true,
+                     tab == state.ribbon && !state.ribbon_collapsed, {}, accessibility::role::tab);
+        }
     }
 
     tabs.add(112, state.ribbon_collapsed ? "Expand ribbon" : "Collapse ribbon", shell_command,
@@ -259,7 +260,7 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     if (viewing_flow)
     {
         plan.preview = area;
-        flow->append(plan, layout, paint, session());
+        flow->append(plan, layout, paint, session(), false);
     }
     else if (state.active == workspace_mode::designer ||
              state.active == workspace_mode::accessibility)

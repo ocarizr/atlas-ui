@@ -172,12 +172,31 @@ TEST_F(workspace_shell_test, SavesTheExplicitFlowOwner)
     invoke("first.xml *");
     invoke("Workspace");
     invoke("Flow");
+    const auto graph_controls = channel->read();
+    const auto graph_nodes = graph_controls->nodes();
+    for (const auto* label : {"Save Flow", "Undo", "Redo", "Edit", "View", "Layout"})
+    {
+        EXPECT_EQ(std::ranges::find(graph_nodes, label, &accessibility::node::name),
+                  graph_nodes.end())
+            << label;
+    }
+
+    EXPECT_NE(std::ranges::find(graph_nodes, "Connect", &accessibility::node::name),
+              graph_nodes.end());
+    EXPECT_EQ(std::ranges::count(graph_nodes, "Save test_flow", &accessibility::node::name), 1);
     invoke("Save test_flow");
     EXPECT_FALSE(saved_graph.empty());
     EXPECT_FALSE(flow->edit().dirty());
     EXPECT_TRUE(documents.active().dirty());
+
+    auto previous_preferences = parse_workspace_preferences(preferences);
+    previous_preferences.ribbon = 4;
+    view->enable_workspace_shell(write_workspace_preferences(previous_preferences));
+    frame();
+    EXPECT_TRUE(node("Workspace").selected);
     invoke("first.xml *");
     EXPECT_TRUE(node("UI Designer").selected);
+    EXPECT_TRUE(node("Layout").enabled);
     EXPECT_EQ(documents.active_id(), first);
 }
 

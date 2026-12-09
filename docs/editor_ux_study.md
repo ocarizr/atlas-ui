@@ -70,26 +70,36 @@ an entire Office command inventory.
 
 Use four stable layers: project/document identity, ribbon tabs and command groups,
 document tabs, and the active workspace. Mark unsaved documents in their tabs.
-Keep Save, Undo and Redo discoverable without opening unrelated command groups.
+Give each command one visible home per workspace. Keep Save, Undo and Redo in
+the shared command strip, with the current history owner named in each command.
+The graph toolbar carries graph operations. The Content Browser labels its
+separate catalog history explicitly.
 
 Recommended ribbon tabs:
 
-- Project: New, Open, Save, Save all, Import, Export and Package.
-- Project also exposes Open in VS Code for the generated project workspace.
-- Edit: clipboard, Undo, Redo, Duplicate, Delete and selection operations.
-- Workspace: direct choices for UI Designer, Flow, ViewModels, Localization and Accessibility.
-- View: panel visibility, layout reset, preview resolution, zoom and ribbon collapse.
-- Contextual tabs: Layout or Animation when relevant to the current workspace.
+- Project owns document lifecycle, Save All, import, export, packaging and opening
+  the generated project in VS Code. Save All acts on multiple owners.
+- Edit groups clipboard, duplication, deletion and selection commands for the
+  active authoring surface. Widget editing can add a contextual Source group.
+- Workspace keeps the direct choices for UI Designer, Flow, ViewModels,
+  Localization and Accessibility in a predictable order. Additional groups
+  can reflect the active workspace when they have their own distinct purpose.
+- View owns panel visibility, layout reset and preview display preferences on
+  workspaces that supply those controls. Ribbon collapse stays on the tab strip.
+- Contextual tabs appear only where their commands apply. For example, Layout
+  can handle dock sizing in docked workspaces and Animation can handle track
+  authoring when the animation tools are available.
 
 Keep Play, Pause, Step and Stop accessible in shared chrome, with a visible PIE
 state and start target. PIE is a session state, not another authoring workspace.
-While a widget document is active, expose Open widget script in the ribbon. It
-targets the document-owned Lua behavior, independently of visual element selection.
+While a widget document is active, expose Open widget script in the contextual
+Source group. It targets the document-owned Lua behavior independently of visual
+element selection.
 
-The workspace picker belongs in the Workspace tab and may also have a compact
-always-visible shortcut displaying the current mode. Mode switching must never
-require cycling through unknown destinations. Ribbon tabs choose commands;
-workspace selection changes the working surface; document tabs choose an owner.
+The Workspace tab owns the workspace picker. The shared identity area displays
+the active workspace. Mode switching must never require cycling through unknown
+destinations. Workspace selection changes the working surface. Document tabs
+choose the active owner.
 
 Each mode remembers its panel arrangement and selection. Switching preserves
 unsaved drafts, graph pan/zoom, asset folder/search and the selected animation.

@@ -42,6 +42,7 @@ void resize_dock(dock_preferences& layout, std::size_t dock, std::string_view co
 /// @brief Preference writes are transactional and never touch an authored document owner.
 void editor_view::impl::change_workspace(workspace_preferences next)
 {
+    next.restore_ribbon_context();
     if (*workspace_shell == next)
     {
         return;
@@ -209,7 +210,8 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
         {
             next.active = static_cast<workspace_mode>(value);
         }
-        else if (operation == "ribbon" && value < ribbon_names.size())
+        else if (operation == "ribbon" && value < ribbon_names.size() &&
+                 next.ribbon_available(static_cast<std::size_t>(value)))
         {
             next.ribbon = static_cast<std::size_t>(value);
             next.ribbon_collapsed = false;
@@ -244,6 +246,7 @@ void editor_view::enable_workspace_shell(std::string_view preferences,
 {
     impl_->workspace_shell =
         preferences.empty() ? workspace_preferences{} : parse_workspace_preferences(preferences);
+    impl_->workspace_shell->restore_ribbon_context();
     impl_->persist_workspace = std::move(persist);
     impl_->chrome.reset();
 }

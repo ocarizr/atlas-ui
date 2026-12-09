@@ -22,9 +22,9 @@ class flow_panel
                asset_repository* repository = nullptr,
                std::shared_ptr<std::pmr::memory_resource> memory = {},
                const std::string& identity_scope = {});
-    void
-    append(panel_plan& plan, ui::layout_engine& layout, ui::paint_engine& paint,
-           const document_session& ui); ///< Render graph and paginated typed inspector with Atlas.
+    void append(panel_plan& plan, ui::layout_engine& layout, ui::paint_engine& paint,
+                const document_session& ui,
+                bool show_history = true);                         ///< Render graph and Inspector.
     bool input(std::span<const input::event> events, float scale); ///< Owner input, no native SDK.
     bool execute(const control_action& command, document_session& ui); ///< Apply after callbacks.
     void checkpoint(); ///< Preserve the graph independently from UI documents.

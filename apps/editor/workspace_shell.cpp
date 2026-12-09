@@ -72,6 +72,30 @@ void dock_preferences::toggle(workspace_dock dock) noexcept
     hidden ^= 1U << static_cast<unsigned>(dock);
 }
 
+/// @brief Offer contextual tabs only when the active surface supplies their commands.
+bool workspace_preferences::ribbon_available(std::size_t tab) const noexcept
+{
+    switch (tab)
+    {
+        case 1:
+            return active == workspace_mode::designer;
+        case 3:
+        case 4:
+            return active == workspace_mode::designer || active == workspace_mode::accessibility;
+        default:
+            return tab < ribbon_names.size();
+    }
+}
+
+/// @brief Recover a usable tab after loading a saved layout or switching workspaces.
+void workspace_preferences::restore_ribbon_context() noexcept
+{
+    if (!ribbon_available(ribbon))
+    {
+        ribbon = 2;
+    }
+}
+
 /// @brief Bound the side docks before subdividing the left and bottom regions.
 workspace_regions arrange_workspace(ui::layout_rect area, const dock_preferences& preferences)
 {
