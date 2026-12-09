@@ -51,9 +51,10 @@ WARP presentation check of the prototype. The editor test suite also exercises
 direct navigation, draft preservation, owner-specific Flow save, keyboard focus
 and activation, disabled commands, preference write failures, layout reset, and
 logical-to-physical coordinate changes. These scenarios feed the #206 walkthrough.
-The native window exposed its ribbon and dirty document tabs through Windows UI
-Automation. The validation environment blocked visual capture and interactive input.
-Visual and formative user validation remain open.
+A native WARP walkthrough at the default 960×540 client size checked the ribbon,
+document owner labels, Inspector controls, and the split Content Browser and Animations
+dock in dark and light themes. Hiding the Inspector in **View** expanded the preview.
+**Restore default layout** restored the Inspector. Formative user validation remains open.
 
 ## Graphics smoke validation
 

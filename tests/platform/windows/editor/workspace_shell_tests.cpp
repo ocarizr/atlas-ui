@@ -232,6 +232,24 @@ TEST_F(workspace_shell_test, TraversesRibbonWithKeyboardAndSkipsUnavailableComma
     EXPECT_EQ(documents.active_id(), second);
 }
 
+/// @brief The initial window size keeps inspector edit controls clear of its tool launchers.
+TEST_F(workspace_shell_test, CompactInspectorKeepsEditingAndToolControlsSeparate)
+{
+    state = {960, 540, 1};
+    frame();
+    const auto width = node("- Width").bounds;
+    const auto visibility = node("Visible").bounds;
+    const auto generation = node("Item generation...").bounds;
+    EXPECT_LE(width.y + width.height, generation.y);
+    EXPECT_LE(visibility.y + visibility.height, generation.y);
+
+    invoke("Item generation...");
+    EXPECT_TRUE(node("Item generation | Back").enabled);
+    const auto details = channel->read();
+    EXPECT_EQ(std::ranges::find(details->nodes(), "- Width", &accessibility::node::name),
+              details->nodes().end());
+}
+
 /// @brief A failed preference write cannot publish a partial layout or touch source history.
 TEST_F(workspace_shell_test, PersistsAndResetsDocksAcrossDisplayChanges)
 {

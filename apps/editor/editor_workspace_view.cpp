@@ -32,7 +32,7 @@ class ribbon_row
     void add(float width, std::string caption, control_kind kind = control_kind::none,
              std::string target = {}, bool enabled = true, bool selected = false,
              std::string help = {}, accessibility::role role = accessibility::role::button,
-             std::string_view icon = {})
+             std::string_view icon = {}, std::optional<std::string_view> display_label = {})
     {
         width = std::min(width, std::max(1.F, right_ - 8));
         if (x_ > 8 && x_ + width > right_)
@@ -50,7 +50,8 @@ class ribbon_row
                                   .role = role,
                                   .enabled = enabled,
                                   .selected = selected,
-                                  .icon = icon});
+                                  .icon = icon,
+                                  .display_label = display_label});
         x_ += width + 4;
     }
 
@@ -83,7 +84,7 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
     switch (state.ribbon)
     {
         case 0:
-            row.add(65, "Document");
+            row.add(88, "Document");
             row.add(44, "New", control_kind::new_document);
             row.add(64, "Reopen", control_kind::reopen);
             row.add(54, "Close", control_kind::close_document, {}, can_close);
@@ -171,17 +172,18 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     const char* workspace_name = workspace_names[index];
 
     ribbon_row identity{plan, bounds.width, 6};
-    identity.add(142, std::string{"Atlas UI  |  "} + workspace_name);
+    identity.add(184, std::string{"Atlas UI  |  "} + workspace_name);
+    identity.add(178, owner);
     using enum accessibility::role;
-    identity.add(138, "Save " + owner, control_kind::save, history_target, true, false, owner,
-                 button, "\u2193");
-    identity.add(138, "Undo " + owner, control_kind::undo, history_target,
+    identity.add(66, "Save " + owner, control_kind::save, history_target, true, false, owner,
+                 button, "\u2193", "Save");
+    identity.add(66, "Undo " + owner, control_kind::undo, history_target,
                  viewing_flow ? flow->history().can_undo() : session().can_undo(), false, owner,
-                 button, "\u21B6");
-    identity.add(138, "Redo " + owner, control_kind::redo, history_target,
+                 button, "\u21B6", "Undo");
+    identity.add(66, "Redo " + owner, control_kind::redo, history_target,
                  viewing_flow ? flow->history().can_redo() : session().can_redo(), false, owner,
-                 button, "\u21B7");
-    identity.add(92, "Editing");
+                 button, "\u21B7", "Redo");
+    identity.add(77, "Editing");
     constexpr std::array playback{"Play", "Pause", "Step", "Stop"};
     constexpr std::array glyphs{"\u25B6", "\u2016", "\u25B8", "\u25A0"};
     for (std::size_t command = 0; command < playback.size(); ++command)

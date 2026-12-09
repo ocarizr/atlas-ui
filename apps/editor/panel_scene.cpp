@@ -122,8 +122,9 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
     labels.reserve(plan.controls.size());
     for (const auto& item : plan.controls)
     {
-        const auto label =
-            item.icon.empty() ? item.label : std::string{item.icon} + "  " + item.label;
+        const auto caption = item.display_label.value_or(item.label);
+        const auto label = item.icon.empty() ? std::string{caption}
+                                             : std::string{item.icon} + "  " + std::string{caption};
         labels.push_back(ui_text::shape({.text = label,
                                          .size = 14,
                                          .width = std::max(1.f, item.bounds.width - 12),

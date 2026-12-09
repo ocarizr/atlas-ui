@@ -124,7 +124,8 @@ void inspector(panel_plan& result, const document_session& session, ui::layout_r
 
     if (!selected->parent.empty())
     {
-        button(result, {x, bounds.y + 200, w, 25}, "Remove subtree", control_kind::remove);
+        button(result, {x, bounds.y + (typed ? 162.F : 200.F), w, 25}, "Remove subtree",
+               control_kind::remove);
     }
 }
 } // namespace

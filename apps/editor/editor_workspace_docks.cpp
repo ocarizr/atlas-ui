@@ -30,6 +30,59 @@ void dock_detail(panel_plan& plan, ui::layout_rect rect, float offset, std::stri
             {{rect.x + 4, rect.y + offset, rect.width - 8, 24}, clear, std::move(label)});
     }
 }
+
+/// @brief Reserve footer rows for inspector launchers before retaining the property controls.
+void arrange_inspector_launchers(panel_plan& plan)
+{
+    const auto launcher = [](const control& item)
+    {
+        return item.action.target == "toggle" &&
+               (item.action.kind == control_kind::accessibility ||
+                item.action.kind == control_kind::theme ||
+                item.action.kind == control_kind::generation ||
+                item.action.kind == control_kind::project_palette);
+    };
+    const auto count = std::ranges::count_if(plan.controls, launcher);
+    if (count == 0)
+    {
+        return;
+    }
+
+    const auto area = plan.inspector;
+    const int columns = area.width >= 220.F ? 2 : 1;
+    const auto rows = (count + columns - 1) / columns;
+    const auto top = area.y + area.height - 6.F - static_cast<float>(rows) * 28.F;
+    const auto column_width = (area.width - 16.F) / static_cast<float>(columns);
+    int slot = 0;
+    for (auto& item : plan.controls)
+    {
+        if (launcher(item))
+        {
+            item.bounds = {area.x + 8.F + static_cast<float>(slot % columns) * column_width,
+                           top + static_cast<float>(slot / columns) * 28.F, column_width - 4.F,
+                           24.F};
+            if (columns == 2 && item.action.kind == control_kind::generation)
+            {
+                item.display_label = "Generation...";
+            }
+
+            if (columns == 2 && item.action.kind == control_kind::project_palette)
+            {
+                item.display_label = "Palettes...";
+            }
+
+            ++slot;
+        }
+    }
+
+    std::erase_if(plan.controls,
+                  [&](const auto& item)
+                  {
+                      const auto rect = item.bounds;
+                      return !launcher(item) && rect.x >= area.x && rect.x < area.x + area.width &&
+                             rect.y >= area.y && rect.y + rect.height > top;
+                  });
+}
 } // namespace
 
 /// @brief Keep authoring tools and the document preview in distinct logical regions.
@@ -46,6 +99,7 @@ void editor_view::impl::compose_designer(panel_plan& plan)
     const shell_areas areas{regions.hierarchy, regions.inspector, regions.preview, true, rows};
     auto panels = make_panels(session(), {}, hierarchy_page, {}, &areas);
     panels.palette = plan.palette;
+    bool inspector_has_header = false;
     if (panels.inspector.width >= 148 && panels.inspector.height >= 200)
     {
         if (accessibility)
@@ -60,13 +114,24 @@ void editor_view::impl::compose_designer(panel_plan& plan)
             {
                 project_palettes->append(panels);
             }
+
+            inspector_has_header = std::ranges::any_of(panels.controls,
+                                                       [](const auto& item)
+                                                       {
+                                                           return item.action.target == "toggle" &&
+                                                                  item.label.ends_with("| Back");
+                                                       });
+            if (!inspector_has_header)
+            {
+                arrange_inspector_launchers(panels);
+            }
         }
     }
 
     dock_header(plan, regions.library, "Element Library");
     dock_header(plan, regions.hierarchy, "Hierarchy");
     dock_header(plan, regions.preview, accessibility ? "Accessibility preview" : "Design Preview");
-    dock_header(plan, regions.inspector, "Inspector");
+    dock_header(plan, regions.inspector, inspector_has_header ? "" : "Inspector");
     dock_header(plan, regions.content, "Content Browser");
     dock_header(plan, regions.animations, "Animations");
     dock_detail(plan, regions.library, 28, "Layout");
@@ -74,7 +139,7 @@ void editor_view::impl::compose_designer(panel_plan& plan)
     dock_detail(plan, regions.library, 76, "Horizontal, Vertical");
     dock_detail(plan, regions.library, 100, "Scroll, Size box");
 
-    dock_detail(plan, regions.animations, 29, "Widget timeline (#102)");
+    dock_detail(plan, regions.animations, 29, "Timeline authoring is unavailable");
     if (assets)
     {
         assets->append_dock(plan, regions.content);
@@ -99,7 +164,8 @@ void editor_view::impl::compose_designer(panel_plan& plan)
                  .label = dock_names[dock],
                  .action = {control_kind::workspace_shell, "drag:" + std::to_string(dock)},
                  .help = std::string{"Drag to resize "} + dock_names[dock],
-                 .horizontal_splitter = dock == 0 || dock == 1 || dock == 4});
+                 .horizontal_splitter = dock == 0 || dock == 1 || dock == 4,
+                 .display_label = ""});
         }
     }
 }

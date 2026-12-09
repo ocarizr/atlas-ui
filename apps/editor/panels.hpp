@@ -83,6 +83,7 @@ struct control
     bool selected = false;                                  ///< Current tab or workspace.
     std::optional<bool> horizontal_splitter{}; ///< Horizontal or vertical pointer movement.
     std::string_view icon{};                   ///< Optional visible glyph beside the command label.
+    std::optional<std::string_view> display_label{}; ///< Compact text for a fully named action.
 };
 
 /// @brief Shared output of hierarchy, toolbar, inspector, and preview arrangement.
