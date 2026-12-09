@@ -48,9 +48,19 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     }
 
     auto* frame = accessibility ? &*accessibility : nullptr;
-    const bool editing = (impl_->project_palettes && impl_->project_palettes->input(events)) ||
-                         impl_->theme_fields.input(events) ||
-                         impl_->accessibility_fields.input(events, impl_->session());
+    const auto mode =
+        impl_->workspace_shell ? impl_->workspace_shell->active : workspace_mode::designer;
+    const bool designer = mode == workspace_mode::designer;
+    const bool editing =
+        (designer && ((impl_->project_palettes && impl_->project_palettes->input(events)) ||
+                      impl_->theme_fields.input(events) ||
+                      impl_->accessibility_fields.input(events, impl_->session()))) ||
+        (mode == workspace_mode::accessibility &&
+         impl_->workspace_accessibility_fields.input(events, impl_->session()));
+    const auto focus = impl_->chrome->focused_action();
+    const bool searching = impl_->workspace_shell && impl_->assets && focus &&
+                           focus->kind == control_kind::assets_search &&
+                           impl_->assets->search_input(events);
     std::vector<input::event> filtered;
     if (editing)
     {
@@ -71,7 +81,7 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
         impl_->flow && impl_->flow->pump_preview(events, density, frame, impl_->accessible_text);
     const auto checkpoint = frame ? frame->checkpoint() : 0;
     const bool changed = (!events.empty() || frame) && impl_->dispatch(events, frame);
-    if (changed || preview_changed || editing)
+    if (changed || preview_changed || editing || searching)
     {
         if (frame)
         {

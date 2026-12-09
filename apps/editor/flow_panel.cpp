@@ -7,6 +7,12 @@
 
 namespace atlas::editor
 {
+/// @brief Resolve graph ribbon availability from the graph's own retained history.
+const editor_flow::session& flow_panel::history() const
+{
+    return document_.edit();
+}
+
 namespace
 {
 /// @brief A fresh 128-bit authoring scope keeps reopen/delete/new operations from recycling IDs.

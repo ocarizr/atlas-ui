@@ -27,10 +27,11 @@ struct launch_options
     std::filesystem::path flow;                    ///< Independent graph authoring target.
     std::optional<assets::asset_ref> flow_actions; ///< Optional typed callable entrypoint.
     bool recover_flow =
-        false;          ///< Explicit graph checkpoint restoration, independent of UI recovery.
-    bool warp = false;  ///< Force software rendering.
-    bool smoke = false; ///< Hidden bounded native render exercise.
-    bool help = false;  ///< Print command-line usage.
+        false;         ///< Explicit graph checkpoint restoration, independent of UI recovery.
+    bool warp = false; ///< Force software rendering.
+    bool workspace_shell = false; ///< Opt-in UX readiness prototype.
+    bool smoke = false;           ///< Hidden bounded native render exercise.
+    bool help = false;            ///< Print command-line usage.
 };
 
 /// @brief Parse editor options before touching native graphics or storage.
@@ -68,6 +69,10 @@ launch_options parse_options(int argc, char** argv)
         else if (argument == "--warp")
         {
             options.warp = true;
+        }
+        else if (argument == "--workspace-shell")
+        {
+            options.workspace_shell = true;
         }
         else if (argument == "--graphics-smoke-test")
         {
@@ -209,6 +214,29 @@ ui_content::construction preview_options(streaming::catalog_streamer& storage,
     return result;
 }
 
+/// @brief Load per-user shell geometry through the same storage boundary as theme preferences.
+void open_workspace_preferences(editor_view& view, jobs::job_system& jobs,
+                                const diagnostics::services& sinks)
+{
+    try
+    {
+        const auto path = editor_preferences_path().parent_path() / "workspace.yaml";
+        const auto bytes = document_exists(path) ? read_editor_source(path, jobs, sinks) : "";
+        view.enable_workspace_shell(bytes,
+                                    [path](std::string_view updated)
+                                    {
+                                        std::filesystem::create_directories(path.parent_path());
+                                        write_editor_source(path, updated);
+                                    });
+    }
+    catch (const std::exception& error)
+    {
+        diagnostics::write(sinks, diagnostics::log_level::warning, "editor.workspace",
+                           error.what());
+        view.enable_workspace_shell();
+    }
+}
+
 /// @brief Mount the editor's preview catalog and compose one application-owned worker pool.
 void run(const launch_options& options, const diagnostics::services& sinks)
 {
@@ -310,6 +338,18 @@ void run(const launch_options& options, const diagnostics::services& sinks)
         load_flow_module(view, *options.flow_actions, repository->snapshot(), *preview_sources);
     }
 
+    if (options.workspace_shell)
+    {
+        if (options.smoke)
+        {
+            view.enable_workspace_shell();
+        }
+        else
+        {
+            open_workspace_preferences(view, workers, sinks);
+        }
+    }
+
     present_editor(view, workers, options, sinks);
 }
 } // namespace
@@ -331,7 +371,7 @@ int run_editor(int argc, char** argv)
             (void)log->write(diagnostics::log_level::info, "editor",
                              "Options: --document <file> (repeatable), --asset-root <directory>, "
                              "--flow <file>, --recover-flow, --flow-actions <script-asset-id>, "
-                             "--recover, --warp, --smoke-test, "
+                             "--recover, --warp, --workspace-shell, --smoke-test, "
                              "--graphics-smoke-test");
             return 0;
         }

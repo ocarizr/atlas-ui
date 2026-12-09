@@ -10,7 +10,8 @@ class accessibility_inspector
 {
   public:
     bool visible = false; ///< Explicit inspector mode; independent of document semantics.
-    void append(panel_plan& plan, const document_session& session);    ///< Paginated controls.
+    /// @brief Compose the staged fields inline or for a dedicated workspace.
+    void append(panel_plan& plan, const document_session& session, bool dedicated = false);
     bool execute(std::string_view command, document_session& session); ///< Deferred owner action.
     /// @brief Consume text drafts before shortcuts; Enter commits and Escape cancels.
     bool input(std::span<const input::event> events, document_session& session);
@@ -32,6 +33,7 @@ class accessibility_inspector
     ui::accessible_element draft_; ///< Editable descriptor, separate from the source document.
     std::string element_;          ///< Stable selected asset-local identity.
     std::uint64_t revision_ = 0;   ///< Prevent stale drafts from overwriting intervening edits.
+    std::uint64_t owner_ = 0;      ///< Revisions and element IDs may recur in different owners.
     unsigned mode_ = 0;            ///< Zero inferred, one explicit, two decorative.
     std::size_t page_ = 0;         ///< Bounded field page.
     std::string field_;            ///< Active staged text field; empty outside editing.

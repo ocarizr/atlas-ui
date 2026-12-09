@@ -61,6 +61,114 @@ bool asset_panel::keyboard(std::span<const input::event> events)
     return changed;
 }
 
+/// @brief Search only when the dock text control has keyboard focus.
+bool asset_panel::search_input(std::span<const input::event> events)
+{
+    bool changed = false;
+    for (const auto& event : events)
+    {
+        if (event.kind == input::event_kind::text_input)
+        {
+            changed |= dock_query_.append(event.control);
+        }
+        else if (event.kind == input::event_kind::control_changed &&
+                 event.device.kind == input::device_kind::keyboard && event.value.x > 0)
+        {
+            if (event.control == static_cast<unsigned>(input::key::backspace))
+            {
+                dock_query_.backspace();
+                changed = true;
+            }
+            else if (event.control == static_cast<unsigned>(input::key::escape))
+            {
+                dock_query_.begin({});
+                changed = true;
+            }
+        }
+    }
+
+    if (changed)
+    {
+        page_ = 0;
+    }
+
+    return changed;
+}
+
+/// @brief Keep the same typed asset rows and drag offers in either browser arrangement.
+void asset_panel::append_rows(panel_plan& plan, ui::layout_rect bounds, std::size_t per_page,
+                              std::string_view query)
+{
+    const auto rows = repository_.browse(type_, query);
+    const auto pages = std::max(std::size_t{1}, (rows.size() + per_page - 1) / per_page);
+    page_ %= pages;
+    for (std::size_t i = page_ * per_page; i < std::min(rows.size(), (page_ + 1) * per_page); ++i)
+    {
+        const auto& row = rows[i];
+        const auto is_selected = selected_ == row.record.reference;
+        plan.controls.push_back(
+            {.bounds = {bounds.x, bounds.y + static_cast<float>(i % per_page) * 25, bounds.width,
+                        23},
+             .color = {0.14F, 0.21F, 0.30F, 1},
+             .label = (row.missing ? "Missing " : "") + row.record.source.path,
+             .action = {control_kind::assets_select, assets::format_id(row.record.reference.id)},
+             .color_key = is_selected ? "accent" : "",
+             .selected = is_selected});
+        if (!row.missing && (row.record.reference.type == assets::asset_type::texture ||
+                             row.record.reference.type == assets::asset_type::material))
+        {
+            plan.controls.back().source = ui::drag_source_options{
+                ui::drag_payload::text("atlas.asset", assets::format_id(row.record.reference.id)),
+                ui::drag_operations::copy};
+        }
+    }
+}
+
+/// @brief Fit a filtered list into the dock without replacing the design preview.
+void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
+{
+    if (bounds.width < 150 || bounds.height < 98)
+    {
+        return;
+    }
+
+    const float width = bounds.width - 8;
+    const float search_width = width * 0.44F;
+    plan.controls.push_back({.bounds = {bounds.x + 4, bounds.y + 28, search_width, 23},
+                             .color = {0.14F, 0.21F, 0.30F, 1},
+                             .label = "Search: " + std::string{dock_query_.value()},
+                             .action = {control_kind::assets_search, {}},
+                             .help = "Type to filter paths. Backspace erases. Escape clears."});
+    const auto add =
+        [&](float x, float y, float w, std::string title, control_kind kind, bool enabled = true)
+    {
+        plan.controls.push_back({.bounds = {bounds.x + x, bounds.y + y, w, 23},
+                                 .color = {0.14F, 0.21F, 0.30F, 1},
+                                 .label = std::move(title),
+                                 .action = {kind, {}},
+                                 .enabled = enabled});
+    };
+    add(8 + search_width, 28, width - search_width - 4, std::string{assets::format_type(type_)},
+        control_kind::assets_type);
+    const bool show_history = bounds.height >= 118;
+    const float footer = show_history ? 25.F : 0.F;
+    const auto rows = static_cast<std::size_t>(std::max(1.F, (bounds.height - footer - 54) / 25.F));
+    append_rows(plan, {bounds.x + 4, bounds.y + 54, width, bounds.height - 54}, rows,
+                dock_query_.value());
+    if (show_history)
+    {
+        const float column = width / 4;
+        const float y = bounds.height - 24;
+        add(4, y, column - 4, "Next assets", control_kind::assets_next);
+        add(4 + column, y, column - 4, "Open UI", control_kind::assets_open,
+            selected_ && assets::is_ui(selected_->type));
+        add(4 + 2 * column, y, column - 4, "Undo catalog", control_kind::assets_undo,
+            !repository_.busy());
+        add(4 + 3 * column, y, column - 4, "Redo catalog", control_kind::assets_redo,
+            !repository_.busy());
+    }
+}
+
 /// @brief Materialize bounded Atlas rows and command buttons.
 void asset_panel::append(panel_plan& plan)
 {
@@ -86,24 +194,8 @@ void asset_panel::append(panel_plan& plan)
     button(250, 0, 62, "Redo", control_kind::assets_redo);
     button(316, 0, 62, "Cancel", control_kind::assets_cancel);
     label(26, "Search: " + query_ + " (type; Left erases; Esc clears)");
-    const auto rows = repository_.browse(type_, query_);
-    constexpr std::size_t per_page = 7;
-    const auto pages = std::max(std::size_t{1}, (rows.size() + per_page - 1) / per_page);
-    page_ %= pages;
-    for (std::size_t i = page_ * per_page; i < std::min(rows.size(), (page_ + 1) * per_page); ++i)
-    {
-        const auto& row = rows[i];
-        button(4, 54 + static_cast<float>(i % per_page) * 25, std::max(1.F, bounds.width - 8),
-               (row.missing ? "Missing " : "") + row.record.source.path,
-               control_kind::assets_select, assets::format_id(row.record.reference.id));
-        if (!row.missing && (row.record.reference.type == assets::asset_type::texture ||
-                             row.record.reference.type == assets::asset_type::material))
-        {
-            plan.controls.back().source = ui::drag_source_options{
-                ui::drag_payload::text("atlas.asset", assets::format_id(row.record.reference.id)),
-                ui::drag_operations::copy};
-        }
-    }
+    append_rows(plan, {bounds.x + 4, bounds.y + 54, std::max(1.F, bounds.width - 8), 175}, 7,
+                query_);
 
     button(4, 232, 62, "Next", control_kind::assets_next);
     button(70, 232, 62, "Move", control_kind::assets_move);

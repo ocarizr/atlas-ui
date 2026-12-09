@@ -19,7 +19,8 @@ constexpr std::array roles{
 /// @brief Retire stale drafts when the selected asset or its revision changes.
 void accessibility_inspector::synchronize(const document_session& session)
 {
-    if (element_ == session.selected() && revision_ == session.revision_id())
+    if (owner_ == session.identity() && element_ == session.selected() &&
+        revision_ == session.revision_id())
     {
         return;
     }
@@ -27,6 +28,7 @@ void accessibility_inspector::synchronize(const document_session& session)
     const auto selected = std::ranges::find(session.document().elements, session.selected(),
                                             &ui_content::element::id);
     element_ = session.selected();
+    owner_ = session.identity();
     revision_ = session.revision_id();
     draft_ = selected->accessible.value_or(ui::accessible_element{.name = selected->caption});
     mode_ = selected->decorative ? 2U : selected->accessible ? 1U : 0U;
@@ -35,7 +37,8 @@ void accessibility_inspector::synchronize(const document_session& session)
 }
 
 /// @brief Present a bounded field page using ordinary accessible Atlas controls.
-void accessibility_inspector::append(panel_plan& plan, const document_session& session)
+void accessibility_inspector::append(panel_plan& plan, const document_session& session,
+                                     bool dedicated)
 {
     synchronize(session);
     const auto area = plan.inspector;
@@ -48,7 +51,7 @@ void accessibility_inspector::append(panel_plan& plan, const document_session& s
                                  std::move(label),
                                  {control_kind::accessibility, std::move(action)}});
     };
-    if (!visible)
+    if (!visible && !dedicated)
     {
         add(area.y + area.height - 30, "Accessibility...", "toggle");
         return;
@@ -60,7 +63,11 @@ void accessibility_inspector::append(panel_plan& plan, const document_session& s
                       return item.bounds.x >= area.x && item.bounds.x < area.x + area.width &&
                              item.bounds.y >= area.y && item.bounds.y < area.y + area.height;
                   });
-    add(area.y + 4, "Accessibility | Back", "toggle");
+    if (!dedicated)
+    {
+        add(area.y + 4, "Accessibility | Back", "toggle");
+    }
+
     const std::array modes{"Inferred", "Explicit", "Decorative"};
     add(area.y + 32, std::string{"Mode: "} + modes[mode_], "mode");
     const std::size_t rows = static_cast<std::size_t>(std::max(1.f, (area.height - 180) / 28));

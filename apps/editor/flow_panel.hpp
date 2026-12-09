@@ -43,6 +43,7 @@ class flow_panel
     register_module(std::span<const scripting::source_asset> sources,
                     scripting::callable_module entry); ///< Isolated bounded metadata discovery.
     bool visible = false; ///< Explicit graph/normal-UI workspace switch.
+    [[nodiscard]] const editor_flow::session& history() const; ///< Explicit graph history owner.
 
     [[nodiscard]] std::string_view status() const noexcept
     {

@@ -90,6 +90,13 @@ void editor_view::impl::compose_workspace(panel_plan& plan, ui::layout_rect boun
 void editor_view::impl::rebuild(ui::layout_rect bounds, float scale)
 {
     const diagnostics::operation_scope scope{sinks, {"editor.panels", "editor"}};
+    if (workspace_shell)
+    {
+        auto plan = compose_workspace_shell(bounds);
+        publish(plan, bounds, scale);
+        return;
+    }
+
     page = std::min(page, (session().document().elements.size() - 1) / hierarchy_page_size);
     std::optional<shell_areas> areas;
     ui::paint_snapshot shell_paint;
@@ -170,7 +177,26 @@ void editor_view::impl::rebuild(ui::layout_rect bounds, float scale)
         project_palettes->append(plan);
     }
 
-    const auto focus = chrome ? chrome->focused_action() : std::nullopt;
+    publish(plan, bounds, scale);
+}
+
+/// @brief Retain focus via logical action identity across chrome reconstruction.
+void editor_view::impl::publish(panel_plan& plan, ui::layout_rect bounds, float scale)
+{
+    auto focus = restored_focus ? std::exchange(restored_focus, std::nullopt)
+                 : chrome       ? chrome->focused_action()
+                                : std::nullopt;
+    if (workspace_shell && focus &&
+        std::ranges::none_of(plan.controls,
+                             [&](const auto& item)
+                             {
+                                 return item.enabled && item.action == *focus;
+                             }))
+    {
+        focus = control_action{control_kind::workspace_shell,
+                               "ribbon:" + std::to_string(workspace_shell->ribbon)};
+    }
+
     if (!plan.flow_preview && !plan.tool)
     {
         session().measure_preview(layout.update(session().preview(), plan.preview));
