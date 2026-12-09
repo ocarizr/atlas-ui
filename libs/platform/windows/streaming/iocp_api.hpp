@@ -55,4 +55,7 @@ class iocp_api
 /// @brief Construct the backend; a small transfer limit is available only to private tests.
 std::unique_ptr<file_io> make_iocp_backend(std::shared_ptr<iocp_api> api,
                                            std::size_t transfer_limit = MAXDWORD);
+
+/// @brief Construct the native calls independently for instrumentation of the private backend.
+std::shared_ptr<iocp_api> make_windows_iocp_api();
 } // namespace atlas::streaming::detail

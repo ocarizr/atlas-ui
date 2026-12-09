@@ -80,3 +80,6 @@ currently require caller-provided encoded byte counts. See the
 [streaming API](../libs/streaming/README.md) for quotas, cancellation, diagnostics
 and grain selection; unresolved work is tracked in
 [Streaming](https://github.com/ocarizr/atlas-ui/issues/25).
+
+The [Windows file read study](streaming_file_read_study.md) measures per-read
+acquisition and the effect of grouping ranges on native call counts and bytes.
