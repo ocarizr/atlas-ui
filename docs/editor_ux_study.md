@@ -151,8 +151,9 @@ in their existing owners. Keep the current arrangement and named presets in
 per-user workspace preferences. Adapt the displayed arrangement to the current
 window size and DPI while retaining the saved proportions.
 
-Named layout presets have a separate delivery from the #207 shell. Restoring
-element selection after restarting the editor is also follow-up work.
+The #224 follow-up delivers named layouts and restart selection independently.
+The current shell uses split panes. Active tab persistence applies when an
+arrangement includes tabbed docks.
 
 ## UI Designer layout
 

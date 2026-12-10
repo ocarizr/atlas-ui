@@ -14,6 +14,15 @@
 
 namespace atlas::editor
 {
+/// @brief One transient interaction in the View ribbon's Layout group.
+enum class layout_menu : std::uint8_t
+{
+    closed, ///< Show the ribbon commands only.
+    load,   ///< List named layouts for the active workspace.
+    save,   ///< Edit a new preset name.
+    replace ///< Await explicit confirmation for a duplicate name.
+};
+
 /// @brief Keep authored values, persistent file and render handoff on their proper owners.
 class editor_view::impl
 {
@@ -65,7 +74,14 @@ class editor_view::impl
     bool
     execute_workspace_shell(const control_action& action);     ///< Validate and route shell intent.
     void execute_ribbon_command(const control_action& action); ///< Change ribbon or dock state.
-    workspace_preferences& active_workspace_preferences();     ///< Require an enabled shell.
+    void execute_layout_command(std::string_view target); ///< Manage one named-layout interaction.
+    void close_layout_menu(); ///< Return focus to the command that opened the interaction.
+    /// @brief Route layout input while forwarding ordinary navigation and pointer events.
+    bool route_layout_input(std::span<const input::event> events,
+                            std::vector<input::event>& forwarded);
+    /// @brief Append the picker or naming controls immediately below their trigger.
+    float compose_layout_menu(panel_plan& plan, ui::layout_rect bounds, float top);
+    workspace_preferences& active_workspace_preferences(); ///< Require an enabled shell.
     void change_workspace(workspace_preferences next); ///< Persist preferences before publication.
     void remember_workspace_selection(); ///< Snapshot the departing mode's authored selection.
     void restore_workspace_selection(bool document_changed); ///< Revalidate the arriving selection.
@@ -155,6 +171,10 @@ class editor_view::impl
     workspace_regions workspace_geometry{};         ///< Last arranged splitter extents.
     std::size_t document_page = 0;                  ///< Page in the document tab strip.
     bool dock_sizing_open = false;                  ///< Expanded keyboard sizing controls in View.
+    layout_menu layout_popup = layout_menu::closed; ///< View-owned transient interaction.
+    input::text_entry layout_name{layout_name_bytes}; ///< Uncommitted UTF-8 name.
+    std::size_t layout_offset = 0;                    ///< First visible preset in the dropdown.
+    std::size_t layout_rows = 1; ///< Presets that fit in the currently arranged dropdown.
     std::uint64_t tab_owner = 0; ///< Scroll the active tab into view after owner changes.
 };
 

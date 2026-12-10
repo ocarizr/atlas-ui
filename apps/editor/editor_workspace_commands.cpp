@@ -80,7 +80,7 @@ void editor_view::impl::change_workspace(workspace_preferences next)
             control_action{control_kind::workspace_shell, "mode:" + std::to_string(following)});
     }
 
-    current = next;
+    current = std::move(next);
 }
 
 /// @brief Snapshot the source selection before a mode or document transition.
@@ -258,9 +258,13 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
 /// @brief Apply presentation-only commands without touching document history.
 void editor_view::impl::execute_ribbon_command(const control_action& action)
 {
-    auto next = active_workspace_preferences();
-    const auto index = static_cast<std::size_t>(next.active);
     const std::string_view target = action.target;
+    if (target.starts_with("layout-"))
+    {
+        execute_layout_command(target);
+        return;
+    }
+
     const auto separator = target.find(':');
     const auto operation = target.substr(0, separator);
     if (operation == "tabs-previous" || operation == "tabs-next")
@@ -277,7 +281,8 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
         return;
     }
 
-    auto& docks = next.docks[index];
+    auto next = active_workspace_preferences();
+    auto& docks = next.docks[static_cast<std::size_t>(next.active)];
     if (operation == "reset")
     {
         docks = {};
@@ -320,7 +325,7 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
         throw std::invalid_argument("Unknown workspace command");
     }
 
-    change_workspace(next);
+    change_workspace(std::move(next));
     if (operation == "mode")
     {
         restore_workspace_bookmarks();
@@ -336,7 +341,8 @@ void editor_view::enable_workspace_shell(std::string_view preferences,
     next.restore_ribbon_context();
     impl_->workspace_bookmarks = next.bookmarks;
     impl_->workspace_selections.clear();
-    impl_->workspace_shell = next;
+    impl_->layout_popup = layout_menu::closed;
+    impl_->workspace_shell = std::move(next);
     impl_->persist_workspace = std::move(persist);
     impl_->restore_workspace_bookmarks();
     impl_->chrome.reset();

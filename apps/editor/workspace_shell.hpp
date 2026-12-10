@@ -1,6 +1,7 @@
 /** @file @brief Portable workspace preferences and dock arrangement for the editor shell. */
 #pragma once
 #include "panels.hpp"
+#include <map>
 
 namespace atlas::editor
 {
@@ -50,6 +51,10 @@ struct dock_preferences
     bool operator==(const dock_preferences&) const = default; ///< Exact persistence comparison.
 };
 
+/// @brief Exact, trimmed names in display order for one workspace.
+using named_layouts = std::map<std::string, dock_preferences, std::less<>>;
+inline constexpr std::size_t layout_name_bytes = 64; ///< Maximum UTF-8 bytes per name.
+
 /// @brief Last selection in a workspace, independent of live tab handles.
 struct workspace_bookmark
 {
@@ -65,8 +70,9 @@ struct workspace_preferences
     std::size_t ribbon = 0;                           ///< Last directly selected ribbon group.
     bool ribbon_collapsed = false;                    ///< Hide group commands while retaining tabs.
     std::array<dock_preferences, workspace_names.size()> docks{}; ///< One profile per workspace.
-    std::array<workspace_bookmark, workspace_names.size()> bookmarks{};  ///< One target per mode.
-    bool operator==(const workspace_preferences&) const = default;       ///< Skip unchanged writes.
+    std::array<workspace_bookmark, workspace_names.size()> bookmarks{}; ///< One target per mode.
+    std::array<named_layouts, workspace_names.size()> layouts{};   ///< Named arrangements by mode.
+    bool operator==(const workspace_preferences&) const = default; ///< Skip unchanged writes.
     [[nodiscard]] bool ribbon_available(std::size_t tab) const noexcept; ///< Nonempty groups.
     void restore_ribbon_context() noexcept; ///< Fall back to the stable workspace picker.
 };
