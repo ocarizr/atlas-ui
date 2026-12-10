@@ -143,6 +143,16 @@ TEST_F(workspace_shell_test, DesignerPicksPaintedElementAndOffersItsCanvasSlot)
     EXPECT_TRUE(node("Translation X (dp): 0").enabled);
 }
 
+/// @brief The Overlay migration and removal commands have separate hit areas.
+TEST_F(workspace_shell_test, DesignerSeparatesOverlayMigrationFromRemoval)
+{
+    invoke("Add Overlay");
+    invoke("Identity");
+    const auto remove = node("Remove subtree").bounds;
+    const auto migrate = node("Migrate Overlay layers").bounds;
+    EXPECT_LE(remove.y + remove.height, migrate.y);
+}
+
 /// @brief Grid slot edits validate track bounds before changing the preview or undo history.
 TEST_F(workspace_shell_test, DesignerGridInspectorValidatesAndCommitsCellEdits)
 {

@@ -371,6 +371,7 @@ void inspector_actions(panel_plan& plan, ui::layout_rect row, const element& nod
             y += 25;
             plan.controls.emplace_back(ui::layout_rect{x, y, width, 23}, background,
                                        "Remove subtree", control_action{control_kind::remove, {}});
+            y += 25;
         }
 
         if (std::holds_alternative<ui::overlay_layout>(node.panel))
@@ -378,7 +379,7 @@ void inspector_actions(panel_plan& plan, ui::layout_rect row, const element& nod
             if (node.widget)
             {
                 plan.controls.emplace_back(
-                    ui::layout_rect{x, y + 25, width, 23}, background, "Open widget source",
+                    ui::layout_rect{x, y, width, 23}, background, "Open widget source",
                     control_action{control_kind::assets_open, assets::format_id(node.widget->id)});
             }
             else
