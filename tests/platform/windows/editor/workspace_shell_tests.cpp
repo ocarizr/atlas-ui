@@ -3,6 +3,81 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Exercise typed insertion, direct dimensions and failed draft cleanup through chrome.
+TEST_F(workspace_shell_test, DesignerAddsTypedElementsAndCommitsNumericDrafts)
+{
+    invoke("Add Canvas");
+    ASSERT_EQ(documents.active().document().elements.size(), 3U);
+    EXPECT_TRUE(std::holds_alternative<ui::canvas_layout>(
+        documents.active().document().elements.back().panel));
+    invoke("Add Visual");
+    ASSERT_EQ(documents.active().document().elements.size(), 4U);
+    invoke("Width (dp): 120");
+    const std::array text{input::event{.kind = input::event_kind::text_input, .control = '8'},
+                          input::event{.kind = input::event_kind::text_input, .control = '0'}};
+    frame(text);
+    key(input::key::enter);
+    EXPECT_EQ(documents.active().document().elements.back().requested.width, 80.F);
+    const auto revision = documents.active().revision_id();
+    const auto* preview = &documents.active().preview();
+    invoke("Width (dp): 80");
+    const std::array invalid{input::event{.kind = input::event_kind::text_input, .control = '-'},
+                             input::event{.kind = input::event_kind::text_input, .control = '1'}};
+    frame(invalid);
+    key(input::key::enter);
+    EXPECT_EQ(documents.active().revision_id(), revision);
+    EXPECT_EQ(&documents.active().preview(), preview);
+    EXPECT_TRUE(documents.active().undo());
+    EXPECT_EQ(documents.active().document().elements.back().requested.width, 120.F);
+}
+
+/// @brief Apply a mixed width edit to several elements as one revision.
+TEST_F(workspace_shell_test, DesignerEditsMixedWidthsInOneUndo)
+{
+    invoke("Add Visual");
+    invoke("Multi-select");
+    invoke("root [Vertical]");
+    invoke("Width (dp): Mixed");
+    const std::array text{input::event{.kind = input::event_kind::text_input, .control = '9'}};
+    frame(text);
+    key(input::key::enter);
+    const auto& elements = documents.active().document().elements;
+    EXPECT_EQ(elements.front().requested.width, 9.F);
+    EXPECT_EQ(elements.back().requested.width, 9.F);
+    ASSERT_TRUE(documents.active().undo());
+    EXPECT_FALSE(documents.active().document().elements.front().requested.width_fixed);
+    EXPECT_EQ(documents.active().document().elements.back().requested.width, 120.F);
+}
+
+/// @brief Synchronize a painted hit with the hierarchy and contextual slot fields.
+TEST_F(workspace_shell_test, DesignerPicksPaintedElementAndOffersItsCanvasSlot)
+{
+    invoke("Add Canvas");
+    invoke("Add Visual");
+    auto& session = documents.active();
+    const auto id = std::string{session.selected()};
+    const auto frame = view->snapshot(state, {});
+    const auto quad =
+        std::ranges::find(frame->quads, session.preview_element(id), &ui::paint_quad::target);
+    ASSERT_NE(quad, frame->quads.end());
+    const input::input_value point{quad->bounds.x + quad->bounds.width / 2,
+                                   quad->bounds.y + quad->bounds.height / 2};
+    invoke("root [Vertical]");
+    const std::array click{input::event{.device = {2, input::device_kind::pointer},
+                                        .control = input::pointer_control::primary,
+                                        .value = {1, 0},
+                                        .position = point},
+                           input::event{.device = {2, input::device_kind::pointer},
+                                        .control = input::pointer_control::primary,
+                                        .position = point}};
+    this->frame(click);
+    EXPECT_EQ(session.selected(), id);
+    invoke("Parent slot");
+    EXPECT_TRUE(node("X anchor min (0–1): 0").enabled);
+    invoke("Visual transform");
+    EXPECT_TRUE(node("Translation X (dp): 0").enabled);
+}
+
 /// @brief Retain dirty documents when choosing another workspace or a specific document tab.
 TEST_F(workspace_shell_test, WorkspaceRibbonPreservesIndependentDrafts)
 {
@@ -95,7 +170,7 @@ TEST_F(workspace_shell_test, SavesTheExplicitFlowOwner)
     EXPECT_TRUE(node("View").enabled);
     const auto designer_controls = channel->read();
     const auto designer_nodes = designer_controls->nodes();
-    EXPECT_EQ(std::ranges::find(designer_nodes, "Layout", &accessibility::node::name),
+    EXPECT_EQ(std::ranges::find(designer_nodes, "Load Layout", &accessibility::node::name),
               designer_nodes.end());
     EXPECT_EQ(documents.active_id(), first);
 }
@@ -131,7 +206,7 @@ TEST_F(workspace_shell_test, CompactInspectorKeepsEditingAndToolControlsSeparate
 {
     state = {960, 540, 1};
     frame();
-    const auto width = node("- Width").bounds;
+    const auto width = node("Width (dp): auto").bounds;
     const auto visibility = node("Visible").bounds;
     const auto generation = node("Item generation...").bounds;
     EXPECT_LE(width.y + width.height, generation.y);
@@ -140,7 +215,7 @@ TEST_F(workspace_shell_test, CompactInspectorKeepsEditingAndToolControlsSeparate
     invoke("Item generation...");
     EXPECT_TRUE(node("Item generation | Back").enabled);
     const auto details = channel->read();
-    EXPECT_EQ(std::ranges::find(details->nodes(), "- Width", &accessibility::node::name),
+    EXPECT_EQ(std::ranges::find(details->nodes(), "Width (dp): auto", &accessibility::node::name),
               details->nodes().end());
 }
 

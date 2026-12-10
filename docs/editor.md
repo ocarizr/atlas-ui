@@ -52,8 +52,42 @@ and #81 readiness work.
   **Space** activate the focused command. Play, Pause, Step and Stop show their
   PIE dependency (#91). Open widget script and Open in VS Code remain disabled
   pending widget-owned Lua routes (#211) and project workspace launching (#105).
-  Typed insertion (#208), the animation timeline (#102), ViewModel schema
-  editing (#211), and translation editing (#213) have their own deliveries.
+  The animation timeline (#102), ViewModel schema editing (#211), and translation
+  editing (#213) have their own deliveries.
+
+### Typed UI authoring
+
+Select a container and choose a built-in type from the Element Library, or drag
+the type to a container row. Hierarchy rows display the authored name or stable ID
+with the element's type. Use the row toggles to collapse subtrees and **Search
+hierarchy** to find names and types. Clicking a painted element in Design Preview
+selects its authored row and Inspector values.
+
+Drag an existing row onto a container or use the before and after targets at its
+right edge. For keyboard operation, choose **Move selection**, then activate a
+destination row or its before/after target. **Identity** provides name editing,
+duplication and wrapping. Every accepted operation creates one undo revision.
+Generated containers own their children. Leaves reject children, and a single leaf
+is a valid root. The current authoring limit is 256 elements.
+
+**Parent slot** shows Canvas, Grid, stack and common slot fields where applicable.
+**Layout** edits requested dimensions in logical units and labels resolved viewport
+bounds when space permits. **Visual transform** owns translation, scale, rotation
+and transform origin. **Multi-select** shows shared fields and marks differing values
+as **Mixed**. Enter applies the draft to the selection in one revision. Escape
+cancels. Invalid values keep the current revision and its preview.
+
+Existing sibling layers stay effective. For an Overlay, **Migrate Overlay layers**
+sorts its direct children into the current paint order before resetting their layers.
+Greater legacy values come first, and equal values retain their prior relative order.
+The resulting hierarchy reads back to front. Undo restores the original values and
+order. Stacks may use independent order keys, and moves before or after a stack child
+use its order key. Other containers retain explicit layers.
+
+The optional XML element `name` is an editor label. The element ID continues to
+identify references, and cooked runtime UI does not require the label. Reusable
+project widget placement remains tied to the runtime representation for widget
+instances. The existing entry-template registration serves generated content.
 
 Use `atlas_editor --workspace-shell --graphics-smoke-test` for a bounded
 WARP presentation check of the prototype. The editor test suite also exercises

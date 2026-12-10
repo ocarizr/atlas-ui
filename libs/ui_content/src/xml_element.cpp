@@ -147,6 +147,7 @@ void write_element(pugi::xml_node node, const element& source)
     element attributes;
     attributes.id = source.id;
     attributes.caption = source.caption;
+    attributes.name = source.name;
     attributes.parent = source.parent;
     attributes.decorative = source.decorative;
     attributes.panel = source.panel;

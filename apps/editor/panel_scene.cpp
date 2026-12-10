@@ -147,6 +147,38 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
         packet.quads.insert(packet.quads.end(), glyphs.begin(), glyphs.end());
     }
 }
+
+/// @brief Draw a selection outline around the resolved layout rectangle.
+void append_preview_outline(editor_frame& result, const panel_plan& plan,
+                            const ui::layout_snapshot& preview_geometry)
+{
+    if (plan.preview_selection != ui::element_handle{} && plan.palette)
+    {
+        const auto geometry = preview_geometry.find(plan.preview_selection);
+        if (geometry)
+        {
+            const auto box = ui::intersect_clip(geometry->bounds, plan.preview);
+            const auto color = plan.palette->color(plan.palette->find("accent"));
+            constexpr float edge = 1.5F;
+            if (box.width > edge && box.height > edge)
+            {
+                for (const auto bounds :
+                     {ui::layout_rect{box.x, box.y, box.width, edge},
+                      ui::layout_rect{box.x, box.y + box.height - edge, box.width, edge},
+                      ui::layout_rect{box.x, box.y, edge, box.height},
+                      ui::layout_rect{box.x + box.width - edge, box.y, edge, box.height}})
+                {
+                    const ui::paint_vertex a{{bounds.x, bounds.y}, {}, color};
+                    const ui::paint_vertex b{{bounds.x + bounds.width, bounds.y}, {}, color};
+                    const ui::paint_vertex c{{bounds.x, bounds.y + bounds.height}, {}, color};
+                    const ui::paint_vertex d{
+                        {bounds.x + bounds.width, bounds.y + bounds.height}, {}, color};
+                    result.quads.push_back({{}, bounds, plan.preview, 0, {a, b, c, c, b, d}});
+                }
+            }
+        }
+    }
+}
 } // namespace
 
 /// @brief Build independent layout snapshots for authoring chrome and its preview.
@@ -242,9 +274,10 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
     else
     {
         const auto preview_geometry = layout.update(preview, plan.preview);
-        const auto displayed = paint.calculate(preview.snapshot(), preview_geometry);
-        result->quads.insert(result->quads.end(), displayed.quads().begin(),
-                             displayed.quads().end());
+        preview_paint_ = paint.calculate(preview.snapshot(), preview_geometry);
+        result->quads.insert(result->quads.end(), preview_paint_.quads().begin(),
+                             preview_paint_.quads().end());
+        append_preview_outline(*result, plan, preview_geometry);
     }
 
     text_begin_ = result->quads.size();
@@ -291,6 +324,57 @@ void panel_scene::draw_focus_outline(const panel_plan& plan, ui::element_handle 
 const std::shared_ptr<const editor_frame>& panel_scene::packet() const noexcept
 {
     return packet_;
+}
+
+namespace
+{
+/// @brief Check the half-open logical rectangle used by preview painting.
+bool contains(ui::layout_rect box, ui::layout_point point)
+{
+    return point.x >= box.x && point.x < box.x + box.width && point.y >= box.y &&
+           point.y < box.y + box.height;
+}
+
+/// @brief Pick the transformed triangle using its oriented edges.
+bool triangle_contains(ui::layout_point point, std::span<const ui::paint_vertex, 3> vertices)
+{
+    const auto cross = [point](ui::layout_point a, ui::layout_point b)
+    {
+        return (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x);
+    };
+    const auto first = cross(vertices[0].position, vertices[1].position);
+    const auto second = cross(vertices[1].position, vertices[2].position);
+    const auto third = cross(vertices[2].position, vertices[0].position);
+    return (first >= 0 && second >= 0 && third >= 0) || (first <= 0 && second <= 0 && third <= 0);
+}
+} // namespace
+
+/// @brief Check the logical extent of the displayed preview.
+bool panel_scene::in_preview(ui::layout_point point) const
+{
+    return contains(preview_paint_.viewport(), point);
+}
+
+/// @brief Return the frontmost painted element covering the point.
+ui::element_handle panel_scene::pick_preview(ui::layout_point point) const
+{
+    const auto quads = preview_paint_.quads();
+    for (auto quad = quads.rbegin(); quad != quads.rend(); ++quad)
+    {
+        if (!contains(quad->clip, point) || !contains(quad->bounds, point))
+        {
+            continue;
+        }
+
+        const std::span vertices{quad->vertices};
+        if (triangle_contains(point, vertices.first<3>()) ||
+            triangle_contains(point, vertices.last<3>()))
+        {
+            return quad->target;
+        }
+    }
+
+    return {};
 }
 
 /// @brief Dispatch a batch in order and execute actions only after leaving callbacks.

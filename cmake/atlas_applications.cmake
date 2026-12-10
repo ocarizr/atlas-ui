@@ -3,7 +3,8 @@ set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_c
     apps/editor/flow_preview.cpp)
 set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp
     apps/editor/editor_workspace_docks.cpp apps/editor/editor_workspace_commands.cpp
-    apps/editor/editor_workspace_layouts.cpp)
+    apps/editor/editor_workspace_layouts.cpp apps/editor/designer_authoring.cpp
+    apps/editor/designer_inspector.cpp)
 
 function(atlas_add_application target source output label argument)
     if(NOT label IN_LIST atlas_requested_components)

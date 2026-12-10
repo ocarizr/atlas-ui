@@ -134,6 +134,12 @@ ui::element_tree& document_session::preview()
     return preview_->tree();
 }
 
+/// @brief Resolve an authored selection to its current preview handle.
+ui::element_handle document_session::preview_element(std::string_view id) const
+{
+    return preview_->find(id);
+}
+
 /// @brief A restored saved revision clears dirty state.
 bool document_session::dirty() const noexcept
 {
@@ -187,6 +193,34 @@ std::uint64_t document_session::allocate_revision()
 }
 
 /// @brief Commit one edit and discard redo only after the candidate succeeds.
+void document_session::publish_edit(ui_content::document source, std::string selected)
+{
+    auto ready = make_preview(source);
+    const auto id = allocate_revision();
+    retain(undo_, std::move(current_));
+    current_ = {std::move(source), std::move(selected), id};
+    preview_ = std::move(ready);
+    redo_.clear();
+}
+
+/// @brief Allocate a nonconflicting local element identity.
+std::string document_session::allocate_element_id(const ui_content::document& source)
+{
+    std::string id;
+    do
+    {
+        if (next_id_ == std::numeric_limits<std::uint64_t>::max())
+        {
+            throw std::overflow_error("Editor element IDs exhausted");
+        }
+
+        id = "element_" + std::to_string(next_id_++);
+    } while (find_element(source, id) != source.elements.end());
+
+    return id;
+}
+
+/// @brief Apply a command from the authored compatibility shell.
 bool document_session::apply(edit_kind command)
 {
     auto candidate = document();
@@ -203,15 +237,7 @@ bool document_session::apply(edit_kind command)
                 return false;
             }
 
-            do
-            {
-                if (next_id_ == std::numeric_limits<std::uint64_t>::max())
-                {
-                    throw std::overflow_error("Editor element IDs exhausted");
-                }
-
-                selected = "element_" + std::to_string(next_id_++);
-            } while (find_element(candidate, selected) != candidate.elements.end());
+            selected = allocate_element_id(candidate);
             candidate.elements.push_back(make_leaf(selected, element.id));
             break;
         case edit_kind::remove:
@@ -238,13 +264,46 @@ bool document_session::apply(edit_kind command)
             throw std::invalid_argument("Unknown editor command");
     }
 
-    auto ready = make_preview(candidate);
-    const auto id = allocate_revision();
-    retain(undo_, std::move(current_));
-    current_ = {std::move(candidate), std::move(selected), id};
-    preview_ = std::move(ready);
-    redo_.clear();
+    publish_edit(std::move(candidate), std::move(selected));
     return true;
+}
+
+/// @brief Apply one authored property edit using the shared transaction.
+bool document_session::edit_element(std::string_view id,
+                                    const std::function<void(ui_content::element&)>& edit)
+{
+    const std::array ids{std::string{id}};
+    return edit_elements(ids, edit);
+}
+
+/// @brief Apply a shared property change to a revision of several authored elements.
+bool document_session::edit_elements(std::span<const std::string> ids,
+                                     const std::function<void(ui_content::element&)>& edit)
+{
+    auto candidate = document();
+    if (ids.empty())
+    {
+        return false;
+    }
+
+    for (const auto& id : ids)
+    {
+        const auto node = std::ranges::find(candidate.elements, id, &ui_content::element::id);
+        if (node == candidate.elements.end())
+        {
+            return false;
+        }
+
+        const auto parent = node->parent;
+        edit(*node);
+        if (node->id != id || node->parent != parent)
+        {
+            throw std::invalid_argument(
+                "Inspector edits must preserve element identity and parent");
+        }
+    }
+
+    return publish_hierarchy(std::move(candidate), std::string{selected()});
 }
 
 /// @brief Validate a retained preview before moving history between stacks.

@@ -87,6 +87,13 @@ bool editor_view::impl::commit_drop(const ui::drop_request& request)
     const diagnostics::operation_scope scope{sinks, {"editor.drag.commit", "editor"}};
     try
     {
+        if (workspace_shell && workspace_shell->active == workspace_mode::designer &&
+            (destination.kind == control_kind::select ||
+             destination.kind == control_kind::designer_drop))
+        {
+            return designer.drop(destination, request, session(), status);
+        }
+
         if (destination.kind == control_kind::select &&
             request.payload.type() == "atlas.editor.element" &&
             request.operation == ui::drag_operation::move)
@@ -139,6 +146,8 @@ void editor_view::impl::execute_controls(std::span<const control_action> command
         const bool document_changed = workspace && owner != workspace->active_id();
         if (document_changed || (workspace_shell && mode != workspace_shell->active))
         {
+            designer.leave();
+            preview_press.reset();
             if (workspace_shell)
             {
                 restore_workspace_selection(document_changed);
@@ -147,6 +156,56 @@ void editor_view::impl::execute_controls(std::span<const control_action> command
             break;
         }
     }
+}
+
+/// @brief Route Designer drafts and pick authored elements from the preview paint order.
+bool editor_view::impl::designer_input(std::span<const input::event> events,
+                                       std::vector<input::event>& forwarded)
+{
+    bool changed =
+        designer.input(events, forwarded, session(), workspace_geometry.hierarchy, density, status);
+    for (const auto& event : forwarded)
+    {
+        if (event.kind == input::event_kind::focus_lost ||
+            event.kind == input::event_kind::source_reset ||
+            event.kind == input::event_kind::pointer_cancel)
+        {
+            preview_press.reset();
+        }
+
+        if (event.kind != input::event_kind::control_changed ||
+            event.device.kind != input::device_kind::pointer ||
+            event.control != input::pointer_control::primary)
+        {
+            continue;
+        }
+
+        const ui::layout_point point{event.position.x / density, event.position.y / density};
+        if (event.value.x > 0)
+        {
+            preview_press = chrome->in_preview(point) ? std::optional{event.device} : std::nullopt;
+        }
+        else if (std::exchange(preview_press, std::nullopt) == event.device &&
+                 chrome->in_preview(point) && drag.feedback().phase == ui::drag_phase::idle)
+        {
+            const auto picked = chrome->pick_preview(point);
+            const auto& elements = session().document().elements;
+            const auto hit =
+                std::ranges::find_if(elements,
+                                     [&](const auto& node)
+                                     {
+                                         return session().preview_element(node.id) == picked;
+                                     });
+            const auto& id = hit == elements.end() ? elements.front().id : hit->id;
+            if (session().selected() != id)
+            {
+                session().select(id);
+                changed = true;
+            }
+        }
+    }
+
+    return changed;
 }
 
 /// @brief Keep domain leases and failure cleanup inside one bounded serial packet operation.
@@ -189,8 +248,9 @@ bool editor_view::impl::route_packets(std::span<const ui::input_event> packets,
 
         if (const auto request = drag.pending_drop())
         {
+            const auto previous_status = status;
             const bool committed = commit_drop(*request);
-            changed |= committed;
+            changed |= committed || status != previous_status;
             drag.resolve(request->transfer, committed);
         }
 
