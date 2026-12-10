@@ -1,6 +1,8 @@
 /** @file @brief Editor hierarchy moves are atomic, validated and one undo step. */
 #include "document_session.hpp"
 #include <algorithm>
+#include <atlas/ui/layout_engine.hpp>
+#include <atlas/ui/paint_engine.hpp>
 #include <gtest/gtest.h>
 
 namespace atlas::editor::tests
@@ -150,26 +152,80 @@ TEST_F(drag_document_test, RejectsGridOverflowAndSiblingLinkChangesWithoutPublis
     EXPECT_TRUE(session.can_redo());
 }
 
-/// @brief Preserve Overlay paint order while making legacy layer normalization explicit.
+/// @brief Verify actual paint and pointer routing across migration, undo and redo.
 TEST_F(drag_document_test, MigratesOverlayLayersInPaintOrderWithUndo)
 {
     auto source = session.document();
     source.elements.front().panel = ui::overlay_layout{};
+    source.elements.front().layout = {};
     source.elements[1].paint.layer = -10;
     source.elements[2].paint.layer = 4;
     auto third = source.elements[2];
     third.id = "last";
     source.elements.push_back(third);
+    auto foreground = source.elements[1];
+    foreground.id = "foreground";
+    source.elements.push_back(foreground);
+    for (auto node = source.elements.begin() + 1; node != source.elements.end(); ++node)
+    {
+        node->paint.fill = true;
+        node->interaction = ui::interaction_options{.focusable = true};
+        node->events.push_back({.event = ui_content::authored_event::click, .action = node->id});
+    }
+
     session.replace(source, true);
 
+    ui::layout_engine layout{workers.dispatcher()};
+    ui::paint_engine painter{workers.dispatcher()};
+    const auto observe = [&]
+    {
+        std::vector<std::string> clicks;
+        ui_content::construction options{storage};
+        options.dispatch_event = [&](const auto& event)
+        {
+            clicks.push_back(event.action);
+        };
+        auto runtime = ui_content::instance::build(session.document(), options);
+        const auto geometry = layout.update(runtime->tree(), {0, 0, 100, 80});
+        const auto tree = runtime->tree().snapshot();
+        const auto paint = painter.calculate(tree, geometry);
+        std::vector<std::string> order;
+        for (const auto& quad : paint.quads())
+        {
+            order.push_back(runtime->authored_id(quad.target));
+        }
+
+        const ui::layout_point overlap{10, 10};
+        auto& input = runtime->input();
+        input.begin_frame(2, tree, geometry);
+        const auto hit = runtime->authored_id(input.hit_test(overlap));
+        const std::array click{ui::input_event{ui::input_kind::pointer_down, overlap},
+                               ui::input_event{ui::input_kind::pointer_up, overlap}};
+        input.process(click);
+        input.tick();
+        input.late_tick();
+        input.end_frame();
+        EXPECT_EQ(clicks, (std::vector<std::string>{hit}));
+        return std::pair{std::move(order), hit};
+    };
+    const std::vector<std::string> expected_order{"panel", "last", "element_0", "foreground"};
+    const auto before = observe();
+    EXPECT_EQ(before.first, expected_order);
+    EXPECT_EQ(before.second, "foreground");
     ASSERT_TRUE(session.normalize_overlay_layers("root"));
-    const auto& nodes = session.document().elements;
-    EXPECT_EQ(nodes[1].id, "panel");
-    EXPECT_EQ(nodes[2].id, "last");
-    EXPECT_EQ(nodes[3].id, "element_0");
-    EXPECT_EQ(nodes[3].paint.layer, 0);
+    const auto migrated = ui_content::write_xml(session.document());
+    for (const auto& node : session.document().elements)
+    {
+        EXPECT_EQ(node.paint.layer, 0);
+    }
+
+    EXPECT_EQ(observe(), before);
     ASSERT_TRUE(session.undo());
     EXPECT_EQ(ui_content::write_xml(session.document()), ui_content::write_xml(source));
+    EXPECT_EQ(observe(), before);
+    ASSERT_TRUE(session.redo());
+    EXPECT_EQ(ui_content::write_xml(session.document()), migrated);
+    EXPECT_EQ(observe(), before);
 }
 
 /// @brief Keep the stable ID and sibling references when an authored label changes.

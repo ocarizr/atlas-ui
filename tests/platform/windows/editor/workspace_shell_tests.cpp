@@ -143,6 +143,82 @@ TEST_F(workspace_shell_test, DesignerPicksPaintedElementAndOffersItsCanvasSlot)
     EXPECT_TRUE(node("Translation X (dp): 0").enabled);
 }
 
+/// @brief Grid slot edits validate track bounds before changing the preview or undo history.
+TEST_F(workspace_shell_test, DesignerGridInspectorValidatesAndCommitsCellEdits)
+{
+    invoke("Add Grid");
+    invoke("Add Visual");
+    invoke("Parent slot");
+    auto& session = documents.active();
+    const auto revision = session.revision_id();
+    const auto* preview = &session.preview();
+    const auto before = ui_content::write_xml(session.document());
+
+    edit_field("Column (0-based): auto", U"1");
+    EXPECT_EQ(session.revision_id(), revision);
+    EXPECT_EQ(&session.preview(), preview);
+    EXPECT_EQ(ui_content::write_xml(session.document()), before);
+    EXPECT_TRUE(node("Column (0-based): auto").enabled);
+
+    edit_field("Row (0-based): auto", U"2");
+    const auto slot = session.document().elements.back().grid.value_or(ui::grid_slot{});
+    EXPECT_EQ(slot.position, (ui::grid_cell{2, 0}));
+    EXPECT_TRUE(node("Row (0-based): 2").enabled);
+    ASSERT_TRUE(session.undo());
+    EXPECT_EQ(ui_content::write_xml(session.document()), before);
+    ASSERT_TRUE(session.redo());
+    EXPECT_EQ(session.document().elements.back().grid, slot);
+}
+
+/// @brief Exercise the Inspector with both supported stack axes.
+class designer_stack_test : public workspace_shell_test, public testing::WithParamInterface<bool>
+{
+};
+
+/// @brief The stack order field moves a child on its main axis and is undoable.
+TEST_P(designer_stack_test, DesignerStackInspectorEditsOrderAndUpdatesPreview)
+{
+    const bool horizontal = GetParam();
+    invoke(horizontal ? "Add Horizontal" : "Add Vertical");
+    const auto parent = std::string{documents.active().selected()};
+    invoke("Add Visual");
+    const auto first_child = std::string{documents.active().selected()};
+    invoke(parent + (horizontal ? " [Horizontal]" : " [Vertical]"));
+    invoke("Add Visual");
+    const auto second_child = std::string{documents.active().selected()};
+
+    invoke(first_child + " [Visual]");
+    invoke("Parent slot");
+    EXPECT_TRUE(node("Grow (weight): 1").enabled);
+    EXPECT_TRUE(node("Shrink (weight): 1").enabled);
+
+    const auto main_position = [&](std::string_view id)
+    {
+        const auto packet = view->snapshot(state, {});
+        const auto target = documents.active().preview_element(id);
+        const auto quad = std::ranges::find(packet->quads, target, &ui::paint_quad::target);
+        if (quad == packet->quads.end())
+        {
+            throw std::runtime_error("Stack child is missing from the preview paint packet");
+        }
+
+        return horizontal ? quad->bounds.x : quad->bounds.y;
+    };
+    EXPECT_LT(main_position(first_child), main_position(second_child));
+    const auto before = ui_content::write_xml(documents.active().document());
+    edit_field("Order: 0", U"2");
+    EXPECT_GT(main_position(first_child), main_position(second_child));
+    EXPECT_TRUE(node("Order: 2").enabled);
+    ASSERT_TRUE(documents.active().undo());
+    EXPECT_EQ(ui_content::write_xml(documents.active().document()), before);
+}
+
+INSTANTIATE_TEST_SUITE_P(StackAxes, designer_stack_test, testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info)
+                         {
+                             return info.param ? "Horizontal" : "Vertical";
+                         });
+
 /// @brief Retain dirty documents when choosing another workspace or a specific document tab.
 TEST_F(workspace_shell_test, WorkspaceRibbonPreservesIndependentDrafts)
 {
