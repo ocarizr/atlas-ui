@@ -50,14 +50,23 @@ struct dock_preferences
     bool operator==(const dock_preferences&) const = default; ///< Exact persistence comparison.
 };
 
+/// @brief Last selection in a workspace, independent of live tab handles.
+struct workspace_bookmark
+{
+    std::string source;  ///< UTF-8 path of a host-opened document.
+    std::string element; ///< Stable authored element ID when the workspace owns one.
+    bool operator==(const workspace_bookmark&) const = default; ///< Skip unchanged checkpoints.
+};
+
 /// @brief Per-user shell preferences, written atomically before becoming active.
 struct workspace_preferences
 {
     workspace_mode active = workspace_mode::designer; ///< Last directly selected workspace.
     std::size_t ribbon = 0;                           ///< Last directly selected ribbon group.
     bool ribbon_collapsed = false;                    ///< Hide group commands while retaining tabs.
-    std::array<dock_preferences, workspace_names.size()> docks{};  ///< One profile per workspace.
-    bool operator==(const workspace_preferences&) const = default; ///< Skip unchanged writes.
+    std::array<dock_preferences, workspace_names.size()> docks{}; ///< One profile per workspace.
+    std::array<workspace_bookmark, workspace_names.size()> bookmarks{};  ///< One target per mode.
+    bool operator==(const workspace_preferences&) const = default;       ///< Skip unchanged writes.
     [[nodiscard]] bool ribbon_available(std::size_t tab) const noexcept; ///< Nonempty groups.
     void restore_ribbon_context() noexcept; ///< Fall back to the stable workspace picker.
 };

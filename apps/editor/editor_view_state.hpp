@@ -69,8 +69,11 @@ class editor_view::impl
     void change_workspace(workspace_preferences next); ///< Persist preferences before publication.
     void remember_workspace_selection(); ///< Snapshot the departing mode's authored selection.
     void restore_workspace_selection(bool document_changed); ///< Revalidate the arriving selection.
-    void cycle_tool();    ///< Switch to the next valid contribution or the preview.
-    void refresh_theme(); ///< Refresh colors without reconstructing the input tree.
+    void restore_workspace_bookmarks(); ///< Resolve saved selections against host-opened sources.
+    void
+    checkpoint_workspace_selection(); ///< Publish the latest bookmarks without editing sources.
+    void cycle_tool();                ///< Switch to the next valid contribution or the preview.
+    void refresh_theme();             ///< Refresh colors without reconstructing the input tree.
     bool commit_drop(const ui::drop_request& request);  ///< One native editor document transaction.
     std::shared_ptr<const editor_frame> presentation(); ///< Shared base plus small drag feedback.
     bool dispatch(std::span<const input::event> events,
@@ -146,6 +149,8 @@ class editor_view::impl
     std::array<std::size_t, workspace_names.size()> workspace_pages{}; ///< Hierarchy pagination.
     /// @brief Element selections keyed by the live document and workspace.
     std::map<std::pair<std::uint64_t, workspace_mode>, std::string> workspace_selections{};
+    std::array<workspace_bookmark, workspace_names.size()>
+        workspace_bookmarks{};                      ///< Pending targets.
     std::optional<control_action> restored_focus{}; ///< One-shot focus override after a transition.
     workspace_regions workspace_geometry{};         ///< Last arranged splitter extents.
     std::size_t document_page = 0;                  ///< Page in the document tab strip.

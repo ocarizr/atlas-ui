@@ -80,21 +80,29 @@ class workspace_shell_test : public testing::Test
         jobs,
         assets::catalog::compile({assets::parse_namespace("018d0b95cf2673c6a0d7dd8ce5d29b23")}),
         {}};
-    /// @brief In-memory UI source storage with no recovery checkpoints.
-    document_workspace documents{{storage},
-                                 {[](const auto& path) -> std::optional<ui_content::document>
-                                  {
-                                      return path.filename().string().ends_with(
-                                                 ".atlas-recovery.xml")
-                                                 ? std::nullopt
-                                                 : std::optional{new_document()};
-                                  },
-                                  [](const auto&, const auto&)
-                                  {
-                                  },
-                                  [](const auto&)
-                                  {
-                                  }}};
+    std::map<std::filesystem::path, ui_content::document> sources; ///< Saved fixture sources.
+    /// @brief In-memory UI source storage.
+    document_workspace documents{
+        {storage},
+        {[this](const auto& path) -> std::optional<ui_content::document>
+         {
+             if (const auto found = sources.find(path); found != sources.end())
+             {
+                 return found->second;
+             }
+
+             return path.filename().string().ends_with(".atlas-recovery.xml")
+                        ? std::nullopt
+                        : std::optional{new_document()};
+         },
+         [this](const auto& path, const auto& source)
+         {
+             sources.insert_or_assign(path, source);
+         },
+         [this](const auto& path)
+         {
+             sources.erase(path);
+         }}};
     /// @brief Session-local assistive request ingress and snapshot.
     std::shared_ptr<accessibility::channel> channel = std::make_shared<accessibility::channel>();
     std::string preferences;                        ///< Last atomically written preference bytes.
@@ -108,6 +116,92 @@ class workspace_shell_test : public testing::Test
     std::unique_ptr<editor_view> view;              ///< Retired before either document owner.
 };
 } // namespace
+
+/// @brief Restart with different tab IDs and a different initially active document.
+TEST_F(workspace_shell_test, RestoresSelectedDocumentAndElementAfterRestart)
+{
+    invoke("first.xml *");
+    invoke("Save first.xml");
+    ASSERT_TRUE(view->preserve());
+    ASSERT_FALSE(preferences.empty());
+
+    document_workspace reopened{{storage},
+                                {[&](const auto& path) -> std::optional<ui_content::document>
+                                 {
+                                     const auto found = sources.find(path);
+                                     return found == sources.end() ? std::nullopt
+                                                                   : std::optional{found->second};
+                                 },
+                                 [](const auto&, const auto&)
+                                 {
+                                 },
+                                 [](const auto&)
+                                 {
+                                 }}};
+    const auto fallback = reopened.open("second.xml");
+    const auto target = reopened.open("first.xml");
+    reopened.activate(fallback);
+    editor_view restarted{reopened, jobs, {}};
+    restarted.enable_workspace_shell(preferences);
+    EXPECT_EQ(reopened.active_id(), target);
+    EXPECT_EQ(reopened.active().selected(), selected);
+    EXPECT_FALSE(reopened.active().dirty());
+    EXPECT_FALSE(reopened.active().can_undo());
+
+    auto missing = parse_workspace_preferences(preferences);
+    missing.bookmarks[0].element = "removed_element";
+    reopened.active().select("root");
+    restarted.enable_workspace_shell(write_workspace_preferences(missing));
+    EXPECT_EQ(reopened.active_id(), target);
+    EXPECT_EQ(reopened.active().selected(), "root");
+    EXPECT_FALSE(reopened.active().can_undo());
+
+    reopened.activate(fallback);
+    reopened.close(target, close_policy::discard);
+    restarted.enable_workspace_shell(write_workspace_preferences(missing));
+    EXPECT_EQ(reopened.active_id(), fallback);
+    EXPECT_EQ(reopened.active().selected(), "root");
+}
+
+/// @brief Each authoring workspace can return to its own most recent tab and element.
+TEST_F(workspace_shell_test, RestoresIndependentBookmarkForEachAuthoringWorkspace)
+{
+    invoke("first.xml *");
+    invoke("Save first.xml");
+    invoke("Workspace");
+    invoke("Accessibility");
+    invoke("second.xml");
+    invoke("element_0 [Visual]");
+    ASSERT_TRUE(view->preserve());
+
+    document_workspace reopened{{storage},
+                                {[&](const auto& path) -> std::optional<ui_content::document>
+                                 {
+                                     const auto found = sources.find(path);
+                                     return found == sources.end() ? std::nullopt
+                                                                   : std::optional{found->second};
+                                 },
+                                 [](const auto&, const auto&)
+                                 {
+                                 },
+                                 [](const auto&)
+                                 {
+                                 }}};
+    const auto accessible = reopened.open("second.xml");
+    const auto designer = reopened.open("first.xml");
+    view = std::make_unique<editor_view>(reopened, jobs, diagnostics::services{});
+    view->enable_workspace_shell(preferences);
+    view->bind_accessibility(channel);
+    frame();
+    EXPECT_EQ(reopened.active_id(), accessible);
+    EXPECT_EQ(reopened.active().selected(), "element_0");
+    invoke("UI Designer");
+    EXPECT_EQ(reopened.active_id(), designer);
+    EXPECT_EQ(reopened.active().selected(), selected);
+    EXPECT_FALSE(reopened.active().dirty());
+    EXPECT_FALSE(reopened.active().can_undo());
+    view.reset();
+}
 
 /// @brief Retain dirty documents when choosing another workspace or a specific document tab.
 TEST_F(workspace_shell_test, WorkspaceRibbonPreservesIndependentDrafts)

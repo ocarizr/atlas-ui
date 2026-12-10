@@ -207,8 +207,6 @@ bool editor_view::preserve()
         {
             std::rethrow_exception(failure);
         }
-
-        return true;
     }
     catch (const std::exception& error)
     {
@@ -217,6 +215,20 @@ bool editor_view::preserve()
         impl_->status = "Recovery write failed. Save or fix storage before closing.";
         impl_->chrome.reset();
         return false;
+    }
+
+    try
+    {
+        impl_->checkpoint_workspace_selection();
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        diagnostics::write(impl_->sinks, diagnostics::log_level::warning, "editor.workspace",
+                           error.what());
+        impl_->status = "Workspace preferences could not be saved.";
+        impl_->chrome.reset();
+        return true;
     }
 }
 

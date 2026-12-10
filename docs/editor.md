@@ -22,6 +22,12 @@ and #81 readiness work.
   revisions. The document strip marks dirty sources with `*` and supports direct
   activation. The current document is named in the shared Save, Undo and Redo
   controls. Catalog history is labeled in the Content Browser.
+- The workspace shell remembers the last UI document for each workspace that
+  uses the document strip. UI Designer and Accessibility also restore their
+  selected element by its authored ID. The bookmark resolves only against
+  documents opened at launch. A missing document or element leaves the
+  launch selection in place. Flow opens the supplied graph with its initial
+  graph selection.
 - **Workspace** keeps the same destination list across modes. **View**
   appears when the current prototype workspace offers dock controls.
   The prototype's **Edit** tab carries widget source commands in

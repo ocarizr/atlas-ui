@@ -14,6 +14,7 @@ constexpr float maximum = 0.75F; ///< Largest persisted split proportion.
 constexpr unsigned hidden_mask = (1U << (dock_names.size() + 1)) - 1U; ///< Known collapse bits.
 constexpr std::size_t view_tab = 3;       ///< Current home of the layout controls.
 constexpr std::size_t old_layout_tab = 4; ///< Layout tab in earlier version-one preferences.
+constexpr std::size_t preference_bytes = 128 * 1024; ///< Bound the complete per-user document.
 
 /// @brief Preferred minimum logical sizes on each side of a split.
 struct pane_limits
@@ -41,6 +42,20 @@ void require_keys(const YAML::Node& node, std::span<const char* const> expected)
                             }))
     {
         throw std::invalid_argument("Invalid workspace preference keys");
+    }
+}
+
+/// @brief Read stable bookmarks without interpreting them as commands to open files.
+void read_bookmarks(workspace_preferences& result, const YAML::Node& bookmarks)
+{
+    require_keys(bookmarks, workspace_keys);
+    constexpr std::array fields{"source", "element"};
+    for (std::size_t index = 0; index < result.bookmarks.size(); ++index)
+    {
+        const auto row = bookmarks[workspace_keys[index]];
+        require_keys(row, fields);
+        result.bookmarks[index] = {row["source"].as<std::string>(),
+                                   row["element"].as<std::string>()};
     }
 }
 
@@ -176,9 +191,9 @@ workspace_regions arrange_workspace(ui::layout_rect area, const dock_preferences
 /// @brief Decode one complete versioned document before publishing any workspace state.
 workspace_preferences parse_workspace_preferences(std::string_view bytes)
 {
-    if (bytes.size() > 8192)
+    if (bytes.size() > preference_bytes)
     {
-        throw std::invalid_argument("Workspace preferences exceed 8 KiB");
+        throw std::invalid_argument("Workspace preferences exceed 128 KiB");
     }
 
     try
@@ -191,8 +206,18 @@ workspace_preferences parse_workspace_preferences(std::string_view bytes)
         }
 
         const auto& root = all.front();
-        require_keys(root, fields);
-        if (root["version"].as<unsigned>() != 1)
+        const auto version = root["version"].as<unsigned>();
+        constexpr std::array current_fields{"version",          "workspace", "ribbon",
+                                            "ribbon_collapsed", "docks",     "bookmarks"};
+        if (version == 1)
+        {
+            require_keys(root, fields);
+        }
+        else if (version == 2)
+        {
+            require_keys(root, current_fields);
+        }
+        else
         {
             throw std::invalid_argument("Unsupported workspace preferences version");
         }
@@ -232,6 +257,11 @@ workspace_preferences parse_workspace_preferences(std::string_view bytes)
             target.hidden = row[dock_keys.size()].as<unsigned>();
         }
 
+        if (version == 2)
+        {
+            read_bookmarks(result, root["bookmarks"]);
+        }
+
         validate(result);
         return result;
     }
@@ -246,7 +276,7 @@ std::string write_workspace_preferences(const workspace_preferences& preferences
 {
     validate(preferences);
     YAML::Node root;
-    root["version"] = 1;
+    root["version"] = 2;
     root["workspace"] = workspace_keys[static_cast<std::size_t>(preferences.active)];
     root["ribbon"] = preferences.ribbon;
     root["ribbon_collapsed"] = preferences.ribbon_collapsed;
@@ -262,8 +292,18 @@ std::string write_workspace_preferences(const workspace_preferences& preferences
 
         row.push_back(layout.hidden);
         root["docks"][workspace_keys[index]] = row;
+        const auto& bookmark = preferences.bookmarks[index];
+        auto target = root["bookmarks"][workspace_keys[index]];
+        target["source"] = bookmark.source;
+        target["element"] = bookmark.element;
     }
 
-    return YAML::Dump(root) + '\n';
+    auto bytes = YAML::Dump(root) + '\n';
+    if (bytes.size() > preference_bytes)
+    {
+        throw std::invalid_argument("Workspace preferences exceed 128 KiB");
+    }
+
+    return bytes;
 }
 } // namespace atlas::editor
