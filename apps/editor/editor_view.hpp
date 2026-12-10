@@ -33,6 +33,9 @@ class editor_view
     /// @brief Bind lifecycle commands to the active workspace session.
     editor_view(document_workspace& workspace, jobs::job_system& jobs,
                 const diagnostics::services& sinks, const tool_registry* tools = nullptr);
+    /// @brief Opt into the workspace prototype with optional validated user preferences.
+    void enable_workspace_shell(std::string_view preferences = {},
+                                std::function<void(std::string_view)> persist = {});
     /// @brief Save every dirty session to recovery; failure keeps the editor open.
     [[nodiscard]] bool preserve();
     /// @brief Checkpoint every 30 seconds using the supplied monotonic owner time.

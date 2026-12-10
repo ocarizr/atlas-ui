@@ -1,6 +1,8 @@
 set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_commands.cpp apps/editor/flow_panel_bindings.cpp
     apps/editor/flow_panel_inspector.cpp apps/editor/flow_panel_conditions.cpp apps/editor/flow_panel_events.cpp
     apps/editor/flow_preview.cpp)
+set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp
+    apps/editor/editor_workspace_docks.cpp apps/editor/editor_workspace_commands.cpp)
 
 function(atlas_add_application target source output label argument)
     if(NOT label IN_LIST atlas_requested_components)
@@ -27,6 +29,7 @@ function(atlas_add_application target source output label argument)
         install(FILES "${PROJECT_SOURCE_DIR}/assets/renderer/checker.bmp" "${PROJECT_SOURCE_DIR}/assets/renderer/quad.hlsl"
             DESTINATION bin/content)
     elseif(label STREQUAL "editor")
+        target_sources(${target} PRIVATE ${atlas_workspace_shell_sources})
         target_sources(${target} PRIVATE apps/editor/editor_theme.cpp apps/editor/theme_yaml.cpp
             apps/editor/project_palette_context.cpp apps/editor/palette_authoring.cpp
             apps/editor/tool_palette.cpp apps/editor/palette_panel.cpp apps/editor/palette_panel_commands.cpp
@@ -92,6 +95,10 @@ function(atlas_add_application target source output label argument)
             if(label STREQUAL "editor")
                 # Cold initialization, three presentation intervals and joined teardown stay bounded.
                 set_tests_properties("${output}.graphics_smoke" PROPERTIES TIMEOUT 90)
+                add_test(NAME "${output}.workspace_shell.graphics_smoke"
+                    COMMAND ${target} --workspace-shell --graphics-smoke-test)
+                set_tests_properties("${output}.workspace_shell.graphics_smoke" PROPERTIES
+                    LABELS "${label}" TIMEOUT 90)
             endif()
         endif()
     endif()
@@ -131,7 +138,9 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         "${PROJECT_SOURCE_DIR}/apps/common")
     target_link_libraries(atlas_editor_tests PRIVATE atlas::editor_flow atlas::ui_content atlas::mvvm_content GTest::gtest_main yaml-cpp::yaml-cpp)
     if(ATLAS_BUILD_WINDOWS_INTEGRATION)
-        target_sources(atlas_editor_tests PRIVATE ${atlas_flow_panel_sources} apps/editor/flow_project.cpp apps/editor/flow_file.cpp tests/platform/windows/editor/flow_workspace_tests.cpp tests/platform/windows/editor/flow_preview_tests.cpp tests/platform/windows/editor/flow_recovery_tests.cpp tests/platform/windows/editor/authoring_tests.cpp
+        target_sources(atlas_editor_tests PRIVATE ${atlas_flow_panel_sources} ${atlas_workspace_shell_sources}
+            tests/platform/windows/editor/workspace_shell_tests.cpp
+            apps/editor/flow_project.cpp apps/editor/flow_file.cpp tests/platform/windows/editor/flow_workspace_tests.cpp tests/platform/windows/editor/flow_preview_tests.cpp tests/platform/windows/editor/flow_recovery_tests.cpp tests/platform/windows/editor/authoring_tests.cpp
             libs/platform/windows/editor/document_file.cpp apps/editor/editor_accessibility.cpp apps/editor/editor_view.cpp apps/editor/editor_input.cpp
             apps/editor/panels.cpp apps/editor/panel_scene.cpp apps/editor/tool_registry.cpp
             apps/editor/tool_panel.cpp apps/editor/editor_commands.cpp tests/platform/windows/editor/tool_tests.cpp

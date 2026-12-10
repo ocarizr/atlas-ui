@@ -91,6 +91,11 @@ void editor_view::impl::execute(const control_action& action)
     try
     {
         status.clear();
+        if (workspace_shell && execute_workspace_shell(action))
+        {
+            return;
+        }
+
         if (action.kind == control_kind::flow_toggle && project_palettes)
         {
             project_palettes->visible = false;

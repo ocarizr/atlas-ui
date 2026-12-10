@@ -6,6 +6,19 @@
 
 namespace atlas::editor
 {
+/// @brief Snapshot current dirty markers without activating another session.
+std::vector<document_tab> document_workspace::tabs() const
+{
+    std::vector<document_tab> result;
+    result.reserve(entries_.size());
+    for (const auto& item : entries_)
+    {
+        result.push_back({item.id, item.path, item.view->dirty()});
+    }
+
+    return result;
+}
+
 namespace
 {
 /// @brief Normalize source identity and reserve recovery filenames across backend case policies.

@@ -26,10 +26,14 @@ enum class control_kind : std::uint8_t
     next,             ///< Browse the next hierarchy page.
     cycle_tool,       ///< Cycle preview and registered tool contributions.
     cycle_document,   ///< Select the next independent session.
+    document_tab,     ///< Activate a specific live document owner.
+    workspace_shell,  ///< Switch workspace, ribbon group or dock arrangement.
+    unavailable,      ///< Visible command awaiting its capability owner.
     close_document,   ///< Preserve active edits to recovery before closing.
     recover_document, ///< Explicitly restore recovery without replacing the source file.
     assets_toggle,    ///< Toggle the typed asset panel.
     assets_type,      ///< Cycle the asset category.
+    assets_search,    ///< Focus a dock-local text entry.
     assets_select,    ///< Select a stable asset ID.
     assets_import,    ///< Import or register a source.
     assets_move,      ///< Move a source preserving identity.
@@ -58,6 +62,8 @@ struct control_action
 {
     control_kind kind = control_kind::none; ///< Command vocabulary.
     std::string target;                     ///< Stable element ID for selection.
+    float delta = 0;                        ///< Logical splitter movement on its axis.
+    bool operator==(const control_action&) const = default; ///< Match logical focus identities.
 };
 
 /// @brief One chrome rectangle and optional shaped label.
@@ -71,6 +77,13 @@ struct control
     std::optional<ui::drop_target_options> destination{}; ///< Typed drop policy.
     std::function<bool(const ui::drag_event&)> accepts{}; ///< Pure dynamic target guard.
     std::string_view color_key{}; ///< Optional chrome swatch; empty uses control/surface role.
+    std::string help{};           ///< Additional accessible command context.
+    accessibility::role role = accessibility::role::button; ///< Interactive semantic role.
+    bool enabled = true;                                    ///< Disabled commands admit no input.
+    bool selected = false;                                  ///< Current tab or workspace.
+    std::optional<bool> horizontal_splitter{}; ///< Horizontal or vertical pointer movement.
+    std::string_view icon{};                   ///< Optional visible glyph beside the command label.
+    std::optional<std::string_view> display_label{}; ///< Compact text for a fully named action.
 };
 
 /// @brief Shared output of hierarchy, toolbar, inspector, and preview arrangement.
@@ -83,15 +96,18 @@ struct panel_plan
     ui::paint_snapshot shell;               ///< Authored editor background, panels and controls.
     std::optional<ui::paint_snapshot> tool; ///< Active authored contribution in the center.
     std::optional<std::vector<ui::paint_quad>>
-        flow_preview{}; ///< Composed Flow layers, back to front.
+        flow_preview{};      ///< Composed Flow layers, back to front.
+    bool show_focus = false; ///< Draw a keyboard focus indicator for the workspace shell.
 };
 
 /// @brief Named slots in the installed self-authored shell.
 struct shell_areas
 {
-    ui::layout_rect hierarchy; ///< Hierarchy display bounds.
-    ui::layout_rect inspector; ///< Inspector display bounds.
-    ui::layout_rect preview;   ///< Preview and tool viewport bounds.
+    ui::layout_rect hierarchy;    ///< Hierarchy display bounds.
+    ui::layout_rect inspector;    ///< Inspector display bounds.
+    ui::layout_rect preview;      ///< Preview and tool viewport bounds.
+    bool native_controls = false; ///< Keep scalar Inspector commands in the workspace shell.
+    std::size_t rows = hierarchy_page_size; ///< Available hierarchy rows at this height.
 };
 
 /// @brief Build chrome for the currently selected revision and viewport.

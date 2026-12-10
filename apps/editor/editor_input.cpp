@@ -123,9 +123,21 @@ void editor_view::impl::execute_controls(std::span<const control_action> command
         }
 
         const auto owner = workspace ? workspace->active_id() : 0;
-        execute(command);
-        if (workspace && owner != workspace->active_id())
+        const auto mode = workspace_shell ? workspace_shell->active : workspace_mode::designer;
+        if (workspace_shell)
         {
+            remember_workspace_selection();
+        }
+
+        execute(command);
+        const bool document_changed = workspace && owner != workspace->active_id();
+        if (document_changed || (workspace_shell && mode != workspace_shell->active))
+        {
+            if (workspace_shell)
+            {
+                restore_workspace_selection(document_changed);
+            }
+
             break;
         }
     }
@@ -201,6 +213,7 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
 {
     const diagnostics::operation_scope scope{sinks, {"editor.input", "editor"}};
     const auto packets = chrome->begin_input(events);
+    const auto previous_focus = workspace_shell ? chrome->focused_action() : std::nullopt;
     std::vector<ui::input_session*> views{&chrome->input()};
     std::vector<std::unique_ptr<tool_panel>*> panels;
     bool changed = false;
@@ -243,12 +256,22 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
 
     auto result = finish_panels(panels, sinks);
     changed |= result.changed;
+    if (workspace_shell && previous_focus != chrome->focused_action())
+    {
+        changed |= std::ranges::any_of(events,
+                                       [](const auto& event)
+                                       {
+                                           return event.device.kind == input::device_kind::keyboard;
+                                       }) ||
+                   (accessibility && !accessibility->requests().empty());
+    }
+
     commands.insert(commands.end(), std::make_move_iterator(result.commands.begin()),
                     std::make_move_iterator(result.commands.end()));
     const bool dragging = drag.feedback().phase != ui::drag_phase::idle;
     changed |= !dragging && flow && flow->visible && flow->input(events, density);
-    changed |= !dragging && !(flow && flow->visible) && assets && assets->visible &&
-               assets->keyboard(events);
+    changed |= !workspace_shell && !dragging && !(flow && flow->visible) && assets &&
+               assets->visible && assets->keyboard(events);
     execute_controls(commands);
     return changed || !commands.empty();
 }

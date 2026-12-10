@@ -9,6 +9,53 @@ document. A missing file starts a generic document, and Save creates it at that
 path. The default path is `atlas-ui.xml` in the launch directory. Use `--warp`
 to select software graphics.
 
+## Workspace shell prototype
+
+Run `atlas_editor --workspace-shell --document first.xml --document second.xml`
+to exercise the [shared application shell design](editor_ux_study.md#shared-application-shell).
+This opt-in enables the #207 implementation slice for the #206 design walkthrough
+and #81 readiness work.
+
+- **Workspace** directly selects UI Designer, Flow, ViewModels, Localization, or
+  Accessibility. A Flow source uses the same `--flow` option and independent
+  graph history. Switching workspaces keeps open UI documents and their unsaved
+  revisions. The document strip marks dirty sources with `*` and supports direct
+  activation. The current document is named in the shared Save, Undo and Redo
+  controls. Catalog history is labeled in the Content Browser.
+- **Workspace** keeps the same destination list across modes. **View**
+  appears when the current prototype workspace offers dock controls.
+  The prototype's **Edit** tab carries widget source commands in
+  UI Designer. In Flow, the shared command strip owns graph Save, Undo and
+  Redo, and the graph toolbar contains graph-specific actions.
+- Designer places the Element Library above the typed hierarchy, with the design
+  preview in the middle, the contextual Inspector at right, and the Content
+  Browser and Animations side by side below. With `--asset-root`, the browser
+  exposes typed rows, text search and catalog history. The Accessibility
+  workspace opens the existing staged text and numeric semantics inspector.
+- In **View**, use **Panels** to show or hide docks. The **Layout** group has
+  **Restore default layout** and **Resize docks** for keyboard sizing. Pointer
+  resizing uses the dock splitters. Dock proportions and the
+  current workspace/ribbon selection are stored in a per-user
+  `AtlasUI/workspace.yaml` preference file. Drafts still use document recovery.
+  On a small viewport, the layout keeps the preview visible and may collapse
+  regions until more space is available.
+- **Tab** and **Shift+Tab** move focus through available commands. **Enter** and
+  **Space** activate the focused command. Play, Pause, Step and Stop show their
+  PIE dependency (#91). Open widget script and Open in VS Code remain disabled
+  pending widget-owned Lua routes (#211) and project workspace launching (#105).
+  Typed insertion (#208), the animation timeline (#102), ViewModel schema
+  editing (#211), and translation editing (#213) have their own deliveries.
+
+Use `atlas_editor --workspace-shell --graphics-smoke-test` for a bounded
+WARP presentation check of the prototype. The editor test suite also exercises
+direct navigation, draft preservation, owner-specific Flow save, keyboard focus
+and activation, disabled commands, preference write failures, layout reset, and
+logical-to-physical coordinate changes. These scenarios feed the #206 walkthrough.
+A native WARP walkthrough at the default 960×540 client size checked the ribbon,
+document owner labels, Inspector controls, and the split Content Browser and Animations
+dock in dark and light themes. Hiding the Inspector in **View** expanded the preview.
+**Restore default layout** restored the Inspector. Formative user validation remains open.
+
 ## Graphics smoke validation
 
 `atlas_editor --graphics-smoke-test` exercises hidden WARP rendering until three

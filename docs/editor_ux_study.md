@@ -70,26 +70,21 @@ an entire Office command inventory.
 
 Use four stable layers: project/document identity, ribbon tabs and command groups,
 document tabs, and the active workspace. Mark unsaved documents in their tabs.
-Keep Save, Undo and Redo discoverable without opening unrelated command groups.
-
-Recommended ribbon tabs:
-
-- Project: New, Open, Save, Save all, Import, Export and Package.
-- Project also exposes Open in VS Code for the generated project workspace.
-- Edit: clipboard, Undo, Redo, Duplicate, Delete and selection operations.
-- Workspace: direct choices for UI Designer, Flow, ViewModels, Localization and Accessibility.
-- View: panel visibility, layout reset, preview resolution, zoom and ribbon collapse.
-- Contextual tabs: Layout or Animation when relevant to the current workspace.
+Give each command one visible home per workspace. Keep Save, Undo and Redo in
+the shared command strip, with the current history owner named in each command.
+The graph toolbar carries graph operations. The Content Browser labels its
+separate catalog history explicitly.
 
 Keep Play, Pause, Step and Stop accessible in shared chrome, with a visible PIE
 state and start target. PIE is a session state, not another authoring workspace.
-While a widget document is active, expose Open widget script in the ribbon. It
-targets the document-owned Lua behavior, independently of visual element selection.
+While a widget document is active, expose Open widget script in the contextual
+Source group. It targets the document-owned Lua behavior independently of visual
+element selection.
 
-The workspace picker belongs in the Workspace tab and may also have a compact
-always-visible shortcut displaying the current mode. Mode switching must never
-require cycling through unknown destinations. Ribbon tabs choose commands;
-workspace selection changes the working surface; document tabs choose an owner.
+The Workspace tab owns the workspace picker. The shared identity area displays
+the active workspace. Mode switching must never require cycling through unknown
+destinations. Workspace selection changes the working surface. Document tabs
+choose the active owner.
 
 Each mode remembers its panel arrangement and selection. Switching preserves
 unsaved drafts, graph pan/zoom, asset folder/search and the selected animation.
@@ -100,11 +95,70 @@ Use icons with labels, tooltips and keyboard access. Allow ribbon collapse and
 restore-default-layout. Start with resizable dock regions and collapse controls;
 free docking and detachable windows are a later capability, not a prerequisite.
 
+### Ribbon tabs and command groups
+
+Use the following command placement for the next ribbon concepts. Group labels
+identify the task. Button labels below are proposed captions for the design.
+
+| Tab | Group | Buttons and behavior |
+| --- | --- | --- |
+| **Project** | Documents | **New**, **Open**, **Reopen**, **Close**. New and Open ask for a document type or source. Reopen and Close name the open document they affect and preserve its recovery contract. |
+| **Project** | Save and recovery | **Save All** shows the affected dirty documents and reports failures by owner. **Recover Draft** opens the recovery choice for the active document when a checkpoint is available. |
+| **Project** | Delivery | **Validate Project** checks the project and its dependency closure. **Export**, **Cook Content**, and **Package** use their explicit target and output when supported by the project tools. |
+| **Project** | Development | **Open in VS Code** opens the generated project workspace. |
+| **Edit** | Clipboard | **Cut**, **Copy**, **Paste** use the selection and the active surface's accepted types. Paste indicates its destination before committing. |
+| **Edit** | Selection | **Select All**, **Clear Selection**, **Duplicate**, **Delete** act on the active authoring selection. Include only commands assigned to Edit for that surface. |
+| **Edit** | Elements | **Add Element**, **Wrap in Container**, **Move Before**, **Move After** appear in UI Designer. Add opens the typed library and identifies the destination. |
+| **Edit** | Alignment | **Align** offers **Left**, **Horizontal Center**, **Right**, **Top**, **Vertical Center**, and **Bottom** where the selected elements share a compatible coordinate space. |
+| **Edit** | Source | **Open Widget Script** appears for an explicit widget owner and opens that widget's Lua source. The Inspector shows the source next to its owning widget and event routes. |
+| **Workspace** | Switch Workspace | **UI Designer**, **Flow**, **ViewModels**, **Localization**, **Accessibility** are direct choices in a stable order. |
+| **Workspace** | Graph validation | In Flow, **Validate Graph** checks the active graph draft. |
+| **Workspace** | Schema validation | In ViewModels, **Validate Schema** checks the active declarations and references. |
+| **Workspace** | Translation validation | In Localization, **Validate Translations** checks the active collection. |
+| **Workspace** | Inspection | In Accessibility, **Run Checks** inspects the active document. **Start Walkthrough** changes to **End Walkthrough** while active. |
+| **View** | Panels | Show or hide the panels supplied by the active workspace. Checkmarks indicate the current visibility. |
+| **View** | Layout | **Restore Default Layout**, **Load Layout**, and **Save Layout As** manage arrangements for the active workspace. Dock splitter handles and keyboard adjustments resize the current arrangement. |
+| **View** | Viewport | UI previews offer **Resolution**, **DPI**, **Fit**, **Zoom**, and **Preview Locale** when supported. Flow offers graph **Fit** and **Zoom** for the canvas. Canvas and preview headers can show the current values. |
+| **View** | Overlays | Offer workspace display toggles such as **Layout Bounds** in UI Designer and **Semantic Names**, **Roles**, and **Focus Path** in Accessibility. |
+
+In UI Designer, the Workspace tab needs only its destination group until a
+separate contextual task warrants space.
+Hide groups that a workspace does not supply. An available command that cannot
+act on the current selection can stay in place with a reason in its tooltip.
+On narrow windows, keep group names and place folded commands in that group's
+overflow. Keyboard shortcuts and context menus can reach the same command and owner.
+Ribbon collapse stays on the tab strip.
+
+The Content Browser's **Add** menu owns external import and material or shader
+creation at a chosen folder. Its history stays with the catalog. Flow node and
+route operations stay in the graph toolbar and graph context menu. Graph **Apply
+Preview** builds the running Flow snapshot from the graph draft and saved catalog
+content. Shared PIE controls run an isolated session against the selected PIE start
+target. Use distinct labels for these preview operations.
+
+### Workspace layout presets
+
+In the **View** tab's Layout group, **Save Layout As** names the current
+arrangement and asks before replacing a preset with the same name in that
+workspace. **Load Layout** opens an in-editor dropdown listing all named
+layouts saved for the active workspace. Choosing a layout applies it directly.
+Show an empty state when the workspace has no saved layouts. **Restore Default
+Layout** applies the built-in arrangement and preserves the named presets.
+
+A preset stores panel visibility, dock proportions, and the active tab in each
+tabbed dock. Applying it leaves documents, drafts, selection, and preview state
+in their existing owners. Keep the current arrangement and named presets in
+per-user workspace preferences. Adapt the displayed arrangement to the current
+window size and DPI while retaining the saved proportions.
+
+Named layout presets have a separate delivery from the #207 shell. Restoring
+element selection after restarting the editor is also follow-up work.
+
 ## UI Designer layout
 
 ```text
 Project / current workspace / Save / Undo / Redo
-Project | Edit | Workspace | View | contextual tabs
+Project | Edit | Workspace | View
 Grouped ribbon commands
 Open document tabs
 +------------------+--------------------------------+---------------------+
@@ -234,19 +288,32 @@ assets, unregistered files and unsupported files rather than silently hiding the
 
 ### Animations
 
-The panel has a named animation list, Create/Rename/Duplicate/Delete and the selected
-animation's tracks, keyframes, playhead and transport. Label the owning widget.
-Show only animations declared in that owner; nested widget animations stay in their
-source. Opening a nested widget changes the document explicitly. Preview scrubbing
-does not write sampled values into the base document; recording is an explicit state.
-Authoring/timeline support is proposed and requires a separate capability audit.
+Place all widget animation authoring and clip preview controls in **Animations**,
+in the bottom dock next to **Content Browser**. The panel header names the owning
+widget. Keep the clip list on the left and the selected clip's timeline on the
+right, as shown in the [UI Designer concept](images/editor_ux/ui_designer_light.png).
+
+- The clip list owns **New Clip**, **Rename Clip**, **Duplicate Clip**, and
+  **Delete Clip**.
+- The timeline owns track and keyframe creation and editing, target and property
+  selection, curves and interpolation, and event or sound keys where supported.
+  Open clip, track, and keyframe detail editors inside this panel.
+- The timeline owns clip playback, the playhead, scrubbing, **Record**, and
+  explicit event or sound audition when supported. Show the sampled pose in the
+  Design Preview. Scrubbing preserves authored base values.
+
+Show only animations declared in the active widget. Opening a nested widget
+changes the document owner explicitly. Keep clip selection and playhead state
+when the author collapses the panel or switches workspaces. Validate that an
+author can create a clip, add a track and a keyframe, edit interpolation, and
+preview the result using the bottom panel. [Timeline delivery #102](https://github.com/ocarizr/atlas-ui/issues/102).
 
 ## Flow workspace
 
 Use a graph-centered surface with a small region/node outline on the left, Inspector
 on the right and collapsible validation/preview observations below. Omit the Content
-Browser. Add node is available from the ribbon and graph context menu; a node needs
-a stable ID/key, readable label, kind and the relevant screen association.
+Browser. Add node is available from the graph toolbar and graph context menu.
+A node needs a stable ID/key, readable label, kind and the relevant screen association.
 
 Screen association uses a searchable typed field in the Inspector, not asset browsing
 across the workspace. Existing runtime destinations still reference Menu, Submenu,
@@ -323,6 +390,9 @@ with an Overlay root; add and reorder images; attempt an invalid Image child; wr
 subtree; edit Canvas versus Grid placement; import into a nested folder; find an asset
 by type/pattern; edit an owner-local animation; connect guarded Flow routes; correct a
 missing translation; diagnose and repair keyboard navigation. Repeat without dragging.
+During ribbon walkthroughs, ask authors to find document save, widget source,
+graph validation, dock sizing and clip playback after switching workspaces.
+Record which tab or panel they look in first and which owner they expect to affect.
 
 Record completion, wrong-parent drops, corrections, command discovery, time and recovery
 from mistakes. Start with 4-6 representative authors for a formative round; report the

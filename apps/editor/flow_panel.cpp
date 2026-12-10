@@ -7,6 +7,12 @@
 
 namespace atlas::editor
 {
+/// @brief Resolve graph ribbon availability from the graph's own retained history.
+const editor_flow::session& flow_panel::history() const
+{
+    return document_.edit();
+}
+
 namespace
 {
 /// @brief A fresh 128-bit authoring scope keeps reopen/delete/new operations from recycling IDs.
@@ -318,7 +324,7 @@ bool flow_panel::execute(const control_action& action, document_session& ui)
 
 /// @brief Compose clipped graph paint and paginated Atlas inspector controls in logical DIPs.
 void flow_panel::append(panel_plan& plan, ui::layout_engine& layout, ui::paint_engine& paint,
-                        const document_session& ui)
+                        const document_session& ui, bool show_history)
 {
     const auto bounds = plan.preview;
     if (preview_visible_)
@@ -344,14 +350,22 @@ void flow_panel::append(panel_plan& plan, ui::layout_engine& layout, ui::paint_e
                             "Save Flow", "Undo",     "Redo",    "Recover",
                             "Discard",   "Zoom +",   "Zoom -",  "Apply preview"};
     const auto width = std::max(1.F, (bounds.width - 8) / 6 - 4);
+    std::size_t slot = 0;
     for (std::size_t i = 0; i < actions.size(); ++i)
     {
-        const auto toolbar_row = i / 6;
-        plan.controls.push_back({{bounds.x + 4 + static_cast<float>(i % 6) * (width + 4),
+        const auto action = std::string_view{actions[i]};
+        if (!show_history && (action == "save" || action == "undo" || action == "redo"))
+        {
+            continue;
+        }
+
+        const auto toolbar_row = slot / 6;
+        plan.controls.push_back({{bounds.x + 4 + static_cast<float>(slot % 6) * (width + 4),
                                   bounds.y + static_cast<float>(toolbar_row) * 26, width, 23},
                                  {0.14F, 0.21F, 0.30F, 1},
                                  titles[i],
                                  {control_kind::flow, actions[i]}});
+        ++slot;
     }
 
     fields_.clear();

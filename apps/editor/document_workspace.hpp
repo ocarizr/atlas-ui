@@ -27,6 +27,14 @@ enum class close_policy : std::uint8_t
     discard   ///< Explicitly remove the checkpoint before releasing the session.
 };
 
+/// @brief Value snapshot for document tabs without exposing mutable session ownership.
+struct document_tab
+{
+    std::uint64_t id;           ///< Stable document owner.
+    std::filesystem::path path; ///< Persistent source target.
+    bool dirty;                 ///< Live history differs from the saved revision.
+};
+
 /// @brief Derive a separate document-local recovery filename.
 [[nodiscard]] std::filesystem::path recovery_path(const std::filesystem::path& source);
 
@@ -49,6 +57,7 @@ class document_workspace
     [[nodiscard]] const std::filesystem::path& path() const; ///< Active persistent target.
     [[nodiscard]] std::uint64_t active_id() const noexcept;  ///< Zero when no sessions remain.
     [[nodiscard]] std::size_t size() const noexcept;         ///< Number of live document owners.
+    [[nodiscard]] std::vector<document_tab> tabs() const;    ///< Open documents in insertion order.
     [[nodiscard]] bool
     recovery_pending() const; ///< Preexisting checkpoint awaits an explicit choice.
     void save();   ///< Mark saved only after atomic replacement and recovery removal succeed.

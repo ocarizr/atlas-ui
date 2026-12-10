@@ -11,6 +11,19 @@ static_assert(std::is_nothrow_move_constructible_v<theme_preferences>,
 static_assert(std::is_nothrow_move_assignable_v<theme_preferences>,
               "Preference publication must not fail after persistence succeeds");
 
+/// @brief Keep text readable against selected tabs and rows in the default light theme.
+TEST(editor_theme, LightSelectionKeepsLabelContrast)
+{
+    const auto palette = editor_preset("light");
+    const auto luminance = [](ui::rgba color)
+    {
+        return 0.2126F * color[0] + 0.7152F * color[1] + 0.0722F * color[2];
+    };
+    const auto text = luminance(palette->color(palette->find("text")));
+    const auto accent = luminance(palette->color(palette->find("accent")));
+    EXPECT_GE((accent + 0.05F) / (text + 0.05F), 4.5F);
+}
+
 /// @brief An invalid native candidate cannot persist or replace accepted preferences.
 TEST(editor_theme, DuplicateNativeOverridesDoNotPersistOrPublish)
 {

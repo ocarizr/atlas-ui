@@ -9,6 +9,8 @@
 #include "panel_scene.hpp"
 #include "theme_panel.hpp"
 #include "tool_panel.hpp"
+#include "workspace_shell.hpp"
+#include <map>
 
 namespace atlas::editor
 {
@@ -49,10 +51,24 @@ class editor_view::impl
         std::span<const control_action> commands); ///< Retire input before owner mutation.
     void execute(const control_action& action);    ///< Run only outside Atlas event callbacks.
     void rebuild(ui::layout_rect viewport, float scale); ///< Publish complete chrome candidate.
+    void publish(panel_plan& plan, ui::layout_rect bounds,
+                 float scale); ///< Replace chrome atomically.
     void compose_flow(panel_plan& plan,
                       ui::layout_rect bounds); ///< Graph tool and explicit mode switch.
     void compose_workspace(panel_plan& plan,
-                           ui::layout_rect bounds); ///< Document lifecycle chrome.
+                           ui::layout_rect bounds);             ///< Document lifecycle chrome.
+    panel_plan compose_workspace_shell(ui::layout_rect bounds); ///< Opt-in ribbon and docks.
+    /// @brief Append the document strip and return the top of the authoring surface.
+    float compose_document_tabs(panel_plan& plan, ui::layout_rect strip, const std::string& owner,
+                                bool viewing_flow);
+    void compose_designer(panel_plan& plan); ///< Contextual Designer and Accessibility docks.
+    bool
+    execute_workspace_shell(const control_action& action);     ///< Validate and route shell intent.
+    void execute_ribbon_command(const control_action& action); ///< Change ribbon or dock state.
+    workspace_preferences& active_workspace_preferences();     ///< Require an enabled shell.
+    void change_workspace(workspace_preferences next); ///< Persist preferences before publication.
+    void remember_workspace_selection(); ///< Snapshot the departing mode's authored selection.
+    void restore_workspace_selection(bool document_changed); ///< Revalidate the arriving selection.
     void cycle_tool();    ///< Switch to the next valid contribution or the preview.
     void refresh_theme(); ///< Refresh colors without reconstructing the input tree.
     bool commit_drop(const ui::drop_request& request);  ///< One native editor document transaction.
@@ -64,6 +80,7 @@ class editor_view::impl
                        ui::accessibility_frame* accessibility); ///< Window-domain dispatch/cleanup.
     generation_inspector generation_fields;       ///< Staged homogeneous generation settings.
     accessibility_inspector accessibility_fields; ///< Private staged inspector transaction.
+    accessibility_inspector workspace_accessibility_fields; ///< Dedicated workspace draft.
     theme_panel theme_fields; ///< Chrome preferences, independent from the selected UI document.
     std::unique_ptr<palette_panel>
         project_palettes; ///< Project-owned assets and preview selection.
@@ -121,6 +138,19 @@ class editor_view::impl
     ui::drag_drop_session drag;       ///< One native-window interaction domain across panels.
     std::uint64_t input_frame = 0;    ///< Domain identity is independent of panel reconstruction.
     std::unique_ptr<flow_panel> flow; ///< Optional persistent Atlas graph tool.
+    std::optional<workspace_preferences>
+        workspace_shell{}; ///< Active prototype layout, if enabled.
+    std::function<void(std::string_view)> persist_workspace{}; ///< Host atomic preference writer.
+    /// @brief Logical focus for each workspace, without retaining retired tree handles.
+    std::array<std::optional<control_action>, workspace_names.size()> workspace_focus{};
+    std::array<std::size_t, workspace_names.size()> workspace_pages{}; ///< Hierarchy pagination.
+    /// @brief Element selections keyed by the live document and workspace.
+    std::map<std::pair<std::uint64_t, workspace_mode>, std::string> workspace_selections{};
+    std::optional<control_action> restored_focus{}; ///< One-shot focus override after a transition.
+    workspace_regions workspace_geometry{};         ///< Last arranged splitter extents.
+    std::size_t document_page = 0;                  ///< Page in the document tab strip.
+    bool dock_sizing_open = false;                  ///< Expanded keyboard sizing controls in View.
+    std::uint64_t tab_owner = 0; ///< Scroll the active tab into view after owner changes.
 };
 
 } // namespace atlas::editor

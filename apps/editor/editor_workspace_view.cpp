@@ -1,0 +1,313 @@
+/** @file @brief Compose the opt-in task ribbon, direct workspace choices and document tabs. */
+#include "editor_view_state.hpp"
+#include <algorithm>
+
+namespace atlas::editor
+{
+namespace
+{
+constexpr std::array<float, 4> surface{0.075F, 0.105F, 0.15F, 1}; ///< Opaque chrome surface.
+constexpr std::array<float, 4> button{0.14F, 0.21F, 0.30F, 1};    ///< Interactive rectangle.
+constexpr std::array<float, 4> clear{0, 0, 0, 0};                 ///< Text-only rectangle.
+
+constexpr auto shell_command = control_kind::workspace_shell; ///< Workspace-owned route.
+
+/// @brief Convert the filename through the platform's UTF-8 path representation.
+std::string filename(const std::filesystem::path& path)
+{
+    const auto utf8 = path.filename().u8string();
+    return {utf8.begin(), utf8.end()};
+}
+
+/// @brief Position controls in reading order and wrap before the viewport edge.
+class ribbon_row
+{
+  public:
+    /// @brief Start an independent strip at the requested logical height.
+    ribbon_row(panel_plan& plan, ui::layout_rect strip)
+        : plan_{plan}, right_{strip.width - 8}, y_{strip.y}
+    {
+    }
+
+    /// @brief Append a passive label or an owned command in navigation order.
+    void add(float width, std::string caption, control_kind kind = control_kind::none,
+             std::string target = {}, bool enabled = true, bool selected = false,
+             std::string help = {}, accessibility::role role = accessibility::role::button,
+             std::string_view icon = {}, std::optional<std::string_view> display_label = {})
+    {
+        width = std::min(width, std::max(1.F, right_ - 8));
+        if (x_ > 8 && x_ + width > right_)
+        {
+            x_ = 8;
+            y_ += 28;
+        }
+
+        plan_.controls.push_back({.bounds = {x_, y_, width, 24},
+                                  .color = kind == control_kind::none ? clear : button,
+                                  .label = std::move(caption),
+                                  .action = {kind, std::move(target)},
+                                  .color_key = selected ? "accent" : "",
+                                  .help = std::move(help),
+                                  .role = role,
+                                  .enabled = enabled,
+                                  .selected = selected,
+                                  .icon = icon,
+                                  .display_label = display_label});
+        x_ += width + 4;
+    }
+
+    /// @brief Logical top of the next strip.
+    [[nodiscard]] float end() const noexcept
+    {
+        return y_ + 28;
+    }
+
+  private:
+    panel_plan& plan_; ///< Output in visual and keyboard order.
+    float right_;      ///< Right edge after the gutter.
+    float y_;          ///< Current wrapped row.
+    float x_ = 8;      ///< Next control's left edge.
+};
+
+/// @brief Draw only visible surfaces.
+void background(panel_plan& plan, ui::layout_rect rect, std::string title = {})
+{
+    if (rect.width > 0 && rect.height > 0)
+    {
+        plan.controls.push_back({rect, surface, std::move(title)});
+    }
+}
+
+/// @brief Compose workspace-specific ribbon groups above the document strip.
+void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool can_close,
+                     bool recovery_pending, bool has_flow, bool sizing_open)
+{
+    switch (state.ribbon)
+    {
+        case 0:
+            row.add(88, "Document");
+            row.add(44, "New", control_kind::new_document);
+            row.add(64, "Reopen", control_kind::reopen);
+            row.add(54, "Close", control_kind::close_document, {}, can_close);
+            row.add(72, "Recover", control_kind::recover_document, {}, recovery_pending);
+            row.add(115, "Open in VS Code", control_kind::unavailable, {}, false, false,
+                    "Requires a generated project workspace (#105)");
+            break;
+        case 1:
+            row.add(55, "Source");
+            row.add(136, "Open widget script", control_kind::unavailable, {}, false, false,
+                    "Requires a document-owned widget Lua source (#211)");
+            break;
+        case 2:
+            for (std::size_t index = 0; index < workspace_names.size(); ++index)
+            {
+                row.add(110, workspace_names[index], shell_command, "mode:" + std::to_string(index),
+                        index != 1 || has_flow, static_cast<std::size_t>(state.active) == index);
+            }
+
+            break;
+        case 3:
+        {
+            const auto& layout = state.docks[static_cast<std::size_t>(state.active)];
+            row.add(60, "Panels");
+            for (std::size_t index = 0; index < dock_names.size(); ++index)
+            {
+                const auto dock = static_cast<workspace_dock>(index);
+                row.add(154,
+                        std::string{layout.collapsed(dock) ? "Show " : "Hide "} + dock_names[index],
+                        shell_command, "toggle:" + std::to_string(index));
+            }
+
+            row.add(154,
+                    layout.collapsed(workspace_dock::animations) ? "Show Animations"
+                                                                 : "Hide Animations",
+                    shell_command, "toggle:" + std::to_string(dock_names.size()));
+            row.add(60, "Layout");
+            row.add(154, "Restore default layout", shell_command, "reset");
+            row.add(105, sizing_open ? "Hide sizing" : "Resize docks", shell_command,
+                    "dock-sizing");
+            if (sizing_open)
+            {
+                for (std::size_t index = 0; index < dock_names.size(); ++index)
+                {
+                    row.add(117, dock_names[index]);
+                    row.add(27, "-", shell_command, "narrow:" + std::to_string(index), true, false,
+                            std::string{"Shrink "} + dock_names[index]);
+                    row.add(27, "+", shell_command, "widen:" + std::to_string(index), true, false,
+                            std::string{"Grow "} + dock_names[index]);
+                }
+            }
+
+            break;
+        }
+        default:
+            throw std::logic_error("Unknown ribbon group");
+    }
+}
+
+/// @brief Show the available tabs and keep the collapse control beside them.
+void ribbon_tabs(ribbon_row& tabs, const workspace_preferences& state)
+{
+    for (std::size_t tab = 0; tab < ribbon_names.size(); ++tab)
+    {
+        if (state.ribbon_available(tab))
+        {
+            tabs.add(92, ribbon_names[tab], shell_command, "ribbon:" + std::to_string(tab), true,
+                     tab == state.ribbon && !state.ribbon_collapsed, {}, accessibility::role::tab);
+        }
+    }
+
+    tabs.add(112, state.ribbon_collapsed ? "Expand ribbon" : "Collapse ribbon", shell_command,
+             "ribbon-collapse");
+}
+} // namespace
+
+/// @brief Keep open document owners discoverable as the strip wraps or pages.
+float editor_view::impl::compose_document_tabs(panel_plan& plan, ui::layout_rect strip,
+                                               const std::string& owner, bool viewing_flow)
+{
+    ribbon_row documents{plan, strip};
+    if (!workspace)
+    {
+        documents.add(138, owner + (session().dirty() ? " *" : ""));
+        return documents.end();
+    }
+
+    const auto open = workspace->tabs();
+    const auto capacity = static_cast<std::size_t>(std::clamp((strip.width - 177) / 142, 1.F, 8.F));
+    const auto pages = (open.size() + capacity - 1) / capacity;
+    if (tab_owner != workspace->active_id())
+    {
+        tab_owner = workspace->active_id();
+        const auto active = std::ranges::find(open, tab_owner, &document_tab::id);
+        document_page = static_cast<std::size_t>(active - open.begin()) / capacity;
+    }
+
+    document_page = std::min(document_page, pages - 1);
+    if (viewing_flow && flow)
+    {
+        documents.add(138, owner + (flow->history().dirty() ? " *" : ""), shell_command, "mode:1",
+                      true, true, "Flow document", accessibility::role::tab);
+    }
+
+    if (pages > 1)
+    {
+        documents.add(53, "Previous tabs", shell_command, "tabs-previous", document_page > 0);
+    }
+
+    for (auto tab = document_page * capacity;
+         tab < std::min(open.size(), (document_page + 1) * capacity); ++tab)
+    {
+        const auto& item = open[tab];
+        const auto utf8 = item.path.u8string();
+        documents.add(138, filename(item.path) + (item.dirty ? " *" : ""),
+                      control_kind::document_tab, std::to_string(item.id), true,
+                      !viewing_flow && item.id == workspace->active_id(),
+                      {utf8.begin(), utf8.end()}, accessibility::role::tab);
+    }
+
+    if (pages > 1)
+    {
+        documents.add(53, "Next tabs", shell_command, "tabs-next", document_page + 1 < pages);
+    }
+
+    return documents.end();
+}
+
+/// @brief Reuse document and tool owners while changing their on-screen composition.
+panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
+{
+    const auto& state = active_workspace_preferences();
+    const auto index = static_cast<std::size_t>(state.active);
+    shell_visible = false;
+    if (flow)
+    {
+        flow->visible = state.active == workspace_mode::flow;
+    }
+
+    panel_plan plan;
+    plan.palette = theme.context()->snapshot();
+    plan.show_focus = true;
+    if (bounds.width > 0 && bounds.height > 0)
+    {
+        background(plan, bounds);
+        plan.controls.back().color_key = "background";
+    }
+
+    const bool viewing_flow = flow && flow->visible;
+    const auto owner = viewing_flow ? flow->history().current().id : filename(path());
+    const auto document = workspace ? std::to_string(workspace->active_id()) : std::string{"0"};
+    const auto history_target = viewing_flow ? "flow" : document;
+    const char* workspace_name = workspace_names[index];
+
+    ribbon_row identity{plan, {.y = 6, .width = bounds.width}};
+    identity.add(184, std::string{"Atlas UI  |  "} + workspace_name);
+    identity.add(178, owner);
+    using enum accessibility::role;
+    identity.add(66, "Save " + owner, control_kind::save, history_target, true, false, owner,
+                 button, "\u2193", "Save");
+    identity.add(66, "Undo " + owner, control_kind::undo, history_target,
+                 viewing_flow ? flow->history().can_undo() : session().can_undo(), false, owner,
+                 button, "\u21B6", "Undo");
+    identity.add(66, "Redo " + owner, control_kind::redo, history_target,
+                 viewing_flow ? flow->history().can_redo() : session().can_redo(), false, owner,
+                 button, "\u21B7", "Redo");
+    identity.add(77, "Editing");
+    constexpr std::array playback{"Play", "Pause", "Step", "Stop"};
+    constexpr std::array glyphs{"\u25B6", "\u2016", "\u25B8", "\u25A0"};
+    for (std::size_t command = 0; command < playback.size(); ++command)
+    {
+        identity.add(65, playback[command], control_kind::unavailable, {}, false, false,
+                     "Requires the isolated Play in Editor owner (#91)", button, glyphs[command]);
+    }
+
+    ribbon_row tabs{plan, {.y = identity.end(), .width = bounds.width}};
+    ribbon_tabs(tabs, state);
+    auto y = tabs.end();
+    if (!state.ribbon_collapsed)
+    {
+        ribbon_row groups{plan, {.y = y, .width = bounds.width}};
+        ribbon_commands(groups, state, workspace && workspace->size() > 1,
+                        workspace && workspace->recovery_pending(), flow != nullptr,
+                        dock_sizing_open);
+        y = groups.end();
+    }
+
+    y = compose_document_tabs(plan, {.y = y, .width = bounds.width}, owner, viewing_flow);
+    const ui::layout_rect area{8, y, std::max(1.F, bounds.width - 16),
+                               std::max(1.F, bounds.height - y - 30)};
+    workspace_geometry = arrange_workspace(area, state.docks[index]);
+    if (viewing_flow)
+    {
+        plan.preview = area;
+        flow->append(plan, layout, paint, session(), false);
+    }
+    else if (state.active == workspace_mode::designer ||
+             state.active == workspace_mode::accessibility)
+    {
+        compose_designer(plan);
+    }
+    else
+    {
+        plan.tool = ui::paint_snapshot{};
+        const auto help = state.active == workspace_mode::view_models
+                              ? "ViewModel schema authoring is tracked by #211."
+                          : state.active == workspace_mode::localization
+                              ? "Translation authoring is tracked by #213."
+                              : "Open a Flow document to edit the graph.";
+        if (area.height >= 32)
+        {
+            background(plan, area, help);
+        }
+    }
+
+    if (bounds.height >= y + 29)
+    {
+        ribbon_row footer{plan, {.y = bounds.height - 26, .width = bounds.width}};
+        footer.add(std::max(1.F, bounds.width - 16),
+                   status.empty() ? owner + "  |  " + workspace_name : status);
+    }
+
+    return plan;
+}
+} // namespace atlas::editor

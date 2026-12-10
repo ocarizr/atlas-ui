@@ -8,7 +8,10 @@ not screenshots of currently implemented functionality or a complete set of scre
 Use shallow chipped marble edges, restrained ochre selections, smooth editable surfaces
 and legible sans-serif labels. Light chrome uses ivory stone and dark text; dark chrome
 uses charcoal stone and light text. The authored UI preview retains its independent palette.
-The written design owns behavior and validation when a static image cannot express them.
+The written design owns behavior and validation. Some visual concepts show repeated ribbon
+commands. Apply the current
+[command placement rules](../../editor_ux_study.md#shared-application-shell) when
+using these images as a reference.
 
 ## UI Designer: light
 
@@ -16,7 +19,12 @@ The written design owns behavior and validation when a static image cannot expre
 
 Layout and property-binding reference for #207, #208, #209 and #102. The selected element
 uses a Vertical layout slot; its Inspector has no Canvas anchors or global Z coordinate.
-The active Edit tab matches the History, Elements, Alignment and Code ribbon groups.
+The illustration shows Elements, Alignment and Code groups in Edit. The shared
+command strip owns document history in the current ribbon design.
+Both UI Designer references show the earlier Layout tab. The current design puts
+layout commands in **View**. The bottom **Animations** panel groups all widget
+animation authoring and clip preview tools, with the clip list at left and the
+timeline at right. [Animations design](../../editor_ux_study.md#animations).
 
 ## UI Designer: dark
 
@@ -30,6 +38,8 @@ the dark editor demonstrates separate project-preview and editor-chrome palette 
 ![ViewModel schema editor showing typed Fields, Event arguments and a route to the whole current widget's Lua handler](viewmodels_light.png)
 
 Reference for #211: declarations, property references and whole-widget settings are distinct.
+The image shows a source-opening command in both Workspace and the Inspector.
+The contextual Source group owns that command in the current design.
 The Event targets the current widget instance's Lua script, not an Image, Panel or nested
 widget. Text binding depicts the intended final capability; current adapter limitations
 remain explicit in the [behavior study](../../editor_ux_behavior_study.md).

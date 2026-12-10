@@ -13,8 +13,10 @@ class click_handler final : public ui::input_handler
   public:
     /// @brief Retain stable authored identity instead of a preview element handle.
     click_handler(control_action action, std::vector<control_action>& output,
-                  std::function<bool(const ui::drag_event&)> accepts = {})
-        : action_{std::move(action)}, output_{output}, accepts_{std::move(accepts)}
+                  std::function<bool(const ui::drag_event&)> accepts, std::optional<bool> splitter,
+                  bool tab)
+        : action_{std::move(action)}, output_{output}, accepts_{std::move(accepts)},
+          splitter_{splitter}, tab_{tab}
     {
     }
 
@@ -33,7 +35,9 @@ class click_handler final : public ui::input_handler
                                                         : ui::drag_acceptance::reject};
         }
 
-        if (event.kind == ui::event_kind::activate)
+        if (event.kind == ui::event_kind::activate ||
+            (tab_ && event.kind == ui::event_kind::action &&
+             event.phase == ui::route_phase::target && event.action && event.action->action == 1))
         {
             output_.push_back(action_);
             return {.stop = true};
@@ -47,16 +51,32 @@ class click_handler final : public ui::input_handler
         if (event.kind == ui::event_kind::pointer_down)
         {
             pressed_ = true;
+            origin_ = event.position;
             return {.stop = true, .capture_pointer = true, .focus = true};
         }
 
-        if (event.kind == ui::event_kind::pointer_up && std::exchange(pressed_, false) &&
-            event.local.x >= 0 && event.local.y >= 0 &&
-            event.local.x < event.current_bounds.width &&
-            event.local.y < event.current_bounds.height)
+        if (event.kind == ui::event_kind::pointer_up && std::exchange(pressed_, false))
         {
-            output_.push_back(action_);
-            return {.stop = true};
+            if (splitter_)
+            {
+                auto resize = action_;
+                resize.delta =
+                    *splitter_ ? event.position.x - origin_.x : event.position.y - origin_.y;
+                if (resize.delta != 0)
+                {
+                    output_.push_back(std::move(resize));
+                }
+
+                return {.stop = true};
+            }
+
+            if (event.local.x >= 0 && event.local.y >= 0 &&
+                event.local.x < event.current_bounds.width &&
+                event.local.y < event.current_bounds.height)
+            {
+                output_.push_back(action_);
+                return {.stop = true};
+            }
         }
 
         return {};
@@ -66,6 +86,9 @@ class click_handler final : public ui::input_handler
     control_action action_;                              ///< Immutable click intent.
     std::vector<control_action>& output_;                ///< Owned by the panel scene.
     std::function<bool(const ui::drag_event&)> accepts_; ///< Pure editor transaction preflight.
+    std::optional<bool> splitter_;                       ///< Pointer movement axis.
+    bool tab_;                                           ///< Supports semantic selection.
+    ui::layout_point origin_{};                          ///< Splitter capture origin in DIPs.
     bool pressed_ = false;                               ///< Reset on every matching release.
 };
 
@@ -99,7 +122,10 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
     labels.reserve(plan.controls.size());
     for (const auto& item : plan.controls)
     {
-        labels.push_back(ui_text::shape({.text = item.label,
+        const auto caption = item.display_label.value_or(item.label);
+        const auto label = item.icon.empty() ? std::string{caption}
+                                             : std::string{item.icon} + "  " + std::string{caption};
+        labels.push_back(ui_text::shape({.text = label,
                                          .size = 14,
                                          .width = std::max(1.f, item.bounds.width - 12),
                                          .dpi = 96.f * scale,
@@ -129,7 +155,10 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
                          ui::paint_engine& paint, const diagnostics::services& sinks,
                          std::optional<control_action> focus)
     : initial_focus_{std::move(focus)},
-      tree_{{.max_elements = static_cast<std::uint32_t>(plan.controls.size() + 1)}, {}, sinks},
+      tree_{{.max_elements =
+                 static_cast<std::uint32_t>(plan.controls.size() + (plan.show_focus ? 5 : 1))},
+            {},
+            sinks},
       input_{tree_, {.max_events = 4096}, {}, sinks}, scale_{scale}
 {
     const auto root = tree_.create();
@@ -140,9 +169,11 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
         const auto node = make_element(tree_, root, item);
         if (plan.palette && item.color[3] > 0)
         {
-            const auto key = item.color_key.empty()
-                                 ? (item.action.kind == control_kind::none ? "surface" : "control")
-                                 : item.color_key;
+            const auto key =
+                item.color_key.empty()
+                    ? (item.action.kind == control_kind::none || !item.enabled ? "surface"
+                                                                               : "control")
+                    : item.color_key;
             const auto slot = plan.palette->find(key);
             auto style = tree_.paint(node);
             style.color = plan.palette->color(slot);
@@ -152,14 +183,23 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
 
         if (item.action.kind != control_kind::none)
         {
-            input_.bind(node, std::make_shared<click_handler>(item.action, pending_, item.accepts),
-                        {.focusable = true});
-            input_.configure_accessibility(node,
-                                           {.role = item.action.kind == control_kind::drop_asset
-                                                        ? accessibility::role::group
-                                                        : accessibility::role::button,
-                                            .name = item.label});
-            focus_targets_.emplace_back(node, item.action);
+            input_.bind(node,
+                        std::make_shared<click_handler>(item.action, pending_, item.accepts,
+                                                        item.horizontal_splitter,
+                                                        item.role == accessibility::role::tab),
+                        {.enabled = item.enabled, .focusable = item.enabled});
+            input_.configure_accessibility(
+                node,
+                {.role = item.action.kind == control_kind::drop_asset ? accessibility::role::group
+                                                                      : item.role,
+                 .name = item.label,
+                 .description = item.help,
+                 .select_action = item.role == accessibility::role::tab ? 1U : 0U,
+                 .selected = item.selected});
+            if (item.enabled)
+            {
+                focus_targets_.emplace_back(node, item.action);
+            }
         }
 
         if (item.source)
@@ -173,6 +213,8 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
             destinations_.emplace_back(node, item.action);
         }
     }
+
+    draw_focus_outline(plan, root);
 
     input_.configure_navigation();
     input_.configure_keyboard_activation();
@@ -208,6 +250,41 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
     text_begin_ = result->quads.size();
     append_labels(*result, plan, scale_, sinks);
     packet_ = std::move(result);
+}
+
+/// @brief Paint the retained logical focus action above the control surface.
+void panel_scene::draw_focus_outline(const panel_plan& plan, ui::element_handle root)
+{
+    if (!plan.show_focus || !initial_focus_ || !plan.palette)
+    {
+        return;
+    }
+
+    const auto& focus = *initial_focus_;
+    const auto target = std::ranges::find_if(plan.controls,
+                                             [&](const auto& item)
+                                             {
+                                                 return item.enabled && item.action == focus;
+                                             });
+    constexpr auto line = 2.F;
+    if (target == plan.controls.end() || target->bounds.width < line ||
+        target->bounds.height < line)
+    {
+        return;
+    }
+
+    const auto [x, y, width, height] = target->bounds;
+    const auto slot = plan.palette->find("text");
+    for (const auto rect :
+         {ui::layout_rect{x, y, width, line}, ui::layout_rect{x, y + height - line, width, line},
+          ui::layout_rect{x, y, line, height}, ui::layout_rect{x + width - line, y, line, height}})
+    {
+        const auto edge = make_element(tree_, root, {rect, plan.palette->color(slot), {}});
+        auto appearance = tree_.paint(edge);
+        appearance.layer = -1;
+        tree_.set_paint(edge, appearance);
+        colors_.emplace_back(edge, slot);
+    }
 }
 
 /// @brief Borrow the retained main/render handoff payload.

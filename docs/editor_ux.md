@@ -36,6 +36,8 @@ the selected chipped-stone appearance and representative layouts.
 Use these images for composition and visual identity, and the written designs for
 behavior, ownership and failures. They depict intended functionality, not evidence
 that the current editor implements it or that every workspace/state has been illustrated.
+The [ribbon tab and group inventory](editor_ux_study.md#ribbon-tabs-and-command-groups)
+provides the command placement for concepts that are still to be drawn.
 
 ## Implementation coverage
 

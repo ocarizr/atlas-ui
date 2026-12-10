@@ -21,9 +21,8 @@ void button(panel_plan& result, ui::layout_rect bounds, std::string caption, con
 
 /// @brief Lay out one page while computing indentation from stable parent IDs.
 void hierarchy(panel_plan& result, const document_session& session, ui::layout_rect bounds,
-               std::size_t page)
+               std::size_t page, std::size_t rows, bool typed)
 {
-    constexpr auto rows = hierarchy_page_size;
     const auto& elements = session.document().elements;
     const auto last_page = (elements.size() - 1) / rows;
     const auto first = std::min(page, last_page) * rows;
@@ -40,7 +39,11 @@ void hierarchy(panel_plan& result, const document_session& session, ui::layout_r
             result.controls.push_back(
                 {{bounds.x + 8.f + indent, y, bounds.width - 16.f - indent, 23},
                  node.id == session.selected() ? selected_color : button_color,
-                 node.id,
+                 typed ? node.id + " [" +
+                             std::array{"Overlay", "Visual", "Size box", "Horizontal", "Vertical",
+                                        "Canvas", "Scroll", "Grid"}[node.panel.index()] +
+                             "]"
+                       : node.id,
                  {control_kind::select, node.id}});
             auto& row = result.controls.back();
             row.color_key = node.id == session.selected() ? "accent" : "control";
@@ -63,20 +66,21 @@ void hierarchy(panel_plan& result, const document_session& session, ui::layout_r
         }
     }
 
+    const auto navigation = typed ? bounds.y + bounds.height - 26 : bounds.y + 336;
     if (first > 0)
     {
-        button(result, {bounds.x + 8, bounds.y + 336, 62, 24}, "Prev", control_kind::previous);
+        button(result, {bounds.x + 8, navigation, 54, 24}, "Prev", control_kind::previous);
     }
 
     if (first / rows < last_page)
     {
-        button(result, {bounds.x + 76, bounds.y + 336, 62, 24}, "Next", control_kind::next);
+        button(result, {bounds.x + 70, navigation, 54, 24}, "Next", control_kind::next);
     }
 }
 
 /// @brief Expose basic scalar authoring without binding to live preview entities.
 void inspector(panel_plan& result, const document_session& session, ui::layout_rect bounds,
-               bool authored)
+               bool authored, bool typed)
 {
     const auto& elements = session.document().elements;
     const auto selected = std::ranges::find(elements, session.selected(), &ui_content::element::id);
@@ -112,14 +116,16 @@ void inspector(panel_plan& result, const document_session& session, ui::layout_r
            control_kind::wider);
     button(result, {x, bounds.y + 132, w, 25}, selected->requested.visible ? "Visible" : "Hidden",
            control_kind::toggle_visible);
-    if (!selected->generation && !std::holds_alternative<ui::leaf_layout>(selected->panel))
+    if (!typed && !selected->generation &&
+        !std::holds_alternative<ui::leaf_layout>(selected->panel))
     {
         button(result, {x, bounds.y + 167, w, 25}, "Add child", control_kind::add_child);
     }
 
     if (!selected->parent.empty())
     {
-        button(result, {x, bounds.y + 200, w, 25}, "Remove subtree", control_kind::remove);
+        button(result, {x, bounds.y + (typed ? 162.F : 200.F), w, 25}, "Remove subtree",
+               control_kind::remove);
     }
 }
 } // namespace
@@ -159,12 +165,37 @@ panel_plan make_panels(const document_session& session, ui::layout_extent size, 
         }
     }
 
-    result.controls.push_back(
-        {{352, 8, std::max(1.f, size.width - 360), 30},
-         clear_color,
-         std::string{session.dirty() ? "Unsaved  " : "Saved  "} + std::string{status}});
-    hierarchy(result, session, left, page);
-    inspector(result, session, right, shell != nullptr);
+    const bool typed = shell && shell->native_controls;
+    if (!typed)
+    {
+        result.controls.push_back(
+            {{352, 8, std::max(1.f, size.width - 360), 30},
+             clear_color,
+             std::string{session.dirty() ? "Unsaved  " : "Saved  "} + std::string{status}});
+    }
+
+    if (!typed || (left.width >= 132 && left.height >= 85))
+    {
+        hierarchy(result, session, left, page, shell ? shell->rows : hierarchy_page_size, typed);
+    }
+
+    if (!typed || (right.width >= 148 && right.height >= 95))
+    {
+        const auto first = result.controls.size();
+        inspector(result, session, right, shell && !typed, typed);
+        if (typed)
+        {
+            auto first_control = result.controls.begin() + static_cast<std::ptrdiff_t>(first);
+            result.controls.erase(std::remove_if(first_control, result.controls.end(),
+                                                 [&](const auto& item)
+                                                 {
+                                                     return item.bounds.y + item.bounds.height >
+                                                            right.y + right.height;
+                                                 }),
+                                  result.controls.end());
+        }
+    }
+
     return result;
 }
 } // namespace atlas::editor
