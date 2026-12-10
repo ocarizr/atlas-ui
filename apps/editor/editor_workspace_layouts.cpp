@@ -53,7 +53,7 @@ void editor_view::impl::execute_layout_command(std::string_view target)
     }
 
     const auto index = static_cast<std::size_t>(state.active);
-    const auto& presets = state.layouts[index];
+    const auto& presets = state.layouts(index);
     if (target == "layout-cancel" ||
         (target == "layout-load" && layout_popup == layout_menu::load) ||
         (target == "layout-save" &&
@@ -125,7 +125,7 @@ void editor_view::impl::execute_layout_command(std::string_view target)
         }
 
         auto next = state;
-        next.layouts[index].insert_or_assign(std::string{name}, next.docks[index]);
+        next.layouts(index).insert_or_assign(std::string{name}, next.docks[index]);
         change_workspace(std::move(next));
         close_layout_menu();
     }
@@ -230,7 +230,7 @@ float editor_view::impl::compose_layout_menu(panel_plan& plan, ui::layout_rect b
     else
     {
         const auto& state = active_workspace_preferences();
-        const auto& presets = state.layouts[static_cast<std::size_t>(state.active)];
+        const auto& presets = state.layouts(static_cast<std::size_t>(state.active));
         if (presets.empty())
         {
             append("No saved layouts", "layout-empty", false);

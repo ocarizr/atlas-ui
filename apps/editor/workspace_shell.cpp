@@ -100,9 +100,9 @@ void validate(const workspace_preferences& preferences)
         validate_docks(layout);
     }
 
-    for (const auto& layouts : preferences.layouts)
+    for (std::size_t index = 0; index < workspace_keys.size(); ++index)
     {
-        for (const auto& [name, layout] : layouts)
+        for (const auto& [name, layout] : preferences.layouts(index))
         {
             validate_layout_name(name);
             validate_docks(layout);
@@ -132,7 +132,7 @@ dock_preferences read_docks(const YAML::Node& row)
 void read_layouts(workspace_preferences& result, const YAML::Node& layouts)
 {
     require_keys(layouts, workspace_keys);
-    for (std::size_t index = 0; index < result.layouts.size(); ++index)
+    for (std::size_t index = 0; index < workspace_keys.size(); ++index)
     {
         const auto presets = layouts[workspace_keys[index]];
         if (!presets.IsMap())
@@ -142,7 +142,7 @@ void read_layouts(workspace_preferences& result, const YAML::Node& layouts)
 
         for (const auto& preset : presets)
         {
-            if (!result.layouts[index]
+            if (!result.layouts(index)
                      .emplace(preset.first.as<std::string>(), read_docks(preset.second))
                      .second)
             {
@@ -370,7 +370,7 @@ std::string write_workspace_preferences(const workspace_preferences& preferences
         target["source"] = bookmark.source;
         target["element"] = bookmark.element;
         YAML::Node presets{YAML::NodeType::Map};
-        for (const auto& [name, layout] : preferences.layouts[index])
+        for (const auto& [name, layout] : preferences.layouts(index))
         {
             presets[name] = write_docks(layout);
         }

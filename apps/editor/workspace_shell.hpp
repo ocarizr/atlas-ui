@@ -2,6 +2,7 @@
 #pragma once
 #include "panels.hpp"
 #include <map>
+#include <vector>
 
 namespace atlas::editor
 {
@@ -70,11 +71,26 @@ struct workspace_preferences
     std::size_t ribbon = 0;                           ///< Last directly selected ribbon group.
     bool ribbon_collapsed = false;                    ///< Hide group commands while retaining tabs.
     std::array<dock_preferences, workspace_names.size()> docks{}; ///< One profile per workspace.
-    std::array<workspace_bookmark, workspace_names.size()> bookmarks{}; ///< One target per mode.
-    std::array<named_layouts, workspace_names.size()> layouts{};   ///< Named arrangements by mode.
-    bool operator==(const workspace_preferences&) const = default; ///< Skip unchanged writes.
+    std::array<workspace_bookmark, workspace_names.size()> bookmarks{};  ///< One target per mode.
+    bool operator==(const workspace_preferences&) const = default;       ///< Skip unchanged writes.
     [[nodiscard]] bool ribbon_available(std::size_t tab) const noexcept; ///< Nonempty groups.
     void restore_ribbon_context() noexcept; ///< Fall back to the stable workspace picker.
+
+    /// @brief Read the named arrangements for one workspace.
+    [[nodiscard]] const named_layouts& layouts(std::size_t index) const
+    {
+        return layouts_.at(index);
+    }
+
+    /// @brief Edit a workspace's named arrangements without changing the workspace count.
+    [[nodiscard]] named_layouts& layouts(std::size_t index)
+    {
+        return layouts_.at(index);
+    }
+
+  private:
+    /// @brief Move all maps as a unit because moving individual MSVC maps can allocate.
+    std::vector<named_layouts> layouts_ = std::vector<named_layouts>(workspace_names.size());
 };
 
 /// @brief Final logical regions and splitter hit rectangles for one workspace.

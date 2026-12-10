@@ -1,8 +1,12 @@
 /** @file @brief Workspace bookmarks and named layout walkthroughs. */
 #include "workspace_shell_test.hpp"
+#include <type_traits>
 
 namespace atlas::editor::tests
 {
+static_assert(std::is_nothrow_move_constructible_v<workspace_preferences>);
+static_assert(std::is_nothrow_move_assignable_v<workspace_preferences>);
+
 /// @brief Restart with different tab IDs and a different initially active document.
 TEST_F(workspace_shell_test, RestoresSelectedDocumentAndElementAfterRestart)
 {
@@ -103,7 +107,7 @@ TEST_F(workspace_shell_test, SavesAndLoadsNamedLayoutsFromTheRibbon)
     name_layout(U" Review ");
     invoke("Restore default layout");
     const auto prefs = parse_workspace_preferences(preferences);
-    EXPECT_TRUE(prefs.layouts[0].at("Review").collapsed(workspace_dock::inspector));
+    EXPECT_TRUE(prefs.layouts(0).at("Review").collapsed(workspace_dock::inspector));
     EXPECT_EQ(parse_workspace_preferences(write_workspace_preferences(prefs)), prefs);
     view->enable_workspace_shell(preferences,
                                  [&](std::string_view bytes)
@@ -145,7 +149,7 @@ TEST_F(workspace_shell_test, ConfirmsReplacementAndKeepsPresetsLocalToTheirWorks
     reject_preferences = false;
     invoke("Replace Layout");
     EXPECT_FALSE(parse_workspace_preferences(preferences)
-                     .layouts[0]
+                     .layouts(0)
                      .at("Review")
                      .collapsed(workspace_dock::inspector));
 
@@ -162,10 +166,10 @@ TEST_F(workspace_shell_test, ConfirmsReplacementAndKeepsPresetsLocalToTheirWorks
     EXPECT_TRUE(node("Overview").focused);
     EXPECT_TRUE(node("Review").enabled);
     const auto prefs = parse_workspace_preferences(preferences);
-    EXPECT_EQ(prefs.layouts[0].size(), 1U);
-    EXPECT_EQ(prefs.layouts[4].size(), 2U);
-    EXPECT_TRUE(prefs.layouts[4].at("Review").collapsed(workspace_dock::inspector));
-    EXPECT_FALSE(prefs.layouts[0].at("Review").collapsed(workspace_dock::inspector));
+    EXPECT_EQ(prefs.layouts(0).size(), 1U);
+    EXPECT_EQ(prefs.layouts(4).size(), 2U);
+    EXPECT_TRUE(prefs.layouts(4).at("Review").collapsed(workspace_dock::inspector));
+    EXPECT_FALSE(prefs.layouts(0).at("Review").collapsed(workspace_dock::inspector));
 }
 
 /// @brief Every named layout is reachable even when the dropdown needs multiple pages.
@@ -175,16 +179,16 @@ TEST_F(workspace_shell_test, ListsAllLayoutsAtCompactViewportSize)
     prefs.ribbon = 3;
     for (std::size_t index = 0; index < 9; ++index)
     {
-        prefs.layouts[0].emplace("Layout " + std::to_string(index), dock_preferences{});
+        prefs.layouts(0).emplace("Layout " + std::to_string(index), dock_preferences{});
     }
 
-    prefs.layouts[0].at("Layout 8").toggle(workspace_dock::inspector);
+    prefs.layouts(0).at("Layout 8").toggle(workspace_dock::inspector);
     view->enable_workspace_shell(write_workspace_preferences(prefs));
     state = {800, 640, 1};
     frame();
     invoke("Load Layout");
     EXPECT_TRUE(node("Layout 0").focused);
-    for (std::size_t page = 0; page < prefs.layouts[0].size() && node("More layouts").enabled;
+    for (std::size_t page = 0; page < prefs.layouts(0).size() && node("More layouts").enabled;
          ++page)
     {
         invoke("More layouts");
@@ -213,6 +217,6 @@ docks:
     EXPECT_FLOAT_EQ(result.docks[0].fractions[1], 0.25F);
     EXPECT_TRUE(result.docks[0].collapsed(workspace_dock::inspector));
     EXPECT_TRUE(result.bookmarks[0].source.empty());
-    EXPECT_TRUE(result.layouts[0].empty());
+    EXPECT_TRUE(result.layouts(0).empty());
 }
 } // namespace atlas::editor::tests
