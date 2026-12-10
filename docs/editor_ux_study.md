@@ -138,17 +138,21 @@ target. Use distinct labels for these preview operations.
 
 ### Workspace layout presets
 
-The Layout group in **View** lists named presets for the active workspace.
-**Save Layout As** names the current arrangement and asks before replacing a
-preset with the same name in that workspace. **Load Layout** applies the selected
-preset. **Restore Default Layout** applies the built-in arrangement and preserves
-the named presets.
+In the **View** tab's Layout group, **Save Layout As** names the current
+arrangement and asks before replacing a preset with the same name in that
+workspace. **Load Layout** opens an in-editor dropdown listing all named
+layouts saved for the active workspace. Choosing a layout applies it directly.
+Show an empty state when the workspace has no saved layouts. **Restore Default
+Layout** applies the built-in arrangement and preserves the named presets.
 
 A preset stores panel visibility, dock proportions, and the active tab in each
 tabbed dock. Applying it leaves documents, drafts, selection, and preview state
 in their existing owners. Keep the current arrangement and named presets in
 per-user workspace preferences. Adapt the displayed arrangement to the current
 window size and DPI while retaining the saved proportions.
+
+Named layout presets have a separate delivery from the #207 shell. Restoring
+element selection after restarting the editor is also follow-up work.
 
 ## UI Designer layout
 
