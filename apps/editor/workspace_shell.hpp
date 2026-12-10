@@ -1,6 +1,8 @@
 /** @file @brief Portable workspace preferences and dock arrangement for the editor shell. */
 #pragma once
 #include "panels.hpp"
+#include <map>
+#include <vector>
 
 namespace atlas::editor
 {
@@ -50,16 +52,45 @@ struct dock_preferences
     bool operator==(const dock_preferences&) const = default; ///< Exact persistence comparison.
 };
 
+/// @brief Exact, trimmed names in display order for one workspace.
+using named_layouts = std::map<std::string, dock_preferences, std::less<>>;
+inline constexpr std::size_t layout_name_bytes = 64; ///< Maximum UTF-8 bytes per name.
+
+/// @brief Last selection in a workspace, independent of live tab handles.
+struct workspace_bookmark
+{
+    std::string source;  ///< UTF-8 path of a host-opened document.
+    std::string element; ///< Stable authored element ID when the workspace owns one.
+    bool operator==(const workspace_bookmark&) const = default; ///< Skip unchanged checkpoints.
+};
+
 /// @brief Per-user shell preferences, written atomically before becoming active.
 struct workspace_preferences
 {
     workspace_mode active = workspace_mode::designer; ///< Last directly selected workspace.
     std::size_t ribbon = 0;                           ///< Last directly selected ribbon group.
     bool ribbon_collapsed = false;                    ///< Hide group commands while retaining tabs.
-    std::array<dock_preferences, workspace_names.size()> docks{};  ///< One profile per workspace.
-    bool operator==(const workspace_preferences&) const = default; ///< Skip unchanged writes.
+    std::array<dock_preferences, workspace_names.size()> docks{}; ///< One profile per workspace.
+    std::array<workspace_bookmark, workspace_names.size()> bookmarks{};  ///< One target per mode.
+    bool operator==(const workspace_preferences&) const = default;       ///< Skip unchanged writes.
     [[nodiscard]] bool ribbon_available(std::size_t tab) const noexcept; ///< Nonempty groups.
     void restore_ribbon_context() noexcept; ///< Fall back to the stable workspace picker.
+
+    /// @brief Read the named arrangements for one workspace.
+    [[nodiscard]] const named_layouts& layouts(std::size_t index) const
+    {
+        return layouts_.at(index);
+    }
+
+    /// @brief Edit a workspace's named arrangements without changing the workspace count.
+    [[nodiscard]] named_layouts& layouts(std::size_t index)
+    {
+        return layouts_.at(index);
+    }
+
+  private:
+    /// @brief Move all maps as a unit because moving individual MSVC maps can allocate.
+    std::vector<named_layouts> layouts_ = std::vector<named_layouts>(workspace_names.size());
 };
 
 /// @brief Final logical regions and splitter hit rectangles for one workspace.

@@ -127,6 +127,12 @@ void editor_view::impl::execute_controls(std::span<const control_action> command
         if (workspace_shell)
         {
             remember_workspace_selection();
+            if (layout_popup != layout_menu::closed &&
+                (command.kind != control_kind::workspace_shell ||
+                 !command.target.starts_with("layout-")))
+            {
+                layout_popup = layout_menu::closed;
+            }
         }
 
         execute(command);

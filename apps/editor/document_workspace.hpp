@@ -58,6 +58,8 @@ class document_workspace
     [[nodiscard]] std::uint64_t active_id() const noexcept;  ///< Zero when no sessions remain.
     [[nodiscard]] std::size_t size() const noexcept;         ///< Number of live document owners.
     [[nodiscard]] std::vector<document_tab> tabs() const;    ///< Open documents in insertion order.
+    [[nodiscard]] std::optional<std::uint64_t>
+    open_id(const std::filesystem::path& path) const; ///< Match an open source without reading it.
     [[nodiscard]] bool
     recovery_pending() const; ///< Preexisting checkpoint awaits an explicit choice.
     void save();   ///< Mark saved only after atomic replacement and recovery removal succeed.

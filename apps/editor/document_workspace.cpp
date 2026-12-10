@@ -162,6 +162,17 @@ bool document_workspace::owns(const entry& item, const std::filesystem::path& pa
     return storage_.same_path ? storage_.same_path(item.path, path) : item.path == path;
 }
 
+/// @brief Match persisted source identity through the same policy as the open command.
+std::optional<std::uint64_t> document_workspace::open_id(const std::filesystem::path& path) const
+{
+    const auto found = std::ranges::find_if(entries_,
+                                            [&](const auto& item)
+                                            {
+                                                return owns(item, path);
+                                            });
+    return found == entries_.end() ? std::nullopt : std::optional{found->id};
+}
+
 /// @brief Backends can probe malformed data without parsing it as a normal document.
 bool document_workspace::exists(const std::filesystem::path& path) const
 {

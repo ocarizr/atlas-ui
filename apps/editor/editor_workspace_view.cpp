@@ -124,6 +124,9 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
                     shell_command, "toggle:" + std::to_string(dock_names.size()));
             row.add(60, "Layout");
             row.add(154, "Restore default layout", shell_command, "reset");
+            row.add(114, "Save Layout As", shell_command, "layout-save");
+            row.add(112, "Load Layout", shell_command, "layout-load", true, false, {},
+                    accessibility::role::button, "\u25BE");
             row.add(105, sizing_open ? "Hide sizing" : "Resize docks", shell_command,
                     "dock-sizing");
             if (sizing_open)
@@ -270,7 +273,7 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
         ribbon_commands(groups, state, workspace && workspace->size() > 1,
                         workspace && workspace->recovery_pending(), flow != nullptr,
                         dock_sizing_open);
-        y = groups.end();
+        y = compose_layout_menu(plan, bounds, groups.end());
     }
 
     y = compose_document_tabs(plan, {.y = y, .width = bounds.width}, owner, viewing_flow);

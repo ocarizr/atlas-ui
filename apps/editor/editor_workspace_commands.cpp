@@ -80,16 +80,74 @@ void editor_view::impl::change_workspace(workspace_preferences next)
             control_action{control_kind::workspace_shell, "mode:" + std::to_string(following)});
     }
 
-    current = next;
+    current = std::move(next);
 }
 
 /// @brief Snapshot the source selection before a mode or document transition.
 void editor_view::impl::remember_workspace_selection()
 {
+    if (workspace && workspace->size() == 0)
+    {
+        return;
+    }
+
     const auto mode = active_workspace_preferences().active;
+    auto& bookmark = workspace_bookmarks[static_cast<std::size_t>(mode)];
     if (mode == workspace_mode::designer || mode == workspace_mode::accessibility)
     {
         workspace_selections[{workspace ? workspace->active_id() : 0, mode}] = session().selected();
+        bookmark.element = session().selected();
+    }
+
+    if (mode != workspace_mode::flow && workspace && workspace->active_id() != 0)
+    {
+        const auto utf8 = path().u8string();
+        bookmark.source.assign(utf8.begin(), utf8.end());
+    }
+}
+
+/// @brief Resolve stable document and element identities only within already-opened tabs.
+void editor_view::impl::restore_workspace_bookmarks()
+{
+    const auto mode = active_workspace_preferences().active;
+    for (std::size_t index = 0; index < workspace_bookmarks.size(); ++index)
+    {
+        const auto& bookmark = workspace_bookmarks[index];
+        const auto destination = static_cast<workspace_mode>(index);
+        if (workspace && !bookmark.source.empty() && destination != workspace_mode::flow)
+        {
+            const std::u8string utf8{bookmark.source.begin(), bookmark.source.end()};
+            if (const auto id = workspace->open_id(std::filesystem::path{utf8}))
+            {
+                if (!bookmark.element.empty() && (destination == workspace_mode::designer ||
+                                                  destination == workspace_mode::accessibility))
+                {
+                    workspace_selections[{*id, destination}] = bookmark.element;
+                }
+
+                if (mode == destination)
+                {
+                    workspace->activate(*id);
+                }
+            }
+        }
+    }
+
+    if (!workspace || workspace->size() > 0)
+    {
+        restore_workspace_selection(false);
+    }
+}
+
+/// @brief Checkpoint after document recovery succeeds, with no history or preview changes.
+void editor_view::impl::checkpoint_workspace_selection()
+{
+    if (workspace_shell && persist_workspace && (!workspace || workspace->size() > 0))
+    {
+        remember_workspace_selection();
+        auto next = active_workspace_preferences();
+        next.bookmarks = workspace_bookmarks;
+        change_workspace(std::move(next));
     }
 }
 
@@ -200,9 +258,13 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
 /// @brief Apply presentation-only commands without touching document history.
 void editor_view::impl::execute_ribbon_command(const control_action& action)
 {
-    auto next = active_workspace_preferences();
-    const auto index = static_cast<std::size_t>(next.active);
     const std::string_view target = action.target;
+    if (target.starts_with("layout-"))
+    {
+        execute_layout_command(target);
+        return;
+    }
+
     const auto separator = target.find(':');
     const auto operation = target.substr(0, separator);
     if (operation == "tabs-previous" || operation == "tabs-next")
@@ -219,7 +281,8 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
         return;
     }
 
-    auto& docks = next.docks[index];
+    auto next = active_workspace_preferences();
+    auto& docks = next.docks[static_cast<std::size_t>(next.active)];
     if (operation == "reset")
     {
         docks = {};
@@ -262,7 +325,11 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
         throw std::invalid_argument("Unknown workspace command");
     }
 
-    change_workspace(next);
+    change_workspace(std::move(next));
+    if (operation == "mode")
+    {
+        restore_workspace_bookmarks();
+    }
 }
 
 /// @brief Enable the prototype with a complete, validated preference candidate.
@@ -272,8 +339,12 @@ void editor_view::enable_workspace_shell(std::string_view preferences,
     auto next =
         preferences.empty() ? workspace_preferences{} : parse_workspace_preferences(preferences);
     next.restore_ribbon_context();
-    impl_->workspace_shell = next;
+    impl_->workspace_bookmarks = next.bookmarks;
+    impl_->workspace_selections.clear();
+    impl_->layout_popup = layout_menu::closed;
+    impl_->workspace_shell = std::move(next);
     impl_->persist_workspace = std::move(persist);
+    impl_->restore_workspace_bookmarks();
     impl_->chrome.reset();
 }
 } // namespace atlas::editor

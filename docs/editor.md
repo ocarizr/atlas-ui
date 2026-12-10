@@ -22,6 +22,12 @@ and #81 readiness work.
   revisions. The document strip marks dirty sources with `*` and supports direct
   activation. The current document is named in the shared Save, Undo and Redo
   controls. Catalog history is labeled in the Content Browser.
+- The workspace shell remembers the last UI document for each workspace that
+  uses the document strip. UI Designer and Accessibility also restore their
+  selected element by its authored ID. The bookmark resolves only against
+  documents opened at launch. A missing document or element leaves the
+  launch selection in place. Flow opens the supplied graph with its initial
+  graph selection.
 - **Workspace** keeps the same destination list across modes. **View**
   appears when the current prototype workspace offers dock controls.
   The prototype's **Edit** tab carries widget source commands in
@@ -33,12 +39,15 @@ and #81 readiness work.
   exposes typed rows, text search and catalog history. The Accessibility
   workspace opens the existing staged text and numeric semantics inspector.
 - In **View**, use **Panels** to show or hide docks. The **Layout** group has
-  **Restore default layout** and **Resize docks** for keyboard sizing. Pointer
-  resizing uses the dock splitters. Dock proportions and the
-  current workspace/ribbon selection are stored in a per-user
-  `AtlasUI/workspace.yaml` preference file. Drafts still use document recovery.
-  On a small viewport, the layout keeps the preview visible and may collapse
-  regions until more space is available.
+  **Save Layout As** to name the current arrangement and **Load Layout** to
+  pick a saved arrangement for this workspace from a dropdown. Saving over a
+  name requires confirmation. **Restore default layout** resets the dock
+  arrangement and keeps the saved layouts. Use **Resize docks** for keyboard
+  sizing or drag the splitters. The current arrangement, named presets, and
+  workspace and ribbon selection are stored in the per-user
+  `AtlasUI/workspace.yaml` file. Drafts still use document recovery. Layouts
+  adapt to the current window size and DPI. The shell currently uses split
+  panes, so there are no dock tabs to track.
 - **Tab** and **Shift+Tab** move focus through available commands. **Enter** and
   **Space** activate the focused command. Play, Pause, Step and Stop show their
   PIE dependency (#91). Open widget script and Open in VS Code remain disabled
