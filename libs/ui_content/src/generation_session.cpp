@@ -80,13 +80,15 @@ detail::generation_host& generation_session::impl::host(std::size_t id) const
 std::size_t generation_session::impl::add(ui::element_handle target, const mvvm::schema& schema,
                                           mvvm::collection_handle collection,
                                           const mvvm::collection_view& source,
-                                          entry_factory factory, const generation_policy& policy)
+                                          entry_factory factory, const generation_policy& policy,
+                                          bool widget)
 {
     check();
     (void)schema.describe(collection);
     const auto panel = tree.panel(target);
     const auto* scroll = std::get_if<ui::scroll_layout>(&panel);
-    const bool valid_panel = policy.virtualization
+    const bool valid_panel = widget ? std::holds_alternative<ui::overlay_layout>(panel)
+                             : policy.virtualization
                                  ? scroll && scroll->vertical && !scroll->horizontal
                                  : std::holds_alternative<ui::horizontal_layout>(panel) ||
                                        std::holds_alternative<ui::vertical_layout>(panel) ||
@@ -189,6 +191,21 @@ std::size_t generation_session::add(ui::element_handle host, const mvvm::schema&
                                     const generation_policy& policy)
 {
     return impl_->add(host, schema, collection, source, std::move(factory), policy);
+}
+
+/// @brief Use the existing one-slot publication path without a document model or collection item.
+std::size_t generation_session::mount_widget(ui::element_handle host, entry_factory factory)
+{
+    impl_->check();
+    static const auto schema =
+        mvvm::compile({.name = "widget_placement", .collections = {{.name = "placement"}}});
+    const auto slot = schema.collection("placement");
+    mvvm::view_model empty{schema, {}, impl_->memory, impl_->destinations};
+    return impl_->add(host, schema, slot, empty.capture(slot), std::move(factory),
+                      {.capacity = generation_capacity::fixed,
+                       .count = 1,
+                       .empty = empty_cell_policy::explicit_cells},
+                      true);
 }
 
 /// @brief Replacement retains only one pending immutable source.

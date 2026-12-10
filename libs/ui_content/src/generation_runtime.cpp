@@ -61,6 +61,15 @@ generation_runtime::generation_runtime(ui::element_tree& tree, ui::input_session
 
     for (const auto& host : source.elements)
     {
+        if (host.widget)
+        {
+            auto compiled = compiler.compile_placement(host, *host.widget);
+            const auto id =
+                session.mount_widget(authored.at(host.id), generation_factory(compiled));
+            retain_host(host.id, id, std::move(compiled));
+            continue;
+        }
+
         if (!host.generation)
         {
             continue;
@@ -68,7 +77,7 @@ generation_runtime::generation_runtime(ui::element_tree& tree, ui::input_session
 
         const auto& model = models.at(host.generation->model);
         const auto collection = model->description().collection(host.generation->collection);
-        auto compiled = compiler.compile(host, model->description(), collection);
+        auto compiled = compiler.compile(host, *host.generation, model->description(), collection);
         const source_key key{host.generation->model, host.generation->collection};
         const auto immutable = overrides.find(key);
         if (immutable != overrides.end())
@@ -101,15 +110,8 @@ generation_runtime::generation_runtime(ui::element_tree& tree, ui::input_session
                                           host.generation->policy)
                             : session.add(authored.at(host.id), model->description(), collection,
                                           *immutable->second, factory, host.generation->policy);
-        compiled->host = id;
-        hosts_.emplace(host.id, id);
         configure_viewport(host, source, authored.at(host.id), id, options);
-        for (const auto& node : compiled->value.elements)
-        {
-            events.insert(events.end(), node.events.begin(), node.events.end());
-        }
-
-        templates_.push_back(std::move(compiled));
+        retain_host(host.id, id, std::move(compiled));
     }
 
     dependencies = std::move(compiler.dependencies);
@@ -122,6 +124,20 @@ generation_runtime::generation_runtime(ui::element_tree& tree, ui::input_session
     }
 
     session.synchronize(options.reads.cancellation);
+}
+
+/// @brief Retain scoped event routes and factory state for either kind of widget host.
+void generation_runtime::retain_host(std::string_view id, std::size_t host,
+                                     std::shared_ptr<compiled_entry> compiled)
+{
+    compiled->host = host;
+    hosts_.emplace(id, host);
+    for (const auto& node : compiled->value.elements)
+    {
+        events.insert(events.end(), node.events.begin(), node.events.end());
+    }
+
+    templates_.push_back(std::move(compiled));
 }
 
 /// @brief The generated viewport owns navigation while ordinary widgets own their control routes.

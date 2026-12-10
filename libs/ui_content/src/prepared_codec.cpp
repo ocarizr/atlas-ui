@@ -234,6 +234,7 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
     const bool scroll = base >= 5;
     const bool scrollbars = base >= 6;
     const bool grids = base >= 7;
+    const bool placements = detail::has_widget_instances(source.view);
     const bool generation = detail::has_generation(source.view) || !source.widgets.empty();
     const bool virtualized = detail::has_virtual_generation(source.view);
     const bool collections = generation || has_collection_models(source);
@@ -292,13 +293,19 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
         serialize_widgets(payload, copy);
     }
 
-    if (virtualized)
+    if (virtualized || placements)
     {
         detail::prepared_virtualization_fields(payload, copy.view);
     }
 
+    if (placements)
+    {
+        detail::prepared_widget_instances(payload, copy.view);
+    }
+
     return mvvm_content::detail::seal_prepared(payload, magic,
-                                               virtualized     ? std::uint16_t{14}
+                                               placements      ? std::uint16_t{15}
+                                               : virtualized   ? std::uint16_t{14}
                                                : generation    ? std::uint16_t{13}
                                                : collections   ? std::uint16_t{12}
                                                : palettes      ? std::uint16_t{11}
@@ -319,7 +326,7 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
     const auto version = detail::prepared_version(bytes);
     if (version != wire_version && version != 3 && version != 4 && version != 5 && version != 6 &&
         version != 7 && version != 8 && version != 9 && version != 10 && version != 11 &&
-        version != 12 && version != 13 && version != 14)
+        version != 12 && version != 13 && version != 14 && version != 15)
     {
         throw std::invalid_argument("Unsupported prepared UI version");
     }
@@ -342,6 +349,11 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
     if (version >= 14)
     {
         detail::prepared_virtualization_fields(archive, result.view);
+    }
+
+    if (version >= 15)
+    {
+        detail::prepared_widget_instances(archive, result.view);
     }
 
     if (version < 5 && std::ranges::any_of(

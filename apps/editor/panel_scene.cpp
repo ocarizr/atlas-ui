@@ -114,9 +114,26 @@ ui::element_handle make_element(ui::element_tree& tree, ui::element_handle paren
     return node;
 }
 
+constexpr unsigned char first_hint_char = 32; ///< First printable ASCII character.
+constexpr unsigned char last_hint_char = 126; ///< Last printable ASCII character.
+
+/// @brief Add bounded glyphs for drag feedback without rebuilding the active chrome atlas.
+void append_hint_glyphs(std::vector<ui_text::text_layout>& labels, std::vector<float>& advances,
+                        float scale, const diagnostics::services& sinks)
+{
+    for (auto code = first_hint_char; code <= last_hint_char; ++code)
+    {
+        const auto value = static_cast<char>(code);
+        auto layout = ui_text::shape(
+            {.text = {&value, 1}, .size = 14, .dpi = 96.F * scale, .wrap = false}, sinks);
+        advances.push_back(layout.size.width);
+        labels.push_back(std::move(layout));
+    }
+}
+
 /// @brief Append one label per visible control while preserving its logical clip.
 void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
-                   const diagnostics::services& sinks)
+                   const diagnostics::services& sinks, std::vector<float>& advances)
 {
     std::vector<ui_text::text_layout> labels;
     labels.reserve(plan.controls.size());
@@ -133,6 +150,11 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
                                         sinks));
     }
 
+    if (plan.preview_selection.generation)
+    {
+        append_hint_glyphs(labels, advances, scale, sinks);
+    }
+
     packet.atlas =
         std::make_shared<const ui_text::glyph_atlas>(ui_text::glyph_atlas::pack(labels, {}, sinks));
     for (std::size_t i = 0; i < plan.controls.size(); ++i)
@@ -146,6 +168,16 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
                                                   : ui::rgba{1, 1, 1, 1}});
         packet.quads.insert(packet.quads.end(), glyphs.begin(), glyphs.end());
     }
+}
+
+/// @brief Build one untextured logical rectangle for editor-only feedback.
+ui::paint_quad flat_quad(ui::layout_rect bounds, ui::layout_rect clip, ui::rgba color)
+{
+    const ui::paint_vertex a{{bounds.x, bounds.y}, {}, color};
+    const ui::paint_vertex b{{bounds.x + bounds.width, bounds.y}, {}, color};
+    const ui::paint_vertex c{{bounds.x, bounds.y + bounds.height}, {}, color};
+    const ui::paint_vertex d{{bounds.x + bounds.width, bounds.y + bounds.height}, {}, color};
+    return {{}, bounds, clip, 0, {a, b, c, c, b, d}};
 }
 
 /// @brief Draw a selection outline around the resolved layout rectangle.
@@ -168,12 +200,7 @@ void append_preview_outline(editor_frame& result, const panel_plan& plan,
                       ui::layout_rect{box.x, box.y, edge, box.height},
                       ui::layout_rect{box.x + box.width - edge, box.y, edge, box.height}})
                 {
-                    const ui::paint_vertex a{{bounds.x, bounds.y}, {}, color};
-                    const ui::paint_vertex b{{bounds.x + bounds.width, bounds.y}, {}, color};
-                    const ui::paint_vertex c{{bounds.x, bounds.y + bounds.height}, {}, color};
-                    const ui::paint_vertex d{
-                        {bounds.x + bounds.width, bounds.y + bounds.height}, {}, color};
-                    result.quads.push_back({{}, bounds, plan.preview, 0, {a, b, c, c, b, d}});
+                    result.quads.push_back(flat_quad(bounds, plan.preview, color));
                 }
             }
         }
@@ -281,7 +308,8 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
     }
 
     text_begin_ = result->quads.size();
-    append_labels(*result, plan, scale_, sinks);
+    drag_label_start_ = plan.controls.size();
+    append_labels(*result, plan, scale_, sinks, drag_advances_);
     packet_ = std::move(result);
 }
 
@@ -353,6 +381,44 @@ bool triangle_contains(ui::layout_point point, std::span<const ui::paint_vertex,
 bool panel_scene::in_preview(ui::layout_point point) const
 {
     return contains(preview_paint_.viewport(), point);
+}
+
+/// @brief Draw the candidate and policy at the status edge without changing any input target.
+void panel_scene::append_drag_message(editor_frame& frame) const
+{
+    if (frame.drag_message.empty() || drag_advances_.empty() || !palette_ || !frame.drag)
+    {
+        return;
+    }
+
+    const auto viewport = frame.viewport;
+    const auto box = ui::intersect_clip(
+        {viewport.x + 8, viewport.y + viewport.height - 26, viewport.width - 16, 24}, viewport);
+    if (box.width <= 12 || box.height <= 0)
+    {
+        return;
+    }
+
+    const auto foreground = palette_->color(palette_->find("text"));
+    const auto surface = palette_->color(palette_->find("surface"));
+    frame.quads.push_back(flat_quad(box, viewport, surface));
+    auto x = box.x + 6;
+    for (const auto value : frame.drag_message)
+    {
+        const auto code = static_cast<unsigned char>(value);
+        const auto printable = code >= first_hint_char && code <= last_hint_char ? code : '?';
+        const auto offset = static_cast<std::size_t>(printable - first_hint_char);
+        const auto glyphs = ui_text::glyph_quads(*frame.atlas, {.label = drag_label_start_ + offset,
+                                                                .origin = {x, box.y + 3},
+                                                                .clip = box,
+                                                                .color = foreground});
+        frame.quads.insert(frame.quads.end(), glyphs.begin(), glyphs.end());
+        x += drag_advances_[offset];
+        if (x >= box.x + box.width)
+        {
+            break;
+        }
+    }
 }
 
 /// @brief Return the frontmost painted element covering the point.

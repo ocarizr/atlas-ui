@@ -203,18 +203,18 @@ class stream_load final : public flow_load
     /// @brief Widgets expand the same bounded bootstrap closure without replacing the root screen.
     void discover_document(const document& authored)
     {
-        for (const auto& alias : authored.entry_templates)
+        for (const auto widget : detail::widget_sources(authored))
         {
             const auto native =
-                std::ranges::find(options_.widgets, alias.source, &prepared_widget::source);
+                std::ranges::find(options_.widgets, widget, &prepared_widget::source);
             if (native == options_.widgets.end())
             {
-                enqueue(alias.source);
+                enqueue(widget);
             }
             else
             {
                 if (!native->value ||
-                    native->revision != options_.storage.describe(alias.source).revision)
+                    native->revision != options_.storage.describe(widget).revision)
                 {
                     throw std::invalid_argument("stale prepared Flow entry widget");
                 }

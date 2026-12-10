@@ -89,6 +89,7 @@ drag_operation drag_drop_session::impl::negotiate(const endpoint& candidate)
 /// @brief Notify ordered destination transitions without changing the layout tree.
 void drag_drop_session::impl::select(endpoint candidate, drag_operation operation)
 {
+    feedback.candidate = candidate.target;
     if (target.target == candidate.target && target.lifetime.lock() == candidate.lifetime.lock())
     {
         feedback.operation = operation;
@@ -123,6 +124,7 @@ void drag_drop_session::impl::select(endpoint candidate, drag_operation operatio
 void drag_drop_session::impl::point(layout_point position)
 {
     feedback.position = position;
+    element_handle rejected;
     for (auto it = views.rbegin(); it != views.rend(); ++it)
     {
         const auto lease = it->lock();
@@ -149,6 +151,16 @@ void drag_drop_session::impl::point(layout_point position)
                 return;
             }
 
+            if (!rejected.generation)
+            {
+                const auto* options = target_options(candidate);
+                if (options &&
+                    std::ranges::find(options->types, payload.type()) != options->types.end())
+                {
+                    rejected = node;
+                }
+            }
+
             const auto* region = input.impl_->region(node);
             node = region ? region->parent : element_handle{};
         }
@@ -158,6 +170,7 @@ void drag_drop_session::impl::point(layout_point position)
     }
 
     select({}, drag_operation::none);
+    feedback.candidate = rejected;
 }
 
 /// @brief Traverse eligible presented targets across all admitted panels.

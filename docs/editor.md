@@ -65,7 +65,8 @@ selects its authored row and Inspector values.
 
 Drag an existing row onto a container or use the before and after targets at its
 right edge. For keyboard operation, choose **Move selection**, then activate a
-destination row or its before/after target. **Identity** provides name editing,
+destination row or its before/after target. During a drag the status strip shows
+the candidate position and any structural rejection before release. **Identity** provides name editing,
 duplication and wrapping. Every accepted operation creates one undo revision.
 Generated containers own their children. Leaves reject children, and a single leaf
 is a valid root. The current authoring limit is 256 elements.
@@ -74,8 +75,10 @@ is a valid root. The current authoring limit is 256 elements.
 **Layout** edits requested dimensions in logical units and labels resolved viewport
 bounds when space permits. **Visual transform** owns translation, scale, rotation
 and transform origin. **Multi-select** shows shared fields and marks differing values
-as **Mixed**. Enter applies the draft to the selection in one revision. Escape
-cancels. Invalid values keep the current revision and its preview.
+as **Mixed**. Use Left, Right, Home, and End to move the caret, and hold Shift to
+extend the selection. Ctrl+A selects the draft, and Ctrl+C, Ctrl+X, and Ctrl+V use
+the Windows clipboard. Enter applies the draft in one revision. Escape cancels.
+An invalid edit or paste keeps the last valid authored values and preview.
 
 Existing sibling layers stay effective. For an Overlay, **Migrate Overlay layers**
 sorts its direct children into the current paint order before resetting their layers.
@@ -85,9 +88,12 @@ order. Stacks may use independent order keys, and moves before or after a stack 
 use its order key. Other containers retain explicit layers.
 
 The optional XML element `name` is an editor label. The element ID continues to
-identify references, and cooked runtime UI does not require the label. Reusable
-project widget placement remains tied to the runtime representation for widget
-instances. The existing entry-template registration serves generated content.
+identify references, and cooked runtime UI does not require the label. In
+**Project widgets**, choose or drag a catalog widget to place an independent
+instance. Clicking painted widget content selects its placement. Open the
+source from **Identity** to edit the widget's internal elements. Widget assets
+with an item contract are used by collection generation. Widget definitions
+currently cannot contain other widget instances.
 
 Use `atlas_editor --workspace-shell --graphics-smoke-test` for a bounded
 WARP presentation check of the prototype. The editor test suite also exercises

@@ -53,6 +53,11 @@ std::string parent_rejection(const nodes& elements, std::string_view parent)
         return "Generated containers own their children";
     }
 
+    if (target->widget)
+    {
+        return "Widget instances own their source children";
+    }
+
     if (std::holds_alternative<ui::leaf_layout>(target->panel))
     {
         return "A visual leaf cannot contain children";
@@ -298,6 +303,51 @@ bool document_session::insert_element(element_type type, std::string_view parent
     auto id = allocate_element_id(candidate);
     candidate.elements.push_back(make_element(type, id, std::string{parent}));
     return publish_hierarchy(std::move(candidate), std::move(id));
+}
+
+/// @brief Resolve a placed asset before assembling a private source and preview.
+bool document_session::insert_widget(std::string_view parent, assets::asset_ref reference,
+                                     std::string_view name)
+{
+    if (!widget_rejection(reference, parent).empty())
+    {
+        return false;
+    }
+
+    auto candidate = document();
+    auto id = allocate_element_id(candidate);
+    auto widget = make_element(element_type::overlay, id, std::string{parent});
+    widget.name = name;
+    widget.widget = reference;
+    candidate.elements.push_back(std::move(widget));
+    return publish_hierarchy(std::move(candidate), std::move(id));
+}
+
+/// @brief Verify source identity and ownership before trying to realize a standalone widget.
+std::string document_session::widget_rejection(assets::asset_ref reference,
+                                               std::string_view parent) const
+{
+    if (document().presentation.type == assets::asset_type::widget)
+    {
+        return "Widget sources cannot include widget instances";
+    }
+
+    if (auto reason = insertion_rejection(parent); !reason.empty())
+    {
+        return reason;
+    }
+
+    const auto& storage = asset_mount_ ? *asset_mount_ : options_.storage;
+    try
+    {
+        (void)storage.describe(reference);
+    }
+    catch (const std::out_of_range&)
+    {
+        return "The project widget asset is unavailable";
+    }
+
+    return reference.type == assets::asset_type::widget ? "" : "Choose a widget asset";
 }
 
 /// @brief Move a subtree relative to a sibling or container in one revision.

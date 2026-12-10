@@ -342,6 +342,7 @@ void run(const launch_options& options, const diagnostics::services& sinks)
     }
 
     editor_view view{workspace, workers, sinks, &tools};
+    view.bind_clipboard(native_editor_clipboard());
     if (!options.smoke)
     {
         open_theme_preferences(view.theme(), workers, sinks);

@@ -2,6 +2,7 @@
 #pragma once
 #include "document_session.hpp"
 #include "document_workspace.hpp"
+#include "editor_clipboard.hpp"
 #include "editor_theme.hpp"
 #include <atlas/editor_flow/persistence.hpp>
 #include <atlas/ui/accessibility_frame.hpp>
@@ -20,6 +21,7 @@ struct editor_frame final : render_host::frame_payload
     std::shared_ptr<const ui_text::glyph_atlas> atlas; ///< Immutable masks shared across frames.
     std::shared_ptr<const editor_frame> base{};        ///< Share unchanged chrome while dragging.
     std::optional<ui::drag_feedback> drag{}; ///< Render-only feedback; never a hit-test target.
+    std::string drag_message{}; ///< Candidate placement and policy observed before release.
 };
 
 /// @brief Main-thread composition and editor control dispatch.
@@ -36,6 +38,8 @@ class editor_view
     /// @brief Opt into the workspace prototype with optional validated user preferences.
     void enable_workspace_shell(std::string_view preferences = {},
                                 std::function<void(std::string_view)> persist = {});
+    void
+    bind_clipboard(editor_clipboard clipboard); ///< Install the owner-thread clipboard transport.
     /// @brief Save every dirty session to recovery; failure keeps the editor open.
     [[nodiscard]] bool preserve();
     /// @brief Checkpoint every 30 seconds using the supplied monotonic owner time.

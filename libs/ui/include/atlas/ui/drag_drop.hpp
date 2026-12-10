@@ -122,7 +122,8 @@ struct drag_feedback
     element_handle source;                           ///< Empty while idle.
     element_handle target;                           ///< Empty if no accepted destination.
     drag_operation operation = drag_operation::none; ///< Copy/move or rejected feedback.
-    bool keyboard = false; ///< Lift/target/confirm alternative to pointer dragging.
+    bool keyboard = false;      ///< Lift/target/confirm alternative to pointer dragging.
+    element_handle candidate{}; ///< Frontmost relevant target, even upon policy rejection.
 };
 
 /// @brief Last terminal outcome does not retain application payload data.
@@ -183,8 +184,9 @@ class drag_drop_session
     void
     cancel(drag_cancel_reason reason = drag_cancel_reason::explicit_cancel); ///< Open frame only.
     void end_frame(); ///< End borrowed view access before any participant closes its input frame.
-    drag_feedback feedback() const;     ///< Owner-only observational feedback.
-    drag_completion completion() const; ///< Last committed/cancelled outcome.
+    drag_feedback feedback() const;       ///< Owner-only observational feedback.
+    drag_payload offered_payload() const; ///< Retain the active offer for pre-release presentation.
+    drag_completion completion() const;   ///< Last committed/cancelled outcome.
   private:
     class impl;                  ///< Bounded view leases, gesture and replay state.
     std::unique_ptr<impl> impl_; ///< Owner-affine storage.

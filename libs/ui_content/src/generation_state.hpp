@@ -119,8 +119,8 @@ class generation_session::impl
     detail::generation_host& host(std::size_t id) const; ///< Bounds-checked owner lookup.
     std::size_t add(ui::element_handle target, const mvvm::schema& schema,
                     mvvm::collection_handle collection, const mvvm::collection_view& source,
-                    entry_factory factory,
-                    const generation_policy& policy);  ///< Stage source registration.
+                    entry_factory factory, const generation_policy& policy,
+                    bool widget = false);              ///< Stage source registration.
     void publish(const std::stop_token& cancellation); ///< All dirty hosts share one commit.
     ui::element_tree& tree;                            ///< Borrowed live owner.
     ui::input_session& input;                          ///< Borrowed live routing owner.

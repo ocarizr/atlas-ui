@@ -3,6 +3,71 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Rejected drops expose the candidate and policy while the source is still held.
+TEST_F(workspace_shell_test, DesignerExplainsRejectedDropBeforeRelease)
+{
+    const auto center = [&](std::string_view label) -> input::input_value
+    {
+        const auto bounds = node(label).bounds;
+        return {static_cast<float>(bounds.x + bounds.width / 2),
+                static_cast<float>(bounds.y + bounds.height / 2)};
+    };
+    const auto destination = center("element_0 [Visual]");
+    const input::event press{.device = {2, input::device_kind::pointer},
+                             .control = input::pointer_control::primary,
+                             .value = {1, 0},
+                             .position = center("Add Visual")};
+    frame(std::span{&press, 1});
+    const input::event move{.kind = input::event_kind::pointer_motion,
+                            .device = press.device,
+                            .value = destination,
+                            .position = destination};
+    const auto staged = view->snapshot(state, std::span{&move, 1});
+    ASSERT_TRUE(staged->drag);
+    EXPECT_EQ(staged->drag.value_or(ui::drag_feedback{}).operation, ui::drag_operation::none);
+    EXPECT_EQ(staged->drag_message, "Inside element_0 | A visual leaf cannot contain children");
+    EXPECT_FALSE(staged->quads.empty());
+    EXPECT_FALSE(documents.active().can_undo());
+}
+
+/// @brief Route caret movement and clipboard shortcuts to the active Designer field.
+TEST_F(workspace_shell_test, DesignerReplacesSelectedTextThroughClipboard)
+{
+    std::string clipboard = "2";
+    view->bind_clipboard({[&]
+                          {
+                              return std::optional{clipboard};
+                          },
+                          [&](std::string_view value)
+                          {
+                              clipboard = value;
+                              return true;
+                          }});
+    invoke("Add Visual");
+    invoke("Width (dp): 120");
+    const input::event control{.device = {1, input::device_kind::keyboard},
+                               .control = static_cast<unsigned>(input::key::control),
+                               .value = {1, 0}};
+    auto release = control;
+    release.value = {};
+    key(input::key::end);
+    key(input::key::left);
+    auto shift = control;
+    shift.control = static_cast<unsigned>(input::key::shift);
+    frame(std::span{&shift, 1});
+    key(input::key::left);
+    shift.value = {};
+    frame(std::span{&shift, 1});
+    frame(std::span{&control, 1});
+    key(input::key::x);
+    EXPECT_EQ(clipboard, "2");
+    clipboard = "8";
+    key(input::key::v);
+    frame(std::span{&release, 1});
+    key(input::key::enter);
+    EXPECT_EQ(documents.active().document().elements.back().requested.width, 180.F);
+}
+
 /// @brief Exercise typed insertion, direct dimensions and failed draft cleanup through chrome.
 TEST_F(workspace_shell_test, DesignerAddsTypedElementsAndCommitsNumericDrafts)
 {

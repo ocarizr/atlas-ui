@@ -108,8 +108,9 @@ void editor_view::impl::compose_designer(panel_plan& plan)
                           std::max(1.F, regions.preview.height - 32)};
         designer.append_hierarchy(panels, regions.hierarchy, session());
         const auto resolved = layout.update(session().preview(), panels.preview);
+        plan.preview_selection = session().preview_element(session().selected());
         designer.append_inspector(panels, regions.inspector, session(),
-                                  resolved.find(session().preview_element(session().selected())));
+                                  resolved.find(plan.preview_selection));
     }
 
     panels.palette = plan.palette;
@@ -150,7 +151,9 @@ void editor_view::impl::compose_designer(panel_plan& plan)
     dock_header(plan, regions.animations, "Animations");
     if (!accessibility)
     {
-        designer.append_library(plan, regions.library, session());
+        designer.append_library(plan, regions.library, session(),
+                                assets ? assets->catalog_records()
+                                       : std::span<const atlas::assets::asset_record>{});
     }
 
     dock_detail(plan, regions.animations, 29, "Timeline authoring is unavailable");
@@ -164,11 +167,6 @@ void editor_view::impl::compose_designer(panel_plan& plan)
     }
 
     plan.preview = panels.preview;
-    if (!accessibility)
-    {
-        plan.preview_selection = session().preview_element(session().selected());
-    }
-
     plan.inspector = panels.inspector;
     plan.controls.insert(plan.controls.end(), std::make_move_iterator(panels.controls.begin()),
                          std::make_move_iterator(panels.controls.end()));

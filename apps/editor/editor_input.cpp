@@ -72,6 +72,13 @@ std::shared_ptr<const editor_frame> editor_view::impl::presentation()
     frame->viewport = frame->base->viewport;
     frame->atlas = frame->base->atlas;
     frame->drag = feedback;
+    if (workspace_shell && workspace_shell->active == workspace_mode::designer)
+    {
+        frame->drag_message = designer.describe_drop(chrome->destination(feedback.candidate),
+                                                     drag.offered_payload(), session());
+        chrome->append_drag_message(*frame);
+    }
+
     return frame;
 }
 
@@ -188,15 +195,7 @@ bool editor_view::impl::designer_input(std::span<const input::event> events,
         else if (std::exchange(preview_press, std::nullopt) == event.device &&
                  chrome->in_preview(point) && drag.feedback().phase == ui::drag_phase::idle)
         {
-            const auto picked = chrome->pick_preview(point);
-            const auto& elements = session().document().elements;
-            const auto hit =
-                std::ranges::find_if(elements,
-                                     [&](const auto& node)
-                                     {
-                                         return session().preview_element(node.id) == picked;
-                                     });
-            const auto& id = hit == elements.end() ? elements.front().id : hit->id;
+            const auto id = session().preview_owner(chrome->pick_preview(point));
             if (session().selected() != id)
             {
                 session().select(id);

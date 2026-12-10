@@ -375,7 +375,16 @@ void inspector_actions(panel_plan& plan, ui::layout_rect row, const element& nod
 
         if (std::holds_alternative<ui::overlay_layout>(node.panel))
         {
-            button(plan, {x, y, width, 23}, "Migrate Overlay layers", "normalize");
+            if (node.widget)
+            {
+                plan.controls.emplace_back(
+                    ui::layout_rect{x, y + 25, width, 23}, background, "Open widget source",
+                    control_action{control_kind::assets_open, assets::format_id(node.widget->id)});
+            }
+            else
+            {
+                button(plan, {x, y, width, 23}, "Migrate Overlay layers", "normalize");
+            }
         }
     }
     else if (section == "Layout")
@@ -413,9 +422,10 @@ void designer_authoring::append_inspector(panel_plan& plan, ui::layout_rect boun
     const auto x = bounds.x + 8;
     auto y = bounds.y + 32;
     const auto width = bounds.width - 16;
-    plan.controls.emplace_back(ui::layout_rect{x, y, width, 23}, clear,
-                               (node.name.empty() ? node.id : node.name) + " [" +
-                                   element_type_names.at(node.panel.index()) + "]");
+    plan.controls.emplace_back(
+        ui::layout_rect{x, y, width, 23}, clear,
+        (node.name.empty() ? node.id : node.name) + " [" +
+            (node.widget ? "Widget" : element_type_names.at(node.panel.index())) + "]");
     y += 25;
     for (std::size_t i = 0; i < sections.size(); ++i)
     {
@@ -467,7 +477,7 @@ void designer_authoring::append_inspector(panel_plan& plan, ui::layout_rect boun
         const auto& field = fields[i];
         const auto label =
             field.name + (field.units.empty() ? "" : " (" + field.units + ")") + ": ";
-        const auto value = editing_ == field.name ? std::string{draft_.value()}
+        const auto value = editing_ == field.name ? draft_label()
                            : field.mixed          ? "Mixed"
                                                   : field.value;
         auto& item = button(plan, {x, y, width, 23}, label + value, "field:" + field.name);
@@ -506,7 +516,7 @@ void designer_authoring::begin_field(const document_session& session, std::strin
         editing_ = name;
         edit_target_ = session.selected();
         edit_revision_ = session.revision_id();
-        replace_on_typing_ = true;
+        draft_.select_all();
     }
 }
 

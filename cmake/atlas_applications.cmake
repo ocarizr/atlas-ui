@@ -4,7 +4,7 @@ set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_c
 set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp
     apps/editor/editor_workspace_docks.cpp apps/editor/editor_workspace_commands.cpp
     apps/editor/editor_workspace_layouts.cpp apps/editor/designer_authoring.cpp
-    apps/editor/designer_inspector.cpp)
+    apps/editor/designer_inspector.cpp apps/editor/designer_widget_library.cpp)
 
 function(atlas_add_application target source output label argument)
     if(NOT label IN_LIST atlas_requested_components)
@@ -65,6 +65,7 @@ function(atlas_add_application target source output label argument)
         install(FILES ${editor_sources} "${editor_catalog}" DESTINATION bin/content/editor_tools)
         if(ATLAS_BUILD_WINDOWS_INTEGRATION)
             target_sources(${target} PRIVATE libs/platform/windows/editor/document_file.cpp
+                libs/platform/windows/editor/clipboard.cpp
                 libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp
                 libs/platform/windows/editor/project_palette_files.cpp
                 libs/platform/windows/editor/asset_dialog.cpp)

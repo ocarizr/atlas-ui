@@ -7,8 +7,57 @@
 
 namespace atlas::ui_content::detail
 {
+/// @brief Deduplicate widget assets used through both direct placements and collection aliases.
+std::set<assets::asset_ref> widget_sources(const document& source)
+{
+    std::set<assets::asset_ref> result;
+    for (const auto& entry : source.entry_templates)
+    {
+        result.insert(entry.source);
+    }
+
+    for (const auto& node : source.elements)
+    {
+        if (node.widget)
+        {
+            result.insert(*node.widget);
+        }
+    }
+
+    return result;
+}
+
+/// @brief Identify documents needing the direct-widget encoding extension.
+bool has_widget_instances(const document& source)
+{
+    return std::ranges::any_of(source.elements,
+                               [](const auto& node)
+                               {
+                                   return node.widget.has_value();
+                               });
+}
+
 namespace
 {
+/// @brief A placement owns no source-local children and cannot nest inside a widget definition.
+void validate_widget_instance(const document& source, const element& node)
+{
+    if (!node.widget)
+    {
+        return;
+    }
+
+    if (node.widget->type != assets::asset_type::widget || node.generation ||
+        !std::holds_alternative<ui::overlay_layout>(node.panel) ||
+        source.presentation.type == assets::asset_type::widget ||
+        std::ranges::find(source.elements, node.id, &element::parent) != source.elements.end())
+    {
+        throw std::invalid_argument("invalid widget instance ownership or type: " + node.id);
+    }
+
+    (void)assets::format_id(node.widget->id);
+}
+
 /// @brief Local generation names follow the same bounded ASCII vocabulary as authored IDs.
 bool generation_name(std::string_view name)
 {
@@ -109,7 +158,7 @@ void validate_item_properties(const element& node, const document& source,
 /// @brief Every boundary uses the same scoped identities, capacity and ownership validation.
 void validate_generation(const document& source)
 {
-    if (source.entry_templates.size() > 64)
+    if (source.entry_templates.size() > 64 || widget_sources(source).size() > 64)
     {
         throw std::invalid_argument("entry template limit exceeded");
     }
@@ -139,6 +188,7 @@ void validate_generation(const document& source)
 
     for (const auto& node : source.elements)
     {
+        validate_widget_instance(source, node);
         validate_item_properties(node, source, schema);
         if (!node.generation)
         {

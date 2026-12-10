@@ -33,6 +33,10 @@ key semantic_key(WPARAM native_key) noexcept
         case VK_LSHIFT:
         case VK_RSHIFT:
             return key::shift;
+        case VK_CONTROL:
+        case VK_LCONTROL:
+        case VK_RCONTROL:
+            return key::control;
         case VK_TAB:
             return key::tab;
         case VK_RETURN:

@@ -94,7 +94,8 @@ void read_generation_document(pugi::xml_node root, document& source)
         }
 
         if (std::string_view{root.attribute("version").value()} != "3" &&
-            std::string_view{root.attribute("version").value()} != "4")
+            std::string_view{root.attribute("version").value()} != "4" &&
+            std::string_view{root.attribute("version").value()} != "5")
         {
             throw std::invalid_argument("generation declarations require UI XML version 3");
         }

@@ -42,6 +42,51 @@ class native_assets_test : public testing::Test
     std::filesystem::path root = files.path().parent_path() / "content"; ///< Private origin.
 };
 
+/// @brief Place a project widget by catalog identity and keep its scope outside authored rows.
+TEST_F(native_assets_test, DesignerPlacesProjectWidgetByReference)
+{
+    write_editor_source(files.path(),
+                        R"(<ui version="2" kind="widget">
+                             <element id="badge" panel="leaf" width="32" height="16">
+                               <paint fill="true"/>
+                             </element>
+                           </ui>)");
+    auto repository = open_asset_repository(root, workers, {});
+    repository->begin({files.path(), {"widget", "badge.xml"}, assets::asset_type::widget});
+    ASSERT_TRUE(finish(*repository));
+    const auto reference = repository->snapshot().document().records.front().reference;
+    auto mount = mount_editor_assets(repository->snapshot(), root, workers, {});
+    document_session document{new_document(), {*mount}, mount};
+    editor_view view{document, workers, files.path(), {}};
+    view.enable_workspace_shell();
+    view.bind_assets(*repository, root);
+    auto channel = std::make_shared<accessibility::channel>();
+    view.bind_accessibility(channel);
+    const window::window_state state{1280, 900, 1};
+    const auto invoke = [&](std::string_view label)
+    {
+        (void)view.snapshot(state, {});
+        const auto snapshot = channel->read();
+        const auto found = std::ranges::find(snapshot->nodes(), label, &accessibility::node::name);
+        ASSERT_NE(found, snapshot->nodes().end());
+        ASSERT_TRUE(channel->request({found->id, accessibility::action::invoke}));
+        (void)view.snapshot(state, {});
+    };
+
+    invoke("Project widgets");
+    invoke("Add widget badge.xml");
+    ASSERT_EQ(document.document().elements.size(), 3U);
+    EXPECT_EQ(document.document().elements.back().widget, reference);
+    EXPECT_EQ(document.preview().size(), 4U);
+    EXPECT_TRUE(document.references_asset(reference));
+    EXPECT_FALSE(document.insert_element(element_type::visual, document.selected()));
+    ASSERT_TRUE(document.undo());
+    EXPECT_EQ(document.document().elements.size(), 2U);
+    EXPECT_TRUE(document.references_asset(reference));
+    ASSERT_TRUE(document.redo());
+    EXPECT_EQ(document.document().elements.back().widget, reference);
+}
+
 /// @brief A replacement between worker completion and owner collection cannot publish old metadata.
 TEST_F(native_assets_test, SourceReplacementAfterReadyInvalidatesPreparedImport)
 {

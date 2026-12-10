@@ -82,6 +82,11 @@ class document_session
                                hierarchy_position position) const;
     /// @brief Append a typed child using the parent’s rules.
     bool insert_element(element_type type, std::string_view parent);
+    /// @brief Insert an independent catalog-backed widget placement.
+    bool insert_widget(std::string_view parent, assets::asset_ref reference,
+                       std::string_view name = {});
+    /// @brief Check structural and catalog placement rules without opening the source.
+    std::string widget_rejection(assets::asset_ref reference, std::string_view parent) const;
     /// @brief Move a subtree according to the requested placement.
     bool move_element(std::string_view source, std::string_view destination,
                       hierarchy_position position);
@@ -98,6 +103,8 @@ class document_session
                        const std::function<void(ui_content::element&)>& edit);
     /// @brief Resolve a stable ID in the current isolated preview.
     [[nodiscard]] ui::element_handle preview_element(std::string_view id) const;
+    std::string
+    preview_owner(ui::element_handle target) const; ///< Map a rendered child to its editable owner.
     bool undo(); ///< Restore a retained authored revision and rebuild preview.
     bool redo(); ///< Reapply a retained authored revision and rebuild preview.
     /// @brief Validate selected semantics and commit one undoable source revision.

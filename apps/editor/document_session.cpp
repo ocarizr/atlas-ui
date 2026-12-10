@@ -137,7 +137,33 @@ ui::element_tree& document_session::preview()
 /// @brief Resolve an authored selection to its current preview handle.
 ui::element_handle document_session::preview_element(std::string_view id) const
 {
-    return preview_->find(id);
+    try
+    {
+        return preview_->find(id);
+    }
+    catch (const std::out_of_range&)
+    {
+        // A missing dependency can temporarily replace the ordinary preview.
+        return {};
+    }
+}
+
+/// @brief Walk from a generated child to the nearest editable placement.
+std::string document_session::preview_owner(ui::element_handle target) const
+{
+    auto& tree = preview_->tree();
+    while (target.generation && tree.contains(target))
+    {
+        if (auto id = preview_->authored_id(target);
+            find_element(document(), id) != document().elements.end())
+        {
+            return id;
+        }
+
+        target = tree.parent(target);
+    }
+
+    return document().elements.front().id;
 }
 
 /// @brief A restored saved revision clears dirty state.

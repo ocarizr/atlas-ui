@@ -10,6 +10,12 @@ namespace atlas::ui_content::detail
 {
 namespace
 {
+/// @brief A placement stores the exact typed widget asset ID.
+void widget_fields(fields& xml, assets::asset_ref& widget)
+{
+    xml.reference("asset", widget, assets::asset_type::widget);
+}
+
 /// @brief Decode an attribute-only section into its own typed element metadata.
 template <class T, class Codec> void read_section(pugi::xml_node node, T& target, Codec codec)
 {
@@ -35,6 +41,10 @@ bool read_metadata(pugi::xml_node node, element& target)
     if (kind == "generate")
     {
         read_section(node, target.generation.emplace(), generation_fields);
+    }
+    else if (kind == "widget")
+    {
+        read_section(node, target.widget.emplace(), widget_fields);
     }
     else if (kind == "drag-source")
     {
@@ -157,6 +167,11 @@ void write_element(pugi::xml_node node, const element& source)
     if (source.generation)
     {
         write_section(node, "generate", *source.generation, generation_fields);
+    }
+
+    if (source.widget)
+    {
+        write_section(node, "widget", *source.widget, widget_fields);
     }
 
     write_item_bindings(node, source);

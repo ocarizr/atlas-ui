@@ -1,8 +1,15 @@
 /** @file @brief SDK-free editor retains model tests without a filesystem backend. */
 #include "document_file.hpp"
+#include "editor_clipboard.hpp"
 
 namespace atlas::editor
 {
+/// @brief Keep portable authoring available without a platform clipboard.
+editor_clipboard native_editor_clipboard()
+{
+    return {};
+}
+
 /// @brief SDK-free builds do not invent a writable user configuration directory.
 std::filesystem::path editor_preferences_path()
 {

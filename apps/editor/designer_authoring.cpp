@@ -63,15 +63,23 @@ std::string drop_reason(const document_session& session, const control_action& a
                    : "Choose a container row for a new element";
     }
 
+    if (payload.type() == widget_payload)
+    {
+        return action.delta == 0 ? session.widget_rejection({assets::parse_id(payload.text()),
+                                                             assets::asset_type::widget},
+                                                            action.target)
+                                 : "Choose a container row for a new widget";
+    }
+
     return session.move_rejection(payload.text(), action.target, position(action.delta));
 }
 
 /// @brief Attach structural preflight to the window drag domain.
 void configure_drop(control& target, const document_session& session)
 {
-    target.destination =
-        ui::drop_target_options{{std::string{element_payload}, std::string{builtin_payload}},
-                                ui::drag_operations::copy_move};
+    target.destination = ui::drop_target_options{
+        {std::string{element_payload}, std::string{builtin_payload}, std::string{widget_payload}},
+        ui::drag_operations::copy_move};
     target.accepts = [&session, action = target.action](const ui::drag_event& event)
     {
         return drop_reason(session, action, event.payload).empty();
@@ -81,7 +89,8 @@ void configure_drop(control& target, const document_session& session)
 /// @brief Show a display name while retaining the ID in the command.
 std::string row_label(const ui_content::element& node)
 {
-    const auto type = std::holds_alternative<ui::leaf_layout>(node.panel) && node.texture
+    const auto type = node.widget ? "Widget"
+                      : std::holds_alternative<ui::leaf_layout>(node.panel) && node.texture
                           ? "Image"
                           : element_type_names.at(node.panel.index());
     return (node.name.empty() ? node.id : node.name) + " [" + type + "]";
@@ -170,6 +179,23 @@ std::vector<hierarchy_row> hierarchy_rows(const ui_content::document& document,
 
     return visible;
 }
+
+/// @brief Change the selected element's authored input policy in one transaction.
+bool toggle_interaction(document_session& session)
+{
+    return session.edit_element(session.selected(),
+                                [](auto& node)
+                                {
+                                    if (node.interaction)
+                                    {
+                                        node.interaction.reset();
+                                    }
+                                    else
+                                    {
+                                        node.interaction.emplace();
+                                    }
+                                });
+}
 } // namespace
 
 /// @brief Reset transient state when the document owner or selection changes.
@@ -208,6 +234,13 @@ void designer_authoring::leave()
     wrap_ = false;
     multi_select_ = false;
     selected_ids_.clear();
+    control_ = shift_ = false;
+}
+
+/// @brief Clipboard stays on the owner thread alongside the temporary draft.
+void designer_authoring::bind_clipboard(editor_clipboard clipboard)
+{
+    clipboard_ = std::move(clipboard);
 }
 
 /// @brief Reveal the selection by expanding its ancestors.
@@ -223,23 +256,47 @@ void designer_authoring::expand_selection(const document_session& session)
 
 /// @brief Arrange built-in choices as commands and drag sources.
 void designer_authoring::append_library(panel_plan& plan, ui::layout_rect bounds,
-                                        const document_session& session)
+                                        const document_session& session,
+                                        std::span<const assets::asset_record> records)
 {
     if (bounds.width < 132 || bounds.height < 60)
     {
         return;
     }
 
-    const auto reason = wrap_ ? std::string{} : session.insertion_rejection(session.selected());
-    const auto width = (bounds.width - 20) / 2;
-    for (std::size_t i = 0; i < element_type_names.size(); ++i)
+    const auto tab_width = (bounds.width - 20) / 2;
+    auto& builtins = command(plan, {bounds.x + 8, bounds.y + 28, tab_width, 23},
+                             "Built-in elements", "library-builtins");
+    builtins.display_label = "Built-in";
+    builtins.color_key = project_widgets_ ? "control" : "accent";
+    auto& widgets = command(plan, {bounds.x + 12 + tab_width, bounds.y + 28, tab_width, 23},
+                            "Project widgets", "library-widgets");
+    widgets.display_label = "Widgets";
+    widgets.color_key = project_widgets_ ? "accent" : "control";
+    const ui::layout_rect choices{bounds.x, bounds.y + 54, bounds.width, bounds.height - 54};
+    if (project_widgets_ && !wrap_)
     {
-        const auto row = i / 2;
-        const auto y = bounds.y + 30 + static_cast<float>(row) * 27;
-        if (y + 24 > bounds.y + bounds.height)
-        {
-            break;
-        }
+        append_widget_library(plan, choices, session, records);
+        return;
+    }
+
+    const auto reason = wrap_ ? std::string{} : session.insertion_rejection(session.selected());
+    const auto width = tab_width;
+    const auto all_rows = element_type_names.size() / 2;
+    const auto visible = static_cast<std::size_t>(std::max(0.F, choices.height / 27.F));
+    if (visible == 0)
+    {
+        return;
+    }
+
+    const auto rows = visible >= all_rows ? all_rows : std::max(std::size_t{1}, visible - 1);
+    builtin_page_ %= (all_rows - 1) / rows + 1;
+    const auto first = builtin_page_ * rows * 2;
+    const auto end = std::min(element_type_names.size(), first + rows * 2);
+    for (auto i = first; i < end; ++i)
+    {
+        const auto row = (i - first) / 2;
+        const auto y = choices.y + static_cast<float>(row) * 27;
 
         const auto type = std::string{element_type_names[i]};
         auto& item =
@@ -254,6 +311,13 @@ void designer_authoring::append_library(panel_plan& plan, ui::layout_rect bounds
                                                   ui::drag_operations::copy};
         }
     }
+
+    if (rows < all_rows && visible > 1)
+    {
+        const auto y = choices.y + static_cast<float>(rows) * 27;
+        command(plan, {bounds.x + 8, y, width, 23}, "More built-in types", "builtin-next")
+            .display_label = "More types";
+    }
 }
 
 /// @brief Present the current window onto the expanded or filtered hierarchy.
@@ -267,7 +331,7 @@ void designer_authoring::append_hierarchy(panel_plan& plan, ui::layout_rect boun
 
     auto& search = command(plan, {bounds.x + 8, bounds.y + 28, bounds.width - 16, 24},
                            "Search hierarchy", "search");
-    search.label += editing_ == "search" ? " | " + std::string{draft_.value()}
+    search.label += editing_ == "search" ? " | " + draft_label()
                     : search_.empty()    ? ""
                                          : " | " + search_;
     const auto visible = hierarchy_rows(session.document(), collapsed_, search_);
@@ -386,6 +450,11 @@ bool designer_authoring::execute(const control_action& action, document_session&
 void designer_authoring::execute_command(std::string_view target, document_session& session,
                                          std::string& status)
 {
+    if (execute_library_command(target, session, status))
+    {
+        return;
+    }
+
     if (target.starts_with("type:"))
     {
         const auto type = builtin(target.substr(5));
@@ -419,7 +488,7 @@ void designer_authoring::execute_command(std::string_view target, document_sessi
     {
         editing_ = "search";
         draft_.begin(search_);
-        replace_on_typing_ = true;
+        draft_.select_all();
     }
     else if (target == "up" || target == "down")
     {
@@ -463,22 +532,9 @@ void designer_authoring::execute_command(std::string_view target, document_sessi
     }
     else if (target == "interaction")
     {
-        const auto saved = session.edit_element(session.selected(),
-                                                [](auto& node)
-                                                {
-                                                    if (node.interaction)
-                                                    {
-                                                        node.interaction.reset();
-                                                    }
-                                                    else
-                                                    {
-                                                        node.interaction.emplace();
-                                                    }
-                                                });
-        if (!saved)
-        {
-            status = "Current document behavior requires this input configuration";
-        }
+        status = toggle_interaction(session)
+                     ? ""
+                     : "Current document behavior requires this input configuration";
     }
 }
 
@@ -498,7 +554,118 @@ bool designer_authoring::drop(const control_action& target, const ui::drop_reque
         return type && session.insert_element(*type, target.target);
     }
 
+    if (request.payload.type() == widget_payload)
+    {
+        return place_widget({assets::parse_id(request.payload.text()), assets::asset_type::widget},
+                            target.target, session, status);
+    }
+
     return session.move_element(request.payload.text(), target.target, position(target.delta));
+}
+
+/// @brief Reuse the exact structural policy for the on-screen pointer hint.
+std::string designer_authoring::describe_drop(const control_action& target,
+                                              const ui::drag_payload& payload,
+                                              const document_session& session) const
+{
+    if (payload.type() != builtin_payload && payload.type() != element_payload &&
+        payload.type() != widget_payload)
+    {
+        return {};
+    }
+
+    if (target.kind != control_kind::select && target.kind != control_kind::designer_drop)
+    {
+        return "Choose a hierarchy destination";
+    }
+
+    const auto reason = drop_reason(session, target, payload);
+    const auto placement = target.delta < 0 ? "Before " : target.delta > 0 ? "After " : "Inside ";
+    return placement + target.target + (reason.empty() ? "" : " | " + reason);
+}
+
+/// @brief Show the active caret or both ends of the selected range using the text shaper.
+std::string designer_authoring::draft_label() const
+{
+    const auto selected = draft_.selection();
+    auto label = std::string{draft_.value()};
+    if (selected.empty())
+    {
+        label.insert(draft_.caret(), "\u258f");
+    }
+    else
+    {
+        const auto first = static_cast<std::size_t>(selected.data() - draft_.value().data());
+        label.insert(first + selected.size(), "\u27e7");
+        label.insert(first, "\u27e6");
+    }
+
+    return label;
+}
+
+/// @brief Clipboard failures preserve both the draft and its current selection.
+bool designer_authoring::edit_key(input::key key, std::string& status)
+{
+    if (control_ && key == input::key::a)
+    {
+        draft_.select_all();
+        return true;
+    }
+
+    if (control_ && (key == input::key::c || key == input::key::x))
+    {
+        const auto selected = draft_.selection();
+        if (selected.empty())
+        {
+            return false;
+        }
+
+        if (!clipboard_.write || !clipboard_.write(selected))
+        {
+            status = "Clipboard is unavailable";
+        }
+        else if (key == input::key::x)
+        {
+            draft_.erase();
+        }
+
+        return true;
+    }
+
+    if (control_ && key == input::key::v)
+    {
+        const auto text = clipboard_.read ? clipboard_.read() : std::nullopt;
+        status = text && draft_.replace_selection(*text)
+                     ? ""
+                     : "Paste requires single-line text within the field limit";
+        return true;
+    }
+
+    switch (key)
+    {
+        case input::key::left:
+            draft_.move(input::text_motion::left, shift_);
+            break;
+        case input::key::right:
+            draft_.move(input::text_motion::right, shift_);
+            break;
+        case input::key::home:
+            draft_.move(input::text_motion::start, shift_);
+            break;
+        case input::key::end:
+            draft_.move(input::text_motion::end, shift_);
+            break;
+        case input::key::backspace:
+            draft_.backspace();
+            break;
+        case input::key::erase:
+            draft_.erase();
+            break;
+        default:
+            return false;
+    }
+
+    return true;
 }
 
 /// @brief Consume the draft owner’s keyboard events and forward the rest.
@@ -509,6 +676,23 @@ bool designer_authoring::input(std::span<const input::event> events,
     bool changed = false;
     for (auto event : events)
     {
+        const auto key = static_cast<input::key>(event.control);
+        const bool keyboard = event.device.kind == input::device_kind::keyboard &&
+                              event.kind == input::event_kind::control_changed;
+        if (event.kind == input::event_kind::focus_lost ||
+            event.kind == input::event_kind::source_reset)
+        {
+            control_ = shift_ = false;
+        }
+        else if (keyboard && key == input::key::control)
+        {
+            control_ = event.value.x != 0;
+        }
+        else if (keyboard && key == input::key::shift)
+        {
+            shift_ = event.value.x != 0;
+        }
+
         if (event.kind == input::event_kind::pointer_scroll &&
             contains(hierarchy, {event.position.x / scale, event.position.y / scale}))
         {
@@ -523,18 +707,11 @@ bool designer_authoring::input(std::span<const input::event> events,
             continue;
         }
 
-        const auto key = static_cast<input::key>(event.control);
         if (event.kind == input::event_kind::text_input)
         {
-            if (std::exchange(replace_on_typing_, false))
-            {
-                draft_.begin("");
-            }
-
             changed |= draft_.append(static_cast<char32_t>(event.control));
         }
-        else if (event.device.kind == input::device_kind::keyboard &&
-                 event.kind == input::event_kind::control_changed)
+        else if (keyboard)
         {
             if (event.value.x != 0 && key == input::key::enter)
             {
@@ -556,11 +733,15 @@ bool designer_authoring::input(std::span<const input::event> events,
                 editing_.clear();
                 changed = true;
             }
-            else if (event.value.x != 0 && key == input::key::backspace)
+            else if (event.value.x != 0 && key == input::key::tab)
             {
-                replace_on_typing_ = false;
-                draft_.backspace();
+                editing_.clear();
+                forwarded.push_back(event);
                 changed = true;
+            }
+            else if (event.value.x != 0)
+            {
+                changed |= edit_key(key, status);
             }
         }
         else

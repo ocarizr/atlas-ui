@@ -23,6 +23,19 @@ class generation_content_fixture : public testing::Test
                            "local counter = model.field('counter'); return {tick=function() "
                            "model.add_integer(counter,1) end}");
         texture_asset = add(source, assets::asset_type::texture, "entry.bin", "image");
+        standalone_widget =
+            add(source, assets::asset_type::widget, "standalone_widget.xml",
+                R"(<ui version="2" kind="widget"><element id="badge" panel="overlay" width="37"/>
+                 <element id="icon" parent="badge" panel="leaf" width="12" height="12"/>
+               </ui>)");
+        const auto asset = assets::format_id(standalone_widget.id);
+        standalone_view = add(
+            source, assets::asset_type::ui, "standalone_view.xml",
+            R"(<ui version="5" kind="ui"><element id="root" panel="vertical"/>
+                 <element id="first" parent="root" panel="overlay"><widget asset=")" +
+                asset +
+                R"("/></element><element id="second" parent="root" panel="overlay"><widget asset=")" +
+                asset + R"("/></element></ui>)");
         storage = std::make_unique<streaming::catalog_streamer>(
             jobs, assets::catalog::compile(std::move(source)), std::move(backing));
     } ///< IDs intentionally match the ordinary authored XML fixture references.
@@ -59,5 +72,7 @@ class generation_content_fixture : public testing::Test
     assets::asset_ref menu_asset{};                       ///< Generated host screen.
     assets::asset_ref script_asset{};  ///< Optional entry-local script in the same private mount.
     assets::asset_ref texture_asset{}; ///< Typed identity used for delayed completion admission.
+    assets::asset_ref standalone_widget{}; ///< Reusable source with no collection contract.
+    assets::asset_ref standalone_view{};   ///< Consumer with two independent placements.
 };
 } // namespace atlas::ui_content::tests

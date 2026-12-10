@@ -167,17 +167,20 @@ document read_document(pugi::xml_node root)
         }
     }
 
-    if (detail::has_generation(result) &&
-        std::string_view{root.attribute("version").value()} != "3" &&
-        std::string_view{root.attribute("version").value()} != "4")
+    const std::string_view version = root.attribute("version").value();
+    if (detail::has_generation(result) && version != "3" && version != "4" && version != "5")
     {
         throw std::invalid_argument("generation descriptors require UI XML version 3");
     }
 
-    if (detail::has_virtual_generation(result) &&
-        std::string_view{root.attribute("version").value()} != "4")
+    if (detail::has_virtual_generation(result) && version != "4" && version != "5")
     {
         throw std::invalid_argument("virtual generation requires UI XML version 4");
+    }
+
+    if (detail::has_widget_instances(result) && version != "5")
+    {
+        throw std::invalid_argument("widget instance placements require UI XML version 5");
     }
 
     detail::validate(result);
@@ -253,9 +256,12 @@ std::string write_xml(const document& source, const diagnostics::services& sinks
     pugi::xml_document xml;
     auto root = xml.append_child("ui");
     detail::write_presentation(root, source.presentation);
-    if (detail::has_generation(source))
+    const bool widgets = detail::has_widget_instances(source);
+    if (widgets || detail::has_generation(source))
     {
-        root.attribute("version").set_value(detail::has_virtual_generation(source) ? "4" : "3");
+        root.attribute("version").set_value(widgets                                  ? "5"
+                                            : detail::has_virtual_generation(source) ? "4"
+                                                                                     : "3");
         if (!root.attribute("kind"))
         {
             root.append_attribute("kind").set_value("ui");
