@@ -58,9 +58,14 @@ class editor_view::impl
     void compose_workspace(panel_plan& plan,
                            ui::layout_rect bounds);             ///< Document lifecycle chrome.
     panel_plan compose_workspace_shell(ui::layout_rect bounds); ///< Opt-in ribbon and docks.
+    /// @brief Append the document strip and return the top of the authoring surface.
+    float compose_document_tabs(panel_plan& plan, ui::layout_rect strip, const std::string& owner,
+                                bool viewing_flow);
     void compose_designer(panel_plan& plan); ///< Contextual Designer and Accessibility docks.
     bool
-    execute_workspace_shell(const control_action& action); ///< Validate and route shell intent.
+    execute_workspace_shell(const control_action& action);     ///< Validate and route shell intent.
+    void execute_ribbon_command(const control_action& action); ///< Change ribbon or dock state.
+    workspace_preferences& active_workspace_preferences();     ///< Require an enabled shell.
     void change_workspace(workspace_preferences next); ///< Persist preferences before publication.
     void remember_workspace_selection(); ///< Snapshot the departing mode's authored selection.
     void restore_workspace_selection(bool document_changed); ///< Revalidate the arriving selection.

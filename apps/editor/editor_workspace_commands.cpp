@@ -39,11 +39,23 @@ void resize_dock(dock_preferences& layout, std::size_t dock, std::string_view co
 }
 } // namespace
 
+/// @brief Workspace-only operations require the shell to be enabled.
+workspace_preferences& editor_view::impl::active_workspace_preferences()
+{
+    if (!workspace_shell)
+    {
+        throw std::logic_error("Workspace shell is unavailable");
+    }
+
+    return *workspace_shell;
+}
+
 /// @brief Preference writes are transactional and never touch an authored document owner.
 void editor_view::impl::change_workspace(workspace_preferences next)
 {
+    auto& current = active_workspace_preferences();
     next.restore_ribbon_context();
-    if (*workspace_shell == next)
+    if (current == next)
     {
         return;
     }
@@ -53,9 +65,9 @@ void editor_view::impl::change_workspace(workspace_preferences next)
         persist_workspace(write_workspace_preferences(next));
     }
 
-    if (workspace_shell->active != next.active)
+    if (current.active != next.active)
     {
-        const auto previous = static_cast<std::size_t>(workspace_shell->active);
+        const auto previous = static_cast<std::size_t>(current.active);
         const auto following = static_cast<std::size_t>(next.active);
         const auto focused = chrome ? chrome->focused_action() : std::nullopt;
         if (focused && (focused->kind != control_kind::workspace_shell ||
@@ -68,13 +80,13 @@ void editor_view::impl::change_workspace(workspace_preferences next)
             control_action{control_kind::workspace_shell, "mode:" + std::to_string(following)});
     }
 
-    *workspace_shell = next;
+    current = next;
 }
 
 /// @brief Snapshot the source selection before a mode or document transition.
 void editor_view::impl::remember_workspace_selection()
 {
-    const auto mode = workspace_shell->active;
+    const auto mode = active_workspace_preferences().active;
     if (mode == workspace_mode::designer || mode == workspace_mode::accessibility)
     {
         workspace_selections[{workspace ? workspace->active_id() : 0, mode}] = session().selected();
@@ -96,7 +108,7 @@ void editor_view::impl::restore_workspace_selection(bool document_changed)
     }
 
     const auto id = workspace ? workspace->active_id() : 0;
-    const auto found = workspace_selections.find({id, workspace_shell->active});
+    const auto found = workspace_selections.find({id, active_workspace_preferences().active});
     if (found != workspace_selections.end() &&
         std::ranges::find(session().document().elements, found->second, &ui_content::element::id) !=
             session().document().elements.end())
@@ -108,9 +120,9 @@ void editor_view::impl::restore_workspace_selection(bool document_changed)
 /// @brief Each action's encoded owner is checked again before touching its history.
 bool editor_view::impl::execute_workspace_shell(const control_action& action)
 {
-    auto next = *workspace_shell;
-    const auto index = static_cast<std::size_t>(next.active);
-    const bool viewing_flow = next.active == workspace_mode::flow && flow;
+    const auto& state = active_workspace_preferences();
+    const auto index = static_cast<std::size_t>(state.active);
+    const bool viewing_flow = state.active == workspace_mode::flow && flow;
     switch (action.kind)
     {
         case control_kind::save:
@@ -147,6 +159,7 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
 
                 if (viewing_flow)
                 {
+                    auto next = state;
                     next.active = workspace_mode::designer;
                     change_workspace(next);
                     restored_focus = action;
@@ -168,7 +181,7 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
         case control_kind::assets_search:
             return true;
         case control_kind::accessibility:
-            if (next.active == workspace_mode::accessibility)
+            if (state.active == workspace_mode::accessibility)
             {
                 return workspace_accessibility_fields.execute(action.target, session());
             }
@@ -177,11 +190,18 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
         case control_kind::unavailable:
             throw std::invalid_argument("The command's capability owner is unavailable");
         case control_kind::workspace_shell:
-            break;
+            execute_ribbon_command(action);
+            return true;
         default:
             return false;
     }
+}
 
+/// @brief Apply presentation-only commands without touching document history.
+void editor_view::impl::execute_ribbon_command(const control_action& action)
+{
+    auto next = active_workspace_preferences();
+    const auto index = static_cast<std::size_t>(next.active);
     const std::string_view target = action.target;
     const auto separator = target.find(':');
     const auto operation = target.substr(0, separator);
@@ -190,13 +210,13 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
         document_page = operation == "tabs-next"
                             ? document_page + 1
                             : document_page - std::min(document_page, std::size_t{1});
-        return true;
+        return;
     }
 
     if (operation == "dock-sizing")
     {
         dock_sizing_open = !dock_sizing_open;
-        return true;
+        return;
     }
 
     auto& docks = next.docks[index];
@@ -243,16 +263,16 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
     }
 
     change_workspace(next);
-    return true;
 }
 
 /// @brief Enable the prototype with a complete, validated preference candidate.
 void editor_view::enable_workspace_shell(std::string_view preferences,
                                          std::function<void(std::string_view)> persist)
 {
-    impl_->workspace_shell =
+    auto next =
         preferences.empty() ? workspace_preferences{} : parse_workspace_preferences(preferences);
-    impl_->workspace_shell->restore_ribbon_context();
+    next.restore_ribbon_context();
+    impl_->workspace_shell = next;
     impl_->persist_workspace = std::move(persist);
     impl_->chrome.reset();
 }

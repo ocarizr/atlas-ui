@@ -214,36 +214,7 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
         }
     }
 
-    if (plan.show_focus && initial_focus_ && plan.palette)
-    {
-        const auto target =
-            std::ranges::find_if(plan.controls,
-                                 [&](const auto& item)
-                                 {
-                                     return item.enabled && item.action == *initial_focus_;
-                                 });
-        if (target != plan.controls.end())
-        {
-            const auto [x, y, width, height] = target->bounds;
-            const auto slot = plan.palette->find("text");
-            constexpr auto line = 2.F;
-            if (width >= line && height >= line)
-            {
-                for (const auto rect : {ui::layout_rect{x, y, width, line},
-                                        ui::layout_rect{x, y + height - line, width, line},
-                                        ui::layout_rect{x, y, line, height},
-                                        ui::layout_rect{x + width - line, y, line, height}})
-                {
-                    const auto edge =
-                        make_element(tree_, root, {rect, plan.palette->color(slot), {}});
-                    auto appearance = tree_.paint(edge);
-                    appearance.layer = -1;
-                    tree_.set_paint(edge, appearance);
-                    colors_.emplace_back(edge, slot);
-                }
-            }
-        }
-    }
+    draw_focus_outline(plan, root);
 
     input_.configure_navigation();
     input_.configure_keyboard_activation();
@@ -279,6 +250,41 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
     text_begin_ = result->quads.size();
     append_labels(*result, plan, scale_, sinks);
     packet_ = std::move(result);
+}
+
+/// @brief Paint the retained logical focus action above the control surface.
+void panel_scene::draw_focus_outline(const panel_plan& plan, ui::element_handle root)
+{
+    if (!plan.show_focus || !initial_focus_ || !plan.palette)
+    {
+        return;
+    }
+
+    const auto& focus = *initial_focus_;
+    const auto target = std::ranges::find_if(plan.controls,
+                                             [&](const auto& item)
+                                             {
+                                                 return item.enabled && item.action == focus;
+                                             });
+    constexpr auto line = 2.F;
+    if (target == plan.controls.end() || target->bounds.width < line ||
+        target->bounds.height < line)
+    {
+        return;
+    }
+
+    const auto [x, y, width, height] = target->bounds;
+    const auto slot = plan.palette->find("text");
+    for (const auto rect :
+         {ui::layout_rect{x, y, width, line}, ui::layout_rect{x, y + height - line, width, line},
+          ui::layout_rect{x, y, line, height}, ui::layout_rect{x + width - line, y, line, height}})
+    {
+        const auto edge = make_element(tree_, root, {rect, plan.palette->color(slot), {}});
+        auto appearance = tree_.paint(edge);
+        appearance.layer = -1;
+        tree_.set_paint(edge, appearance);
+        colors_.emplace_back(edge, slot);
+    }
 }
 
 /// @brief Borrow the retained main/render handoff payload.

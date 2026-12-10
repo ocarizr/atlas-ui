@@ -214,26 +214,62 @@ ui_content::construction preview_options(streaming::catalog_streamer& storage,
     return result;
 }
 
-/// @brief Load per-user shell geometry through the same storage boundary as theme preferences.
-void open_workspace_preferences(editor_view& view, jobs::job_system& jobs,
-                                const diagnostics::services& sinks)
+/// @brief Write through the atomic editor storage boundary and propagate failures to the owner.
+struct workspace_preferences_writer
 {
+    std::filesystem::path path; ///< Resolved per-user preference file.
+
+    /// @brief Ensure the preference directory exists before replacing the file.
+    void operator()(std::string_view bytes) const
+    {
+        std::filesystem::create_directories(path.parent_path());
+        write_editor_source(path, bytes);
+    }
+};
+
+/// @brief Load per-user shell geometry when the prototype is enabled.
+void open_workspace_preferences(editor_view& view, const launch_options& options,
+                                jobs::job_system& jobs, const diagnostics::services& sinks)
+{
+    if (!options.workspace_shell)
+    {
+        return;
+    }
+
+    if (options.smoke)
+    {
+        view.enable_workspace_shell();
+        return;
+    }
+
     try
     {
-        const auto path = editor_preferences_path().parent_path() / "workspace.yaml";
+        auto path = editor_preferences_path().parent_path() / "workspace.yaml";
         const auto bytes = document_exists(path) ? read_editor_source(path, jobs, sinks) : "";
-        view.enable_workspace_shell(bytes,
-                                    [path](std::string_view updated)
-                                    {
-                                        std::filesystem::create_directories(path.parent_path());
-                                        write_editor_source(path, updated);
-                                    });
+        view.enable_workspace_shell(bytes, workspace_preferences_writer{std::move(path)});
     }
     catch (const std::exception& error)
     {
         diagnostics::write(sinks, diagnostics::log_level::warning, "editor.workspace",
                            error.what());
         view.enable_workspace_shell();
+    }
+}
+
+/// @brief Open each launch target using the explicitly selected recovery policy.
+void open_launch_documents(document_workspace& workspace, const launch_options& options)
+{
+    for (const auto& file : options.files)
+    {
+        const auto absolute = std::filesystem::absolute(file);
+        if (options.recover)
+        {
+            (void)workspace.open_recovery(absolute);
+        }
+        else
+        {
+            (void)workspace.open(absolute);
+        }
     }
 }
 
@@ -288,18 +324,7 @@ void run(const launch_options& options, const diagnostics::services& sinks)
                             : default_project_palette();
     document_workspace workspace{preview_options(*preview_sources, memory, sinks, colors),
                                  std::move(storage)};
-    for (const auto& file : options.files)
-    {
-        const auto absolute = std::filesystem::absolute(file);
-        if (options.recover)
-        {
-            (void)workspace.open_recovery(absolute);
-        }
-        else
-        {
-            (void)workspace.open(absolute);
-        }
-    }
+    open_launch_documents(workspace, options);
 
     const auto path = workspace.path();
     const tool_registry tools{{installed_tools_root(), options.smoke
@@ -338,18 +363,7 @@ void run(const launch_options& options, const diagnostics::services& sinks)
         load_flow_module(view, *options.flow_actions, repository->snapshot(), *preview_sources);
     }
 
-    if (options.workspace_shell)
-    {
-        if (options.smoke)
-        {
-            view.enable_workspace_shell();
-        }
-        else
-        {
-            open_workspace_preferences(view, workers, sinks);
-        }
-    }
-
+    open_workspace_preferences(view, options, workers, sinks);
     present_editor(view, workers, options, sinks);
 }
 } // namespace

@@ -24,7 +24,8 @@ class ribbon_row
 {
   public:
     /// @brief Start an independent strip at the requested logical height.
-    ribbon_row(panel_plan& plan, float width, float y) : plan_{plan}, right_{width - 8}, y_{y}
+    ribbon_row(panel_plan& plan, ui::layout_rect strip)
+        : plan_{plan}, right_{strip.width - 8}, y_{strip.y}
     {
     }
 
@@ -143,12 +144,80 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
             throw std::logic_error("Unknown ribbon group");
     }
 }
+
+/// @brief Show the available tabs and keep the collapse control beside them.
+void ribbon_tabs(ribbon_row& tabs, const workspace_preferences& state)
+{
+    for (std::size_t tab = 0; tab < ribbon_names.size(); ++tab)
+    {
+        if (state.ribbon_available(tab))
+        {
+            tabs.add(92, ribbon_names[tab], shell_command, "ribbon:" + std::to_string(tab), true,
+                     tab == state.ribbon && !state.ribbon_collapsed, {}, accessibility::role::tab);
+        }
+    }
+
+    tabs.add(112, state.ribbon_collapsed ? "Expand ribbon" : "Collapse ribbon", shell_command,
+             "ribbon-collapse");
+}
 } // namespace
+
+/// @brief Keep open document owners discoverable as the strip wraps or pages.
+float editor_view::impl::compose_document_tabs(panel_plan& plan, ui::layout_rect strip,
+                                               const std::string& owner, bool viewing_flow)
+{
+    ribbon_row documents{plan, strip};
+    if (!workspace)
+    {
+        documents.add(138, owner + (session().dirty() ? " *" : ""));
+        return documents.end();
+    }
+
+    const auto open = workspace->tabs();
+    const auto capacity = static_cast<std::size_t>(std::clamp((strip.width - 177) / 142, 1.F, 8.F));
+    const auto pages = (open.size() + capacity - 1) / capacity;
+    if (tab_owner != workspace->active_id())
+    {
+        tab_owner = workspace->active_id();
+        const auto active = std::ranges::find(open, tab_owner, &document_tab::id);
+        document_page = static_cast<std::size_t>(active - open.begin()) / capacity;
+    }
+
+    document_page = std::min(document_page, pages - 1);
+    if (viewing_flow && flow)
+    {
+        documents.add(138, owner + (flow->history().dirty() ? " *" : ""), shell_command, "mode:1",
+                      true, true, "Flow document", accessibility::role::tab);
+    }
+
+    if (pages > 1)
+    {
+        documents.add(53, "Previous tabs", shell_command, "tabs-previous", document_page > 0);
+    }
+
+    for (auto tab = document_page * capacity;
+         tab < std::min(open.size(), (document_page + 1) * capacity); ++tab)
+    {
+        const auto& item = open[tab];
+        const auto utf8 = item.path.u8string();
+        documents.add(138, filename(item.path) + (item.dirty ? " *" : ""),
+                      control_kind::document_tab, std::to_string(item.id), true,
+                      !viewing_flow && item.id == workspace->active_id(),
+                      {utf8.begin(), utf8.end()}, accessibility::role::tab);
+    }
+
+    if (pages > 1)
+    {
+        documents.add(53, "Next tabs", shell_command, "tabs-next", document_page + 1 < pages);
+    }
+
+    return documents.end();
+}
 
 /// @brief Reuse document and tool owners while changing their on-screen composition.
 panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
 {
-    auto& state = *workspace_shell;
+    const auto& state = active_workspace_preferences();
     const auto index = static_cast<std::size_t>(state.active);
     shell_visible = false;
     if (flow)
@@ -171,7 +240,7 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     const auto history_target = viewing_flow ? "flow" : document;
     const char* workspace_name = workspace_names[index];
 
-    ribbon_row identity{plan, bounds.width, 6};
+    ribbon_row identity{plan, {.y = 6, .width = bounds.width}};
     identity.add(184, std::string{"Atlas UI  |  "} + workspace_name);
     identity.add(178, owner);
     using enum accessibility::role;
@@ -192,76 +261,19 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
                      "Requires the isolated Play in Editor owner (#91)", button, glyphs[command]);
     }
 
-    ribbon_row tabs{plan, bounds.width, identity.end()};
-    for (std::size_t tab = 0; tab < ribbon_names.size(); ++tab)
-    {
-        if (state.ribbon_available(tab))
-        {
-            tabs.add(92, ribbon_names[tab], shell_command, "ribbon:" + std::to_string(tab), true,
-                     tab == state.ribbon && !state.ribbon_collapsed, {}, accessibility::role::tab);
-        }
-    }
-
-    tabs.add(112, state.ribbon_collapsed ? "Expand ribbon" : "Collapse ribbon", shell_command,
-             "ribbon-collapse");
+    ribbon_row tabs{plan, {.y = identity.end(), .width = bounds.width}};
+    ribbon_tabs(tabs, state);
     auto y = tabs.end();
     if (!state.ribbon_collapsed)
     {
-        ribbon_row groups{plan, bounds.width, y};
+        ribbon_row groups{plan, {.y = y, .width = bounds.width}};
         ribbon_commands(groups, state, workspace && workspace->size() > 1,
                         workspace && workspace->recovery_pending(), flow != nullptr,
                         dock_sizing_open);
         y = groups.end();
     }
 
-    ribbon_row documents{plan, bounds.width, y};
-    if (workspace)
-    {
-        const auto open = workspace->tabs();
-        const auto capacity =
-            static_cast<std::size_t>(std::clamp((bounds.width - 177) / 142, 1.F, 8.F));
-        const auto pages = (open.size() + capacity - 1) / capacity;
-        if (tab_owner != workspace->active_id())
-        {
-            tab_owner = workspace->active_id();
-            const auto active = std::ranges::find(open, tab_owner, &document_tab::id);
-            document_page = static_cast<std::size_t>(active - open.begin()) / capacity;
-        }
-
-        document_page = std::min(document_page, pages - 1);
-        if (viewing_flow)
-        {
-            documents.add(138, owner + (flow->history().dirty() ? " *" : ""), shell_command,
-                          "mode:1", true, true, "Flow document", accessibility::role::tab);
-        }
-
-        if (pages > 1)
-        {
-            documents.add(53, "Previous tabs", shell_command, "tabs-previous", document_page > 0);
-        }
-
-        for (auto tab = document_page * capacity;
-             tab < std::min(open.size(), (document_page + 1) * capacity); ++tab)
-        {
-            const auto& item = open[tab];
-            const auto utf8 = item.path.u8string();
-            documents.add(138, filename(item.path) + (item.dirty ? " *" : ""),
-                          control_kind::document_tab, std::to_string(item.id), true,
-                          !viewing_flow && item.id == workspace->active_id(),
-                          {utf8.begin(), utf8.end()}, accessibility::role::tab);
-        }
-
-        if (pages > 1)
-        {
-            documents.add(53, "Next tabs", shell_command, "tabs-next", document_page + 1 < pages);
-        }
-    }
-    else
-    {
-        documents.add(138, owner + (session().dirty() ? " *" : ""));
-    }
-
-    y = documents.end();
+    y = compose_document_tabs(plan, {.y = y, .width = bounds.width}, owner, viewing_flow);
     const ui::layout_rect area{8, y, std::max(1.F, bounds.width - 16),
                                std::max(1.F, bounds.height - y - 30)};
     workspace_geometry = arrange_workspace(area, state.docks[index]);
@@ -291,7 +303,7 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
 
     if (bounds.height >= y + 29)
     {
-        ribbon_row footer{plan, bounds.width, bounds.height - 26};
+        ribbon_row footer{plan, {.y = bounds.height - 26, .width = bounds.width}};
         footer.add(std::max(1.F, bounds.width - 16),
                    status.empty() ? owner + "  |  " + workspace_name : status);
     }

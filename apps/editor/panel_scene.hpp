@@ -36,6 +36,7 @@ class panel_scene
                  ui::paint_engine& painter); ///< Reuse layout.
 
   private:
+    void draw_focus_outline(const panel_plan& plan, ui::element_handle root); ///< Paint focus.
     std::vector<std::pair<ui::element_handle, ui::palette_slot>>
         colors_;                 ///< Resolved chrome slots.
     std::size_t tool_begin_ = 0; ///< Optional tool start.

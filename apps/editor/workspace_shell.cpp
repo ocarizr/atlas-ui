@@ -15,11 +15,18 @@ constexpr unsigned hidden_mask = (1U << (dock_names.size() + 1)) - 1U; ///< Know
 constexpr std::size_t view_tab = 3;       ///< Current home of the layout controls.
 constexpr std::size_t old_layout_tab = 4; ///< Layout tab in earlier version-one preferences.
 
-/// @brief Split the available space without introducing negative sizes in small windows.
-float pane(float available, float fraction, float preferred_minimum, float preferred_remainder)
+/// @brief Preferred minimum logical sizes on each side of a split.
+struct pane_limits
 {
-    const auto lower = std::min(preferred_minimum, available * 0.5F);
-    const auto upper = available - std::min(preferred_remainder, available * 0.5F);
+    float minimum;   ///< Preferred minimum for the first pane.
+    float remainder; ///< Preferred minimum for the remaining pane.
+};
+
+/// @brief Split the available space without introducing negative sizes in small windows.
+float pane(float available, float fraction, pane_limits limits)
+{
+    const auto lower = std::min(limits.minimum, available * 0.5F);
+    const auto upper = available - std::min(limits.remainder, available * 0.5F);
     return std::clamp(available * fraction, lower, upper);
 }
 
@@ -108,17 +115,18 @@ workspace_regions arrange_workspace(ui::layout_rect area, const dock_preferences
     const bool animations_open = !preferences.collapsed(workspace_dock::animations);
     const bool bottom_visible = !preferences.collapsed(workspace_dock::bottom) &&
                                 (content_open || animations_open) && area.height >= 220;
-    const auto horizontal = std::max(0.F, area.width - gap * (left_visible + right_visible));
-    const auto left = left_visible ? pane(horizontal, sizes[0], 132, 300) : 0;
+    const auto side_gaps = (left_visible ? gap : 0.F) + (right_visible ? gap : 0.F);
+    const auto horizontal = std::max(0.F, area.width - side_gaps);
+    const auto left = left_visible ? pane(horizontal, sizes[0], {132, 300}) : 0;
     const auto right =
         right_visible ? pane(horizontal - left,
-                             sizes[1] * horizontal / std::max(1.F, horizontal - left), 148, 140)
+                             sizes[1] * horizontal / std::max(1.F, horizontal - left), {148, 140})
                       : 0;
-    const auto bottom = bottom_visible ? pane(area.height - gap, sizes[2], 100, 120) : 0;
+    const auto bottom = bottom_visible ? pane(area.height - gap, sizes[2], {100, 120}) : 0;
     const auto top = area.height - (bottom_visible ? bottom + gap : 0);
     const auto library =
         left_visible && !preferences.collapsed(workspace_dock::library) && top >= 82
-            ? pane(top - gap, sizes[3], 34, 42)
+            ? pane(top - gap, sizes[3], {34, 42})
             : 0;
     const auto hierarchy_y = area.y + (library > 0 ? library + gap : 0);
     const auto preview_x = area.x + (left_visible ? left + gap : 0);
@@ -127,7 +135,7 @@ workspace_regions arrange_workspace(ui::layout_rect area, const dock_preferences
     const auto content = !bottom_visible || !content_open ? 0
                          : !animations_open || area.width < 320
                              ? area.width
-                             : pane(area.width - gap, sizes[4], 150, 150);
+                             : pane(area.width - gap, sizes[4], {150, 150});
     const auto animations_x = area.x + content + (content > 0 && content < area.width ? gap : 0);
     workspace_regions result{
         .surface = area,

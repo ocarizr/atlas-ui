@@ -58,9 +58,10 @@ void arrange_inspector_launchers(panel_plan& plan)
     {
         if (launcher(item))
         {
-            item.bounds = {area.x + 8.F + static_cast<float>(slot % columns) * column_width,
-                           top + static_cast<float>(slot / columns) * 28.F, column_width - 4.F,
-                           24.F};
+            const auto row = slot / columns;
+            const auto column = slot % columns;
+            item.bounds = {area.x + 8.F + static_cast<float>(column) * column_width,
+                           top + static_cast<float>(row) * 28.F, column_width - 4.F, 24.F};
             if (columns == 2 && item.action.kind == control_kind::generation)
             {
                 item.display_label = "Generation...";
@@ -89,7 +90,7 @@ void arrange_inspector_launchers(panel_plan& plan)
 void editor_view::impl::compose_designer(panel_plan& plan)
 {
     const auto& regions = workspace_geometry;
-    const auto mode = workspace_shell->active;
+    const auto mode = active_workspace_preferences().active;
     const auto index = static_cast<std::size_t>(mode);
     const bool accessibility = mode == workspace_mode::accessibility;
     auto& hierarchy_page = workspace_pages[index];

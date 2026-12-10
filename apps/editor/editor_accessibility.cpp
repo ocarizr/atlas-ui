@@ -48,8 +48,8 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     }
 
     auto* frame = accessibility ? &*accessibility : nullptr;
-    const auto mode =
-        impl_->workspace_shell ? impl_->workspace_shell->active : workspace_mode::designer;
+    const auto& preferences = impl_->workspace_shell;
+    const auto mode = preferences ? preferences->active : workspace_mode::designer;
     const bool designer = mode == workspace_mode::designer;
     const bool editing =
         (designer && ((impl_->project_palettes && impl_->project_palettes->input(events)) ||
