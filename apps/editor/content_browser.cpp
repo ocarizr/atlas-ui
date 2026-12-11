@@ -8,14 +8,17 @@ namespace atlas::editor
 {
 namespace
 {
-constexpr float row_height = 24;
-constexpr std::array<float, 4> button_color{0.14F, 0.21F, 0.30F, 1};
+constexpr float row_height = 24; ///< Height reserved for one dock row.
+constexpr std::array<float, 4> button_color{
+    0.14F, 0.21F, 0.30F, 1}; ///< Fallback control color when chrome has no palette.
 
+/// @brief Return the final component of a browser path.
 std::string_view filename(std::string_view path)
 {
     return path.substr(path.find_last_of('/') + 1);
 }
 
+/// @brief Return the enclosing folder within the browser.
 std::string_view parent(std::string_view path)
 {
     const auto slash = path.find_last_of('/');
@@ -25,23 +28,26 @@ std::string_view parent(std::string_view path)
 /// @brief Registered records keep their catalog type even for legacy raw extensions.
 struct browser_row
 {
-    std::string label;
-    std::string command;
-    const assets::asset_record* record = nullptr;
-    bool missing = false;
+    std::string label;   ///< Visible row description.
+    std::string command; ///< Command for folders, chips, and status rows.
+    const assets::asset_record* record =
+        nullptr;          ///< Borrowed catalog metadata for registered rows.
+    bool missing = false; ///< The source was absent from a complete scan.
 };
 
 /// @brief Place controls in dock-local coordinates and keep label styling consistent.
 struct dock_view
 {
-    panel_plan& plan;
-    ui::layout_rect bounds;
+    panel_plan& plan;       ///< Shared plan receiving the controls.
+    ui::layout_rect bounds; ///< Viewport reserved for the dock.
 
+    /// @brief Return the usable width after the dock insets.
     float width() const
     {
         return bounds.width - 8;
     }
 
+    /// @brief Append an actionable control at dock-local coordinates.
     void button(float x, float y, float w, std::string label, control_action action,
                 bool enabled = true) const
     {
@@ -52,6 +58,7 @@ struct dock_view
                                  .enabled = enabled});
     }
 
+    /// @brief Route a dock action by its command token.
     void command(float x, float y, float w, std::string label, std::string target,
                  bool enabled = true) const
     {
@@ -59,6 +66,7 @@ struct dock_view
                enabled);
     }
 
+    /// @brief Add a passive label to one row.
     void note(float y, std::string label) const
     {
         plan.controls.push_back({{bounds.x + 4, bounds.y + y, width(), row_height - 2},
@@ -67,6 +75,7 @@ struct dock_view
     }
 };
 
+/// @brief Show asset types as paginated checkbox controls.
 void append_type_filters(const dock_view& dock, const content_types& types, std::size_t& page)
 {
     const auto width = dock.width();
@@ -96,6 +105,7 @@ void append_type_filters(const dock_view& dock, const content_types& types, std:
     }
 }
 
+/// @brief Show navigable ancestors or a compact Up control.
 void append_breadcrumb(const dock_view& dock, std::string_view folder)
 {
     const auto width = dock.width();
@@ -106,6 +116,7 @@ void append_breadcrumb(const dock_view& dock, std::string_view folder)
     {
         crumbs.push_back(crumb);
     }
+
     crumbs.push_back({});
     if (crumbs.size() > crumb_slots)
     {
@@ -115,6 +126,7 @@ void append_breadcrumb(const dock_view& dock, std::string_view folder)
             crumbs.push_back({});
         }
     }
+
     const auto crumb_width = crumbs_width / static_cast<float>(crumbs.size());
     float x = 0;
     for (const auto crumb : crumbs | std::views::reverse)
@@ -129,12 +141,15 @@ void append_breadcrumb(const dock_view& dock, std::string_view folder)
                          crumb.empty() ? "Assets" : std::string{filename(crumb)},
                          "folder:" + std::string{crumb});
         }
+
         dock.plan.controls.back().help = "Assets/" + std::string{crumb};
         x += crumb_width;
     }
+
     dock.command(width - 64, 52, 64, "Next", "next");
 }
 
+/// @brief Combine loose and registered sources with folder and query filters.
 std::vector<browser_row> collect_rows(const content_listing& files, const content_query& query,
                                       std::string_view folder,
                                       std::span<const assets::asset_record> records,
@@ -154,16 +169,19 @@ std::vector<browser_row> collect_rows(const content_listing& files, const conten
             present.insert(fold_content_name(entry.path));
         }
     }
+
     std::ranges::sort(folders, {}, &browser_row::label);
     std::vector<browser_row> rows;
     if (!status.empty() && status != "Ready")
     {
         rows.push_back({std::string{status}, "dismiss-status"});
     }
+
     if (!query.names.empty())
     {
         rows.push_back({query.names + " x", "clear-names"});
     }
+
     for (std::size_t index = 0; index < content_type_count; ++index)
     {
         if (query.types.test(index))
@@ -173,11 +191,13 @@ std::vector<browser_row> collect_rows(const content_listing& files, const conten
             rows.push_back({type + " x", "type:" + type});
         }
     }
+
     const bool searching = query.types.any() || !query.names.empty();
     if (!searching)
     {
         rows.insert(rows.end(), folders.begin(), folders.end());
     }
+
     const auto first_file = rows.size();
     for (const auto& item : records)
     {
@@ -196,6 +216,7 @@ std::vector<browser_row> collect_rows(const content_listing& files, const conten
         {
             continue;
         }
+
         const auto type =
             assets::parse_type(std::string_view{entry.path}.substr(0, entry.path.find('/')));
         if (query.matches(type, filename(entry.path)))
@@ -207,22 +228,27 @@ std::vector<browser_row> collect_rows(const content_listing& files, const conten
                  {}});
         }
     }
+
     if (searching && rows.size() == first_file)
     {
         rows.push_back({"No matching files", {}});
     }
+
     if (searching)
     {
         rows.insert(rows.end(), folders.begin(), folders.end());
     }
+
     if (files.truncated)
     {
         rows.push_back({"File listing limited. Open a subfolder to continue.", {}});
     }
+
     return rows;
 }
 } // namespace
 
+/// @brief Compose search, menus, and import state for the dock.
 void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
 {
     if (bounds.width < 150 || bounds.height < 100)
@@ -252,6 +278,7 @@ void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
         {
             dock.note(76, status_);
         }
+
         return;
     }
 
@@ -271,6 +298,7 @@ void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
         {
             dock.note(76, "Destination: Assets/" + folder_);
         }
+
         return;
     }
 
@@ -290,6 +318,7 @@ void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
     append_content_results(plan, bounds);
 }
 
+/// @brief Append the breadcrumb, history controls, and result page.
 void asset_panel::append_content_results(panel_plan& plan, ui::layout_rect bounds)
 {
     const dock_view dock{plan, bounds};

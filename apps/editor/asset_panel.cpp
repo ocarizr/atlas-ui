@@ -117,6 +117,7 @@ void asset_panel::append_rows(panel_plan& plan, ui::layout_rect bounds, std::siz
     }
 }
 
+/// @brief Render one catalog row with its stable selection and eligible drag offer.
 void asset_panel::append_asset_row(panel_plan& plan, ui::layout_rect bounds,
                                    const assets::asset_record& record, bool missing,
                                    const std::string& label)
@@ -220,6 +221,7 @@ bool asset_panel::poll(document_workspace* documents, jobs::job_system& jobs,
         {
             active_import_.clear();
         }
+
         return !repository_.busy();
     }
     catch (const std::exception& error)

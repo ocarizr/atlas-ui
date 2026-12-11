@@ -16,6 +16,7 @@ struct path_boundary
     const std::filesystem::path& candidate; ///< Path to authorize.
 };
 
+/// @brief Identify symbolic links and junctions before walking a source path.
 bool reparse_point(const std::filesystem::path& path)
 {
     const auto attributes = GetFileAttributesW(path.c_str());
@@ -265,6 +266,7 @@ std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const assets::c
     {
         type.directory = contained({origin, type.directory});
     }
+
     return std::make_shared<streaming::catalog_streamer>(
         jobs, catalog, streaming::prepare_loose_mount(catalog, roots, sinks),
         streaming::streamer_limits{}, nullptr, sinks);

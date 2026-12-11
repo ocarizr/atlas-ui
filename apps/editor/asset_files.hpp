@@ -16,20 +16,22 @@ choose_asset_file(const std::filesystem::path& initial, bool destination);
 /// @brief Paths are relative to the current typed workspace and use UTF-8.
 struct content_source
 {
-    std::string path;
-    bool directory = false;
+    std::string path;       ///< Relative path encoded in UTF-8.
+    bool directory = false; ///< Folder entry when true.
 };
 
+/// @brief Bound the metadata returned for a browsing scope.
 struct content_listing
 {
-    std::vector<content_source> entries;
-    bool truncated = false;
+    std::vector<content_source> entries; ///< Entries reachable inside the authorized roots.
+    bool truncated = false;              ///< The scan reached its entry budget.
 };
 
 /// @brief Read bounded directory metadata without following directory or file links.
 [[nodiscard]] content_listing list_editor_content(const std::filesystem::path& root,
                                                   std::string_view folder);
 
+/// @brief Decode a UTF-8 browser path without using the system code page.
 [[nodiscard]] inline std::filesystem::path content_file_path(std::string_view path)
 {
     return std::filesystem::path{std::u8string{path.begin(), path.end()}};

@@ -8,7 +8,7 @@ namespace atlas::editor
 {
 namespace
 {
-constexpr std::string_view whitespace = " \t\r\n";
+constexpr std::string_view whitespace = " \t\r\n"; ///< Separators between query terms.
 
 /// @brief Translate glob wildcards while keeping every other character literal.
 std::string glob_regex(std::string_view glob)
@@ -69,6 +69,7 @@ std::string read_value(std::string_view& query, std::string& error)
     return value;
 }
 
+/// @brief Compile a single partial-name, glob, or regex predicate.
 void append_name_filter(content_query& output, std::string_view field, const std::string& value)
 {
     if (field == "name")
@@ -117,10 +118,12 @@ void append_type_filter(content_query& output, std::string_view value)
             return;
         }
     }
+
     output.error = "Unknown asset type: " + name;
 }
 } // namespace
 
+/// @brief Fold the portable ASCII filename alphabet without locale rules.
 std::string fold_content_name(std::string_view name)
 {
     std::string result{name};
@@ -132,6 +135,7 @@ std::string fold_content_name(std::string_view name)
     return result;
 }
 
+/// @brief Match a scope at a complete folder component boundary.
 bool content_in_folder(std::string_view path, std::string_view folder)
 {
     return folder.empty() ||
@@ -139,6 +143,7 @@ bool content_in_folder(std::string_view path, std::string_view folder)
             fold_content_name(path.substr(0, folder.size())) == fold_content_name(folder));
 }
 
+/// @brief Apply the name predicates and selected types for a valid query.
 bool content_query::matches(assets::asset_type type, std::string_view name) const
 {
     return error.empty() && (types.none() || types.test(static_cast<std::size_t>(type))) &&
@@ -151,6 +156,7 @@ bool content_query::matches(assets::asset_type type, std::string_view name) cons
 
 namespace
 {
+/// @brief Serialize the name terms and canonical type selection.
 std::string format_query(std::string result, const content_types& selection)
 {
     for (std::size_t index = 0; index < selection.size(); ++index)
@@ -161,14 +167,17 @@ std::string format_query(std::string result, const content_types& selection)
             {
                 result += ' ';
             }
+
             result += "type:";
             result += assets::format_type(static_cast<assets::asset_type>(index));
         }
     }
+
     return result;
 }
 } // namespace
 
+/// @brief Apply a single checkbox toggle to the query text.
 std::string content_query::with_type_toggled(assets::asset_type type) const
 {
     auto selection = types;
@@ -176,11 +185,13 @@ std::string content_query::with_type_toggled(assets::asset_type type) const
     return format_query(names, selection);
 }
 
+/// @brief Clear name terms while retaining type selection.
 std::string content_query::without_names() const
 {
     return format_query({}, types);
 }
 
+/// @brief Parse search terms and retain diagnostics for incomplete input.
 content_query parse_content_query(std::string_view query)
 {
     content_query output;
@@ -212,6 +223,7 @@ content_query parse_content_query(std::string_view query)
         {
             break;
         }
+
         if (value.empty())
         {
             output.error = "Search terms require a value";
@@ -229,8 +241,10 @@ content_query parse_content_query(std::string_view query)
         {
             output.names += ' ';
         }
+
         output.names += start.substr(0, start.size() - query.size());
     }
+
     return output;
 }
 } // namespace atlas::editor

@@ -69,6 +69,7 @@ class asset_repository
     asset_repository& operator=(const asset_repository&) = delete;  ///< Preserve owner identity.
     [[nodiscard]] const assets::catalog& snapshot() const noexcept; ///< Current saved metadata.
 
+    /// @brief Resolve a source locator through the authorized store.
     [[nodiscard]] std::filesystem::path locate(const assets::source_locator& source) const
     {
         return storage_->locate(source);

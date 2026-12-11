@@ -216,6 +216,7 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
     {
         files_.reset();
     }
+
     return true;
 }
 } // namespace atlas::editor

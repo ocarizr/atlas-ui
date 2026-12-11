@@ -6,6 +6,7 @@
 
 namespace atlas::editor
 {
+/// @brief Check which extensions the type root accepts.
 bool supports_content_source(assets::asset_type type, const std::filesystem::path& path)
 {
     const auto suffix = path.extension().u8string();
@@ -32,6 +33,7 @@ bool supports_content_source(assets::asset_type type, const std::filesystem::pat
     }
 }
 
+/// @brief Stage the destination and reject collisions before acquisition.
 asset_transfer plan_content_import(const asset_repository& repository, std::string_view folder,
                                    const std::filesystem::path& source)
 {
@@ -67,18 +69,21 @@ asset_transfer plan_content_import(const asset_repository& repository, std::stri
         {
             throw std::invalid_argument("Asset destination is occupied: " + request.target.path);
         }
+
         request.copy = false;
     }
 
     return request;
 }
 
+/// @brief Replace the compiled filters after a query edit.
 void asset_panel::change_content_query()
 {
     content_page_ = 0;
     content_query_ = parse_content_query(dock_query_.value());
 }
 
+/// @brief Open the picker only for an explicit import inside a typed folder.
 void asset_panel::prepare_content_import()
 {
     menu_ = content_menu::closed;
@@ -86,12 +91,14 @@ void asset_panel::prepare_content_import()
     {
         throw std::invalid_argument("Open a type folder to choose an import destination");
     }
+
     if (const auto source = choose_asset_file(root_ / content_file_path(folder_), false))
     {
         import_ = plan_content_import(repository_, folder_, *source);
     }
 }
 
+/// @brief Dispatch navigation, filter changes, and staged import actions.
 void asset_panel::content_command(std::string_view command)
 {
     if (command == "add" || command == "filters")
@@ -132,6 +139,7 @@ void asset_panel::content_command(std::string_view command)
         {
             throw std::invalid_argument("Content Browser folder is unavailable");
         }
+
         folder_ = destination;
         files_.reset();
         selected_.reset();
@@ -164,6 +172,7 @@ void asset_panel::content_command(std::string_view command)
         {
             repository_.cancel();
         }
+
         status_ = "Import canceled";
     }
     else if (command == "move")

@@ -4,6 +4,7 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Verify that typed terms and checkbox toggles produce the same selection.
 TEST(content_query_test, TypedAndCheckboxFiltersShareSelection)
 {
     using enum assets::asset_type;
@@ -18,6 +19,7 @@ TEST(content_query_test, TypedAndCheckboxFiltersShareSelection)
     EXPECT_TRUE(parse_content_query("").matches(palette, "theme.xml"));
 }
 
+/// @brief Interpret glob or regex syntax only when expressly requested.
 TEST(content_query_test, NameSearchOnlyInterpretsExplicitPatterns)
 {
     using enum assets::asset_type;
@@ -29,6 +31,7 @@ TEST(content_query_test, NameSearchOnlyInterpretsExplicitPatterns)
     EXPECT_FALSE(parse_content_query("name-glob:button?.png").matches(texture, "button12.png"));
 }
 
+/// @brief Report malformed queries and bound nested regex repetitions.
 TEST(content_query_test, InvalidQueriesAndExpensivePatterns)
 {
     using enum assets::asset_type;
@@ -41,6 +44,7 @@ TEST(content_query_test, InvalidQueriesAndExpensivePatterns)
     EXPECT_FALSE(regex.matches(texture, std::string(512, 'a')));
 }
 
+/// @brief Keep matching inside complete folder boundaries.
 TEST(content_query_test, FolderScopeUsesComponentBoundaries)
 {
     EXPECT_TRUE(content_in_folder("Buttons/large/icon.png", "buttons"));

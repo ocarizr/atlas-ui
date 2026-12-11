@@ -42,6 +42,7 @@ class native_assets_test : public testing::Test
     std::filesystem::path root = files.path().parent_path() / "content"; ///< Private origin.
 };
 
+/// @brief Open the Add menu without starting acquisition or selecting a file.
 TEST_F(native_assets_test, ContentDockOpensAddChoicesWithoutPickingAFile)
 {
     auto repository = open_asset_repository(root, workers, {});
@@ -64,6 +65,7 @@ TEST_F(native_assets_test, ContentDockOpensAddChoicesWithoutPickingAFile)
     EXPECT_TRUE(repository->snapshot().document().records.empty());
 }
 
+/// @brief Toggle type selection through the accessibility channel.
 TEST_F(native_assets_test, ContentTypeCheckboxesExposeAndToggleTheirCheckedState)
 {
     auto repository = open_asset_repository(root, workers, {});
@@ -93,6 +95,7 @@ TEST_F(native_assets_test, ContentTypeCheckboxesExposeAndToggleTheirCheckedState
     invoke("[ ] texture", false);
 }
 
+/// @brief Distinguish loose files and keep searches within the selected branch.
 TEST_F(native_assets_test, ContentDockScopesSearchAndDistinguishesLooseFiles)
 {
     write_editor_source(files.path(), "abc");
@@ -134,6 +137,7 @@ TEST_F(native_assets_test, ContentDockScopesSearchAndDistinguishesLooseFiles)
                                  .control = static_cast<unsigned>(letter)};
         ASSERT_TRUE(panel.search_input({&event, 1}));
     }
+
     panel_plan filtered;
     panel.append_dock(filtered, bounds);
     EXPECT_TRUE(has(filtered, "texture/buttons/primary.png"));
@@ -141,6 +145,7 @@ TEST_F(native_assets_test, ContentDockScopesSearchAndDistinguishesLooseFiles)
     EXPECT_FALSE(has(filtered, "texture/other/primary.png"));
 }
 
+/// @brief Keep typed destinations, cancellation, and collisions inside the catalog transaction.
 TEST_F(native_assets_test, ContentImportUsesTypedFolderAndPreservesBytesOnRejection)
 {
     const auto source = files.path().parent_path() / "icon.png";
@@ -169,6 +174,7 @@ TEST_F(native_assets_test, ContentImportUsesTypedFolderAndPreservesBytesOnReject
     EXPECT_TRUE(repository->snapshot().document().records.empty());
 }
 
+/// @brief Reject linked folders without writing into their external targets.
 TEST_F(native_assets_test, ContentBrowserCannotTraverseDirectoryLinks)
 {
     auto repository = open_asset_repository(root, workers, {});
