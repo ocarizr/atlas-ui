@@ -5,9 +5,12 @@
 
 namespace atlas::editor
 {
+/// @brief Resolve a document argument relative to the selected project and validate its source
+/// root.
 [[nodiscard]] std::filesystem::path
 project_document_path(const application::project_descriptor& project,
                       const std::filesystem::path& path);
+/// @brief Wrap editor persistence in the project document authorization policy.
 [[nodiscard]] document_storage
 make_project_document_storage(const application::project_descriptor& project,
                               jobs::job_system& jobs, const diagnostics::services& sinks);

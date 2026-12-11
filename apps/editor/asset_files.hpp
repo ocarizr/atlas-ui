@@ -9,6 +9,7 @@ namespace atlas::editor
 [[nodiscard]] std::unique_ptr<asset_repository>
 open_asset_repository(const std::filesystem::path& root, jobs::job_system& jobs,
                       const diagnostics::services& sinks);
+/// @brief Open the validated typed roots and project-owned catalog for authoring.
 [[nodiscard]] std::unique_ptr<asset_repository>
 open_asset_repository(const application::project_descriptor& project, jobs::job_system& jobs,
                       const diagnostics::services& sinks);
@@ -19,6 +20,7 @@ choose_asset_file(const std::filesystem::path& directory, bool destination);
 [[nodiscard]] std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const assets::catalog& catalog, const std::filesystem::path& root,
                     jobs::job_system& jobs, const diagnostics::services& sinks);
+/// @brief Snapshot a repository using its configured project roots when available.
 [[nodiscard]] std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const asset_repository& repository, const std::filesystem::path& legacy_root,
                     jobs::job_system& jobs, const diagnostics::services& sinks);

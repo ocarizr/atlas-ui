@@ -34,6 +34,7 @@ class asset_store
     /// @brief Reject unauthorized roots, traversal and links that escape the workspace.
     virtual std::filesystem::path locate(const assets::source_locator& source) const = 0;
 
+    /// @brief Expose the descriptor when this store owns an external project.
     virtual const application::project_descriptor* project_layout() const noexcept
     {
         return nullptr;
@@ -76,11 +77,13 @@ class asset_repository
     asset_repository& operator=(const asset_repository&) = delete;  ///< Preserve owner identity.
     [[nodiscard]] const assets::catalog& snapshot() const noexcept; ///< Current saved metadata.
 
+    /// @brief Return the project layout provided by the storage adapter.
     [[nodiscard]] const application::project_descriptor* project_layout() const noexcept
     {
         return storage_->project_layout();
     }
 
+    /// @brief Resolve a locator through the repository's authorized storage.
     [[nodiscard]] std::filesystem::path locate(const assets::source_locator& source) const
     {
         return storage_->locate(source);

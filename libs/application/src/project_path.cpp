@@ -8,6 +8,7 @@ namespace atlas::application
 {
 namespace
 {
+/// @brief Fold ASCII path characters without depending on the process locale.
 std::string fold(std::string value)
 {
     std::ranges::transform(value, value.begin(),
@@ -20,6 +21,7 @@ std::string fold(std::string value)
     return value;
 }
 
+/// @brief Compare path components as UTF-8 with an ASCII case fold.
 bool same_component(const std::filesystem::path& a, const std::filesystem::path& b)
 {
     const auto left = a.generic_u8string();
@@ -28,6 +30,7 @@ bool same_component(const std::filesystem::path& a, const std::filesystem::path&
 }
 } // namespace
 
+/// @brief Reject ambiguous filesystem syntax before comparing paths.
 bool project_paths::portable_segment(std::string_view value)
 {
     if (value.empty() || value.size() > 255 || value.ends_with('.') ||
@@ -37,6 +40,7 @@ bool project_paths::portable_segment(std::string_view value)
     {
         return false;
     }
+
     const auto name = fold(std::string{value});
     const auto stem = std::string_view{name}.substr(0, name.find('.'));
     return name != ".git" && stem != "con" && stem != "prn" && stem != "aux" && stem != "nul" &&
@@ -44,6 +48,7 @@ bool project_paths::portable_segment(std::string_view value)
              stem.back() >= '0' && stem.back() <= '9');
 }
 
+/// @brief Test ancestor or equality by complete path components.
 bool project_paths::covers(const std::filesystem::path& directory,
                            const std::filesystem::path& path)
 {
@@ -52,6 +57,7 @@ bool project_paths::covers(const std::filesystem::path& directory,
     return difference.first == directory.end();
 }
 
+/// @brief Validate descendant paths and reject filesystem aliases.
 std::filesystem::path authorize_project_path(const std::filesystem::path& root,
                                              const std::filesystem::path& path)
 {
@@ -82,9 +88,11 @@ std::filesystem::path authorize_project_path(const std::filesystem::path& root,
     {
         throw std::invalid_argument("Project paths cannot traverse filesystem aliases");
     }
+
     return current;
 }
 
+/// @brief Authorize a source path against both the project and its type root.
 std::filesystem::path authorize_project_source(const project_descriptor& project,
                                                std::string_view key,
                                                const std::filesystem::path& path)
@@ -95,6 +103,7 @@ std::filesystem::path authorize_project_source(const project_descriptor& project
     {
         throw std::invalid_argument("Asset path is outside its project source root");
     }
+
     return actual;
 }
 } // namespace atlas::application

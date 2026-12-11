@@ -68,11 +68,13 @@ class native_asset_store final : public asset_store
             return application::authorize_project_source(
                 *project_, source.root, project_->source_root(source.root) / source.path);
         }
+
         (void)assets::parse_type(source.root);
         const auto typed_root = contained({root_, root_ / source.root});
         return contained({typed_root, typed_root / std::filesystem::path{source.path}});
     } ///< Directory links are resolved before source access.
 
+    /// @brief Expose the validated project mapping when the store owns an external project.
     const application::project_descriptor* project_layout() const noexcept override
     {
         return project_ ? &*project_ : nullptr;
@@ -111,7 +113,8 @@ class native_asset_store final : public asset_store
     std::filesystem::path root_;  ///< Canonical origin independent of the current directory.
     jobs::job_system& jobs_;      ///< Application's one worker pool.
     diagnostics::services sinks_; ///< Logs and profiling are injected.
-    std::optional<application::project_descriptor> project_;
+    std::optional<application::project_descriptor>
+        project_; ///< Optional descriptor that defines the store's source and catalog paths.
 };
 
 /// @brief The same fixed type vocabulary owns directories for editor authoring and preview.
@@ -172,10 +175,12 @@ open_asset_repository(const application::project_descriptor& project, jobs::job_
         std::filesystem::create_directories(
             application::authorize_project_path(project.root(), path));
     }
+
     if (!exists)
     {
         storage->publish(initial);
     }
+
     return repository;
 }
 
@@ -191,6 +196,7 @@ std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const assets::c
         streaming::streamer_limits{}, nullptr, sinks);
 }
 
+/// @brief Mount the snapshot against its external layout or the standalone root.
 std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const asset_repository& repository, const std::filesystem::path& legacy_root,
                     jobs::job_system& jobs, const diagnostics::services& sinks)
@@ -202,6 +208,7 @@ mount_editor_assets(const asset_repository& repository, const std::filesystem::p
             application::prepare_project_mount(*project, repository.snapshot(), sinks),
             streaming::streamer_limits{}, nullptr, sinks);
     }
+
     return mount_editor_assets(repository.snapshot(), legacy_root, jobs, sinks);
 }
 } // namespace atlas::editor

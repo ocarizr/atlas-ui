@@ -4,6 +4,7 @@
 
 namespace atlas::application
 {
+/// @brief Stream the bounded catalog XML for the selected project.
 assets::catalog read_project_catalog(const project_descriptor& project, jobs::job_system& jobs,
                                      const diagnostics::services& sinks)
 {
@@ -13,6 +14,7 @@ assets::catalog read_project_catalog(const project_descriptor& project, jobs::jo
     {
         throw std::invalid_argument("Empty or oversized project catalog");
     }
+
     streaming::asset_streamer storage{jobs, {{"project_catalog", source}}, limits, {}, sinks};
     std::string xml;
     storage
@@ -23,6 +25,7 @@ assets::catalog read_project_catalog(const project_descriptor& project, jobs::jo
                   {
                       std::rethrow_exception(*error);
                   }
+
                   const auto& bytes =
                       *std::get<std::shared_ptr<const streaming::asset_bytes>>(result);
                   xml.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -31,6 +34,7 @@ assets::catalog read_project_catalog(const project_descriptor& project, jobs::jo
     return assets::read_xml({xml}, sinks);
 }
 
+/// @brief Validate source ownership and prepare the immutable read mount.
 streaming::storage_mount prepare_project_mount(const project_descriptor& project,
                                                const assets::catalog& catalog,
                                                const diagnostics::services& sinks)
@@ -46,6 +50,7 @@ streaming::storage_mount prepare_project_mount(const project_descriptor& project
             throw std::invalid_argument("Catalog source root does not match asset type: " +
                                         source.root);
         }
+
         const auto& root = project.source_root(source.root);
         (void)authorize_project_source(project, source.root, root / source.path);
         used_roots.insert(source.root);
@@ -57,6 +62,7 @@ streaming::storage_mount prepare_project_mount(const project_descriptor& project
     {
         roots.push_back({key, project.source_root(key)});
     }
+
     return streaming::prepare_loose_mount(catalog, roots, sinks);
 }
 } // namespace atlas::application

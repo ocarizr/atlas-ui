@@ -63,6 +63,7 @@ launch_options parse_options(int argc, char** argv)
             {
                 throw std::invalid_argument("--project requires exactly one descriptor path");
             }
+
             options.project_file = argv[++i];
         }
         else if (argument == "--flow" && i + 1 < argc)
@@ -112,6 +113,7 @@ void resolve_launch_paths(launch_options& options, const application::project_de
         {
             options.files.emplace_back("atlas-ui.xml");
         }
+
         return;
     }
 
@@ -119,16 +121,19 @@ void resolve_launch_paths(launch_options& options, const application::project_de
     {
         throw std::invalid_argument("--project and --asset-root cannot be combined");
     }
+
     options.asset_root = project->root();
     if (options.files.empty())
     {
         options.files.push_back(project->source_root("ui") / "atlas-ui.xml");
     }
+
     for (auto& file : options.files)
     {
         file = project_document_path(*project, file);
         (void)project_document_path(*project, recovery_path(file));
     }
+
     const auto graph = options.flow.empty() ? project->source_root("flow") / "atlas-flow.xml"
                                             : project->root() / options.flow;
     options.flow = application::authorize_project_source(*project, "flow", graph);
@@ -241,11 +246,12 @@ void present_editor(editor_view& view, jobs::job_system& workers, const launch_o
     render_frames(window, view, loop, presented, options.smoke, sinks, accessible);
 }
 
+/// @brief Own the editor's typed repository and preview mount through launch.
 struct editor_assets_scope
 {
-    std::filesystem::path root;
-    std::unique_ptr<asset_repository> repository;
-    std::shared_ptr<streaming::catalog_streamer> preview;
+    std::filesystem::path root;                   ///< Workspace root passed to authoring services.
+    std::unique_ptr<asset_repository> repository; ///< Editor-owned catalog and persistence service.
+    std::shared_ptr<streaming::catalog_streamer> preview; ///< Streamed preview snapshot.
 };
 
 /// @brief Keep project mount failures fatal and retain standalone preview recovery.
@@ -294,6 +300,7 @@ editor_assets_scope open_editor_assets(const launch_options& options,
             workers, catalog, streaming::storage_mount{}, streaming::streamer_limits{}, memory,
             sinks);
     }
+
     return content;
 }
 
@@ -469,6 +476,7 @@ int run_editor(int argc, char** argv)
         {
             project = application::load_project_descriptor(options.project_file);
         }
+
         resolve_launch_paths(options, project ? &*project : nullptr);
         run(options, project ? &*project : nullptr, {log, {}});
         return 0;

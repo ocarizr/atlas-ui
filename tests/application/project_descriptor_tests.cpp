@@ -5,6 +5,7 @@
 
 namespace atlas::application::tests
 {
+/// @brief Check that typed defaults resolve beside the descriptor without writes.
 TEST(project_descriptor_test, ResolvesTypedDefaultsBesideTheDescriptor)
 {
     streaming::tests::temporary_assets files;
@@ -21,6 +22,7 @@ TEST(project_descriptor_test, ResolvesTypedDefaultsBesideTheDescriptor)
     EXPECT_FALSE(std::filesystem::exists(canonical / "content"));
 }
 
+/// @brief Resolve different consumer layouts independently and reopen after relocation.
 TEST(project_descriptor_test, IndependentProjectsAndRelocationUseTheirOwnDescriptor)
 {
     streaming::tests::temporary_assets files;
@@ -42,6 +44,7 @@ TEST(project_descriptor_test, IndependentProjectsAndRelocationUseTheirOwnDescrip
               a.source_root("texture").lexically_relative(a.root()));
 }
 
+/// @brief Reject conflicting ownership and malformed descriptors before provisioning paths.
 TEST(project_descriptor_test, RejectsInvalidSchemaAndConflictingOwnership)
 {
     streaming::tests::temporary_assets files;
@@ -58,9 +61,11 @@ TEST(project_descriptor_test, RejectsInvalidSchemaAndConflictingOwnership)
         SCOPED_TRACE(source);
         EXPECT_THROW((void)parse_project_descriptor(source, path), std::invalid_argument);
     }
+
     EXPECT_FALSE(std::filesystem::exists(path.parent_path() / "content"));
 }
 
+/// @brief Reject alternate Windows paths that could bypass source-root validation.
 TEST(project_descriptor_test, RejectsPathsWithAlternateWindowsSyntax)
 {
     streaming::tests::temporary_assets files;

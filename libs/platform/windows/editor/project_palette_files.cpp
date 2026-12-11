@@ -19,6 +19,7 @@ std::filesystem::path configuration(const asset_repository& repository,
         return application::authorize_project_path(project->root(),
                                                    project->root() / "editor-preview.yaml");
     }
+
     const auto canonical = std::filesystem::canonical(root);
     const auto path = std::filesystem::weakly_canonical(canonical / "editor-preview.yaml");
     if (path.parent_path() != canonical)

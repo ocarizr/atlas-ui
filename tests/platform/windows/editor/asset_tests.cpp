@@ -43,6 +43,7 @@ class native_assets_test : public testing::Test
     std::filesystem::path root = files.path().parent_path() / "content"; ///< Private origin.
 };
 
+/// @brief Import through configured roots and stream the same identities after relocation.
 TEST_F(native_assets_test, ProjectCatalogUsesConfiguredRootsAndPreservesIdsAfterMoving)
 {
     std::filesystem::create_directory(root);
@@ -90,6 +91,7 @@ TEST_F(native_assets_test, ProjectCatalogUsesConfiguredRootsAndPreservesIdsAfter
     EXPECT_EQ(read, "abc");
 }
 
+/// @brief Reject a mismatched catalog before startup and prevent writes into engine paths.
 TEST_F(native_assets_test, InvalidCatalogRootDoesNotProvisionProjectOrAllowDocumentWrites)
 {
     std::filesystem::create_directory(root);

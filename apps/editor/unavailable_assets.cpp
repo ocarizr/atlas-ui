@@ -33,6 +33,7 @@ std::optional<std::filesystem::path> choose_asset_file(const std::filesystem::pa
     throw std::runtime_error("Editor asset selection is unavailable in this build");
 }
 
+/// @brief Report that a build without native storage cannot open a writable project repository.
 std::unique_ptr<asset_repository> open_asset_repository(const application::project_descriptor&,
                                                         jobs::job_system&,
                                                         const diagnostics::services&)
@@ -40,6 +41,7 @@ std::unique_ptr<asset_repository> open_asset_repository(const application::proje
     throw std::runtime_error("Editor asset storage is unavailable in this build");
 }
 
+/// @brief Report that a build without native storage cannot create an editor preview mount.
 std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const asset_repository&,
                                                                  const std::filesystem::path&,
                                                                  jobs::job_system&,

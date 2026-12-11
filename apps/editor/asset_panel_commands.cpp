@@ -66,6 +66,7 @@ void asset_panel::transfer(control_kind kind)
             directory = application_root;
         }
     }
+
     const auto relative = source->lexically_relative(directory);
     const bool inside = !relative.empty() && !relative.is_absolute() && *relative.begin() != "..";
     const auto name = inside ? relative.generic_string() : source->filename().generic_string();

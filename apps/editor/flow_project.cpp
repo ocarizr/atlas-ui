@@ -33,6 +33,7 @@ open_flow_document(const std::filesystem::path& path, jobs::job_system& jobs,
             remove(authorize(file));
         };
     }
+
     if (recover || document_exists(path))
     {
         return std::make_unique<editor_flow::persistence>(path, std::move(storage), recover, sinks);

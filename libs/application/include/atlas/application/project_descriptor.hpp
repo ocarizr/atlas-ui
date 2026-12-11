@@ -1,4 +1,7 @@
-/** @file @brief Versioned external project layout with descriptor-relative authorization. */
+/**
+ * @file
+ * @brief Versioned external project layout with descriptor-relative authorization.
+ */
 #pragma once
 #include <filesystem>
 #include <map>
@@ -11,29 +14,37 @@ namespace atlas::application
 class project_descriptor
 {
   public:
+    /// @brief Absolute directories keyed by their schema or catalog names.
     using directories = std::map<std::string, std::filesystem::path, std::less<>>;
 
+    /// @brief Return the canonical directory that contains the descriptor.
     [[nodiscard]] const std::filesystem::path& root() const noexcept
     {
         return root_;
     }
 
+    /// @brief Resolve the project-owned catalog path.
     [[nodiscard]] std::filesystem::path catalog() const;
 
+    /// @brief Return the complete typed source map used to bind a catalog.
     [[nodiscard]] const directories& source_roots() const noexcept
     {
         return sources_;
     }
 
+    /// @brief Find the directory for a stable catalog root key.
     [[nodiscard]] const std::filesystem::path& source_root(std::string_view key) const;
+    /// @brief Find a project-owned directory by its schema key.
     [[nodiscard]] const std::filesystem::path& area(std::string_view key) const;
 
   private:
-    friend project_descriptor parse_project_descriptor(std::string_view source,
-                                                       const std::filesystem::path& descriptor);
-    std::filesystem::path root_;
-    directories sources_;
-    directories areas_;
+    friend
+        /// @brief Allow the parser to populate the layout only after validating its fields.
+        project_descriptor
+        parse_project_descriptor(std::string_view source, const std::filesystem::path& descriptor);
+    std::filesystem::path root_; ///< Canonical descriptor directory.
+    directories sources_;        ///< Catalog keys mapped to authorized source paths.
+    directories areas_;          ///< Independent owners of other project directories.
 };
 
 /// @brief Require a descendant and reject traversal, symlinks, and reparse aliases.

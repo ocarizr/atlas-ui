@@ -14,14 +14,16 @@ namespace atlas::application
 {
 namespace
 {
+/// @brief Startup options shared by graphics and project launch.
 struct renderer_options
 {
-    bool smoke = false;
-    bool warp = false;
-    bool help = false;
-    std::filesystem::path project;
+    bool smoke = false;            ///< Exit after presenting the smoke frames.
+    bool warp = false;             ///< Select software rendering.
+    bool help = false;             ///< Print supported arguments.
+    std::filesystem::path project; ///< Explicit external descriptor path.
 };
 
+/// @brief Parse the graphics flags and validate project selection.
 renderer_options parse_renderer_options(int argc, char** argv)
 {
     renderer_options options;
@@ -47,6 +49,7 @@ renderer_options parse_renderer_options(int argc, char** argv)
             {
                 throw std::invalid_argument("--project requires exactly one descriptor path");
             }
+
             options.project = argv[++index];
         }
         else
@@ -54,6 +57,7 @@ renderer_options parse_renderer_options(int argc, char** argv)
             throw std::invalid_argument("Unknown graphics argument; use --help");
         }
     }
+
     return options;
 }
 
@@ -67,6 +71,7 @@ mount_runtime_project(const std::filesystem::path& selection, jobs::job_system& 
     {
         return {};
     }
+
     const auto project = load_project_descriptor(selection);
     const auto catalog = read_project_catalog(project, workers, sinks);
     return std::make_unique<streaming::catalog_streamer>(
@@ -230,6 +235,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv)
         {
             project->shutdown();
         }
+
         return 0;
     }
     catch (const std::exception& error)
