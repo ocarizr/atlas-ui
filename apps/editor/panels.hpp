@@ -54,6 +54,8 @@ enum class control_kind : std::uint8_t
     theme,            ///< Edit chrome theme preferences independently from project UI.
     color_source,     ///< Select a literal or preview-contract semantic tint.
     project_palette,  ///< Author and explicitly select project palette assets.
+    designer,         ///< Authoring actions owned by the UI Designer.
+    designer_drop,    ///< Typed hierarchy destination.
     flow              ///< Typed graph/inspector command, applied after Atlas input dispatch.
 };
 
@@ -93,6 +95,7 @@ struct panel_plan
     ui::layout_rect inspector{};                ///< Dedicated authoring inspector bounds.
     std::vector<control> controls;              ///< Insertion order, back to front.
     ui::layout_rect preview;                ///< Clip and viewport for the isolated runtime tree.
+    ui::element_handle preview_selection{}; ///< Selected authored element in the Designer.
     ui::paint_snapshot shell;               ///< Authored editor background, panels and controls.
     std::optional<ui::paint_snapshot> tool; ///< Active authored contribution in the center.
     std::optional<std::vector<ui::paint_quad>>

@@ -43,22 +43,17 @@ generation_compiler::generation_compiler(const document& source, const construct
         dependencies.emplace(context.source, options.storage.stamp(context.source));
     }
 
-    for (const auto& alias : source.entry_templates)
+    for (const auto reference : widget_sources(source))
     {
-        if (widgets_.contains(alias.source))
-        {
-            continue;
-        }
-
-        const auto stamp = options.storage.stamp(alias.source);
-        dependencies.emplace(alias.source, stamp);
-        const auto found = prepared.find(alias.source);
+        const auto stamp = options.storage.stamp(reference);
+        dependencies.emplace(reference, stamp);
+        const auto found = prepared.find(reference);
         if (found != prepared.end() && found->second.revision != stamp.revision)
         {
             throw std::invalid_argument("stale prepared entry widget revision");
         }
 
-        auto value = found == prepared.end() ? load(alias.source, options) : *found->second.value;
+        auto value = found == prepared.end() ? load(reference, options) : *found->second.value;
         validate(value);
         validate_presentation(value.presentation, assets::asset_type::widget);
         if (value.focus_input)
@@ -67,7 +62,7 @@ generation_compiler::generation_compiler(const document& source, const construct
                 "entry widgets use host-global focus input and local scopes");
         }
 
-        widgets_.emplace(alias.source, std::move(value));
+        widgets_.emplace(reference, std::move(value));
     }
 }
 
@@ -104,16 +99,12 @@ const mvvm::schema& generation_compiler::model_schema(assets::asset_ref source)
         .first->second;
 }
 
-/// @brief Preflight required item types and full nested ancestry even for initially empty hosts.
-std::shared_ptr<compiled_entry> generation_compiler::compile(const element& host,
-                                                             const mvvm::schema& schema,
-                                                             mvvm::collection_handle collection)
+/// @brief Admit source shape and scoped event count for every independent instance.
+std::shared_ptr<compiled_entry> generation_compiler::compile_source(const element& host,
+                                                                    assets::asset_ref source)
 {
-    const auto& generation = *host.generation;
-    const auto alias = std::ranges::find(source_.entry_templates, generation.entry_template,
-                                         &entry_template_reference::name);
     auto output = std::make_shared<compiled_entry>();
-    output->value = widgets_.at(alias->source);
+    output->value = widgets_.at(source);
     output->control = control_;
     output->palette = options_.palette;
     output->dispatch = options_.dispatch_event;
@@ -142,6 +133,17 @@ std::shared_ptr<compiled_entry> generation_compiler::compile(const element& host
         throw std::overflow_error("entry template event admission exhausted");
     }
 
+    return output;
+}
+
+/// @brief Preflight the typed item contract before constructing any collection cells.
+std::shared_ptr<compiled_entry>
+generation_compiler::compile(const element& host, const generation_definition& generation,
+                             const mvvm::schema& schema, mvvm::collection_handle collection)
+{
+    const auto alias = std::ranges::find(source_.entry_templates, generation.entry_template,
+                                         &entry_template_reference::name);
+    auto output = compile_source(host, alias->source);
     if (output->value.item_context)
     {
         for (const auto& field : output->value.item_context->fields)
@@ -165,6 +167,20 @@ std::shared_ptr<compiled_entry> generation_compiler::compile(const element& host
 
             output->properties.push_back(std::move(value));
         }
+    }
+
+    prepare(*output, output->value);
+    return output;
+}
+
+/// @brief A standalone placement cannot supply a generated record or presence context.
+std::shared_ptr<compiled_entry> generation_compiler::compile_placement(const element& host,
+                                                                       assets::asset_ref widget)
+{
+    auto output = compile_source(host, widget);
+    if (output->value.item_context)
+    {
+        throw std::invalid_argument("widget requires a collection item: " + host.id);
     }
 
     prepare(*output, output->value);

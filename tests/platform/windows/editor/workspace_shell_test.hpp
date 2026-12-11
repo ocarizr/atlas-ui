@@ -74,6 +74,21 @@ class workspace_shell_test : public testing::Test
         frame(events);
     }
 
+    /// @brief Edit a visible Inspector field through its real text and keyboard routes.
+    void edit_field(std::string_view label, std::u32string_view text)
+    {
+        invoke(label);
+        std::vector<input::event> events;
+        for (const auto character : text)
+        {
+            events.push_back({.kind = input::event_kind::text_input,
+                              .control = static_cast<unsigned>(character)});
+        }
+
+        frame(events);
+        key(input::key::enter);
+    }
+
     /// @brief Send committed Unicode followed by physical keyboard submission.
     void name_layout(std::u32string_view name)
     {

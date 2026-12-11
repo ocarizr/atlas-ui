@@ -6,6 +6,19 @@
 
 namespace atlas::ui_content::detail
 {
+/// @brief Encode direct placements separately so legacy widget records stay byte-compatible.
+template <class Archive> void prepared_widget_instances(Archive& format, document& source)
+{
+    for (auto& node : source.elements)
+    {
+        format.optional(node.widget,
+                        [](auto& archive, assets::asset_ref& widget)
+                        {
+                            reference(archive, widget);
+                        });
+    }
+}
+
 /// @brief Encode capacity through a fixed-width count independent of native size_t.
 template <class Archive>
 void prepared_generation_policy(Archive& archive, generation_definition& source)

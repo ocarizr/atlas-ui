@@ -15,7 +15,9 @@ class asset_panel
     asset_panel(asset_repository& repository, std::filesystem::path root);
     void append(panel_plan& plan); ///< Materialize bounded rows, actions and reference details.
     void append_dock(panel_plan& plan, ui::layout_rect bounds); ///< Compact content browser.
-    bool keyboard(std::span<const input::event> events);        ///< ASCII search while active.
+    std::span<const assets::asset_record>
+    catalog_records() const; ///< Borrow current project library metadata.
+    bool keyboard(std::span<const input::event> events);     ///< ASCII search while active.
     bool search_input(std::span<const input::event> events); ///< Committed text in focused search.
     /// @brief Handle an owner command after routing returns.
     bool execute(const control_action& action, document_workspace* documents,

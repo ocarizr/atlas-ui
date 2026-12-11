@@ -2,6 +2,7 @@
 #pragma once
 #include "accessibility_inspector.hpp"
 #include "asset_panel.hpp"
+#include "designer_authoring.hpp"
 #include "editor_view.hpp"
 #include "flow_panel.hpp"
 #include "generation_inspector.hpp"
@@ -90,15 +91,19 @@ class editor_view::impl
     checkpoint_workspace_selection(); ///< Publish the latest bookmarks without editing sources.
     void cycle_tool();                ///< Switch to the next valid contribution or the preview.
     void refresh_theme();             ///< Refresh colors without reconstructing the input tree.
-    bool commit_drop(const ui::drop_request& request);  ///< One native editor document transaction.
+    bool commit_drop(const ui::drop_request& request); ///< One native editor document transaction.
+    /// @brief Route Designer input before the chrome receives the remaining events.
+    bool designer_input(std::span<const input::event> events, std::vector<input::event>& forwarded);
     std::shared_ptr<const editor_frame> presentation(); ///< Shared base plus small drag feedback.
     bool dispatch(std::span<const input::event> events,
                   ui::accessibility_frame* accessibility = nullptr); ///< Serial Lua and host input.
     bool route_packets(std::span<const ui::input_event> packets,
                        std::span<ui::input_session* const> views,
                        ui::accessibility_frame* accessibility); ///< Window-domain dispatch/cleanup.
-    generation_inspector generation_fields;       ///< Staged homogeneous generation settings.
-    accessibility_inspector accessibility_fields; ///< Private staged inspector transaction.
+    generation_inspector generation_fields; ///< Staged homogeneous generation settings.
+    designer_authoring designer;            ///< Designer commands and owner-scoped drafts.
+    std::optional<input::device_identity> preview_press; ///< Pointer gesture inside the Designer.
+    accessibility_inspector accessibility_fields;        ///< Private staged inspector transaction.
     accessibility_inspector workspace_accessibility_fields; ///< Dedicated workspace draft.
     theme_panel theme_fields; ///< Chrome preferences, independent from the selected UI document.
     std::unique_ptr<palette_panel>

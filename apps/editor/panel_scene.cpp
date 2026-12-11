@@ -114,9 +114,26 @@ ui::element_handle make_element(ui::element_tree& tree, ui::element_handle paren
     return node;
 }
 
+constexpr unsigned char first_hint_char = 32; ///< First printable ASCII character.
+constexpr unsigned char last_hint_char = 126; ///< Last printable ASCII character.
+
+/// @brief Add bounded glyphs for drag feedback without rebuilding the active chrome atlas.
+void append_hint_glyphs(std::vector<ui_text::text_layout>& labels, std::vector<float>& advances,
+                        float scale, const diagnostics::services& sinks)
+{
+    for (auto code = first_hint_char; code <= last_hint_char; ++code)
+    {
+        const auto value = static_cast<char>(code);
+        auto layout = ui_text::shape(
+            {.text = {&value, 1}, .size = 14, .dpi = 96.F * scale, .wrap = false}, sinks);
+        advances.push_back(layout.size.width);
+        labels.push_back(std::move(layout));
+    }
+}
+
 /// @brief Append one label per visible control while preserving its logical clip.
 void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
-                   const diagnostics::services& sinks)
+                   const diagnostics::services& sinks, std::vector<float>& advances)
 {
     std::vector<ui_text::text_layout> labels;
     labels.reserve(plan.controls.size());
@@ -133,6 +150,11 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
                                         sinks));
     }
 
+    if (plan.preview_selection.generation)
+    {
+        append_hint_glyphs(labels, advances, scale, sinks);
+    }
+
     packet.atlas =
         std::make_shared<const ui_text::glyph_atlas>(ui_text::glyph_atlas::pack(labels, {}, sinks));
     for (std::size_t i = 0; i < plan.controls.size(); ++i)
@@ -145,6 +167,43 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
                             .color = plan.palette ? plan.palette->color(plan.palette->find("text"))
                                                   : ui::rgba{1, 1, 1, 1}});
         packet.quads.insert(packet.quads.end(), glyphs.begin(), glyphs.end());
+    }
+}
+
+/// @brief Build one untextured logical rectangle for editor-only feedback.
+ui::paint_quad flat_quad(ui::layout_rect bounds, ui::layout_rect clip, ui::rgba color)
+{
+    const ui::paint_vertex a{{bounds.x, bounds.y}, {}, color};
+    const ui::paint_vertex b{{bounds.x + bounds.width, bounds.y}, {}, color};
+    const ui::paint_vertex c{{bounds.x, bounds.y + bounds.height}, {}, color};
+    const ui::paint_vertex d{{bounds.x + bounds.width, bounds.y + bounds.height}, {}, color};
+    return {{}, bounds, clip, 0, {a, b, c, c, b, d}};
+}
+
+/// @brief Draw a selection outline around the resolved layout rectangle.
+void append_preview_outline(editor_frame& result, const panel_plan& plan,
+                            const ui::layout_snapshot& preview_geometry)
+{
+    if (plan.preview_selection != ui::element_handle{} && plan.palette)
+    {
+        const auto geometry = preview_geometry.find(plan.preview_selection);
+        if (geometry)
+        {
+            const auto box = ui::intersect_clip(geometry->bounds, plan.preview);
+            const auto color = plan.palette->color(plan.palette->find("accent"));
+            constexpr float edge = 1.5F;
+            if (box.width > edge && box.height > edge)
+            {
+                for (const auto bounds :
+                     {ui::layout_rect{box.x, box.y, box.width, edge},
+                      ui::layout_rect{box.x, box.y + box.height - edge, box.width, edge},
+                      ui::layout_rect{box.x, box.y, edge, box.height},
+                      ui::layout_rect{box.x + box.width - edge, box.y, edge, box.height}})
+                {
+                    result.quads.push_back(flat_quad(bounds, plan.preview, color));
+                }
+            }
+        }
     }
 }
 } // namespace
@@ -242,13 +301,15 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
     else
     {
         const auto preview_geometry = layout.update(preview, plan.preview);
-        const auto displayed = paint.calculate(preview.snapshot(), preview_geometry);
-        result->quads.insert(result->quads.end(), displayed.quads().begin(),
-                             displayed.quads().end());
+        preview_paint_ = paint.calculate(preview.snapshot(), preview_geometry);
+        result->quads.insert(result->quads.end(), preview_paint_.quads().begin(),
+                             preview_paint_.quads().end());
+        append_preview_outline(*result, plan, preview_geometry);
     }
 
     text_begin_ = result->quads.size();
-    append_labels(*result, plan, scale_, sinks);
+    drag_label_start_ = plan.controls.size();
+    append_labels(*result, plan, scale_, sinks, drag_advances_);
     packet_ = std::move(result);
 }
 
@@ -291,6 +352,95 @@ void panel_scene::draw_focus_outline(const panel_plan& plan, ui::element_handle 
 const std::shared_ptr<const editor_frame>& panel_scene::packet() const noexcept
 {
     return packet_;
+}
+
+namespace
+{
+/// @brief Check the half-open logical rectangle used by preview painting.
+bool contains(ui::layout_rect box, ui::layout_point point)
+{
+    return point.x >= box.x && point.x < box.x + box.width && point.y >= box.y &&
+           point.y < box.y + box.height;
+}
+
+/// @brief Pick the transformed triangle using its oriented edges.
+bool triangle_contains(ui::layout_point point, std::span<const ui::paint_vertex, 3> vertices)
+{
+    const auto cross = [point](ui::layout_point a, ui::layout_point b)
+    {
+        return (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x);
+    };
+    const auto first = cross(vertices[0].position, vertices[1].position);
+    const auto second = cross(vertices[1].position, vertices[2].position);
+    const auto third = cross(vertices[2].position, vertices[0].position);
+    return (first >= 0 && second >= 0 && third >= 0) || (first <= 0 && second <= 0 && third <= 0);
+}
+} // namespace
+
+/// @brief Check the logical extent of the displayed preview.
+bool panel_scene::in_preview(ui::layout_point point) const
+{
+    return contains(preview_paint_.viewport(), point);
+}
+
+/// @brief Draw the candidate and policy at the status edge without changing any input target.
+void panel_scene::append_drag_message(editor_frame& frame) const
+{
+    if (frame.drag_message.empty() || drag_advances_.empty() || !palette_ || !frame.drag)
+    {
+        return;
+    }
+
+    const auto viewport = frame.viewport;
+    const auto box = ui::intersect_clip(
+        {viewport.x + 8, viewport.y + viewport.height - 26, viewport.width - 16, 24}, viewport);
+    if (box.width <= 12 || box.height <= 0)
+    {
+        return;
+    }
+
+    const auto foreground = palette_->color(palette_->find("text"));
+    const auto surface = palette_->color(palette_->find("surface"));
+    frame.quads.push_back(flat_quad(box, viewport, surface));
+    auto x = box.x + 6;
+    for (const auto value : frame.drag_message)
+    {
+        const auto code = static_cast<unsigned char>(value);
+        const auto printable = code >= first_hint_char && code <= last_hint_char ? code : '?';
+        const auto offset = static_cast<std::size_t>(printable - first_hint_char);
+        const auto glyphs = ui_text::glyph_quads(*frame.atlas, {.label = drag_label_start_ + offset,
+                                                                .origin = {x, box.y + 3},
+                                                                .clip = box,
+                                                                .color = foreground});
+        frame.quads.insert(frame.quads.end(), glyphs.begin(), glyphs.end());
+        x += drag_advances_[offset];
+        if (x >= box.x + box.width)
+        {
+            break;
+        }
+    }
+}
+
+/// @brief Return the frontmost painted element covering the point.
+ui::element_handle panel_scene::pick_preview(ui::layout_point point) const
+{
+    const auto quads = preview_paint_.quads();
+    for (auto quad = quads.rbegin(); quad != quads.rend(); ++quad)
+    {
+        if (!contains(quad->clip, point) || !contains(quad->bounds, point))
+        {
+            continue;
+        }
+
+        const std::span vertices{quad->vertices};
+        if (triangle_contains(point, vertices.first<3>()) ||
+            triangle_contains(point, vertices.last<3>()))
+        {
+            return quad->target;
+        }
+    }
+
+    return {};
 }
 
 /// @brief Dispatch a batch in order and execute actions only after leaving callbacks.

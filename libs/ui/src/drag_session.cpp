@@ -309,6 +309,13 @@ drag_feedback drag_drop_session::feedback() const
     return impl_->feedback;
 }
 
+/// @brief Return a retained immutable payload for owner-side preview and validation messages.
+drag_payload drag_drop_session::offered_payload() const
+{
+    impl_->check(false);
+    return impl_->payload;
+}
+
 /// @brief Observe the last terminal outcome without retaining payload memory.
 drag_completion drag_drop_session::completion() const
 {

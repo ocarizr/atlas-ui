@@ -58,6 +58,14 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
         events = layout_events;
     }
 
+    std::vector<input::event> designer_events;
+    const bool designer_changed = !layout_editing && designer && preferences &&
+                                  impl_->designer_input(events, designer_events);
+    if (!layout_editing && designer && preferences)
+    {
+        events = designer_events;
+    }
+
     const bool editing =
         !layout_editing &&
         ((designer && ((impl_->project_palettes && impl_->project_palettes->input(events)) ||
@@ -89,7 +97,7 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
         impl_->flow && impl_->flow->pump_preview(events, density, frame, impl_->accessible_text);
     const auto checkpoint = frame ? frame->checkpoint() : 0;
     const bool changed = (!events.empty() || frame) && impl_->dispatch(events, frame);
-    if (changed || preview_changed || editing || searching || layout_editing)
+    if (changed || preview_changed || editing || searching || layout_editing || designer_changed)
     {
         if (frame)
         {

@@ -98,6 +98,7 @@ void editor_graphics::render(const render_host::frame_snapshot& frame)
     {
         drag_quads_.assign(quads.begin(), quads.end());
         drag_quads_.push_back(drag_marker(*packet->drag, active_->viewport));
+        drag_quads_.insert(drag_quads_.end(), packet->quads.begin(), packet->quads.end());
         quads = drag_quads_;
     }
 

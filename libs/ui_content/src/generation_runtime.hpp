@@ -133,6 +133,9 @@ class generation_runtime
         shaders;                      ///< Shared custom shader source for host registration.
     std::vector<event_action> events; ///< One declaration set per host for external preflight.
   private:
+    void
+    retain_host(std::string_view id, std::size_t host,
+                std::shared_ptr<compiled_entry> compiled); ///< Publish stable placement routing.
     void configure_viewport(const element& host, const document& source, ui::element_handle target,
                             std::size_t id, const construction& options); ///< Own navigation.
     std::vector<std::pair<ui::element_handle, std::size_t>>

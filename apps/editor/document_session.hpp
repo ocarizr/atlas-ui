@@ -4,6 +4,42 @@
 
 namespace atlas::editor
 {
+/// @brief Supported built-in presets in authored panel variant order.
+enum class element_type : std::uint8_t
+{
+    /// @brief Shared overlay container.
+    overlay,
+    /// @brief Painted leaf preset.
+    visual,
+    /// @brief Single-content sizing container.
+    size_box,
+    /// @brief Horizontal stack container.
+    horizontal,
+    /// @brief Vertical stack container.
+    vertical,
+    /// @brief Anchor-positioned container.
+    canvas,
+    /// @brief Single-content viewport container.
+    scroll,
+    /// @brief Track-based grid container.
+    grid
+};
+
+/// @brief Placement relative to a hierarchy target.
+enum class hierarchy_position : std::uint8_t
+{
+    /// @brief Insert into the destination container.
+    inside,
+    /// @brief Insert before the destination sibling.
+    before,
+    /// @brief Insert after the destination sibling.
+    after
+};
+
+/// @brief User-facing labels for the supported presets.
+inline constexpr std::array element_type_names{"Overlay",  "Visual", "Size box", "Horizontal",
+                                               "Vertical", "Canvas", "Scroll",   "Grid"};
+
 /// @brief Bounded operations available to the inspector and hierarchy.
 enum class edit_kind : std::uint8_t
 {
@@ -39,6 +75,36 @@ class document_session
                       std::string_view destination) const; ///< Pure structural preflight.
     bool reparent(std::string_view source,
                   std::string_view destination); ///< Atomic move with one undo.
+    /// @brief Return an insertion diagnostic or an empty string.
+    std::string insertion_rejection(std::string_view parent) const;
+    /// @brief Evaluate a move before committing a change.
+    std::string move_rejection(std::string_view source, std::string_view destination,
+                               hierarchy_position position) const;
+    /// @brief Append a typed child using the parent’s rules.
+    bool insert_element(element_type type, std::string_view parent);
+    /// @brief Insert an independent catalog-backed widget placement.
+    bool insert_widget(std::string_view parent, assets::asset_ref reference,
+                       std::string_view name = {});
+    /// @brief Check structural and catalog placement rules without opening the source.
+    std::string widget_rejection(assets::asset_ref reference, std::string_view parent) const;
+    /// @brief Move a subtree according to the requested placement.
+    bool move_element(std::string_view source, std::string_view destination,
+                      hierarchy_position position);
+    /// @brief Copy a subtree with new IDs and stable internal relationships.
+    bool duplicate_element(std::string_view source);
+    /// @brief Add a container around an authored subtree in one revision.
+    bool wrap_element(std::string_view source, element_type type);
+    /// @brief Explicitly normalize a parent’s Overlay paint order.
+    bool normalize_overlay_layers(std::string_view parent);
+    /// @brief Validate and apply an edit to an authored element.
+    bool edit_element(std::string_view id, const std::function<void(ui_content::element&)>& edit);
+    /// @brief Apply the same field edit to several elements in one revision.
+    bool edit_elements(std::span<const std::string> ids,
+                       const std::function<void(ui_content::element&)>& edit);
+    /// @brief Resolve a stable ID in the current isolated preview.
+    [[nodiscard]] ui::element_handle preview_element(std::string_view id) const;
+    std::string
+    preview_owner(ui::element_handle target) const; ///< Map a rendered child to its editable owner.
     bool undo(); ///< Restore a retained authored revision and rebuild preview.
     bool redo(); ///< Reapply a retained authored revision and rebuild preview.
     /// @brief Validate selected semantics and commit one undoable source revision.
@@ -93,6 +159,12 @@ class document_session
                  const std::shared_ptr<streaming::catalog_streamer>& mount = {},
                  std::shared_ptr<ui::palette_context> palette = {});
     [[nodiscard]] std::uint64_t allocate_revision(); ///< Allocate a fresh persistence identity.
+    /// @brief Allocate a new element ID within the current session.
+    std::string allocate_element_id(const ui_content::document& source);
+    /// @brief Build the preview before replacing the current revision.
+    void publish_edit(ui_content::document source, std::string selected);
+    /// @brief Publish a validated authored candidate and report rejected values.
+    bool publish_hierarchy(ui_content::document source, std::string selected);
     const std::uint64_t identity_;     ///< Stable owner identity independent of local revisions.
     ui_content::construction options_; ///< Stable streamer reference and retained services.
     revision current_;                 ///< Current authoring and selection.

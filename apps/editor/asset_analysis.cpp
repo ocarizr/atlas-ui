@@ -25,6 +25,11 @@ std::vector<assets::asset_ref> asset_references(const ui_content::document& sour
 
     for (const auto& element : source.elements)
     {
+        if (element.widget)
+        {
+            refs.push_back(*element.widget);
+        }
+
         if (element.texture)
         {
             refs.push_back(*element.texture);

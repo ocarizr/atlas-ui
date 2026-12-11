@@ -96,6 +96,12 @@ void editor_view::impl::execute(const control_action& action)
             return;
         }
 
+        if (workspace_shell && workspace_shell->active == workspace_mode::designer &&
+            designer.execute(action, session(), status))
+        {
+            return;
+        }
+
         if (action.kind == control_kind::flow_toggle && project_palettes)
         {
             project_palettes->visible = false;

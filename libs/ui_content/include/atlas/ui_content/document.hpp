@@ -139,6 +139,8 @@ struct element
     std::optional<generation_definition> generation{}; ///< Exclusive generated direct children.
     std::vector<item_property_binding>
         item_properties{}; ///< Scoped collection-item/presence bindings.
+    std::string name{};    ///< Optional authoring label; local references always use id.
+    std::optional<assets::asset_ref> widget{}; ///< Exclusive instance of a standalone widget asset.
 };
 
 /// @brief Popup defaults shared by source assets and optional Flow-instance overrides.

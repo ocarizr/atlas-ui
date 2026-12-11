@@ -31,6 +31,12 @@ class panel_scene
     std::vector<control_action> finish_input(); ///< Close after the drag domain releases its lease.
     ui::input_session& input() noexcept; ///< Checked domain participation, no ownership transfer.
     control_action destination(ui::element_handle target) const; ///< Resolve a native drop target.
+    /// @brief Pick the frontmost painted preview element at a logical point.
+    ui::element_handle pick_preview(ui::layout_point point) const;
+    /// @brief Check whether a logical point belongs to the preview.
+    bool in_preview(ui::layout_point point) const;
+    void append_drag_message(
+        editor_frame& frame) const; ///< Paint transient feedback using the retained atlas.
     std::optional<control_action> focused_action() const; ///< Bookmark a logical chrome command.
     void recolor(std::shared_ptr<const ui::palette> palette, chrome_paint_sources sources,
                  ui::paint_engine& painter); ///< Reuse layout.
@@ -53,6 +59,9 @@ class panel_scene
     ui::input_session input_;                     ///< Control lifetime ends before the chrome tree.
     ui::element_snapshot source_;                 ///< Matching input state.
     ui::layout_snapshot geometry_;                ///< Frozen chrome geometry for hit testing.
+    ui::paint_snapshot preview_paint_;            ///< Isolated paint order for Designer picking.
+    std::size_t drag_label_start_ = 0;            ///< First printable character in the atlas.
+    std::vector<float> drag_advances_;            ///< Hint glyph advances in DIPs.
     std::shared_ptr<const editor_frame> packet_;  ///< Retained by either thread.
     application::ui_input_batch input_bridge_{nullptr}; ///< Reusable normalized input scratch.
     float scale_;                                       ///< Physical pixels per logical DIP.

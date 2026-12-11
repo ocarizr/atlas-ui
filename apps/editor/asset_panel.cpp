@@ -4,6 +4,12 @@
 
 namespace atlas::editor
 {
+/// @brief Expose only snapshot metadata to the Designer's independent element library.
+std::span<const assets::asset_record> asset_panel::catalog_records() const
+{
+    return repository_.snapshot().document().records;
+}
+
 /// @brief Origin configuration remains independent of project scaffolding.
 asset_panel::asset_panel(asset_repository& repository, std::filesystem::path root)
     : repository_{repository}, root_{std::move(root)}

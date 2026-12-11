@@ -59,7 +59,8 @@ enum class key : std::uint16_t
     end,          ///< End navigation.
     backspace,    ///< Backward deletion intent.
     erase,        ///< Forward deletion intent.
-    shift         ///< Portable Shift modifier for ordered reverse navigation.
+    shift,        ///< Portable Shift modifier for ordered reverse navigation.
+    control       ///< Portable Control modifier for editor shortcuts.
 };
 
 } // namespace atlas::input

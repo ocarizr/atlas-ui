@@ -6,6 +6,28 @@
 
 namespace atlas::ui_content::tests
 {
+/// @brief Mount ordinary widget references through XML and cooked source with isolated scopes.
+TEST_F(generation_content_fixture, DirectWidgetPlacementsUseSeparateScopesAndCookedSources)
+{
+    const auto source = load(standalone_view, {*storage});
+    EXPECT_EQ(load(standalone_view, {*storage}).elements.size(), 3U);
+    EXPECT_EQ(parse_xml({write_xml(source)}).elements.size(), 3U);
+    auto cooked = decode_prepared(encode_prepared(prepare_view(standalone_view, {*storage})));
+    ASSERT_EQ(cooked.widgets.size(), 1U);
+    EXPECT_EQ(cooked.widgets.front().source, standalone_widget);
+    const std::array<staged_asset, 0> no_xml{};
+    construction options{*storage};
+    options.staged = no_xml;
+    auto view = build_prepared(cooked, options);
+    EXPECT_EQ(view->tree().size(), 7U);
+    const auto first = view->tree().first_child(view->find("first"));
+    const auto second = view->tree().first_child(view->find("second"));
+    EXPECT_NE(first, second);
+    EXPECT_EQ(view->tree().requested(first).width, 37.F);
+    EXPECT_EQ(view->tree().requested(view->tree().first_child(second)).width, 12.F);
+    EXPECT_THROW((void)view->find("icon"), std::out_of_range);
+}
+
 /// @brief Layout measurement realizes a bounded window identically through prepared/native data.
 TEST_F(generation_content_fixture, VirtualViewportMeasurementPublishesVisibleWidgetInstances)
 {

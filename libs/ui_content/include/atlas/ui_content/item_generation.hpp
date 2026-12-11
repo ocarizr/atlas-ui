@@ -131,6 +131,9 @@ class generation_session
                     mvvm::collection_handle collection, const mvvm::collection_view& source,
                     entry_factory factory = {},
                     const generation_policy& policy = {}); ///< Read-only source.
+    std::size_t
+    mount_widget(ui::element_handle host,
+                 entry_factory factory); ///< Mount one isolated widget under an Overlay.
     void replace(std::size_t host,
                  const mvvm::collection_view& source); ///< Immutable source replacement.
     void synchronize(

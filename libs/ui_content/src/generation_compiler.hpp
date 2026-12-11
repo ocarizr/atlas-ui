@@ -15,11 +15,18 @@ class generation_compiler
                         const model_map& models,
                         std::shared_ptr<generation_control> control); ///< Stage exact sources.
     std::shared_ptr<compiled_entry>
-    compile(const element& host, const mvvm::schema& schema,
+    compile(const element& host, const generation_definition& generation,
+            const mvvm::schema& schema,
             mvvm::collection_handle collection); ///< Resolve one host's item layout.
+    std::shared_ptr<compiled_entry>
+    compile_placement(const element& host,
+                      assets::asset_ref widget); ///< Compile a direct widget without item bindings.
     std::map<assets::asset_ref, streaming::read_stamp> dependencies; ///< Typed exact input stamps.
     material_sources materials; ///< Shared material/shader resolution within this build.
   private:
+    std::shared_ptr<compiled_entry>
+    compile_source(const element& host,
+                   assets::asset_ref source); ///< Resolve common entry admission.
     const mvvm::schema&
     model_schema(assets::asset_ref source); ///< Resolve/cache immutable schema only.
     void prepare(compiled_entry& output,

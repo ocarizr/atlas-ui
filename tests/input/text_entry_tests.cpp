@@ -30,6 +30,39 @@ TEST(text_entry, OverflowDoesNotPartiallyAppend)
     EXPECT_EQ(text.value(), "ab");
 }
 
+/// @brief Replace a selected Unicode scalar without touching adjoining UTF-8 bytes.
+TEST(text_entry, CaretSelectionAndPastePreserveCompleteScalars)
+{
+    text_entry text{8};
+    text.begin("A\xc3\xa9"
+               "B");
+    text.move(text_motion::left);
+    text.move(text_motion::left, true);
+    EXPECT_EQ(text.selection(), "\xc3\xa9");
+    EXPECT_TRUE(text.replace_selection("\xf0\x9f\x98\x80"));
+    EXPECT_EQ(text.value(), "A\xf0\x9f\x98\x80"
+                            "B");
+    EXPECT_EQ(text.caret(), 5U);
+    text.erase();
+    EXPECT_EQ(text.value(), "A\xf0\x9f\x98\x80");
+    text.backspace();
+    EXPECT_EQ(text.value(), "A");
+}
+
+/// @brief Failed clipboard text changes neither the draft nor the selection.
+TEST(text_entry, InvalidPastePreservesSelectedDraft)
+{
+    text_entry text{3};
+    text.begin("abc");
+    text.select_all();
+    EXPECT_FALSE(text.replace_selection("a\nb"));
+    EXPECT_FALSE(text.replace_selection("abcd"));
+    EXPECT_FALSE(text.replace_selection("\xc3"));
+    EXPECT_EQ(text.selection(), "abc");
+    EXPECT_TRUE(text.append(U'z'));
+    EXPECT_EQ(text.value(), "z");
+}
+
 /// @brief Committed text cannot accidentally activate or latch a matching physical-key binding.
 TEST(text_entry, CommittedTextDoesNotBecomeAnActionControl)
 {

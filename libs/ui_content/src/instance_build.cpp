@@ -18,7 +18,7 @@ std::size_t element_capacity(const document& source, const construction& options
     if (std::ranges::none_of(source.elements,
                              [](const auto& node)
                              {
-                                 return node.generation.has_value();
+                                 return node.generation.has_value() || node.widget.has_value();
                              }))
     {
         return source.elements.size();
@@ -109,7 +109,7 @@ instance::impl::impl(const document& source, const construction& options)
     if (std::ranges::any_of(source.elements,
                             [](const auto& node)
                             {
-                                return node.generation.has_value();
+                                return node.generation.has_value() || node.widget.has_value();
                             }))
     {
         generated = std::make_unique<detail::generation_runtime>(tree, input, source, elements,

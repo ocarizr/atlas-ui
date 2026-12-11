@@ -1,10 +1,50 @@
-/** @file @brief Unicode scalar validation and bounded append-only inspector drafts. */
+/** @file @brief Unicode scalar validation and bounded single-line text drafts. */
+#include <algorithm>
 #include <array>
 #include <atlas/input/text_entry.hpp>
 #include <stdexcept>
 
 namespace atlas::input
 {
+namespace
+{
+/// @brief UTF-8 continuation bytes are never caret positions.
+bool continuation(char value)
+{
+    return (static_cast<unsigned char>(value) & 0xc0) == 0x80;
+}
+
+/// @brief Move left across a complete scalar, clamping at the start.
+std::size_t previous(std::string_view text, std::size_t position)
+{
+    if (position > 0)
+    {
+        --position;
+        while (position > 0 && continuation(text[position]))
+        {
+            --position;
+        }
+    }
+
+    return position;
+}
+
+/// @brief Move right across a complete scalar, clamping at the end.
+std::size_t next_scalar(std::string_view text, std::size_t position)
+{
+    if (position < text.size())
+    {
+        ++position;
+        while (position < text.size() && continuation(text[position]))
+        {
+            ++position;
+        }
+    }
+
+    return position;
+}
+} // namespace
+
 /// @brief Reject a zero byte budget before accepting any draft.
 text_entry::text_entry(std::size_t max_bytes) : max_bytes_{max_bytes}
 {
@@ -69,6 +109,7 @@ void text_entry::begin(std::string_view value)
     }
 
     text_ = std::move(candidate.text_);
+    caret_ = anchor_ = text_.size();
 }
 
 /// @brief Admit a complete printable scalar only when its UTF-8 bytes fit.
@@ -99,30 +140,111 @@ bool text_entry::append(char32_t scalar)
         encoded[0] = static_cast<char>((count == 2 ? 0xc0 : count == 3 ? 0xe0 : 0xf0) | rest);
     }
 
-    if (count > max_bytes_ - text_.size())
+    return replace({encoded.data(), count});
+}
+
+/// @brief Exchanging the byte range never admits a partial paste.
+bool text_entry::replace(std::string_view valid_text)
+{
+    const auto [first, last] = std::minmax(caret_, anchor_);
+    if (valid_text.size() > max_bytes_ - (text_.size() - (last - first)))
     {
         return false;
     }
 
-    text_.append(encoded.data(), count);
+    text_.replace(first, last - first, valid_text);
+    caret_ = anchor_ = first + valid_text.size();
     return true;
 }
 
-/// @brief Remove the last Unicode scalar without leaving continuation bytes.
+/// @brief Validate the whole supplied UTF-8 clip even if its prefix would fit.
+bool text_entry::replace_selection(std::string_view text)
+{
+    if (text.size() > max_bytes_)
+    {
+        return false;
+    }
+
+    text_entry checked{max_bytes_};
+    try
+    {
+        checked.begin(text);
+    }
+    catch (const std::invalid_argument&)
+    {
+        return false;
+    }
+
+    return replace(checked.value());
+}
+
+/// @brief Remove the selection or the complete scalar before the caret.
 void text_entry::backspace()
 {
-    if (text_.empty())
+    if (caret_ == anchor_)
     {
-        return;
+        anchor_ = previous(text_, caret_);
     }
 
-    auto first = text_.size() - 1;
-    while (first && (static_cast<unsigned char>(text_[first]) & 0xc0) == 0x80)
+    (void)replace({});
+}
+
+/// @brief Remove the selection or the complete scalar after the caret.
+void text_entry::erase()
+{
+    if (caret_ == anchor_)
     {
-        --first;
+        anchor_ = next_scalar(text_, caret_);
     }
 
-    text_.resize(first);
+    (void)replace({});
+}
+
+/// @brief Extend from the fixed anchor or collapse a selection in the motion direction.
+void text_entry::move(text_motion motion, bool extend) noexcept
+{
+    switch (motion)
+    {
+        case text_motion::left:
+            caret_ =
+                !extend && caret_ != anchor_ ? std::min(caret_, anchor_) : previous(text_, caret_);
+            break;
+        case text_motion::right:
+            caret_ = !extend && caret_ != anchor_ ? std::max(caret_, anchor_)
+                                                  : next_scalar(text_, caret_);
+            break;
+        case text_motion::start:
+            caret_ = 0;
+            break;
+        case text_motion::end:
+            caret_ = text_.size();
+            break;
+    }
+
+    if (!extend)
+    {
+        anchor_ = caret_;
+    }
+}
+
+/// @brief Select the whole bounded draft without copying it.
+void text_entry::select_all() noexcept
+{
+    anchor_ = 0;
+    caret_ = text_.size();
+}
+
+/// @brief Report the UTF-8 byte offset used for presentation.
+std::size_t text_entry::caret() const noexcept
+{
+    return caret_;
+}
+
+/// @brief Expose the selected span without leaking a mutable source buffer.
+std::string_view text_entry::selection() const noexcept
+{
+    const auto [first, last] = std::minmax(caret_, anchor_);
+    return std::string_view{text_}.substr(first, last - first);
 }
 
 /// @brief Borrow the current private draft without copying or allocating.

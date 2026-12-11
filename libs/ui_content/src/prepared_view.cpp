@@ -77,11 +77,7 @@ template <class Lookup> dependency_set collect(const prepared_view& source, cons
     validate_presentation(source.view.presentation, source.source.type);
     dependency_set closure{source.source};
     std::vector<const document*> documents{&source.view};
-    std::set<assets::asset_ref> templates;
-    for (const auto& entry : source.view.entry_templates)
-    {
-        templates.insert(entry.source);
-    }
+    const auto templates = detail::widget_sources(source.view);
 
     if (templates.size() != source.widgets.size())
     {
@@ -239,13 +235,7 @@ prepared_view prepare_view(assets::asset_ref source, const construction& options
     prepared_view result{};
     result.source = source;
     result.view = load(source, options);
-    std::set<assets::asset_ref> widgets;
-    for (const auto& alias : result.view.entry_templates)
-    {
-        widgets.insert(alias.source);
-    }
-
-    for (const auto widget : widgets)
+    for (const auto widget : detail::widget_sources(result.view))
     {
         result.widgets.push_back({widget, load(widget, options)});
     }

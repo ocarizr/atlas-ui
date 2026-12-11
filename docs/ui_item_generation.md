@@ -467,3 +467,24 @@ generation, capture, layout, paint and input preparation. Separate setup from
 steady updates and failed-update cleanup. GPU/storage latency and process memory
 require separate measurements. Publish actual results without a speedup claim
 based solely on homogeneous mode.
+
+## Direct widget placements
+
+UI XML version 5 supports an explicit widget placement on an Overlay element:
+
+```xml
+<ui version="5" kind="ui">
+  <element id="root" panel="vertical"/>
+  <element id="notice" parent="root" panel="overlay">
+    <widget asset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000002"/>
+  </element>
+</ui>
+```
+
+The placement owns its local slot, layout, and visual transform. The mounted
+source owns its subtree and local models. Each placement receives independent
+runtime context and the same catalog revision. A widget placement has no
+authored children. Widget definitions cannot contain other widget placements,
+and widgets that require a collection item are mounted through entry templates.
+Prepared UI version 15 carries the placement references and embeds distinct
+widget sources in the same typed dependency table used by generated entries.

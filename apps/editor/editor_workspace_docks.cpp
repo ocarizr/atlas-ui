@@ -98,7 +98,21 @@ void editor_view::impl::compose_designer(panel_plan& plan)
                                                           static_cast<float>(hierarchy_page_size)));
     hierarchy_page = std::min(hierarchy_page, (session().document().elements.size() - 1) / rows);
     const shell_areas areas{regions.hierarchy, regions.inspector, regions.preview, true, rows};
-    auto panels = make_panels(session(), {}, hierarchy_page, {}, &areas);
+    auto panels =
+        accessibility ? make_panels(session(), {}, hierarchy_page, {}, &areas) : panel_plan{};
+    if (!accessibility)
+    {
+        designer.observe(session());
+        panels.inspector = regions.inspector;
+        panels.preview = {regions.preview.x, regions.preview.y + 32, regions.preview.width,
+                          std::max(1.F, regions.preview.height - 32)};
+        designer.append_hierarchy(panels, regions.hierarchy, session());
+        const auto resolved = layout.update(session().preview(), panels.preview);
+        plan.preview_selection = session().preview_element(session().selected());
+        designer.append_inspector(panels, regions.inspector, session(),
+                                  resolved.find(plan.preview_selection));
+    }
+
     panels.palette = plan.palette;
     bool inspector_has_header = false;
     if (panels.inspector.width >= 148 && panels.inspector.height >= 200)
@@ -135,10 +149,12 @@ void editor_view::impl::compose_designer(panel_plan& plan)
     dock_header(plan, regions.inspector, inspector_has_header ? "" : "Inspector");
     dock_header(plan, regions.content, "Content Browser");
     dock_header(plan, regions.animations, "Animations");
-    dock_detail(plan, regions.library, 28, "Layout");
-    dock_detail(plan, regions.library, 52, "Canvas, Overlay, Grid");
-    dock_detail(plan, regions.library, 76, "Horizontal, Vertical");
-    dock_detail(plan, regions.library, 100, "Scroll, Size box");
+    if (!accessibility)
+    {
+        designer.append_library(plan, regions.library, session(),
+                                assets ? assets->catalog_records()
+                                       : std::span<const atlas::assets::asset_record>{});
+    }
 
     dock_detail(plan, regions.animations, 29, "Timeline authoring is unavailable");
     if (assets)

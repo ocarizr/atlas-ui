@@ -112,7 +112,10 @@ TEST(native_input_test, MapsLettersDigitsAndNavigationToPortableIdentifiers)
                            std::pair<WPARAM, input::key>{VK_LEFT, input::key::left},
                            std::pair<WPARAM, input::key>{VK_SHIFT, input::key::shift},
                            std::pair<WPARAM, input::key>{VK_LSHIFT, input::key::shift},
-                           std::pair<WPARAM, input::key>{VK_RSHIFT, input::key::shift}};
+                           std::pair<WPARAM, input::key>{VK_RSHIFT, input::key::shift},
+                           std::pair<WPARAM, input::key>{VK_CONTROL, input::key::control},
+                           std::pair<WPARAM, input::key>{VK_LCONTROL, input::key::control},
+                           std::pair<WPARAM, input::key>{VK_RCONTROL, input::key::control}};
     for (const auto& [key, expected] : cases)
     {
         SendMessageW(handle, WM_KEYDOWN, key, 0);
