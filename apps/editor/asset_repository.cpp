@@ -106,7 +106,9 @@ void asset_repository::begin(asset_transfer request)
         throw std::logic_error("An asset preparation is already pending");
     }
 
-    if (request.target.root != assets::format_type(request.type))
+    if (request.target.root != assets::format_type(request.type) &&
+        !(project_layout() && request.type == assets::asset_type::script &&
+          request.target.root == "application_script"))
     {
         throw std::invalid_argument("Asset source root must match its type");
     }

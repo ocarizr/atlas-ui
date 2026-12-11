@@ -384,6 +384,7 @@ components:
     - renderer-jobs
     - renderer-content
     - render-host
+    - streaming
     build_targets:
     - atlas_game
     - atlas_game_content
@@ -398,6 +399,7 @@ components:
     - renderer-jobs
     - renderer-content
     - render-host
+    - streaming
     vendors:
     - memory
     - ipc
@@ -407,6 +409,7 @@ components:
     # Cold IPC restore and clang-tidy need separate budgets on hosted Windows runners.
     profile_timeouts: {windows-tidy: 80}
     paths:
+    - apps/common/project_assets.*
     - apps/common/accessibility_window.hpp
     - apps/editor/**
     - assets/editor_tools/**
@@ -422,6 +425,7 @@ components:
     - ui-content
     - mvvm-content
     - ui-text
+    - streaming
     build_targets:
     - atlas_editor
     - atlas_editor_tests
@@ -437,6 +441,7 @@ components:
     - ui-content
     - mvvm-content
     - ui-text
+    - streaming
     vendors:
     - testing
     - memory
@@ -563,7 +568,7 @@ components:
     - memory
     - testing
     - ipc
-    - content
+    - content # yaml-cpp project descriptors.
   window:
     paths:
     - libs/window/**

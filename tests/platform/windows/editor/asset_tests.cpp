@@ -5,6 +5,7 @@
 #include "asset_panel.hpp"
 #include "document_file.hpp"
 #include "editor_view.hpp"
+#include "project_editor.hpp"
 #include <Windows.h>
 #include <gtest/gtest.h>
 #include <thread>
@@ -41,6 +42,73 @@ class native_assets_test : public testing::Test
     jobs::job_system workers{2};              ///< One shared application worker pool.
     std::filesystem::path root = files.path().parent_path() / "content"; ///< Private origin.
 };
+
+TEST_F(native_assets_test, ProjectCatalogUsesConfiguredRootsAndPreservesIdsAfterMoving)
+{
+    std::filesystem::create_directory(root);
+    const auto descriptor = root / "atlas.project.yaml";
+    write_editor_source(descriptor, "version: 1\ncontent: {textures: source/images}\n");
+    write_editor_source(files.path(), "abc");
+    const auto script = root.parent_path() / "entry.lua";
+    write_editor_source(script, "return {}");
+    assets::asset_ref reference;
+    assets::asset_ref application_script;
+    {
+        const auto project = application::load_project_descriptor(descriptor);
+        auto repository = open_asset_repository(project, workers, {});
+        repository->begin(
+            {files.path(), {"texture", "icons/icon.bin"}, assets::asset_type::texture});
+        ASSERT_TRUE(finish(*repository));
+        reference = repository->snapshot().document().records.front().reference;
+        repository->begin(
+            {script, {"application_script", "entry.lua"}, assets::asset_type::script});
+        ASSERT_TRUE(finish(*repository));
+        application_script = repository->snapshot().document().records.back().reference;
+        EXPECT_EQ(
+            read_editor_source(project.source_root("texture") / "icons/icon.bin", workers, {}),
+            "abc");
+        EXPECT_FALSE(std::filesystem::exists(root / "texture"));
+    }
+
+    const auto moved = root.parent_path() / "relocated";
+    std::filesystem::rename(root, moved);
+    const auto project = application::load_project_descriptor(moved / descriptor.filename());
+    auto repository = open_asset_repository(project, workers, {});
+    const auto mount = mount_editor_assets(*repository, project.root(), workers, {});
+    EXPECT_EQ(mount->describe(reference).byte_size, 3U);
+    EXPECT_EQ(mount->describe(application_script).byte_size, 9U);
+    std::string read;
+    mount
+        ->read({reference, 0, 3},
+               [&](auto, auto result)
+               {
+                   const auto& bytes =
+                       *std::get<std::shared_ptr<const streaming::asset_bytes>>(result);
+                   read.assign(bytes.begin(), bytes.end());
+               })
+        .get();
+    EXPECT_EQ(read, "abc");
+}
+
+TEST_F(native_assets_test, InvalidCatalogRootDoesNotProvisionProjectOrAllowDocumentWrites)
+{
+    std::filesystem::create_directory(root);
+    const auto project =
+        application::parse_project_descriptor("version: 1", root / "atlas.project.yaml");
+    assets::catalog_document draft{assets::parse_namespace("018d0b95cf2673c6a0d7dd8ce5d29b23")};
+    draft.records.push_back(
+        {{assets::allocate_id(draft), assets::asset_type::texture}, {"shader", "pixel.hlsl"}});
+    const auto metadata = assets::write_xml(assets::catalog::compile(draft));
+    write_editor_source(project.catalog(), metadata);
+    EXPECT_THROW((void)open_asset_repository(project, workers, {}), std::invalid_argument);
+    EXPECT_FALSE(std::filesystem::exists(root / "content"));
+    EXPECT_EQ(read_editor_source(project.catalog(), workers, {}), metadata);
+
+    const auto outside = root / "vendor/atlas/external.xml";
+    const auto storage = make_project_document_storage(project, workers, {});
+    EXPECT_THROW(storage.write(outside, new_document()), std::invalid_argument);
+    EXPECT_FALSE(std::filesystem::exists(root / "vendor"));
+}
 
 /// @brief Place a project widget by catalog identity and keep its scope outside authored rows.
 TEST_F(native_assets_test, DesignerPlacesProjectWidgetByReference)

@@ -243,7 +243,7 @@ void editor_view::bind_assets(asset_repository& repository, std::filesystem::pat
 {
     impl_->flow_mount = [&repository, root, workers = &impl_->jobs, sinks = impl_->sinks]
     {
-        return mount_editor_assets(repository.snapshot(), root, *workers, sinks);
+        return mount_editor_assets(repository, root, *workers, sinks);
     };
     impl_->project_palettes = std::make_unique<palette_panel>(
         make_project_palette_services(

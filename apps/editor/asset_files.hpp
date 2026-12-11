@@ -9,12 +9,18 @@ namespace atlas::editor
 [[nodiscard]] std::unique_ptr<asset_repository>
 open_asset_repository(const std::filesystem::path& root, jobs::job_system& jobs,
                       const diagnostics::services& sinks);
+[[nodiscard]] std::unique_ptr<asset_repository>
+open_asset_repository(const application::project_descriptor& project, jobs::job_system& jobs,
+                      const diagnostics::services& sinks);
 /// @brief Ask the native host for an import/relink source or an authorized move destination.
 [[nodiscard]] std::optional<std::filesystem::path>
-choose_asset_file(const std::filesystem::path& root, assets::asset_type type, bool destination);
+choose_asset_file(const std::filesystem::path& directory, bool destination);
 /// @brief Snapshot a complete catalog into an immutable preview mount.
 [[nodiscard]] std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const assets::catalog& catalog, const std::filesystem::path& root,
+                    jobs::job_system& jobs, const diagnostics::services& sinks);
+[[nodiscard]] std::shared_ptr<streaming::catalog_streamer>
+mount_editor_assets(const asset_repository& repository, const std::filesystem::path& legacy_root,
                     jobs::job_system& jobs, const diagnostics::services& sinks);
 /// @brief The host preflights views, invokes persistence, then installs the selected context.
 using palette_activation =

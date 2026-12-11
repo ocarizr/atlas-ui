@@ -1,0 +1,106 @@
+# External projects
+
+An Atlas project is a consumer repository with an `atlas.project.yaml` at its
+root. Commit the descriptor and sources in the consumer repository. Keep the
+Atlas engine checkout in a pinned submodule and commit its gitlink in the same
+superproject. The gitlink records the engine revision. The descriptor's
+`engine` field describes its location.
+
+```yaml
+version: 1
+engine: vendor/atlas
+content:
+  textures: sources/images
+  ui_scripts: content/scripts/ui
+paths:
+  cache: .atlas/cache
+  package: dist
+```
+
+## Launch
+
+Select the descriptor explicitly with `atlas_editor --project path/to/atlas.project.yaml`
+or `atlas_game --project path/to/atlas.project.yaml`. An omitted `--project`
+uses the existing standalone behavior. Use an absolute descriptor path to launch
+from any working directory. Relative paths inside the file resolve against
+the descriptor's parent, including after relocation. The editor resolves
+relative `--document` and `--flow` arguments from that parent in project mode.
+`--asset-root` is available for standalone editing.
+
+The editor creates missing project source directories and an empty catalog on
+first launch after scope validation. The runtime loads an existing catalog and
+prepares its read-only mount before creating a window. The current runtime
+still displays its built-in sample. The engine ships that content and its
+built-in editor tools separately from consumer sources.
+
+## Version 1 schema
+
+`version: 1` is required. All other fields have defaults. The descriptor
+accepts one YAML document. Unknown and duplicate keys, nonportable paths, and
+case-insensitive directory overlaps fail validation.
+
+| `content` field | Default directory | Persistent catalog root key |
+| --- | --- | --- |
+| `ui` | `content/ui` | `ui` |
+| `view_models` | `content/view_models` | `view_model` |
+| `flows` | `content/flows` | `flow` |
+| `ui_scripts` | `content/scripts/ui` | `script` |
+| `application_scripts` | `content/scripts/application` | `application_script` |
+| `textures` | `content/textures` | `texture` |
+| `shaders` | `content/shaders` | `shader` |
+| `materials` | `content/materials` | `material` |
+| `video` | `content/video` | `video` |
+| `audio` | `content/audio` | `audio` |
+| `localization` | `content/localization` | `localization` |
+| `menus`, `submenus`, `popups`, `widgets`, `palettes` | Matching plural under `content/` | Matching singular |
+
+UI and application scripts share the catalog's `script` asset type. The
+two keys keep the physical directories and their ownership distinct. The
+catalog at `atlas.catalog.xml` stores the stable project namespace, asset IDs,
+type, logical root, relative filename, and exact byte length. Content
+acquisition, including Lua, uses that catalog and the streamer. The editor owns
+atomic authoring writes and catalog publication. Moving a root in the descriptor
+requires moving its assets together; project preflight rejects a catalog whose
+sources are missing or no longer match its metadata.
+
+| Area | Default | Ownership |
+| --- | --- | --- |
+| `engine` | `vendor/atlas` | Pinned Atlas submodule, including engine fixtures |
+| `paths.add_ons` | `addons` | Reserved for add-on sources and independent catalogs |
+| `paths.tests` | `tests` | Consumer test sources and fixtures |
+| `paths.cache` | `.atlas/cache` | Derived data |
+| `paths.generated` | `.atlas/generated` | Generated sources and tooling products |
+| `paths.build` | `build` | Build outputs |
+| `paths.package` | `dist` | Package outputs |
+
+Use slash-separated relative paths with letters, digits, underscores, periods,
+and hyphens. Dot segments, drive paths, device names, alternate data stream
+syntax, and links or junctions that alias these surfaces are rejected. Project
+assets can use subdirectories inside their declared root. The editor authorizes
+document paths, flow drafts, and their recovery files against their source roots.
+Runtime launch never provisions directories or publishes catalogs.
+
+Engine, project, and add-on storage are independent. The project catalog binds
+only its own typed content. Add-on discovery and mount composition remain
+separate tooling work. Any future composition must reject a duplicate catalog
+namespace; equal names in separate namespaces do not alias asset IDs.
+
+## Source control
+
+Create a consumer repository with `git submodule add <atlas-repository> vendor/atlas`,
+check out the chosen engine revision within the submodule, and commit the engine
+gitlink. Build outside the submodule with a project-owned output directory.
+Commit authored sources, tests, `atlas.project.yaml`, and `atlas.catalog.xml`.
+A consumer using the defaults can ignore these generated paths.
+
+```gitignore
+/.atlas/
+/build/
+/dist/
+*.atlas-recovery.xml
+*.atlas-flow-recovery.xml
+```
+
+Update the ignore patterns if you override output paths. The project scaffold
+generator and VS Code workspace setup use this contract. See the
+[workspace design](editor_ux_workspace_study.md).
