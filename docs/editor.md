@@ -288,6 +288,11 @@ invalid contribution is skipped when selected.
 
 ## Asset workspace
 
+For a consumer workspace with a project descriptor, run
+`atlas_editor --project path/to/atlas.project.yaml`. The descriptor owns the
+source roots and catalog. See [External projects](projects.md) for the schema,
+authorized roots, and source control setup.
+
 The **Assets** button opens the type-oriented Atlas UI browser. Set
 `--asset-root path/to/content` to select a writable editor workspace; the
 default is `editor_assets` beside the last `--document` path. A fresh workspace

@@ -3,6 +3,7 @@
 #include "accessibility_window.hpp"
 #include "graphics_handler.hpp"
 #include "input_adapter.hpp"
+#include "project_assets.hpp"
 #include "ui_demo.hpp"
 #include <algorithm>
 #include <atlas/memory/memory_resource.hpp>
@@ -13,6 +14,71 @@ namespace atlas::application
 {
 namespace
 {
+/// @brief Startup options shared by graphics and project launch.
+struct renderer_options
+{
+    bool smoke = false;            ///< Exit after presenting the smoke frames.
+    bool warp = false;             ///< Select software rendering.
+    bool help = false;             ///< Print supported arguments.
+    std::filesystem::path project; ///< Explicit external descriptor path.
+};
+
+/// @brief Parse the graphics flags and validate project selection.
+renderer_options parse_renderer_options(int argc, char** argv)
+{
+    renderer_options options;
+    for (int index = 1; index < argc; ++index)
+    {
+        const std::string_view argument = argv[index];
+        if (argument == "--graphics-smoke-test")
+        {
+            options.smoke = true;
+        }
+        else if (argument == "--warp")
+        {
+            options.warp = true;
+        }
+        else if (argument == "--help")
+        {
+            options.help = true;
+        }
+        else if (argument == "--project")
+        {
+            if (index + 1 == argc || std::string_view{argv[index + 1]}.empty() ||
+                std::string_view{argv[index + 1]}.starts_with("--") || !options.project.empty())
+            {
+                throw std::invalid_argument("--project requires exactly one descriptor path");
+            }
+
+            options.project = argv[++index];
+        }
+        else
+        {
+            throw std::invalid_argument("Unknown graphics argument; use --help");
+        }
+    }
+
+    return options;
+}
+
+/// @brief The runtime consumes only an existing catalog and never provisions project directories.
+std::unique_ptr<streaming::catalog_streamer>
+mount_runtime_project(const std::filesystem::path& selection, jobs::job_system& workers,
+                      const std::shared_ptr<std::pmr::memory_resource>& memory,
+                      const diagnostics::services& sinks)
+{
+    if (selection.empty())
+    {
+        return {};
+    }
+
+    const auto project = load_project_descriptor(selection);
+    const auto catalog = read_project_catalog(project, workers, sinks);
+    return std::make_unique<streaming::catalog_streamer>(
+        workers, catalog, prepare_project_mount(project, catalog, sinks),
+        streaming::streamer_limits{}, memory, sinks);
+}
+
 /// @brief Keep dispatching window messages during full queues, initialization and render teardown.
 void run_frames(window::window& target, render_host::render_loop& loop, bool smoke,
                 const presentation_feedback& presented, const diagnostics::services& destinations,
@@ -112,33 +178,37 @@ int run_renderer_host(application_kind kind, int argc, char** argv)
     }
 
     auto log = std::make_shared<diagnostics::logger>();
-    const std::string_view argument = argc == 2 ? argv[1] : "";
-    if (argc > 2 || (argument != "" && argument != "--warp" &&
-                     argument != "--graphics-smoke-test" && argument != "--help"))
+    renderer_options launch;
+    try
     {
-        (void)log->write(diagnostics::log_level::error, "application",
-                         "Unknown graphics argument; use --help");
+        launch = parse_renderer_options(argc, argv);
+    }
+    catch (const std::invalid_argument& error)
+    {
+        (void)log->write(diagnostics::log_level::error, "application", error.what());
         return 2;
     }
 
-    if (argument == "--help")
+    if (launch.help)
     {
-        (void)log->write(diagnostics::log_level::info, "application",
-                         "Options: --warp, --smoke-test, --graphics-smoke-test");
+        (void)log->write(
+            diagnostics::log_level::info, "application",
+            "Options: --project <atlas.project.yaml>, --warp, --smoke-test, --graphics-smoke-test");
         return 0;
     }
 
     try
     {
-        const bool smoke = argument == "--graphics-smoke-test";
+        const bool smoke = launch.smoke;
         const auto memory = memory::make_resource();
-        window::window target{
-            {kind == application_kind::game ? "Atlas Game" : "Atlas Editor", 960, 540, !smoke}};
-        const auto lease = target.share_presentation();
         jobs::job_system_options options;
         options.worker_count = std::clamp(std::thread::hardware_concurrency(), 1U, 4U);
         options.scratch.upstream = memory.get();
         jobs::job_system workers{options};
+        const auto project = mount_runtime_project(launch.project, workers, memory, {log, {}});
+        window::window target{
+            {kind == application_kind::game ? "Atlas Game" : "Atlas Editor", 960, 540, !smoke}};
+        const auto lease = target.share_presentation();
         const auto content_root = std::filesystem::absolute(argv[0]).parent_path() / "content";
         streaming::asset_streamer streamer{
             workers,
@@ -154,13 +224,18 @@ int run_renderer_host(application_kind kind, int argc, char** argv)
         render_host::render_loop loop{[&]
                                       {
                                           return std::make_unique<graphics_handler>(
-                                              workers, lease, smoke || argument == "--warp", memory,
+                                              workers, lease, smoke || launch.warp, memory,
                                               diagnostics::services{log, {}}, presented);
                                       },
                                       {},
                                       {log, {}}};
         run_frames(target, loop, smoke, presented, {log, {}}, ui);
         streamer.shutdown();
+        if (project)
+        {
+            project->shutdown();
+        }
+
         return 0;
     }
     catch (const std::exception& error)

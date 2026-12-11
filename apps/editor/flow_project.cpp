@@ -8,22 +8,42 @@
 namespace atlas::editor
 {
 /// @brief Source and recovery remain separate even when reopening after a malformed source write.
-std::unique_ptr<editor_flow::persistence> open_flow_document(const std::filesystem::path& path,
-                                                             jobs::job_system& jobs,
-                                                             const diagnostics::services& sinks,
-                                                             bool recover)
+std::unique_ptr<editor_flow::persistence>
+open_flow_document(const std::filesystem::path& path, jobs::job_system& jobs,
+                   const diagnostics::services& sinks, bool recover,
+                   const application::project_descriptor* project)
 {
+    auto storage = make_flow_storage(jobs, sinks);
+    if (project)
+    {
+        const auto authorize = [project](const auto& file)
+        {
+            return application::authorize_project_source(*project, "flow", file);
+        };
+        storage.read = [authorize, read = std::move(storage.read)](const auto& file)
+        {
+            return read(authorize(file));
+        };
+        storage.write = [authorize, write = std::move(storage.write)](const auto& file, auto bytes)
+        {
+            write(authorize(file), bytes);
+        };
+        storage.remove = [authorize, remove = std::move(storage.remove)](const auto& file)
+        {
+            remove(authorize(file));
+        };
+    }
+
     if (recover || document_exists(path))
     {
-        return std::make_unique<editor_flow::persistence>(path, make_flow_storage(jobs, sinks),
-                                                          recover, sinks);
+        return std::make_unique<editor_flow::persistence>(path, std::move(storage), recover, sinks);
     }
 
     editor_flow::document initial;
     initial.id = "flow";
     initial.graph.regions.push_back({"viewport", "", ""});
-    return std::make_unique<editor_flow::persistence>(path, std::move(initial),
-                                                      make_flow_storage(jobs, sinks), sinks, true);
+    return std::make_unique<editor_flow::persistence>(path, std::move(initial), std::move(storage),
+                                                      sinks, true);
 }
 
 /// @brief Read a bounded script closure through typed streaming before isolated registry discovery.

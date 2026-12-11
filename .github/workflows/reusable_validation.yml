@@ -382,6 +382,7 @@ jobs:
     - renderer-jobs
     - renderer-content
     - render-host
+    - streaming
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'game') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
@@ -405,6 +406,7 @@ jobs:
     - ui-content
     - mvvm-content
     - ui-text
+    - streaming
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'editor') }}
     uses: ./.github/workflows/reusable_build.yml
     with:

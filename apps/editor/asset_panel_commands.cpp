@@ -21,7 +21,7 @@ void asset_panel::drop(assets::asset_id identity, std::string_view target,
         throw std::invalid_argument("Asset drop identity is unavailable");
     }
 
-    document.assign_asset(found->reference, mount_editor_assets(catalog, root_, jobs, sinks),
+    document.assign_asset(found->reference, mount_editor_assets(repository_, root_, jobs, sinks),
                           target);
 }
 
@@ -42,18 +42,35 @@ void asset_panel::transfer(control_kind kind)
         return;
     }
 
-    const auto source = choose_asset_file(root_, type_, kind == control_kind::assets_move);
+    const auto type = ref ? ref->type : type_;
+    const auto records = catalog_records();
+    const auto existing =
+        ref ? std::ranges::find(records, *ref, &assets::asset_record::reference) : records.end();
+    auto key =
+        existing == records.end() ? std::string{assets::format_type(type)} : existing->source.root;
+    const auto* project = repository_.project_layout();
+    auto directory = project ? project->source_root(key) : root_ / key;
+    const auto source = choose_asset_file(directory, kind == control_kind::assets_move);
     if (!source)
     {
         return;
     }
 
-    const auto relative =
-        source->lexically_relative(root_ / std::string{assets::format_type(type_)});
+    if (project && type == assets::asset_type::script && !ref)
+    {
+        const auto& application_root = project->source_root("application_script");
+        const auto relative = source->lexically_relative(application_root);
+        if (!relative.empty() && !relative.has_root_path() && *relative.begin() != "..")
+        {
+            key = "application_script";
+            directory = application_root;
+        }
+    }
+
+    const auto relative = source->lexically_relative(directory);
     const bool inside = !relative.empty() && !relative.is_absolute() && *relative.begin() != "..";
     const auto name = inside ? relative.generic_string() : source->filename().generic_string();
-    asset_transfer request{
-        *source, {std::string{assets::format_type(type_)}, name}, type_, ref, !inside};
+    asset_transfer request{*source, {std::move(key), name}, type, ref, !inside};
     if (kind == control_kind::assets_move && ref)
     {
         if (!inside)
@@ -61,9 +78,10 @@ void asset_panel::transfer(control_kind kind)
             throw std::invalid_argument("Move destinations must be inside the asset type root");
         }
 
-        const auto& records = repository_.snapshot().document().records;
-        const auto found = std::ranges::find(records, *ref, &assets::asset_record::reference);
-        request.source = root_ / found->source.root / found->source.path;
+        const auto& current_records = repository_.snapshot().document().records;
+        const auto found =
+            std::ranges::find(current_records, *ref, &assets::asset_record::reference);
+        request.source = repository_.locate(found->source);
         request.copy = true;
     }
 
@@ -142,8 +160,7 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
         case control_kind::assets_remove:
             if (mutate(action.kind, documents) && documents)
             {
-                documents->refresh_assets(
-                    mount_editor_assets(repository_.snapshot(), root_, jobs, sinks));
+                documents->refresh_assets(mount_editor_assets(repository_, root_, jobs, sinks));
             }
             break;
         case control_kind::assets_next:
@@ -154,8 +171,8 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
             {
                 throw std::logic_error("No editable document workspace");
             }
-            documents->active().assign_asset(
-                selected(), mount_editor_assets(repository_.snapshot(), root_, jobs, sinks));
+            documents->active().assign_asset(selected(),
+                                             mount_editor_assets(repository_, root_, jobs, sinks));
             break;
         case control_kind::assets_open:
         {
@@ -184,8 +201,8 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
             const auto& records = repository_.snapshot().document().records;
             const auto found =
                 std::ranges::find(records, selected(), &assets::asset_record::reference);
-            (void)documents->open(root_ / found->source.root / found->source.path,
-                                  mount_editor_assets(repository_.snapshot(), root_, jobs, sinks));
+            (void)documents->open(repository_.locate(found->source),
+                                  mount_editor_assets(repository_, root_, jobs, sinks));
             break;
         }
         default:

@@ -12,6 +12,10 @@ function(atlas_add_application target source output label argument)
     endif()
     add_executable(${target} "${PROJECT_SOURCE_DIR}/${source}")
     target_link_libraries(${target} PRIVATE atlas::application)
+    if(label STREQUAL "game" OR label STREQUAL "editor")
+        target_sources(${target} PRIVATE apps/common/project_assets.cpp)
+        target_link_libraries(${target} PRIVATE atlas::streaming)
+    endif()
     if(label STREQUAL "game")
         target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common/renderer_host.cpp")
         target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common")
@@ -39,7 +43,7 @@ function(atlas_add_application target source output label argument)
             apps/editor/editor_theme_view.cpp apps/editor/document_generation.cpp apps/editor/generation_inspector.cpp apps/editor/document_colors.cpp apps/editor/color_inspector.cpp)
         target_link_libraries(${target} PRIVATE yaml-cpp::yaml-cpp)
         target_sources(${target} PRIVATE ${atlas_flow_panel_sources} apps/editor/flow_project.cpp apps/editor/flow_file.cpp apps/editor/document_session.cpp apps/editor/document_accessibility.cpp apps/editor/document_drag.cpp apps/editor/document_workspace.cpp
-            apps/editor/document_recovery.cpp apps/editor/editor_host.cpp
+            apps/editor/document_recovery.cpp apps/editor/editor_host.cpp apps/editor/project_editor.cpp
             apps/editor/asset_repository.cpp apps/editor/asset_transactions.cpp apps/editor/asset_analysis.cpp apps/editor/authored_asset.cpp
             apps/editor/asset_document.cpp apps/editor/asset_panel.cpp apps/editor/asset_panel_commands.cpp
             apps/editor/accessibility_inspector.cpp apps/editor/accessibility_fields.cpp apps/editor/editor_accessibility.cpp apps/editor/editor_view.cpp apps/editor/editor_input.cpp apps/editor/editor_graphics.cpp apps/editor/panel_scene.cpp
@@ -139,7 +143,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         tests/editor/asset_repository_tests.cpp)
     target_include_directories(atlas_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/apps/editor"
         "${PROJECT_SOURCE_DIR}/apps/common")
-    target_link_libraries(atlas_editor_tests PRIVATE atlas::editor_flow atlas::ui_content atlas::mvvm_content GTest::gtest_main yaml-cpp::yaml-cpp)
+    target_link_libraries(atlas_editor_tests PRIVATE atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::application GTest::gtest_main yaml-cpp::yaml-cpp)
     if(ATLAS_BUILD_WINDOWS_INTEGRATION)
         target_sources(atlas_editor_tests PRIVATE ${atlas_flow_panel_sources} ${atlas_workspace_shell_sources}
             tests/platform/windows/editor/workspace_shell_tests.cpp
@@ -150,6 +154,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
             apps/editor/tool_panel.cpp apps/editor/editor_commands.cpp tests/platform/windows/editor/tool_tests.cpp
             tests/platform/windows/editor/recovery_tests.cpp tests/platform/windows/editor/asset_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE apps/editor/asset_panel.cpp apps/editor/asset_panel_commands.cpp
+            apps/common/project_assets.cpp apps/editor/project_editor.cpp
             libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp
             libs/platform/windows/editor/project_palette_files.cpp
             libs/platform/windows/editor/asset_dialog.cpp)

@@ -2,6 +2,7 @@
 #include "asset_files.hpp"
 #include "asset_acquisition.hpp"
 #include "document_file.hpp"
+#include "project_assets.hpp"
 #include <random>
 
 namespace atlas::editor
@@ -47,8 +48,10 @@ class native_asset_store final : public asset_store
 {
   public:
     native_asset_store(std::filesystem::path root, jobs::job_system& jobs,
-                       diagnostics::services sinks)
-        : root_{std::move(root)}, jobs_{jobs}, sinks_{std::move(sinks)}
+                       diagnostics::services sinks,
+                       std::optional<application::project_descriptor> project = {})
+        : root_{std::move(root)}, jobs_{jobs}, sinks_{std::move(sinks)},
+          project_{std::move(project)}
     {
     } ///< Composition services outlive accepted reads.
 
@@ -60,10 +63,22 @@ class native_asset_store final : public asset_store
 
     std::filesystem::path locate(const assets::source_locator& source) const override
     {
+        if (project_)
+        {
+            return application::authorize_project_source(
+                *project_, source.root, project_->source_root(source.root) / source.path);
+        }
+
         (void)assets::parse_type(source.root);
         const auto typed_root = contained({root_, root_ / source.root});
         return contained({typed_root, typed_root / std::filesystem::path{source.path}});
     } ///< Directory links are resolved before source access.
+
+    /// @brief Expose the validated project mapping when the store owns an external project.
+    const application::project_descriptor* project_layout() const noexcept override
+    {
+        return project_ ? &*project_ : nullptr;
+    }
 
     bool exists(const assets::source_locator& source) const override
     {
@@ -91,12 +106,15 @@ class native_asset_store final : public asset_store
             throw std::length_error("Editor catalog exceeds its 4 MiB metadata budget");
         }
 
-        write_editor_source(contained({root_, root_ / "catalog.xml"}), bytes);
+        write_editor_source(
+            project_ ? project_->catalog() : contained({root_, root_ / "catalog.xml"}), bytes);
     } ///< Single-file atomic publication is the durable transaction commit.
   private:
     std::filesystem::path root_;  ///< Canonical origin independent of the current directory.
     jobs::job_system& jobs_;      ///< Application's one worker pool.
     diagnostics::services sinks_; ///< Logs and profiling are injected.
+    std::optional<application::project_descriptor>
+        project_; ///< Optional descriptor that defines the store's source and catalog paths.
 };
 
 /// @brief The same fixed type vocabulary owns directories for editor authoring and preview.
@@ -141,6 +159,31 @@ std::unique_ptr<asset_repository> open_asset_repository(const std::filesystem::p
     return std::make_unique<asset_repository>(std::move(initial), std::move(storage), sinks);
 }
 
+/// @brief Validate existing project storage before provisioning any authoring directories.
+std::unique_ptr<asset_repository>
+open_asset_repository(const application::project_descriptor& project, jobs::job_system& jobs,
+                      const diagnostics::services& sinks)
+{
+    const bool exists = document_exists(project.catalog());
+    auto initial =
+        exists ? application::read_project_catalog(project, jobs, sinks) : empty_catalog();
+    (void)application::prepare_project_mount(project, initial, sinks);
+    auto storage = std::make_shared<native_asset_store>(project.root(), jobs, sinks, project);
+    auto repository = std::make_unique<asset_repository>(initial, storage, sinks);
+    for (const auto& [key, path] : project.source_roots())
+    {
+        std::filesystem::create_directories(
+            application::authorize_project_path(project.root(), path));
+    }
+
+    if (!exists)
+    {
+        storage->publish(initial);
+    }
+
+    return repository;
+}
+
 /// @brief Every view retains its immutable mount independently of later catalog edits.
 std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const assets::catalog& catalog,
                                                                  const std::filesystem::path& root,
@@ -151,5 +194,21 @@ std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const assets::c
     return std::make_shared<streaming::catalog_streamer>(
         jobs, catalog, streaming::prepare_loose_mount(catalog, roots, sinks),
         streaming::streamer_limits{}, nullptr, sinks);
+}
+
+/// @brief Mount the snapshot against its external layout or the standalone root.
+std::shared_ptr<streaming::catalog_streamer>
+mount_editor_assets(const asset_repository& repository, const std::filesystem::path& legacy_root,
+                    jobs::job_system& jobs, const diagnostics::services& sinks)
+{
+    if (const auto* project = repository.project_layout())
+    {
+        return std::make_shared<streaming::catalog_streamer>(
+            jobs, repository.snapshot(),
+            application::prepare_project_mount(*project, repository.snapshot(), sinks),
+            streaming::streamer_limits{}, nullptr, sinks);
+    }
+
+    return mount_editor_assets(repository.snapshot(), legacy_root, jobs, sinks);
 }
 } // namespace atlas::editor
