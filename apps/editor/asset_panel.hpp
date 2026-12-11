@@ -5,6 +5,7 @@
 #include "document_workspace.hpp"
 #include "panels.hpp"
 #include <atlas/input/text_entry.hpp>
+#include <cstdint>
 
 namespace atlas::editor
 {
@@ -73,7 +74,7 @@ class asset_panel
     std::optional<content_listing> files_;             ///< Bounded scan for the displayed folder.
     std::optional<asset_transfer> import_; ///< Validated file awaiting import confirmation.
     /// @brief Identify the menu occupying the dock.
-    enum class content_menu
+    enum class content_menu : std::uint8_t
     {
         closed,  ///< Show the browser results.
         filters, ///< Show the type checkboxes.
