@@ -3,5 +3,5 @@ groups:
   memory: [mimalloc]
   content: [entt, pugixml, yaml-cpp, spdlog, lua]
   media: [dav1d, libwebm, opus]
-  ipc: [grpc, protobuf]
+  ipc: [grpc, protobuf, re2]
   graphics: [directx-dxc, d3d12-memory-allocator]

@@ -1,12 +1,24 @@
 /** @file @brief Type-oriented Atlas controls for one writable asset origin. */
 #pragma once
 #include "asset_files.hpp"
+#include "content_query.hpp"
 #include "document_workspace.hpp"
 #include "panels.hpp"
 #include <atlas/input/text_entry.hpp>
+#include <cstdint>
 
 namespace atlas::editor
 {
+/// @brief Resolve a logical source key to the type used by the browser filters.
+[[nodiscard]] assets::asset_type content_root_type(std::string_view key);
+/// @brief Identify loose sources recognized by the selected type.
+[[nodiscard]] bool supports_content_source(assets::asset_type type,
+                                           const std::filesystem::path& path);
+/// @brief Validate a destination before starting acquisition.
+[[nodiscard]] asset_transfer plan_content_import(const asset_repository& repository,
+                                                 std::string_view folder,
+                                                 const std::filesystem::path& source);
+
 /// @brief Asset authoring remains separate from document and tool contribution state.
 class asset_panel
 {
@@ -32,9 +44,23 @@ class asset_panel
     bool visible = false;                     ///< Toggle browser against the document preview.
   private:
     assets::asset_ref selected() const; ///< Reject stale or absent selection.
+    /// @brief Resolve the selected asset by its stable ID.
+    void select_asset(std::string_view identity);
     /// @brief Apply catalog history and deletion with document reference protection.
     bool mutate(control_kind kind, document_workspace* documents);
     void transfer(control_kind kind); ///< Resolve file selection and begin preparation.
+    /// @brief Render one result with its optional drag offer.
+    void append_asset_row(panel_plan& plan, ui::layout_rect bounds,
+                          const assets::asset_record& record, bool missing,
+                          const std::string& label);
+    /// @brief List folders and filtered sources in the dock.
+    void append_content_results(panel_plan& plan, ui::layout_rect bounds);
+    /// @brief Dispatch a routed browser action.
+    void content_command(std::string_view command);
+    /// @brief Choose a source and stage the import destination.
+    void prepare_content_import();
+    /// @brief Reparse the query and rewind the results page.
+    void change_content_query();
     /// @brief Materialize filtered rows and stable drag offers.
     void append_rows(panel_plan& plan, ui::layout_rect bounds, std::size_t per_page,
                      std::string_view query);
@@ -44,7 +70,30 @@ class asset_panel
     std::optional<assets::asset_ref> selected_{};      ///< Stable selection.
     std::size_t page_ = 0;                             ///< Bounded list page.
     std::string query_;                                ///< ASCII path search.
-    input::text_entry dock_query_{256};                ///< Focused committed-Unicode search.
-    std::string status_;                               ///< Preparation status and failures.
+    input::text_entry dock_query_{512};                ///< Focused committed-Unicode search.
+    content_query content_query_;                      ///< Parsed predicates and type selection.
+    std::string folder_;                               ///< Relative to the writable workspace.
+    std::optional<content_listing> files_;             ///< Bounded scan for the displayed folder.
+
+    /// @brief Hold the transfer and its physical destination until confirmation.
+    struct staged_import
+    {
+        asset_transfer request;            ///< Transfer checked again when admitted.
+        std::filesystem::path destination; ///< Authorized path displayed in the dock.
+    };
+
+    std::optional<staged_import> import_; ///< Validated file awaiting confirmation.
+    /// @brief Identify the menu occupying the dock.
+    enum class content_menu : std::uint8_t
+    {
+        closed,  ///< Show the browser results.
+        filters, ///< Show the type checkboxes.
+        add      ///< Show the import and creation choices.
+    };
+    content_menu menu_ = content_menu::closed; ///< Open dock menu.
+    std::size_t content_page_ = 0;             ///< Current results page.
+    std::size_t filter_page_ = 0;              ///< Current type checkbox page.
+    std::string active_import_;                ///< Destination of the accepted import.
+    std::string status_;                       ///< Preparation status and failures.
 };
 } // namespace atlas::editor

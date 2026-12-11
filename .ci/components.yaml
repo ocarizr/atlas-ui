@@ -445,7 +445,7 @@ components:
     vendors:
     - testing
     - memory
-    - ipc
+    - ipc # gRPC transport and RE2 Content Browser search.
     - content # XML content and yaml-cpp editor theme preferences.
     - graphics
   tools:

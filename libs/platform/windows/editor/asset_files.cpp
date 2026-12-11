@@ -3,6 +3,7 @@
 #include "asset_acquisition.hpp"
 #include "document_file.hpp"
 #include "project_assets.hpp"
+#include <Windows.h>
 #include <random>
 
 namespace atlas::editor
@@ -16,17 +17,51 @@ struct path_boundary
     const std::filesystem::path& candidate; ///< Path to authorize.
 };
 
-/// @brief Canonical containment applies to metadata as well as source paths.
+/// @brief Identify symbolic links and junctions before walking a source path.
+bool reparse_point(const std::filesystem::path& path)
+{
+    const auto attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES &&
+           (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+/// @brief Check existing components before following any filesystem aliases.
 std::filesystem::path contained(path_boundary boundary)
 {
-    const auto actual = std::filesystem::weakly_canonical(boundary.candidate);
-    const auto relative = actual.lexically_relative(boundary.root);
-    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
+    if (reparse_point(boundary.root))
+    {
+        throw std::invalid_argument("Editor asset origins cannot traverse links or junctions");
+    }
+
+    if (boundary.candidate == boundary.root)
+    {
+        return boundary.root;
+    }
+
+    const auto relative = boundary.candidate.lexically_relative(boundary.root);
+    if (relative.empty() || relative.is_absolute())
     {
         throw std::invalid_argument("Editor asset path escapes its authorized root");
     }
 
-    return actual;
+    auto path = boundary.root;
+    for (const auto& part : relative)
+    {
+        const auto& name = part.native();
+        if (name.empty() || name.ends_with(L'.') || name.ends_with(L' ') ||
+            name.find(L':') != std::wstring::npos)
+        {
+            throw std::invalid_argument("Invalid path inside the editor asset root");
+        }
+
+        path /= part;
+        if (reparse_point(path))
+        {
+            throw std::invalid_argument("Editor asset paths cannot traverse links or junctions");
+        }
+    }
+
+    return path;
 }
 
 /// @brief Provision the namespace once; reopening always consumes its persisted identity.
@@ -117,10 +152,22 @@ class native_asset_store final : public asset_store
         project_; ///< Optional descriptor that defines the store's source and catalog paths.
 };
 
-/// @brief The same fixed type vocabulary owns directories for editor authoring and preview.
-std::vector<streaming::source_root> source_roots(const std::filesystem::path& root)
+/// @brief Name the logical catalog roots and their physical directories.
+std::vector<streaming::source_root>
+source_roots(const std::filesystem::path& root,
+             const application::project_descriptor* project = nullptr)
 {
     std::vector<streaming::source_root> output;
+    if (project)
+    {
+        for (const auto& [key, directory] : project->source_roots())
+        {
+            output.push_back({key, directory});
+        }
+
+        return output;
+    }
+
     for (unsigned value = 0; value <= static_cast<unsigned>(assets::asset_type::palette); ++value)
     {
         const auto type = static_cast<assets::asset_type>(value);
@@ -130,7 +177,114 @@ std::vector<streaming::source_root> source_roots(const std::filesystem::path& ro
 
     return output;
 }
+
+/// @brief Canonicalize the selected origin without following a link at that path.
+std::filesystem::path content_origin(const std::filesystem::path& directory)
+{
+    if (reparse_point(directory))
+    {
+        throw std::invalid_argument("Editor asset origins cannot be links or junctions");
+    }
+
+    return std::filesystem::canonical(directory);
+}
+
+/// @brief Resolve a logical browser scope within a single authorized type root.
+std::filesystem::path resolve_content_folder(const std::filesystem::path& origin,
+                                             std::string_view folder,
+                                             const application::project_descriptor* project)
+{
+    const auto slash = folder.find('/');
+    const auto key = folder.substr(0, slash);
+    if (!project)
+    {
+        (void)assets::parse_type(key);
+    }
+
+    auto typed =
+        contained({origin, project ? project->source_root(key) : origin / content_file_path(key)});
+    if (slash == std::string_view::npos)
+    {
+        return typed;
+    }
+
+    return contained({typed, typed / content_file_path(folder.substr(slash + 1))});
+}
 } // namespace
+
+/// @brief Resolve the directory used by the native picker for the active browser folder.
+std::filesystem::path locate_content_folder(const std::filesystem::path& directory,
+                                            std::string_view folder,
+                                            const application::project_descriptor* project)
+{
+    return resolve_content_folder(content_origin(project ? project->root() : directory), folder,
+                                  project);
+}
+
+/// @brief Scan authorized physical directories and emit logical catalog paths.
+content_listing list_editor_content(const std::filesystem::path& directory, std::string_view folder,
+                                    const application::project_descriptor* project)
+{
+    const auto root = content_origin(project ? project->root() : directory);
+    content_listing result;
+    constexpr std::size_t entry_limit = 4096;
+    std::size_t inspected = 0;
+    const auto append_tree = [&](const auto& start, std::string_view key)
+    {
+        if (!std::filesystem::is_directory(start))
+        {
+            return;
+        }
+
+        auto current = std::filesystem::recursive_directory_iterator{start};
+        const auto end = std::filesystem::recursive_directory_iterator{};
+        for (; current != end; ++current)
+        {
+            if (inspected == entry_limit)
+            {
+                result.truncated = true;
+                return;
+            }
+
+            ++inspected;
+            if (reparse_point(current->path()))
+            {
+                current.disable_recursion_pending();
+                continue;
+            }
+
+            const auto relative = current->path().lexically_relative(start).generic_u8string();
+            result.entries.push_back(
+                {std::string{key} + "/" + std::string{relative.begin(), relative.end()},
+                 current->is_directory()});
+        }
+    };
+
+    if (!folder.empty())
+    {
+        append_tree(resolve_content_folder(root, folder, project), folder);
+    }
+    else
+    {
+        const auto roots = source_roots(root, project);
+        for (const auto& type : roots)
+        {
+            (void)contained({root, type.directory});
+            result.entries.push_back({type.key, true});
+        }
+
+        for (const auto& type : roots)
+        {
+            append_tree(contained({root, type.directory}), type.key);
+            if (result.truncated)
+            {
+                break;
+            }
+        }
+    }
+
+    return result;
+}
 
 /// @brief Read metadata through streaming and publish a fresh namespace only for a new origin.
 std::unique_ptr<asset_repository> open_asset_repository(const std::filesystem::path& directory,
@@ -138,16 +292,25 @@ std::unique_ptr<asset_repository> open_asset_repository(const std::filesystem::p
                                                         const diagnostics::services& sinks)
 {
     const diagnostics::operation_scope scope{sinks, {"editor.assets.open", "editor.assets"}};
+    if (reparse_point(directory))
+    {
+        throw std::invalid_argument("Editor asset origins cannot be links or junctions");
+    }
+
     std::filesystem::create_directories(directory);
     const auto root = std::filesystem::canonical(directory);
+    const auto metadata = contained({root, root / "catalog.xml"});
     for (const auto& type : source_roots(root))
     {
-        std::filesystem::create_directories(type.directory);
         (void)contained({root, type.directory});
     }
 
+    for (const auto& type : source_roots(root))
+    {
+        std::filesystem::create_directories(type.directory);
+    }
+
     auto storage = std::make_shared<native_asset_store>(root, jobs, sinks);
-    const auto metadata = contained({root, root / "catalog.xml"});
     const bool exists = document_exists(metadata);
     auto initial = exists ? assets::read_xml({read_editor_source(metadata, jobs, sinks)}, sinks)
                           : empty_catalog();
@@ -190,7 +353,13 @@ std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const assets::c
                                                                  jobs::job_system& jobs,
                                                                  const diagnostics::services& sinks)
 {
-    const auto roots = source_roots(std::filesystem::canonical(root));
+    const auto origin = std::filesystem::canonical(root);
+    auto roots = source_roots(origin);
+    for (auto& type : roots)
+    {
+        type.directory = contained({origin, type.directory});
+    }
+
     return std::make_shared<streaming::catalog_streamer>(
         jobs, catalog, streaming::prepare_loose_mount(catalog, roots, sinks),
         streaming::streamer_limits{}, nullptr, sinks);

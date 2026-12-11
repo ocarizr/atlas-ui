@@ -293,6 +293,45 @@ For a consumer workspace with a project descriptor, run
 source roots and catalog. See [External projects](projects.md) for the schema,
 authorized roots, and source control setup.
 
+With `--workspace-shell`, the Designer's **Content Browser** shows typed
+folders and their source files. Open a folder from the list and use the
+breadcrumb to return to an ancestor. Search applies to filenames in the
+current subtree. It starts with all types. **Filters** and `type:` terms
+edit the same selection, so selecting several types matches any of them.
+The browser combines that selection with the current folder and all name
+terms. Select a filter chip to remove it.
+
+Enter a partial name such as `button` or combine terms such as
+`type:texture name:"main button"`. Use `name-glob:button*glow.png` for
+wildcards or `name-regex:^button.*glow[.]png$` for a regular expression.
+Search limits input to 512 UTF-8 bytes and uses RE2 for bounded pattern
+evaluation. Invalid queries display a diagnostic. Rows distinguish registered
+assets, missing registrations, unregistered supported sources and unsupported
+files. Reopen the folder to refresh its filesystem listing.
+
+**+** opens the creation menu. **Import external asset** picks one source
+after you open a typed folder, shows its destination, and waits for confirmation.
+The open folder determines the destination and type independently of the
+search filters. Existing destinations are protected. A supported unregistered
+file already at that destination can be registered in place. The browser
+shows the pending import and allows cancellation before catalog publication.
+The material and shader creation choices become available with the authoring
+work in [#210](https://github.com/ocarizr/atlas-ui/issues/210).
+
+The browser labels each type folder with its logical catalog root. In
+standalone mode this corresponds to a directory in the selected asset origin.
+With `--project`, the descriptor maps those keys to configured directories.
+The file picker and import confirmation use the resolved physical path. The
+`script` and `application_script` roots both use the Script filter.
+
+The **Assets** breadcrumb is a navigation root. A move or rename keeps the
+asset ID and stays within its source root. The repository retains the previous
+source for catalog history. Browsing and authoring reject traversal through
+links and junctions inside the asset origin. Mixed-type storage requires an
+explicit migration.
+
+### Classic asset panel
+
 The **Assets** button opens the type-oriented Atlas UI browser. Set
 `--asset-root path/to/content` to select a writable editor workspace; the
 default is `editor_assets` beside the last `--document` path. A fresh workspace
