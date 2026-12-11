@@ -17,6 +17,13 @@ class project_descriptor
     /// @brief Absolute directories keyed by their schema or catalog names.
     using directories = std::map<std::string, std::filesystem::path, std::less<>>;
 
+    project_descriptor() = default;                          ///< Start with an empty layout.
+    project_descriptor(const project_descriptor&) = default; ///< Copy the resolved directories.
+    /// @brief Moving the directory maps can allocate on Windows.
+    project_descriptor(project_descriptor&&) noexcept(false) = default;
+    project_descriptor& operator=(const project_descriptor&) = default; ///< Copy the layout.
+    project_descriptor& operator=(project_descriptor&&) = default;      ///< Transfer the layout.
+
     /// @brief Return the canonical directory that contains the descriptor.
     [[nodiscard]] const std::filesystem::path& root() const noexcept
     {
