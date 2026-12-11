@@ -6,11 +6,10 @@
 namespace atlas::editor
 {
 /// @brief Native selection is a host affordance; asset rows and actions remain Atlas UI.
-std::optional<std::filesystem::path> choose_asset_file(const std::filesystem::path& root,
-                                                       assets::asset_type type, bool destination)
+std::optional<std::filesystem::path> choose_asset_file(const std::filesystem::path& initial,
+                                                       bool destination)
 {
     std::wstring buffer(32768, L'\0');
-    const auto initial = root / std::string{assets::format_type(type)};
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = GetActiveWindow();

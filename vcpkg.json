@@ -15,6 +15,7 @@
     "opus",
     "protobuf",
     "pugixml",
+    "re2",
     "spdlog",
     "yaml-cpp"
   ]

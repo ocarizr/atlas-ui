@@ -28,10 +28,14 @@ open_asset_repository(const std::filesystem::path&, jobs::job_system&, const dia
 }
 
 /// @brief Native selection requires a platform integration.
-std::optional<std::filesystem::path> choose_asset_file(const std::filesystem::path&,
-                                                       assets::asset_type, bool)
+std::optional<std::filesystem::path> choose_asset_file(const std::filesystem::path&, bool)
 {
     throw std::runtime_error("Editor asset selection is unavailable in this build");
+}
+
+content_listing list_editor_content(const std::filesystem::path&, std::string_view)
+{
+    throw std::runtime_error("Editor asset browsing is unavailable in this build");
 }
 
 /// @brief Preview acquisition uses the same compiled platform boundary.

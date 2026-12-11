@@ -42,18 +42,19 @@ void asset_panel::transfer(control_kind kind)
         return;
     }
 
-    const auto source = choose_asset_file(root_, type_, kind == control_kind::assets_move);
+    const auto type = ref ? ref->type : type_;
+    const auto typed_root = root_ / assets::format_type(type);
+    const auto source = choose_asset_file(typed_root, kind == control_kind::assets_move);
     if (!source)
     {
         return;
     }
 
-    const auto relative =
-        source->lexically_relative(root_ / std::string{assets::format_type(type_)});
+    const auto relative = source->lexically_relative(typed_root);
     const bool inside = !relative.empty() && !relative.is_absolute() && *relative.begin() != "..";
     const auto name = inside ? relative.generic_string() : source->filename().generic_string();
     asset_transfer request{
-        *source, {std::string{assets::format_type(type_)}, name}, type_, ref, !inside};
+        *source, {std::string{assets::format_type(type)}, name}, type, ref, !inside};
     if (kind == control_kind::assets_move && ref)
     {
         if (!inside)
@@ -63,7 +64,7 @@ void asset_panel::transfer(control_kind kind)
 
         const auto& records = repository_.snapshot().document().records;
         const auto found = std::ranges::find(records, *ref, &assets::asset_record::reference);
-        request.source = root_ / found->source.root / found->source.path;
+        request.source = repository_.locate(found->source);
         request.copy = true;
     }
 
@@ -107,6 +108,24 @@ bool asset_panel::mutate(control_kind kind, document_workspace* documents)
     return true;
 }
 
+/// @brief Resolve selection by persistent ID across all visible asset types.
+void asset_panel::select_asset(std::string_view identity)
+{
+    const auto id = assets::parse_id(identity);
+    const auto records = catalog_records();
+    const auto found = std::ranges::find(records, id,
+                                         [](const auto& row)
+                                         {
+                                             return row.reference.id;
+                                         });
+    if (found == records.end())
+    {
+        throw std::out_of_range("Selected asset is unavailable");
+    }
+
+    selected_ = found->reference;
+}
+
 /// @brief Commands are evaluated after event dispatch, using the currently selected stable ID.
 bool asset_panel::execute(const control_action& action, document_workspace* documents,
                           jobs::job_system& jobs, const diagnostics::services& sinks)
@@ -123,9 +142,20 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
             selected_.reset();
             page_ = 0;
             break;
+        case control_kind::assets_content:
+            try
+            {
+                content_command(action.target);
+            }
+            catch (const std::exception& error)
+            {
+                status_ = error.what();
+                diagnostics::write(sinks, diagnostics::log_level::warning, "editor.assets",
+                                   status_);
+            }
+            return true;
         case control_kind::assets_select:
-            selected_ = assets::asset_ref{assets::parse_id(action.target), type_};
-            (void)selected();
+            select_asset(action.target);
             break;
         case control_kind::assets_import:
         case control_kind::assets_move:
@@ -161,19 +191,7 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
         {
             if (!action.target.empty())
             {
-                const auto id = assets::parse_id(action.target);
-                const auto& records = repository_.snapshot().document().records;
-                const auto found = std::ranges::find_if(records,
-                                                        [&](const auto& record)
-                                                        {
-                                                            return record.reference.id == id;
-                                                        });
-                if (found == records.end())
-                {
-                    throw std::out_of_range("Widget asset is unavailable");
-                }
-
-                selected_ = found->reference;
+                select_asset(action.target);
             }
 
             if (!documents || !assets::is_ui(selected().type))
@@ -184,7 +202,7 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
             const auto& records = repository_.snapshot().document().records;
             const auto found =
                 std::ranges::find(records, selected(), &assets::asset_record::reference);
-            (void)documents->open(root_ / found->source.root / found->source.path,
+            (void)documents->open(repository_.locate(found->source),
                                   mount_editor_assets(repository_.snapshot(), root_, jobs, sinks));
             break;
         }
@@ -193,6 +211,11 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
     }
 
     status_ = "Ready";
+    if (action.kind == control_kind::assets_undo || action.kind == control_kind::assets_redo ||
+        action.kind == control_kind::assets_remove)
+    {
+        files_.reset();
+    }
     return true;
 }
 } // namespace atlas::editor

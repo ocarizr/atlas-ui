@@ -1,12 +1,19 @@
 /** @file @brief Type-oriented Atlas controls for one writable asset origin. */
 #pragma once
 #include "asset_files.hpp"
+#include "content_query.hpp"
 #include "document_workspace.hpp"
 #include "panels.hpp"
 #include <atlas/input/text_entry.hpp>
 
 namespace atlas::editor
 {
+[[nodiscard]] bool supports_content_source(assets::asset_type type,
+                                           const std::filesystem::path& path);
+[[nodiscard]] asset_transfer plan_content_import(const asset_repository& repository,
+                                                 std::string_view folder,
+                                                 const std::filesystem::path& source);
+
 /// @brief Asset authoring remains separate from document and tool contribution state.
 class asset_panel
 {
@@ -32,9 +39,17 @@ class asset_panel
     bool visible = false;                     ///< Toggle browser against the document preview.
   private:
     assets::asset_ref selected() const; ///< Reject stale or absent selection.
+    void select_asset(std::string_view identity);
     /// @brief Apply catalog history and deletion with document reference protection.
     bool mutate(control_kind kind, document_workspace* documents);
     void transfer(control_kind kind); ///< Resolve file selection and begin preparation.
+    void append_asset_row(panel_plan& plan, ui::layout_rect bounds,
+                          const assets::asset_record& record, bool missing,
+                          const std::string& label);
+    void append_content_results(panel_plan& plan, ui::layout_rect bounds);
+    void content_command(std::string_view command);
+    void prepare_content_import();
+    void change_content_query();
     /// @brief Materialize filtered rows and stable drag offers.
     void append_rows(panel_plan& plan, ui::layout_rect bounds, std::size_t per_page,
                      std::string_view query);
@@ -44,7 +59,21 @@ class asset_panel
     std::optional<assets::asset_ref> selected_{};      ///< Stable selection.
     std::size_t page_ = 0;                             ///< Bounded list page.
     std::string query_;                                ///< ASCII path search.
-    input::text_entry dock_query_{256};                ///< Focused committed-Unicode search.
-    std::string status_;                               ///< Preparation status and failures.
+    input::text_entry dock_query_{512};                ///< Focused committed-Unicode search.
+    content_query content_query_;
+    std::string folder_; ///< Relative to the writable workspace.
+    std::optional<content_listing> files_;
+    std::optional<asset_transfer> import_;
+    enum class content_menu
+    {
+        closed,
+        filters,
+        add
+    };
+    content_menu menu_ = content_menu::closed;
+    std::size_t content_page_ = 0;
+    std::size_t filter_page_ = 0;
+    std::string active_import_;
+    std::string status_; ///< Preparation status and failures.
 };
 } // namespace atlas::editor

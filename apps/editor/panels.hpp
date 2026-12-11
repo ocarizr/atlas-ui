@@ -34,6 +34,7 @@ enum class control_kind : std::uint8_t
     assets_toggle,    ///< Toggle the typed asset panel.
     assets_type,      ///< Cycle the asset category.
     assets_search,    ///< Focus a dock-local text entry.
+    assets_content,   ///< Navigate or apply a Content Browser command.
     assets_select,    ///< Select a stable asset ID.
     assets_import,    ///< Import or register a source.
     assets_move,      ///< Move a source preserving identity.

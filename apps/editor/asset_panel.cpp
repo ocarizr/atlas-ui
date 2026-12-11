@@ -95,7 +95,7 @@ bool asset_panel::search_input(std::span<const input::event> events)
 
     if (changed)
     {
-        page_ = 0;
+        change_content_query();
     }
 
     return changed;
@@ -111,67 +111,30 @@ void asset_panel::append_rows(panel_plan& plan, ui::layout_rect bounds, std::siz
     for (std::size_t i = page_ * per_page; i < std::min(rows.size(), (page_ + 1) * per_page); ++i)
     {
         const auto& row = rows[i];
-        const auto is_selected = selected_ == row.record.reference;
-        plan.controls.push_back(
-            {.bounds = {bounds.x, bounds.y + static_cast<float>(i % per_page) * 25, bounds.width,
-                        23},
-             .color = {0.14F, 0.21F, 0.30F, 1},
-             .label = (row.missing ? "Missing " : "") + row.record.source.path,
-             .action = {control_kind::assets_select, assets::format_id(row.record.reference.id)},
-             .color_key = is_selected ? "accent" : "",
-             .selected = is_selected});
-        if (!row.missing && (row.record.reference.type == assets::asset_type::texture ||
-                             row.record.reference.type == assets::asset_type::material))
-        {
-            plan.controls.back().source = ui::drag_source_options{
-                ui::drag_payload::text("atlas.asset", assets::format_id(row.record.reference.id)),
-                ui::drag_operations::copy};
-        }
+        append_asset_row(
+            plan, {bounds.x, bounds.y + static_cast<float>(i % per_page) * 25, bounds.width, 23},
+            row.record, row.missing, row.record.source.path);
     }
 }
 
-/// @brief Fit a filtered list into the dock without replacing the design preview.
-void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
+void asset_panel::append_asset_row(panel_plan& plan, ui::layout_rect bounds,
+                                   const assets::asset_record& record, bool missing,
+                                   const std::string& label)
 {
-    if (bounds.width < 150 || bounds.height < 98)
+    const auto is_selected = selected_ == record.reference;
+    plan.controls.push_back(
+        {.bounds = bounds,
+         .color = {0.14F, 0.21F, 0.30F, 1},
+         .label = (missing ? "Missing " : "") + label,
+         .action = {control_kind::assets_select, assets::format_id(record.reference.id)},
+         .color_key = is_selected ? "accent" : "",
+         .selected = is_selected});
+    if (!missing && (record.reference.type == assets::asset_type::texture ||
+                     record.reference.type == assets::asset_type::material))
     {
-        return;
-    }
-
-    const float width = bounds.width - 8;
-    const float search_width = width * 0.44F;
-    plan.controls.push_back({.bounds = {bounds.x + 4, bounds.y + 28, search_width, 23},
-                             .color = {0.14F, 0.21F, 0.30F, 1},
-                             .label = "Search: " + std::string{dock_query_.value()},
-                             .action = {control_kind::assets_search, {}},
-                             .help = "Type to filter paths. Backspace erases. Escape clears."});
-    const auto add =
-        [&](float x, float y, float w, std::string title, control_kind kind, bool enabled = true)
-    {
-        plan.controls.push_back({.bounds = {bounds.x + x, bounds.y + y, w, 23},
-                                 .color = {0.14F, 0.21F, 0.30F, 1},
-                                 .label = std::move(title),
-                                 .action = {kind, {}},
-                                 .enabled = enabled});
-    };
-    add(8 + search_width, 28, width - search_width - 4, std::string{assets::format_type(type_)},
-        control_kind::assets_type);
-    const bool show_history = bounds.height >= 118;
-    const float footer = show_history ? 25.F : 0.F;
-    const auto rows = static_cast<std::size_t>(std::max(1.F, (bounds.height - footer - 54) / 25.F));
-    append_rows(plan, {bounds.x + 4, bounds.y + 54, width, bounds.height - 54}, rows,
-                dock_query_.value());
-    if (show_history)
-    {
-        const float column = width / 4;
-        const float y = bounds.height - 24;
-        add(4, y, column - 4, "Next assets", control_kind::assets_next);
-        add(4 + column, y, column - 4, "Open UI", control_kind::assets_open,
-            selected_ && assets::is_ui(selected_->type));
-        add(4 + 2 * column, y, column - 4, "Undo catalog", control_kind::assets_undo,
-            !repository_.busy());
-        add(4 + 3 * column, y, column - 4, "Redo catalog", control_kind::assets_redo,
-            !repository_.busy());
+        plan.controls.back().source = ui::drag_source_options{
+            ui::drag_payload::text("atlas.asset", assets::format_id(record.reference.id)),
+            ui::drag_operations::copy};
     }
 }
 
@@ -241,7 +204,9 @@ bool asset_panel::poll(document_workspace* documents, jobs::job_system& jobs,
     {
         if (repository_.poll())
         {
-            status_ = "Catalog saved";
+            status_ = active_import_.empty() ? "Catalog saved" : "Imported " + active_import_;
+            files_.reset();
+            active_import_.clear();
             if (documents)
             {
                 documents->refresh_assets(
@@ -251,11 +216,16 @@ bool asset_panel::poll(document_workspace* documents, jobs::job_system& jobs,
             return true;
         }
 
+        if (!repository_.busy())
+        {
+            active_import_.clear();
+        }
         return !repository_.busy();
     }
     catch (const std::exception& error)
     {
-        status_ = error.what();
+        status_ = active_import_.empty() ? error.what() : active_import_ + " - " + error.what();
+        active_import_.clear();
         diagnostics::write(sinks, diagnostics::log_level::warning, "editor.assets", status_);
         return true;
     }

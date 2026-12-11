@@ -42,6 +42,162 @@ class native_assets_test : public testing::Test
     std::filesystem::path root = files.path().parent_path() / "content"; ///< Private origin.
 };
 
+TEST_F(native_assets_test, ContentDockOpensAddChoicesWithoutPickingAFile)
+{
+    auto repository = open_asset_repository(root, workers, {});
+    asset_panel panel{*repository, root};
+    constexpr ui::layout_rect bounds{0, 0, 720, 280};
+    panel_plan initial;
+    panel.append_dock(initial, bounds);
+    const auto add = std::ranges::find(initial.controls, "+", &control::label);
+    ASSERT_NE(add, initial.controls.end());
+    ASSERT_TRUE(panel.execute(add->action, nullptr, workers, {}));
+    panel_plan opened;
+    panel.append_dock(opened, bounds);
+    EXPECT_NE(std::ranges::find(opened.controls, "Import external asset", &control::label),
+              opened.controls.end());
+    EXPECT_NE(std::ranges::find(opened.controls, "Create material", &control::label),
+              opened.controls.end());
+    EXPECT_NE(std::ranges::find(opened.controls, "Create shader", &control::label),
+              opened.controls.end());
+    EXPECT_FALSE(repository->busy());
+    EXPECT_TRUE(repository->snapshot().document().records.empty());
+}
+
+TEST_F(native_assets_test, ContentTypeCheckboxesExposeAndToggleTheirCheckedState)
+{
+    auto repository = open_asset_repository(root, workers, {});
+    const auto mount = mount_editor_assets(repository->snapshot(), root, workers, {});
+    document_session document{new_document(), {*mount}, mount};
+    editor_view view{document, workers, files.path(), {}};
+    view.enable_workspace_shell();
+    view.bind_assets(*repository, root);
+    auto channel = std::make_shared<accessibility::channel>();
+    view.bind_accessibility(channel);
+    const window::window_state state{1280, 900, 1};
+    (void)view.snapshot(state, {});
+
+    const auto invoke = [&](std::string_view label, bool checked)
+    {
+        const auto snapshot = channel->read();
+        const auto found = std::ranges::find(snapshot->nodes(), label, &accessibility::node::name);
+        ASSERT_NE(found, snapshot->nodes().end());
+        EXPECT_EQ(found->checked, checked);
+        ASSERT_TRUE(found->invoke);
+        ASSERT_TRUE(channel->request({found->id, accessibility::action::invoke}));
+        (void)view.snapshot(state, {});
+    };
+    invoke("Filters", false);
+    invoke("[ ] texture", false);
+    invoke("[x] texture", true);
+    invoke("[ ] texture", false);
+}
+
+TEST_F(native_assets_test, ContentDockScopesSearchAndDistinguishesLooseFiles)
+{
+    write_editor_source(files.path(), "abc");
+    auto repository = open_asset_repository(root, workers, {});
+    repository->begin(
+        {files.path(), {"texture", "buttons/primary.png"}, assets::asset_type::texture});
+    ASSERT_TRUE(finish(*repository));
+    repository->begin(
+        {files.path(), {"texture", "other/primary.png"}, assets::asset_type::texture});
+    ASSERT_TRUE(finish(*repository));
+    write_editor_source(root / "texture/buttons/secondary.png", "unregistered");
+    write_editor_source(root / "texture/buttons/notes.txt", "unsupported");
+    asset_panel panel{*repository, root};
+    constexpr ui::layout_rect bounds{0, 0, 720, 520};
+    const auto click = [&](std::string_view name)
+    {
+        panel_plan plan;
+        panel.append_dock(plan, bounds);
+        const auto control = std::ranges::find(plan.controls, name, &editor::control::label);
+        ASSERT_NE(control, plan.controls.end());
+        ASSERT_TRUE(panel.execute(control->action, nullptr, workers, {}));
+    };
+    click("texture/");
+    click("buttons/");
+    panel_plan before;
+    panel.append_dock(before, bounds);
+    const auto has = [](const auto& plan, std::string_view name)
+    {
+        return std::ranges::find(plan.controls, name, &control::label) != plan.controls.end();
+    };
+    EXPECT_TRUE(has(before, "texture/buttons/primary.png"));
+    EXPECT_TRUE(has(before, "Unregistered: texture/buttons/secondary.png"));
+    EXPECT_TRUE(has(before, "Unsupported: texture/buttons/notes.txt"));
+    EXPECT_FALSE(has(before, "texture/other/primary.png"));
+
+    for (const auto letter : std::string_view{"name-glob:pri*.png"})
+    {
+        const input::event event{.kind = input::event_kind::text_input,
+                                 .control = static_cast<unsigned>(letter)};
+        ASSERT_TRUE(panel.search_input({&event, 1}));
+    }
+    panel_plan filtered;
+    panel.append_dock(filtered, bounds);
+    EXPECT_TRUE(has(filtered, "texture/buttons/primary.png"));
+    EXPECT_FALSE(has(filtered, "Unregistered: texture/buttons/secondary.png"));
+    EXPECT_FALSE(has(filtered, "texture/other/primary.png"));
+}
+
+TEST_F(native_assets_test, ContentImportUsesTypedFolderAndPreservesBytesOnRejection)
+{
+    const auto source = files.path().parent_path() / "icon.png";
+    write_editor_source(source, "new");
+    auto repository = open_asset_repository(root, workers, {});
+    std::filesystem::create_directories(root / "texture/buttons");
+    const auto import = plan_content_import(*repository, "texture/buttons", source);
+    EXPECT_EQ(import.target, (assets::source_locator{"texture", "buttons/icon.png"}));
+    EXPECT_THROW((void)plan_content_import(*repository, "", source), std::invalid_argument);
+    EXPECT_THROW((void)plan_content_import(*repository, "material", source), std::invalid_argument);
+    EXPECT_THROW((void)plan_content_import(*repository, "texture/../../outside", source),
+                 std::invalid_argument);
+    EXPECT_THROW((void)list_editor_content(root, "texture/.. /.. /outside"), std::invalid_argument);
+    const auto outside = root.parent_path() / "outside/icon.png";
+    EXPECT_FALSE(std::filesystem::exists(outside));
+    const auto destination = root / "texture/buttons/icon.png";
+    EXPECT_FALSE(std::filesystem::exists(destination));
+    repository->begin(import);
+    repository->cancel();
+    EXPECT_FALSE(finish(*repository));
+    EXPECT_FALSE(std::filesystem::exists(destination));
+    write_editor_source(destination, "existing");
+    EXPECT_THROW((void)plan_content_import(*repository, "texture/buttons", source),
+                 std::invalid_argument);
+    EXPECT_EQ(read_editor_source(destination, workers, {}), "existing");
+    EXPECT_TRUE(repository->snapshot().document().records.empty());
+}
+
+TEST_F(native_assets_test, ContentBrowserCannotTraverseDirectoryLinks)
+{
+    auto repository = open_asset_repository(root, workers, {});
+    const auto outside = root.parent_path() / "outside";
+    const auto link = root / "texture/elsewhere";
+    const auto source = root.parent_path() / "incoming.png";
+    std::filesystem::create_directories(outside);
+    write_editor_source(outside / "private.png", "outside");
+    write_editor_source(source, "incoming");
+    if (CreateSymbolicLinkW(link.c_str(), outside.c_str(),
+                            SYMBOLIC_LINK_FLAG_DIRECTORY |
+                                SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) == 0)
+    {
+        const auto error = GetLastError();
+        ASSERT_TRUE(error == ERROR_PRIVILEGE_NOT_HELD || error == ERROR_ACCESS_DENIED)
+            << "CreateSymbolicLinkW error " << error;
+        GTEST_SKIP() << "This Windows process cannot create symbolic links";
+    }
+
+    EXPECT_THROW((void)list_editor_content(root, "texture/elsewhere"), std::invalid_argument);
+    EXPECT_THROW((void)plan_content_import(*repository, "texture/elsewhere", source),
+                 std::invalid_argument);
+    const auto listing = list_editor_content(root, "texture");
+    EXPECT_TRUE(listing.entries.empty());
+    EXPECT_FALSE(std::filesystem::exists(outside / "incoming.png"));
+    EXPECT_EQ(read_editor_source(outside / "private.png", workers, {}), "outside");
+    EXPECT_TRUE(repository->snapshot().document().records.empty());
+}
+
 /// @brief Place a project widget by catalog identity and keep its scope outside authored rows.
 TEST_F(native_assets_test, DesignerPlacesProjectWidgetByReference)
 {

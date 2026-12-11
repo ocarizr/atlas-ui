@@ -11,7 +11,30 @@ open_asset_repository(const std::filesystem::path& root, jobs::job_system& jobs,
                       const diagnostics::services& sinks);
 /// @brief Ask the native host for an import/relink source or an authorized move destination.
 [[nodiscard]] std::optional<std::filesystem::path>
-choose_asset_file(const std::filesystem::path& root, assets::asset_type type, bool destination);
+choose_asset_file(const std::filesystem::path& initial, bool destination);
+
+/// @brief Paths are relative to the current typed workspace and use UTF-8.
+struct content_source
+{
+    std::string path;
+    bool directory = false;
+};
+
+struct content_listing
+{
+    std::vector<content_source> entries;
+    bool truncated = false;
+};
+
+/// @brief Read bounded directory metadata without following directory or file links.
+[[nodiscard]] content_listing list_editor_content(const std::filesystem::path& root,
+                                                  std::string_view folder);
+
+[[nodiscard]] inline std::filesystem::path content_file_path(std::string_view path)
+{
+    return std::filesystem::path{std::u8string{path.begin(), path.end()}};
+}
+
 /// @brief Snapshot a complete catalog into an immutable preview mount.
 [[nodiscard]] std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const assets::catalog& catalog, const std::filesystem::path& root,

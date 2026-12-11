@@ -68,6 +68,12 @@ class asset_repository
     asset_repository(const asset_repository&) = delete;             ///< One authoring owner.
     asset_repository& operator=(const asset_repository&) = delete;  ///< Preserve owner identity.
     [[nodiscard]] const assets::catalog& snapshot() const noexcept; ///< Current saved metadata.
+
+    [[nodiscard]] std::filesystem::path locate(const assets::source_locator& source) const
+    {
+        return storage_->locate(source);
+    }
+
     [[nodiscard]] std::vector<asset_row>
     browse(assets::asset_type type, std::string_view query = {}) const; ///< Filter paths.
     /// @brief Return direct required and derived references.
