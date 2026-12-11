@@ -11,8 +11,15 @@ namespace atlas::editor
 namespace
 {
 /// @brief Configuration belongs to the supplied project root; junctions cannot escape it.
-std::filesystem::path configuration(const std::filesystem::path& root)
+std::filesystem::path configuration(const asset_repository& repository,
+                                    const std::filesystem::path& root)
 {
+    if (const auto* project = repository.project_layout())
+    {
+        return application::authorize_project_path(project->root(),
+                                                   project->root() / "editor-preview.yaml");
+    }
+
     const auto canonical = std::filesystem::canonical(root);
     const auto path = std::filesystem::weakly_canonical(canonical / "editor-preview.yaml");
     if (path.parent_path() != canonical)
@@ -64,14 +71,13 @@ std::shared_ptr<const ui::palette>
 read_palette(const asset_repository& repository, const std::filesystem::path& root,
              jobs::job_system& jobs, const diagnostics::services& sinks, assets::asset_ref source)
 {
-    const auto mount = mount_editor_assets(repository.snapshot(), root, jobs, sinks);
+    const auto mount = mount_editor_assets(repository, root, jobs, sinks);
     return ui_content::load_palette(source, {.storage = *mount, .diagnostics = sinks}).value;
 }
 
 /// @brief A new source locator preserves every prior revision's bytes for catalog undo/redo.
-assets::asset_ref save_palette(asset_repository& repository, const std::filesystem::path& root,
-                               std::string_view name, const ui::palette& value,
-                               std::optional<assets::asset_ref> reference)
+assets::asset_ref save_palette(asset_repository& repository, std::string_view name,
+                               const ui::palette& value, std::optional<assets::asset_ref> reference)
 {
     const auto xml = ui_content::write_palette_xml(value);
     if (xml.size() > ui_content::max_palette_bytes || !ui::valid_palette_key(name))
@@ -86,7 +92,7 @@ assets::asset_ref save_palette(asset_repository& repository, const std::filesyst
         auto id = assets::format_id(reference->id);
         std::ranges::replace(id, ':', '_');
         locator.path = "revisions/" + id + "_" + std::to_string(info.revision) + ".xml";
-        for (unsigned suffix = 0; suffix < 32 && document_exists(root / "palette" / locator.path);
+        for (unsigned suffix = 0; suffix < 32 && document_exists(repository.locate(locator));
              ++suffix)
         {
             locator.path = "revisions/" + id + "_" + std::to_string(info.revision) + "_" +
@@ -108,7 +114,7 @@ std::shared_ptr<const ui::palette> restore_project_palette(const asset_repositor
 {
     try
     {
-        const auto path = configuration(root);
+        const auto path = configuration(repository, root);
         if (document_exists(path))
         {
             return read_palette(repository, root, jobs, sinks,
@@ -145,19 +151,18 @@ palette_authoring_services make_project_palette_services(asset_repository& repos
             {
                 return read_palette(repository, canonical, jobs, sinks, source);
             },
-            [&repository, canonical = canonical](std::string_view name, const auto& value,
-                                                 auto reference)
+            [&repository](std::string_view name, const auto& value, auto reference)
             {
-                return save_palette(repository, canonical, name, value, reference);
+                return save_palette(repository, name, value, reference);
             },
-            [canonical = canonical, activate](auto reference, auto value)
+            [&repository, canonical = canonical, activate](auto reference, auto value)
             {
                 const auto text =
                     "version: 1\npalette: '" + assets::format_id(reference.id) + "'\n";
                 activate(std::move(value),
                          [&]
                          {
-                             write_editor_source(configuration(canonical), text);
+                             write_editor_source(configuration(repository, canonical), text);
                          });
             }};
 }

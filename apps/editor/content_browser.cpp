@@ -218,7 +218,7 @@ std::vector<browser_row> collect_rows(const content_listing& files, const conten
         }
 
         const auto type =
-            assets::parse_type(std::string_view{entry.path}.substr(0, entry.path.find('/')));
+            content_root_type(std::string_view{entry.path}.substr(0, entry.path.find('/')));
         if (query.matches(type, filename(entry.path)))
         {
             rows.push_back(
@@ -271,7 +271,7 @@ void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
         if (import_)
         {
             dock.command(72, 52, 76, "Import", "confirm-import");
-            const auto path = (root_ / import_->target.root / import_->target.path).u8string();
+            const auto path = import_->destination.u8string();
             dock.note(76, "Destination: " + std::string{path.begin(), path.end()});
         }
         else
@@ -287,9 +287,9 @@ void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
         const float column = width / 3;
         dock.command(0, 52, column - 3, "Import external asset", "pick-import", !folder_.empty());
         dock.command(column, 52, column - 3, "Create material", "create-material", false);
-        dock.plan.controls.back().help = "Material authoring is provided by the material workspace";
+        dock.plan.controls.back().help = "Requires material authoring support";
         dock.command(2 * column, 52, column, "Create shader", "create-shader", false);
-        dock.plan.controls.back().help = "Shader creation is provided by the material workspace";
+        dock.plan.controls.back().help = "Requires shader authoring support";
         if (folder_.empty())
         {
             dock.note(76, "Open a type folder to choose an import destination");
@@ -329,7 +329,7 @@ void asset_panel::append_content_results(panel_plan& plan, ui::layout_rect bound
     {
         try
         {
-            files_ = list_editor_content(root_, folder_);
+            files_ = list_editor_content(root_, folder_, repository_.project_layout());
         }
         catch (const std::exception& error)
         {

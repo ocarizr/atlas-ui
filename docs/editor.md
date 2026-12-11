@@ -288,6 +288,11 @@ invalid contribution is skipped when selected.
 
 ## Asset workspace
 
+For a consumer workspace with a project descriptor, run
+`atlas_editor --project path/to/atlas.project.yaml`. The descriptor owns the
+source roots and catalog. See [External projects](projects.md) for the schema,
+authorized roots, and source control setup.
+
 With `--workspace-shell`, the Designer's **Content Browser** shows typed
 folders and their source files. Open a folder from the list and use the
 breadcrumb to return to an ancestor. Search applies to filenames in the
@@ -313,15 +318,17 @@ shows the pending import and allows cancellation before catalog publication.
 The material and shader creation choices become available with the authoring
 work in [#210](https://github.com/ocarizr/atlas-ui/issues/210).
 
-The current browser uses the shared catalog's existing type directories as
-physical authorization boundaries. The **Assets** breadcrumb is a navigation
-root. A move or rename keeps the asset ID and stays within its type directory.
-The repository retains the previous source for catalog history. Browsing and
-authoring reject traversal through links and junctions inside the asset origin.
-The external descriptor in [#140](https://github.com/ocarizr/atlas-ui/issues/140)
-owns future layout changes, including mapping logical catalog roots to
-project-configured paths. The browser derives destinations from that root
-policy. Mixed-type storage requires an explicit migration.
+The browser labels each type folder with its logical catalog root. In
+standalone mode this corresponds to a directory in the selected asset origin.
+With `--project`, the descriptor maps those keys to configured directories.
+The file picker and import confirmation use the resolved physical path. The
+`script` and `application_script` roots both use the Script filter.
+
+The **Assets** breadcrumb is a navigation root. A move or rename keeps the
+asset ID and stays within its source root. The repository retains the previous
+source for catalog history. Browsing and authoring reject traversal through
+links and junctions inside the asset origin. Mixed-type storage requires an
+explicit migration.
 
 ### Classic asset panel
 

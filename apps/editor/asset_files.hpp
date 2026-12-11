@@ -9,11 +9,15 @@ namespace atlas::editor
 [[nodiscard]] std::unique_ptr<asset_repository>
 open_asset_repository(const std::filesystem::path& root, jobs::job_system& jobs,
                       const diagnostics::services& sinks);
+/// @brief Open the validated typed roots and project-owned catalog for authoring.
+[[nodiscard]] std::unique_ptr<asset_repository>
+open_asset_repository(const application::project_descriptor& project, jobs::job_system& jobs,
+                      const diagnostics::services& sinks);
 /// @brief Ask the native host for an import/relink source or an authorized move destination.
 [[nodiscard]] std::optional<std::filesystem::path>
 choose_asset_file(const std::filesystem::path& initial, bool destination);
 
-/// @brief Paths are relative to the current typed workspace and use UTF-8.
+/// @brief Entries use a logical catalog root followed by a UTF-8 relative path.
 struct content_source
 {
     std::string path;       ///< Relative path encoded in UTF-8.
@@ -28,8 +32,13 @@ struct content_listing
 };
 
 /// @brief Read bounded directory metadata without following directory or file links.
-[[nodiscard]] content_listing list_editor_content(const std::filesystem::path& root,
-                                                  std::string_view folder);
+[[nodiscard]] content_listing
+list_editor_content(const std::filesystem::path& root, std::string_view folder,
+                    const application::project_descriptor* project = nullptr);
+/// @brief Resolve a browser folder to its authorized physical directory.
+[[nodiscard]] std::filesystem::path
+locate_content_folder(const std::filesystem::path& root, std::string_view folder,
+                      const application::project_descriptor* project);
 
 /// @brief Decode a UTF-8 browser path without using the system code page.
 [[nodiscard]] inline std::filesystem::path content_file_path(std::string_view path)
@@ -40,6 +49,10 @@ struct content_listing
 /// @brief Snapshot a complete catalog into an immutable preview mount.
 [[nodiscard]] std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const assets::catalog& catalog, const std::filesystem::path& root,
+                    jobs::job_system& jobs, const diagnostics::services& sinks);
+/// @brief Snapshot a repository using its configured project roots when available.
+[[nodiscard]] std::shared_ptr<streaming::catalog_streamer>
+mount_editor_assets(const asset_repository& repository, const std::filesystem::path& legacy_root,
                     jobs::job_system& jobs, const diagnostics::services& sinks);
 /// @brief The host preflights views, invokes persistence, then installs the selected context.
 using palette_activation =

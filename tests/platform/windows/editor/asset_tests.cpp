@@ -5,6 +5,7 @@
 #include "asset_panel.hpp"
 #include "document_file.hpp"
 #include "editor_view.hpp"
+#include "project_editor.hpp"
 #include <Windows.h>
 #include <gtest/gtest.h>
 #include <thread>
@@ -202,6 +203,135 @@ TEST_F(native_assets_test, ContentBrowserCannotTraverseDirectoryLinks)
     EXPECT_FALSE(std::filesystem::exists(outside / "incoming.png"));
     EXPECT_EQ(read_editor_source(outside / "private.png", workers, {}), "outside");
     EXPECT_TRUE(repository->snapshot().document().records.empty());
+}
+
+/// @brief Browse and import through logical keys mapped to the project's actual directories.
+TEST_F(native_assets_test, ContentDockUsesConfiguredTextureAndApplicationScriptFolders)
+{
+    std::filesystem::create_directory(root);
+    const auto project = application::parse_project_descriptor(
+        "version: 1\ncontent: {textures: sources/images, application_scripts: sources/game}\n",
+        root / "atlas.project.yaml");
+    auto repository = open_asset_repository(project, workers, {});
+    const auto folder = project.source_root("texture") / "icons";
+    std::filesystem::create_directory(folder);
+    write_editor_source(folder / "loose.png", "unregistered texture");
+    const auto script = project.source_root("application_script") / "boot.lua";
+    write_editor_source(script, "return {}");
+
+    asset_panel panel{*repository, project.root()};
+    constexpr ui::layout_rect bounds{0, 0, 720, 600};
+    const auto click_folder = [&](std::string_view path)
+    {
+        panel_plan plan;
+        panel.append_dock(plan, bounds);
+        const auto command = "folder:" + std::string{path};
+        const auto found = std::ranges::find_if(plan.controls,
+                                                [&](const control& item)
+                                                {
+                                                    return item.action.target == command;
+                                                });
+        ASSERT_NE(found, plan.controls.end());
+        ASSERT_TRUE(panel.execute(found->action, nullptr, workers, {}));
+    };
+    click_folder("texture");
+    click_folder("texture/icons");
+    EXPECT_EQ(locate_content_folder(project.root(), "texture/icons", &project), folder);
+    panel_plan plan;
+    panel.append_dock(plan, bounds);
+    EXPECT_NE(
+        std::ranges::find(plan.controls, "Unregistered: texture/icons/loose.png", &control::label),
+        plan.controls.end());
+
+    const auto incoming = root.parent_path() / "new.png";
+    write_editor_source(incoming, "new texture");
+    const auto import = plan_content_import(*repository, "texture/icons", incoming);
+    EXPECT_EQ(repository->locate(import.target), folder / "new.png");
+    repository->begin(import);
+    ASSERT_TRUE(finish(*repository));
+    EXPECT_TRUE(std::filesystem::is_regular_file(folder / "new.png"));
+    EXPECT_FALSE(std::filesystem::exists(project.root() / "texture"));
+
+    click_folder("");
+    click_folder("application_script");
+    panel_plan scripts;
+    panel.append_dock(scripts, bounds);
+    EXPECT_NE(std::ranges::find(scripts.controls, "Unregistered: application_script/boot.lua",
+                                &control::label),
+              scripts.controls.end());
+    const auto registration = plan_content_import(*repository, "application_script", script);
+    EXPECT_EQ(registration.type, assets::asset_type::script);
+    EXPECT_FALSE(registration.copy);
+    EXPECT_EQ(repository->locate(registration.target), script);
+}
+
+/// @brief Import through configured roots and stream the same identities after relocation.
+TEST_F(native_assets_test, ProjectCatalogUsesConfiguredRootsAndPreservesIdsAfterMoving)
+{
+    std::filesystem::create_directory(root);
+    const auto descriptor = root / "atlas.project.yaml";
+    write_editor_source(descriptor, "version: 1\ncontent: {textures: source/images}\n");
+    write_editor_source(files.path(), "abc");
+    const auto script = root.parent_path() / "entry.lua";
+    write_editor_source(script, "return {}");
+    assets::asset_ref reference;
+    assets::asset_ref application_script;
+    {
+        const auto project = application::load_project_descriptor(descriptor);
+        auto repository = open_asset_repository(project, workers, {});
+        repository->begin(
+            {files.path(), {"texture", "icons/icon.bin"}, assets::asset_type::texture});
+        ASSERT_TRUE(finish(*repository));
+        reference = repository->snapshot().document().records.front().reference;
+        repository->begin(
+            {script, {"application_script", "entry.lua"}, assets::asset_type::script});
+        ASSERT_TRUE(finish(*repository));
+        application_script = repository->snapshot().document().records.back().reference;
+        EXPECT_EQ(
+            read_editor_source(project.source_root("texture") / "icons/icon.bin", workers, {}),
+            "abc");
+        EXPECT_FALSE(std::filesystem::exists(root / "texture"));
+    }
+
+    const auto moved = root.parent_path() / "relocated";
+    std::filesystem::rename(root, moved);
+    const auto project = application::load_project_descriptor(moved / descriptor.filename());
+    auto repository = open_asset_repository(project, workers, {});
+    const auto mount = mount_editor_assets(*repository, project.root(), workers, {});
+    EXPECT_EQ(mount->describe(reference).byte_size, 3U);
+    EXPECT_EQ(mount->describe(application_script).byte_size, 9U);
+    std::string read;
+    mount
+        ->read({reference, 0, 3},
+               [&](auto, auto result)
+               {
+                   const auto& bytes =
+                       *std::get<std::shared_ptr<const streaming::asset_bytes>>(result);
+                   read.assign(bytes.begin(), bytes.end());
+               })
+        .get();
+    EXPECT_EQ(read, "abc");
+}
+
+/// @brief Reject a mismatched catalog before startup and prevent writes into engine paths.
+TEST_F(native_assets_test, InvalidCatalogRootDoesNotProvisionProjectOrAllowDocumentWrites)
+{
+    std::filesystem::create_directory(root);
+    const auto project =
+        application::parse_project_descriptor("version: 1", root / "atlas.project.yaml");
+    assets::catalog_document draft{assets::parse_namespace("018d0b95cf2673c6a0d7dd8ce5d29b23")};
+    draft.records.push_back(
+        {{assets::allocate_id(draft), assets::asset_type::texture}, {"shader", "pixel.hlsl"}});
+    const auto metadata = assets::write_xml(assets::catalog::compile(draft));
+    write_editor_source(project.catalog(), metadata);
+    EXPECT_THROW((void)open_asset_repository(project, workers, {}), std::invalid_argument);
+    EXPECT_FALSE(std::filesystem::exists(root / "content"));
+    EXPECT_EQ(read_editor_source(project.catalog(), workers, {}), metadata);
+
+    const auto outside = root / "vendor/atlas/external.xml";
+    const auto storage = make_project_document_storage(project, workers, {});
+    EXPECT_THROW(storage.write(outside, new_document()), std::invalid_argument);
+    EXPECT_FALSE(std::filesystem::exists(root / "vendor"));
 }
 
 /// @brief Place a project widget by catalog identity and keep its scope outside authored rows.

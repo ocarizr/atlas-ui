@@ -210,8 +210,7 @@ bool asset_panel::poll(document_workspace* documents, jobs::job_system& jobs,
             active_import_.clear();
             if (documents)
             {
-                documents->refresh_assets(
-                    mount_editor_assets(repository_.snapshot(), root_, jobs, sinks));
+                documents->refresh_assets(mount_editor_assets(repository_, root_, jobs, sinks));
             }
 
             return true;

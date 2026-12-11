@@ -6,6 +6,8 @@
 #include "editor_graphics.hpp"
 #include "flow_project.hpp"
 #include "graphics_smoke_watchdog.hpp"
+#include "project_assets.hpp"
+#include "project_editor.hpp"
 #include "theme_storage.hpp"
 #include "tool_registry.hpp"
 #include <algorithm>
@@ -24,6 +26,7 @@ struct launch_options
         files;            ///< Selected files, each owning an independent session.
     bool recover = false; ///< Restore the active document's checkpoint only by explicit request.
     std::filesystem::path asset_root;              ///< Optional explicit editor content origin.
+    std::filesystem::path project_file;            ///< Explicit external project descriptor.
     std::filesystem::path flow;                    ///< Independent graph authoring target.
     std::optional<assets::asset_ref> flow_actions; ///< Optional typed callable entrypoint.
     bool recover_flow =
@@ -52,6 +55,16 @@ launch_options parse_options(int argc, char** argv)
         else if (argument == "--asset-root" && i + 1 < argc)
         {
             options.asset_root = argv[++i];
+        }
+        else if (argument == "--project")
+        {
+            if (i + 1 == argc || std::string_view{argv[i + 1]}.empty() ||
+                std::string_view{argv[i + 1]}.starts_with("--") || !options.project_file.empty())
+            {
+                throw std::invalid_argument("--project requires exactly one descriptor path");
+            }
+
+            options.project_file = argv[++i];
         }
         else if (argument == "--flow" && i + 1 < argc)
         {
@@ -88,12 +101,44 @@ launch_options parse_options(int argc, char** argv)
         }
     }
 
-    if (options.files.empty())
+    return options;
+}
+
+/// @brief Resolve explicit project authoring paths before the host starts allocating resources.
+void resolve_launch_paths(launch_options& options, const application::project_descriptor* project)
+{
+    if (!project)
     {
-        options.files.emplace_back("atlas-ui.xml");
+        if (options.files.empty())
+        {
+            options.files.emplace_back("atlas-ui.xml");
+        }
+
+        return;
     }
 
-    return options;
+    if (!options.asset_root.empty())
+    {
+        throw std::invalid_argument("--project and --asset-root cannot be combined");
+    }
+
+    options.asset_root = project->root();
+    if (options.files.empty())
+    {
+        options.files.push_back(project->source_root("ui") / "atlas-ui.xml");
+    }
+
+    for (auto& file : options.files)
+    {
+        file = project_document_path(*project, file);
+        (void)project_document_path(*project, recovery_path(file));
+    }
+
+    const auto graph = options.flow.empty() ? project->source_root("flow") / "atlas-flow.xml"
+                                            : project->root() / options.flow;
+    options.flow = application::authorize_project_source(*project, "flow", graph);
+    (void)application::authorize_project_source(*project, "flow",
+                                                editor_flow::recovery_path(options.flow));
 }
 
 /// @brief Keep pumping native messages during rendering and shutdown.
@@ -201,6 +246,64 @@ void present_editor(editor_view& view, jobs::job_system& workers, const launch_o
     render_frames(window, view, loop, presented, options.smoke, sinks, accessible);
 }
 
+/// @brief Own the editor's typed repository and preview mount through launch.
+struct editor_assets_scope
+{
+    std::filesystem::path root;                   ///< Workspace root passed to authoring services.
+    std::unique_ptr<asset_repository> repository; ///< Editor-owned catalog and persistence service.
+    std::shared_ptr<streaming::catalog_streamer> preview; ///< Streamed preview snapshot.
+};
+
+/// @brief Keep project mount failures fatal and retain standalone preview recovery.
+editor_assets_scope open_editor_assets(const launch_options& options,
+                                       const application::project_descriptor* project,
+                                       jobs::job_system& workers,
+                                       const std::shared_ptr<std::pmr::memory_resource>& memory,
+                                       const diagnostics::services& sinks)
+{
+    editor_assets_scope content;
+    content.root = std::filesystem::absolute(
+        options.asset_root.empty() ? options.files.back().parent_path() / "editor_assets"
+                                   : options.asset_root);
+    auto catalog =
+        assets::catalog::compile({assets::parse_namespace("018d0b95cf2673c6a0d7dd8ce5d29b23")});
+    if (project && options.smoke)
+    {
+        catalog = application::read_project_catalog(*project, workers, sinks);
+        content.preview = std::make_shared<streaming::catalog_streamer>(
+            workers, catalog, application::prepare_project_mount(*project, catalog, sinks),
+            streaming::streamer_limits{}, memory, sinks);
+    }
+    else if (project)
+    {
+        content.repository = open_asset_repository(*project, workers, sinks);
+        content.preview = mount_editor_assets(*content.repository, content.root, workers, sinks);
+    }
+    else if (!options.smoke)
+    {
+        content.repository = open_asset_repository(content.root, workers, sinks);
+        try
+        {
+            content.preview =
+                mount_editor_assets(*content.repository, content.root, workers, sinks);
+        }
+        catch (const std::exception& error)
+        {
+            diagnostics::write(sinks, diagnostics::log_level::warning, "editor.assets",
+                               error.what());
+        }
+    }
+
+    if (!content.preview)
+    {
+        content.preview = std::make_shared<streaming::catalog_streamer>(
+            workers, catalog, streaming::storage_mount{}, streaming::streamer_limits{}, memory,
+            sinks);
+    }
+
+    return content;
+}
+
 /// @brief Mount the editor's preview catalog and compose one application-owned worker pool.
 ui_content::construction preview_options(streaming::catalog_streamer& storage,
                                          std::shared_ptr<std::pmr::memory_resource> memory,
@@ -274,43 +377,19 @@ void open_launch_documents(document_workspace& workspace, const launch_options& 
 }
 
 /// @brief Mount the editor's preview catalog and compose one application-owned worker pool.
-void run(const launch_options& options, const diagnostics::services& sinks)
+void run(const launch_options& options, const application::project_descriptor* project,
+         const diagnostics::services& sinks)
 {
     const auto memory = memory::make_resource();
     jobs::job_system_options policy;
     policy.worker_count = std::clamp(std::thread::hardware_concurrency(), 1U, 4U);
     policy.scratch.upstream = memory.get();
     jobs::job_system workers{policy};
-    auto catalog =
-        assets::catalog::compile({assets::parse_namespace("018d0b95cf2673c6a0d7dd8ce5d29b23")});
-    const auto asset_root = std::filesystem::absolute(
-        options.asset_root.empty() ? options.files.back().parent_path() / "editor_assets"
-                                   : options.asset_root);
-    std::unique_ptr<asset_repository> repository;
-    std::shared_ptr<streaming::catalog_streamer> preview_sources;
-    if (!options.smoke)
-    {
-        repository = open_asset_repository(asset_root, workers, sinks);
-        try
-        {
-            preview_sources =
-                mount_editor_assets(repository->snapshot(), asset_root, workers, sinks);
-        }
-        catch (const std::exception& error)
-        {
-            diagnostics::write(sinks, diagnostics::log_level::warning, "editor.assets",
-                               error.what());
-        }
-    }
+    auto [asset_root, repository, preview_sources] =
+        open_editor_assets(options, project, workers, memory, sinks);
 
-    if (!preview_sources)
-    {
-        preview_sources = std::make_shared<streaming::catalog_streamer>(
-            workers, catalog, streaming::storage_mount{}, streaming::streamer_limits{}, memory,
-            sinks);
-    }
-
-    auto storage = make_document_storage(workers, sinks);
+    auto storage = project ? make_project_document_storage(*project, workers, sinks)
+                           : make_document_storage(workers, sinks);
     if (options.smoke)
     {
         storage.read = [](const auto&) -> std::optional<ui_content::document>
@@ -327,7 +406,7 @@ void run(const launch_options& options, const diagnostics::services& sinks)
     open_launch_documents(workspace, options);
 
     const auto path = workspace.path();
-    const tool_registry tools{{installed_tools_root(), options.smoke
+    const tool_registry tools{{installed_tools_root(), options.smoke || project
                                                            ? std::filesystem::path{}
                                                            : path.parent_path() / "editor_tools"},
                               workers,
@@ -338,7 +417,7 @@ void run(const launch_options& options, const diagnostics::services& sinks)
         flow = open_flow_document(
             std::filesystem::absolute(options.flow.empty() ? path.parent_path() / "atlas-flow.xml"
                                                            : options.flow),
-            workers, sinks, options.recover_flow);
+            workers, sinks, options.recover_flow, project);
     }
 
     editor_view view{workspace, workers, sinks, &tools};
@@ -380,18 +459,26 @@ int run_editor(int argc, char** argv)
     auto log = std::make_shared<diagnostics::logger>();
     try
     {
-        const auto options = parse_options(argc, argv);
+        auto options = parse_options(argc, argv);
         if (options.help)
         {
             (void)log->write(diagnostics::log_level::info, "editor",
-                             "Options: --document <file> (repeatable), --asset-root <directory>, "
+                             "Options: --project <atlas.project.yaml>, --document <file> "
+                             "(repeatable), --asset-root <directory>, "
                              "--flow <file>, --recover-flow, --flow-actions <script-asset-id>, "
                              "--recover, --warp, --workspace-shell, --smoke-test, "
                              "--graphics-smoke-test");
             return 0;
         }
 
-        run(options, {log, {}});
+        std::optional<application::project_descriptor> project;
+        if (!options.project_file.empty())
+        {
+            project = application::load_project_descriptor(options.project_file);
+        }
+
+        resolve_launch_paths(options, project ? &*project : nullptr);
+        run(options, project ? &*project : nullptr, {log, {}});
         return 0;
     }
     catch (const std::exception& error)

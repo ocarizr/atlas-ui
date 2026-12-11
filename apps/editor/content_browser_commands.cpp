@@ -6,6 +6,12 @@
 
 namespace atlas::editor
 {
+/// @brief Both project script roots share one catalog asset type.
+assets::asset_type content_root_type(std::string_view key)
+{
+    return key == "application_script" ? assets::asset_type::script : assets::parse_type(key);
+}
+
 /// @brief Check which extensions the type root accepts.
 bool supports_content_source(assets::asset_type type, const std::filesystem::path& path)
 {
@@ -44,7 +50,7 @@ asset_transfer plan_content_import(const asset_repository& repository, std::stri
 
     const auto slash = folder.find('/');
     const auto root = folder.substr(0, slash);
-    const auto type = assets::parse_type(root);
+    const auto type = content_root_type(root);
     if (!supports_content_source(type, source))
     {
         throw std::invalid_argument("Unsupported source for the " + std::string{root} + " folder");
@@ -92,9 +98,12 @@ void asset_panel::prepare_content_import()
         throw std::invalid_argument("Open a type folder to choose an import destination");
     }
 
-    if (const auto source = choose_asset_file(root_ / content_file_path(folder_), false))
+    const auto directory = locate_content_folder(root_, folder_, repository_.project_layout());
+    if (const auto source = choose_asset_file(directory, false))
     {
-        import_ = plan_content_import(repository_, folder_, *source);
+        auto request = plan_content_import(repository_, folder_, *source);
+        auto destination = repository_.locate(request.target);
+        import_.emplace(staged_import{std::move(request), std::move(destination)});
     }
 }
 
@@ -158,7 +167,7 @@ void asset_panel::content_command(std::string_view command)
     }
     else if (command == "confirm-import" && import_)
     {
-        auto request = std::move(*import_);
+        auto request = std::move(import_->request);
         import_.reset();
         auto path = request.target.root + "/" + request.target.path;
         repository_.begin(std::move(request));

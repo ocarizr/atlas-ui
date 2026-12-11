@@ -9,6 +9,8 @@
 
 namespace atlas::editor
 {
+/// @brief Resolve a logical source key to the type used by the browser filters.
+[[nodiscard]] assets::asset_type content_root_type(std::string_view key);
 /// @brief Identify loose sources recognized by the selected type.
 [[nodiscard]] bool supports_content_source(assets::asset_type type,
                                            const std::filesystem::path& path);
@@ -72,7 +74,15 @@ class asset_panel
     content_query content_query_;                      ///< Parsed predicates and type selection.
     std::string folder_;                               ///< Relative to the writable workspace.
     std::optional<content_listing> files_;             ///< Bounded scan for the displayed folder.
-    std::optional<asset_transfer> import_; ///< Validated file awaiting import confirmation.
+
+    /// @brief Hold the transfer and its physical destination until confirmation.
+    struct staged_import
+    {
+        asset_transfer request;            ///< Transfer checked again when admitted.
+        std::filesystem::path destination; ///< Authorized path displayed in the dock.
+    };
+
+    std::optional<staged_import> import_; ///< Validated file awaiting confirmation.
     /// @brief Identify the menu occupying the dock.
     enum class content_menu : std::uint8_t
     {
