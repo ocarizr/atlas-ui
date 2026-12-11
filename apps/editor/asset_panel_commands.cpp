@@ -78,8 +78,9 @@ void asset_panel::transfer(control_kind kind)
             throw std::invalid_argument("Move destinations must be inside the asset type root");
         }
 
-        const auto& records = repository_.snapshot().document().records;
-        const auto found = std::ranges::find(records, *ref, &assets::asset_record::reference);
+        const auto& current_records = repository_.snapshot().document().records;
+        const auto found =
+            std::ranges::find(current_records, *ref, &assets::asset_record::reference);
         request.source = repository_.locate(found->source);
         request.copy = true;
     }
