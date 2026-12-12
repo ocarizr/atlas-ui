@@ -62,8 +62,9 @@ class document_workspace
     open_id(const std::filesystem::path& path) const; ///< Match an open source without reading it.
     [[nodiscard]] bool
     recovery_pending() const; ///< Preexisting checkpoint awaits an explicit choice.
-    void save();   ///< Mark saved only after atomic replacement and recovery removal succeed.
-    void reopen(); ///< Preserve unsaved edits in recovery before loading the source.
+    void save();     ///< Mark saved only after atomic replacement and recovery removal succeed.
+    void save_all(); ///< Persist dirty sources while preserving the active tab.
+    void reopen();   ///< Preserve unsaved edits in recovery before loading the source.
     [[nodiscard]] bool recover(); ///< Explicitly restore validated recovery as dirty authoring.
     void checkpoint_all(); ///< Persist every changed dirty revision, preserving earlier successes.
     void close(std::uint64_t id, close_policy policy); ///< Failure retains the selected session.
@@ -91,6 +92,7 @@ class document_workspace
     /// @brief Build before publishing a newly allocated identity.
     std::uint64_t insert(std::filesystem::path path, ui_content::document source, bool saved,
                          std::shared_ptr<streaming::catalog_streamer> assets = {});
+    void save(entry& item);       ///< Persist one owned document independently of selection.
     void checkpoint(entry& item); ///< Successful persistence alone advances checkpoint state.
     /// @brief Respect backend-specific path identity.
     bool owns(const entry& item, const std::filesystem::path& path) const;

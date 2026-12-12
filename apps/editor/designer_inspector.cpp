@@ -1,5 +1,6 @@
 /** @file @brief Contextual authored fields and validated text draft transactions. */
 #include "designer_authoring.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -478,7 +479,7 @@ void designer_authoring::append_inspector(panel_plan& plan, ui::layout_rect boun
         const auto& field = fields[i];
         const auto label =
             field.name + (field.units.empty() ? "" : " (" + field.units + ")") + ": ";
-        const auto value = editing_ == field.name ? draft_label()
+        const auto value = editing_ == field.name ? editor_field_caption(draft_)
                            : field.mixed          ? "Mixed"
                                                   : field.value;
         auto& item = button(plan, {x, y, width, 23}, label + value, "field:" + field.name);

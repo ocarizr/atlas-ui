@@ -35,10 +35,12 @@ def test_mvvm_changes_validate_adapters_without_retesting_upstream_libraries():
         "ui-content",
         "editor-flow",
         "editor",
+        "game",
     }
     assert select_components(configuration, ["libs/mvvm_content/src/xml_read.cpp"]) == {
         "mvvm-content",
         "ui-content",
         "editor-flow",
         "editor",
+        "game",
     }

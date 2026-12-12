@@ -16,7 +16,7 @@ class primitive_scene
     {
     } ///< Create only graphics state; main owns acquisition and immutable image metadata.
 
-    /// @brief A decoded asset has actually reached presentation.
+    /// @brief Required UI content has reached presentation.
     bool content_presented() const noexcept
     {
         return content_presented_;
@@ -34,7 +34,7 @@ class primitive_scene
     ///< Reclaim only completed resources on the render coordinator.
     renderer::frame_result render(renderer::presentation_surface& surface,
                                   renderer::surface_extent extent, std::uint64_t frame,
-                                  const ui_images::frame_payload* packet)
+                                  const ui_images::frame_payload* packet, bool require_image)
     {
         const diagnostics::operation_scope scope{destinations_,
                                                  {"application.ui.render", "application"}};
@@ -58,7 +58,8 @@ class primitive_scene
         if (packet && images_.ready())
         {
             in_flight_[slot] = images_.submit(*packet, output_, extent, &executor_);
-            asset_drawn = images_.statistics().drawn_images != 0;
+            asset_drawn = require_image ? images_.statistics().drawn_images != 0
+                                        : !packet->paint.quads().empty();
         }
         else
         {
