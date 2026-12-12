@@ -100,6 +100,6 @@ class project_view
     ui_input_batch routed_;    ///< Reusable input adapter buffer.
     std::unique_ptr<ui_content::instance> content_; ///< Authored tree and its script domain.
     std::chrono::steady_clock::time_point tick_ = std::chrono::steady_clock::now(); ///< Last tick.
-    std::uint64_t frame_ = 0; ///< Monotonic owner frame.
+    std::uint64_t frame_ = 1; ///< Construction owns frame one; presentation starts at two.
 };
 } // namespace atlas::application
