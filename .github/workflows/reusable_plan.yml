@@ -6,6 +6,8 @@ name: Plan validation
         type: boolean
         default: false
     outputs:
+      profiles:
+        value: ${{ jobs.plan.outputs.profiles }}
       has-build:
         value: ${{ jobs.plan.outputs.has-build }}
       configure:
@@ -29,6 +31,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 10
     outputs:
+      profiles: ${{ steps.impact.outputs.profiles }}
       has-build: ${{ steps.impact.outputs.has-build }}
       configure: ${{ steps.impact.outputs.configure }}
       tooling: ${{ steps.impact.outputs.tooling }}

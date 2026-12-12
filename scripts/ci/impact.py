@@ -8,7 +8,7 @@ from pathlib import Path
 
 from scripts.ci.config import matches, read_yaml, write_outputs
 from scripts.ci.format_selection import formatting_plan
-from scripts.ci.parallel_plan import plan_components
+from scripts.ci.parallel_plan import functional_targets, plan_components
 from scripts.ci.vendor_products import fingerprint, toolchain_identity
 
 SOURCE_SUFFIXES = {".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hxx", ".inl", ".ixx", ".proto"}
@@ -109,6 +109,30 @@ def build_matrix(config, selected, source_files):
     return {"include": entries}
 
 
+def pr_profiles(config, selected):
+    """Build each compatible target graph once, separating trusted reuse from required tests."""
+    rows = []
+    for profile in config["profiles"]:
+        excluded = set(profile.get("exclude_components", []))
+        affected = {
+            name for name in selected - excluded if functional_targets(config["components"][name])
+        }
+        if not affected:
+            continue
+        needed = set(plan_components(config, affected)["components"])
+        if needed & excluded:
+            raise ValueError(f"Excluded build prerequisites: {sorted(needed & excluded)}")
+        rows.append(
+            {
+                "configure": profile["configure"],
+                "configuration": profile["configuration"],
+                "components": sorted(affected),
+                "prerequisites": sorted(needed - affected),
+            }
+        )
+    return {"include": rows}
+
+
 def repository_files(root):
     """List existing tracked and unignored sources without including generated/local-only files."""
     result = subprocess.run(
@@ -149,15 +173,19 @@ def main():
         config, [path for path in files if Path(path).suffix.lower() in SOURCE_SUFFIXES]
     )
     matrix = build_matrix(config, selected, files)
-    plan = plan_components(config, selected)
+    profiles = pr_profiles(config, selected) if not args.all else {"include": []}
+    required = {name for row in profiles["include"] for name in row["components"]}
+    plan = plan_components(config, selected if args.all else required)
     formatting = formatting_plan(config, paths, files, args.all)
-    keys = {group: fingerprint(root, group, toolchain_identity()) for group in plan["groups"]}
+    toolchain = toolchain_identity() if plan["groups"] else None
+    keys = {group: fingerprint(root, group, toolchain) for group in plan["groups"]}
     outputs = {
-        "has-build": bool(matrix["include"]),
+        "has-build": bool(matrix["include"] if args.all else profiles["include"]),
+        "profiles": json.dumps(profiles),
         "configure": bool(selected) or args.all,
         "tooling": args.all or any(matches(path, config["global_paths"]) for path in paths),
         "components": json.dumps(plan["components"]),
-        "matrices": json.dumps(plan["matrices"]),
+        "matrices": json.dumps(plan["matrices"] if args.all else {}),
         "groups": json.dumps(plan["groups"]),
         "keys": json.dumps(keys),
         "has-formatting": bool(formatting),

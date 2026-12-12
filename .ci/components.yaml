@@ -1,3 +1,5 @@
+# The PR-only aggregate depends on the selected functional targets in a single build tree.
+pr_build_target: atlas_validation
 components:
   accessibility-host:
     paths: [libs/accessibility_host/**, libs/platform/windows/accessibility/**, tests/accessibility_host/**, tests/platform/windows/accessibility/**]
@@ -741,6 +743,7 @@ formatting_global_paths:
 - scripts/ci/requirements.txt
 - .ci/components.yaml
 - .github/workflows/reusable_format.yml
+- .github/workflows/pr.yml
 - .github/workflows/reusable_plan.yml
 - .github/workflows/reusable_validation.yml
 - .github/actions/setup_ci/**

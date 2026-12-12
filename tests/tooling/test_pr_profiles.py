@@ -1,0 +1,193 @@
+"""Verify that pull requests share builds without dropping consumer checks."""
+
+import json
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from scripts.ci import build_component, impact
+from scripts.ci.config import read_yaml
+from scripts.ci.parallel_plan import plan_components
+
+
+@pytest.fixture
+def config():
+    """Read the same dependency graph used on hosted runners."""
+    return read_yaml(".ci/components.yaml")
+
+
+def test_global_pr_batches_all_functional_components_once_per_profile(config):
+    """Only delivery builds benchmark executables, including the dedicated jobs component."""
+    selected = set(config["components"])
+    rows = impact.pr_profiles(config, selected)["include"]
+    assert len(rows) == len(config["profiles"])
+    for row, profile in zip(rows, config["profiles"], strict=True):
+        assert (row["configure"], row["configuration"]) == (
+            profile["configure"],
+            profile["configuration"],
+        )
+        expected = {
+            name
+            for name, item in config["components"].items()
+            if item["build_targets"] and name != "jobs-benchmark"
+        } - set(profile.get("exclude_components", []))
+        assert row["components"] == sorted(expected)
+        assert row["prerequisites"] == []
+    assert "jobs-benchmark" in plan_components(config, selected)["components"]
+
+
+@pytest.mark.parametrize(
+    "selected",
+    [set(), {"core"}, {"jobs-benchmark"}],
+    ids=["documentation", "no-targets", "benchmark-only"],
+)
+def test_no_native_pr_jobs_for_empty_profiles(config, selected):
+    """Empty selections cannot trigger a default full CMake build."""
+    assert impact.pr_profiles(config, selected) == {"include": []}
+
+
+def test_pr_separates_affected_consumers_from_reusable_prerequisites(config):
+    """An unchanged transitive dependency may be reused, a consumer never may."""
+    selected = impact.select_components(config, ["libs/streaming/src/file_pump.cpp"])
+    plan = plan_components(config, selected)
+    for row in impact.pr_profiles(config, selected)["include"]:
+        assert "editor" in row["components"]
+        assert "jobs" in row["prerequisites"]
+        assert set(row["components"]) == selected.intersection(plan["components"])
+        assert set(row["prerequisites"]) == set(plan["components"]) - selected
+
+
+def test_native_only_change_skips_portable(config):
+    """Profile exclusions are applied before resolving prerequisites."""
+    rows = impact.pr_profiles(config, {"windows"})["include"]
+    assert len(rows) == len(config["profiles"]) - 1
+    assert all(row["configure"] != "windows-portable" for row in rows)
+
+
+@pytest.fixture
+def commands(monkeypatch, tmp_path):
+    """Run the real CLI planner with an isolated build directory and recorded subprocesses."""
+    config = read_yaml(".ci/components.yaml")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(build_component, "read_yaml", lambda _: config)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build_component",
+            "--component",
+            "jobs",
+            "memory",
+            "--configure",
+            "windows-msvc",
+            "--configuration",
+            "Debug",
+            "--pr",
+        ],
+    )
+    calls = []
+    monkeypatch.setattr(
+        build_component.subprocess, "run", lambda command, **_: calls.append(command)
+    )
+    return calls
+
+
+def test_pr_builds_once_and_requires_tests_for_each_label(commands):
+    """A populated suite must not mask an empty one or cause a repeated compilation."""
+    build_component.main()
+    assert "-DATLAS_BUILD_BENCHMARKS=OFF" in commands[0]
+    builds = [cmd for cmd in commands if cmd[:2] == ["cmake", "--build"]]
+    assert len(builds) == 1
+    assert not any(
+        "benchmark" in arg for arg in commands[0] if arg.startswith("-DATLAS_VALIDATION_TARGETS=")
+    )
+    assert builds[0][-1] == "atlas_validation"
+    tests = [cmd for cmd in commands if cmd[0] == "ctest"]
+    assert all("--no-tests=error" in cmd and "--stop-on-failure" in cmd for cmd in tests)
+    assert [cmd[cmd.index("-L") + 1] for cmd in tests] == ["^(jobs)$", "^(memory)$"]
+    assert not any("--install" in cmd for cmd in commands)
+
+
+def test_profile_verifies_only_external_parents(commands):
+    """An in-tree library needs no downloaded artifact, but a missing import must fail."""
+    config = build_component.read_yaml(None)
+    args = SimpleNamespace(
+        configure="windows-msvc",
+        configuration="Debug",
+        component=["diagnostics", "jobs-diagnostics"],
+        pr=True,
+    )
+    with pytest.raises(ValueError, match="Missing compiled component: jobs$"):
+        build_component.execute_build(
+            args,
+            config,
+            [],
+            [],
+            dict(ATLAS_CI_ARTIFACTS="1", GITHUB_SHA="sha", GITHUB_RUN_ID="run"),
+        )
+    assert not commands
+
+
+def test_pr_gate_rejects_skipped_selected_jobs():
+    """The stable branch protection check must cover the actual pull request graph."""
+    jobs = read_yaml(".github/workflows/pr.yml")["jobs"]
+    assert jobs["required"]["name"] == "PR validation"
+    assert set(jobs["required"]["needs"]) == set(jobs) - {"required"}
+    assert jobs["native"]["strategy"]["fail-fast"] is True
+    assert "needs.plan.outputs.profiles" in jobs["native"]["strategy"]["matrix"]
+    assert "vendor" in jobs["native"]["needs"]
+    assert "strategy" not in jobs["format"]
+    assert "has-build" in jobs["required"]["steps"][0]["run"]
+
+
+@pytest.mark.parametrize(
+    "job,result",
+    [
+        ("native", "skipped"),
+        ("native", "cancelled"),
+        ("vendor", "failure"),
+        ("format", "skipped"),
+        ("reference", "failure"),
+        ("quality", "cancelled"),
+        ("plan", "failure"),
+        (None, "success"),
+        (None, "skipped"),
+    ],
+    ids=[
+        "native-skipped",
+        "native-cancelled",
+        "vendor-failed",
+        "format-skipped",
+        "reference-failed",
+        "quality-cancelled",
+        "plan-failed",
+        "full",
+        "docs-only",
+    ],
+)
+def test_required_check_executes_the_planned_policy(job, result):
+    """Execute the real PowerShell gate, including a valid documentation-only selection."""
+    gate = read_yaml(".github/workflows/pr.yml")["jobs"]["required"]
+    results = {name: {"result": "success"} for name in gate["needs"]}
+    flag = "true" if job or result == "success" else "false"
+    results["plan"]["outputs"] = {"has-build": flag, "has-formatting": flag}
+    if job:
+        results[job]["result"] = result
+    elif flag == "false":
+        for name in ["format", "vendor", "native"]:
+            results[name]["result"] = "skipped"
+    process = subprocess.run(
+        ["pwsh", "-NoProfile", "-Command", gate["steps"][0]["run"]],
+        env=dict(os.environ, RESULTS=json.dumps(results)),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if job:
+        assert process.returncode != 0
+        assert f"Required check failed: {job}" in process.stderr
+    else:
+        assert process.returncode == 0, process.stderr

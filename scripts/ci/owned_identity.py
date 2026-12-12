@@ -50,6 +50,11 @@ def product_key(
 
 def current_key(root, config, component, configure, configuration, version):
     """Identify the actual initialized runner toolchain and checked-out repository inputs."""
+    return current_keys(root, config, [component], configure, configuration, version)[component]
+
+
+def current_keys(root, config, components, configure, configuration, version):
+    """Probe the toolchain and repository once for a batch of prerequisite keys."""
     toolchain = toolchain_identity()
     for command in ("cmake", "ninja", "clang-tidy"):
         result = subprocess.run([command, "--version"], check=True, capture_output=True, text=True)
@@ -60,6 +65,9 @@ def current_key(root, config, component, configure, configuration, version):
     files = [name for name in files if name and (Path(root) / name).is_file()]
     groups = {group for item in config["components"].values() for group in item.get("vendors", [])}
     keys = {group: fingerprint(root, group, toolchain) for group in sorted(groups)}
-    return product_key(
-        root, config, files, component, configure, configuration, version, toolchain, keys
-    )
+    return {
+        component: product_key(
+            root, config, files, component, configure, configuration, version, toolchain, keys
+        )
+        for component in components
+    }

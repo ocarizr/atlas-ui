@@ -8,7 +8,9 @@ atlas_configure_test(atlas_streaming_tests)
 target_include_directories(atlas_streaming_tests PRIVATE ${PROJECT_SOURCE_DIR}/libs/streaming/src)
 if(ATLAS_TARGET_PLATFORM STREQUAL "windows" AND ATLAS_BUILD_WINDOWS_INTEGRATION)
     # Build the native study for CTest without selecting its target in portable CI.
-    add_dependencies(atlas_streaming_tests atlas_streaming_file_read_study)
+    if(ATLAS_BUILD_BENCHMARKS)
+        add_dependencies(atlas_streaming_tests atlas_streaming_file_read_study)
+    endif()
     target_sources(atlas_streaming_tests PRIVATE
         ../platform/windows/streaming/iocp_completion_tests.cpp
         ../platform/windows/streaming/iocp_cancellation_tests.cpp

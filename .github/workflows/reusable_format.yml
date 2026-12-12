@@ -7,23 +7,27 @@ on:
         required: true
 jobs:
   format:
-    name: Format ${{ matrix.component }}
+    name: Source formatting and documentation
     runs-on: windows-2022
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(inputs.matrix) }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
     - uses: ./.github/actions/setup_ci
-    - name: Prepare and check selected Lua sources
+    - name: Check selected contexts with one tool installation
       shell: pwsh
       env:
-        FORMAT_COMPONENT: ${{ matrix.component }}
-      run: python -m scripts.dev.check_lua --component "$env:FORMAT_COMPONENT" --setup
-    - name: Check source formatting and reference comments
-      env:
-        FORMAT_COMPONENT: ${{ matrix.component }}
-      run: python -m scripts.ci.format_sources --component "$env:FORMAT_COMPONENT"
+        CONTEXTS: ${{ inputs.matrix }}
+      run: |
+        $task_failed = @()
+        foreach ($task_context in ($env:CONTEXTS | ConvertFrom-Json).include) {
+          $task_name = $task_context.component
+          Write-Host "::group::Format $task_name"
+          python -m scripts.dev.check_lua --component $task_name --setup
+          $task_lua = $LASTEXITCODE
+          python -m scripts.ci.format_sources --component $task_name
+          if ($task_lua -ne 0 -or $LASTEXITCODE -ne 0) { $task_failed += $task_name }
+          Write-Host "::endgroup::"
+        }
+        if ($task_failed.Count) { throw "Failed contexts: $($task_failed -join ', ')" }

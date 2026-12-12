@@ -1,23 +1,45 @@
 # Continuous integration and delivery
 
-## Independent component pipelines
+## Pull request validation
 
-PRs and main/tag delivery share `reusable_validation.yml`. It starts independent
-formatting/documentation checks, repository quality checks,
-six dependency-product producers and independently named component pipelines.
-There is no global dependency-preparation or quality barrier before native builds.
-Each component waits only for its own external groups and compiled Atlas prerequisites.
-Component jobs explicitly require `success()` before starting. A failed or cancelled
-input producer prevents its consumers from restoring/building; the final required
-gate still runs and reports the originating failure. Regression tests compare each
-component's declared inputs with workflow dependencies and ensure every vendor group
-has a corresponding restore step before identity verification.
+`pr.yml` starts Doxygen and impact planning in parallel. The plan starts quality
+checks, one formatting job and the required vendor producers. Native validation
+starts after those checks succeed. The stable **PR validation** gate requires
+every selected job to succeed, including the vendor and native matrices.
+Documentation-only plans can omit both matrices.
+
+Each native job owns one compiler preset and configuration. It configures CMake
+once and builds the `atlas_validation` target once with up to four parallel build
+workers. CMake schedules shared link prerequisites inside that build tree.
+Debug, Release, ASan, MSVC analysis, clang-tidy, LLVM coverage and portable
+builds need separate compiler flags or platform settings. Each profile runs its
+own CTest labels separately with `--no-tests=error` and `--stop-on-failure`.
+A failed matrix job cancels its remaining siblings. The native job timeout is
+150 minutes, including up to 30 minutes to restore vendor inputs.
+
+For a global change the current map schedules seven native jobs, six vendor
+jobs, planning, quality, formatting, Doxygen and the gate. This is 18 jobs.
+Measure elapsed time on hosted runners, including vendor preparation, queueing
+and the slowest profile. A job count alone cannot predict merge latency.
+
+PRs set `ATLAS_BUILD_BENCHMARKS=OFF` and omit targets ending in `_benchmark`.
+This removes benchmark executables, their CTest probes and native performance
+studies. Keep functional tests in the regular suites even when they share
+fixture code with a benchmark. Local builds and delivery enable benchmarks by
+default. Register any new benchmark in `cmake/atlas_benchmarks.cmake` and keep
+its delivery target in the component map.
 
 Pull requests also require independent Doxygen reference generation, without wiki
 credentials. The separate `documentation.yml` workflow generates and publishes
 the API wiki on `main`, independently of package/release jobs. Its reusable build,
 temporary transfer artifact, synchronization policy and retry procedure are
 described in [API reference and wiki](api_reference.md).
+
+## Delivery component pipelines
+
+Main and tag delivery use `reusable_validation.yml` to build each component
+and profile separately. Each component waits for its own vendors and compiled
+Atlas prerequisites. A failed or cancelled producer blocks its consumers.
 
 ```mermaid
 flowchart LR
@@ -63,14 +85,14 @@ required gate still fails if any selected component is cancelled or times out.
 
 | File | Responsibility |
 | --- | --- |
-| `pr.yml` | PR entry point and stable required `PR validation` status |
+| `pr.yml` | Profile builds, vendor matrix and required `PR validation` status |
 | `delivery.yml` | Main validation/packaging and strict version-tag publishing |
 | `reusable_plan.yml` | Change impact, formatting contexts, component prerequisites and vendor identities |
-| `reusable_validation.yml` | Explicit component/vendor dependency graph and final gate |
+| `reusable_validation.yml` | Delivery component/vendor dependency graph and final gate |
 | `reusable_quality.yml` | Global assets, repository/tooling checks, analyzer configuration and workflow lint |
-| `reusable_format.yml` | Independent pinned C++/Python/Protobuf formatting and source-documentation checks per context |
+| `reusable_format.yml` | One tool installation for every selected formatting and documentation context |
 | `reusable_dependencies.yml` | Recover or prepare one compiled third-party product |
-| `reusable_build.yml` | Validate one affected component or recover an unchanged prerequisite per profile |
+| `reusable_build.yml` | Validate and export one delivery component per profile |
 | `reusable_package.yml` | Assemble validated Release applications; no compilation |
 | `setup_ci` / `restore_inputs` actions | Shared tooling and exact compiled-input recovery |
 
@@ -85,10 +107,9 @@ branch protection; CODEOWNERS alone does not enable protection or approvals.
 compiled prerequisites (`build_requires`), vendor groups, targets and CTest labels.
 The planner selects changed components and transitive consumers, then includes
 the libraries needed to link them. Editor-only changes do not select atlas_game.
-Required shared libraries still need producer jobs to provide link inputs. Each
-matrix row records whether it is affected validation or an unchanged prerequisite.
-Only the latter is eligible for recovery from trusted main products. A cache miss
-executes the original build/test/export path for that exact component and profile.
+Each PR profile separates affected components from unchanged prerequisites.
+Only the latter can use trusted main products. A cache miss adds the prerequisite
+and its tests to the same build as its consumers.
 
 Formatting selects direct source owners independently of build-consumer expansion.
 Shared formatter-policy changes recheck every populated formatting context; an
@@ -105,10 +126,10 @@ applicable. Unchanged prerequisites with compatible prevalidated products skip
 these repeated checks, including clang-tidy. Consumer validation remains
 conservative; this policy does not infer contract compatibility from file suffixes.
 
-CMake's `ATLAS_COMPONENTS` configures only the requested component and its actual
-prerequisites. Only requested components register tests. The CI runner imports
-prerequisites from `ATLAS_PREBUILT_ROOT`; missing products fail instead of silently
-rebuilding their sources. Local full builds remain the default when no component
+CMake's `ATLAS_COMPONENTS` configures the requested components and their actual
+prerequisites. Only requested components register tests. CI imports external
+prerequisites from `ATLAS_PREBUILT_ROOT`. Missing required imports fail before
+configuration. Local full builds remain the default when no component
 selection is specified. Update both the CMake prerequisite declarations and the
 CI mapping when adding a real library/application; regression tests compare them.
 
@@ -165,7 +186,8 @@ output and keeps its consumers skipped.
 Cold gRPC compilation remains expensive: the observed first successful hosted run
 spent approximately 54 minutes on gRPC, 12 on Protobuf and 5 on OpenSSL. Artifact
 reuse avoids repeating that work while compatible products remain available.
-Jobs, streaming and native checks can proceed while a cold IPC group is compiling.
+Delivery components without IPC can proceed during a cold IPC build. A PR that
+needs IPC waits for that group before starting its profile builds.
 No fixed end-to-end speedup is claimed before measuring the new hosted workflow.
 
 Producer jobs have 140 minutes, with a 110-minute install-step limit and time left
@@ -179,7 +201,7 @@ correct Debug/Release imports; **`VCPKG_MANIFEST_INSTALL=OFF`** prevents package
 installation or source compilation in component jobs. Temporary composed trees
 live through configuration, compilation, tests and export, then are cleaned up.
 
-## Atlas products inside a run
+## Atlas products inside a delivery run
 
 Library producers export relocatable CMake targets, archives and public/generated
 headers. Consumers import these targets instead of recompiling prerequisites.
@@ -208,29 +230,16 @@ a payload digest. Keep generation inputs under the registered ownership paths an
 update the identity schema when changing compatibility rules.
 
 Recovery checks the original run/revision/profile metadata, identity and entire
-installed payload before copying it into a fresh product directory. It then writes
-current-run provenance and uploads the normal same-run artifact. Consumers retain
-their existing strict same-run checks; they never restore an old main product
-directly. Missing/expired products, deletion during download or incompatible
-metadata fall back to fresh validation. API authorization/transient exhaustion,
-failed fallback builds and publication failures remain failures and block consumers
-through the existing producer dependencies.
+installed payload before copying it into a fresh product directory with current-run
+provenance. Each PR profile batches exact artifact IDs from the single main run
+with the most matching candidates. The runner imports verified products locally.
+Products from other runs, missing or expired artifacts and rejected payloads
+fall back to a local build and tests. API authorization errors and exhausted
+discovery retries fail the job. Shared CMake/CI changes select all components.
 
-A streaming-only source edit propagates validation toward consumers, while its
-unchanged prerequisites may recover each compatible profile. With the current
-component graph this example has 231 profile rows, of which 161 are eligible for
-reuse. This counts potential avoided native validations, not eliminated runner
-jobs: setup, lookup, verification and current-run publication still run. Shared
-CMake/CI changes conservatively select all components, and main/tag delivery always
-performs full validation. No reduced wall-clock duration is claimed from these
-counts. Each job summary records its actual elapsed duration after toolchain setup,
-whether it validated affected code, validated a cold prerequisite or reused a trusted
-product, and its result. Compare hosted cold and warm runs of the same component/profile,
-including lookup/download/upload time and runner queues, before claiming a speedup.
-
-Each freshly validated component retains its own coverage report. Reports contain fresh profiles
-and may include exercised imported library code. Formatting is global, not repeated
-as a separate badge per component. Coverage and ASan do not establish race freedom;
+PR coverage combines the tested executables in one `coverage-pr` report. Delivery
+retains one report per component. Reports can include exercised imported library
+code. Coverage and ASan do not establish race freedom;
 vendor binaries retain their normal non-ASan ABI. Native Windows TSan is unavailable.
 
 ## Assets and delivery
@@ -240,8 +249,8 @@ unique IDs/paths, mapped existing files, containment and declared dependencies.
 DTD/entity declarations are rejected. Empty assets need no invented inventory.
 UI/ViewModel schemas are not implemented.
 
-PRs validate and export internal build products; they do not create deliverable
-packages or publish. Main pushes run full validation and assemble the four already
+PRs validate without exporting Atlas products, packaging or publishing.
+Main pushes run full validation and assemble the four already
 compiled **MSVC Release** applications, runtime DLLs, docs, an XML version manifest
 and notices. Duplicate package paths must have identical contents. Packaging
 verifies run/revision/configuration provenance and creates ZIP/SHA256 artifacts
@@ -278,7 +287,7 @@ warnings are heuristic and do not fail jobs automatically. The
 
 ## Scheduler reference benchmark
 
-The `jobs-benchmark` component imports compiled jobs and uses the small testing
+During delivery, the `jobs-benchmark` component imports compiled jobs and uses the small testing
 vendor product for the pinned build toolchain. It validates smoke/empty/error/help
 paths on each configured profile, without timing assertions. Its executable is
 retained as a development product and does not enter application release packaging.

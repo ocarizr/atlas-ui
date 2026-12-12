@@ -56,7 +56,7 @@ Actions runner currently target Windows, consistent with validated project suppo
 ## Pull requests and publication
 
 `reusable_reference.yml` builds and validates all public library references.
-`reusable_validation.yml` starts this job independently on pull requests and the
+`pr.yml` starts this job independently on pull requests and the
 required gate demands its success. PR generation uses read-only permissions, no
 publication secret and no wiki writes.
 

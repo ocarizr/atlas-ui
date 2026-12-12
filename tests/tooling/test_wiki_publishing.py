@@ -84,10 +84,10 @@ def test_publication_round_trip_and_unchanged_snapshot_do_not_add_commits(tmp_pa
 
 def test_pr_checks_generate_without_secrets_and_only_main_publishes():
     """Wiki publication stays separate from pull requests, native builds and package releases."""
-    validation = read_yaml(ROOT / ".github/workflows/reusable_validation.yml")["jobs"]
+    validation = read_yaml(ROOT / ".github/workflows/pr.yml")["jobs"]
     assert "reference" in validation["required"]["needs"]
     assert "needs" not in validation["reference"]
-    assert "reference.result" in validation["required"]["steps"][0]["run"]
+    assert "'reference'" in validation["required"]["steps"][0]["run"]
     workflow = read_yaml(ROOT / ".github/workflows/documentation.yml")
     assert workflow["on"]["push"]["branches"] == ["main"]
     assert "pull_request" not in workflow["on"]

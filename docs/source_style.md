@@ -19,8 +19,8 @@ change checks that component's owned sources without expanding to its consumers.
 Shared style/parser-policy changes check every populated context. Build and
 affected-consumer validation retain their separate dependency rules.
 
-`reusable_format.yml` runs one independent matrix job per selected context, without
-compiling/restoring C++ vendor products. A failure does not cancel other contexts.
+`reusable_format.yml` installs the tools once and checks each selected context
+in a separate log group. It collects failures across contexts without building C++.
 The required validation gate rejects a failed or skipped selected formatting run.
 
 ## Developer commands

@@ -24,11 +24,14 @@ def test_dependency_timeout_leaves_time_to_save_partial_cache():
     assert "always()" in save["if"]
 
 
-def test_pr_requires_the_parallel_validation_pipeline():
-    """Verify pr requires the parallel validation pipeline."""
+def test_pr_requires_all_selected_profiles_without_delivery_exports():
+    """Only delivery needs a separate producer workflow per component."""
     workflow = read_yaml(ROOT / ".github/workflows/pr.yml")
-    assert workflow["jobs"]["validation"]["uses"].endswith("/reusable_validation.yml")
-    assert workflow["jobs"]["required"]["needs"] == "validation"
+    assert "native" in workflow["jobs"]["required"]["needs"]
+    steps = workflow["jobs"]["native"]["steps"]
+    assert any("--pr" in step.get("run", "") for step in steps)
+    assert all("--export-products" not in step.get("run", "") for step in steps)
+    assert workflow["jobs"]["vendor"]["uses"].endswith("/reusable_dependencies.yml")
 
 
 def test_cache_restores_previous_compatible_snapshots():
