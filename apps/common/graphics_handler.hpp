@@ -21,10 +21,12 @@ class graphics_handler final : public render_host::frame_handler
   public:
     graphics_handler(jobs::job_system& workers, const window::presentation_target& target,
                      bool software, const std::shared_ptr<std::pmr::memory_resource>& memory,
-                     const diagnostics::services& destinations, presentation_feedback& presented)
+                     const diagnostics::services& destinations, presentation_feedback& presented,
+                     bool require_image = true)
         : destinations_(destinations), graphics_(options(software), memory, destinations),
           surface_(graphics_, target), recording_(workers.dispatcher()),
-          scene_(graphics_, recording_, memory, destinations), presented_(presented)
+          scene_(graphics_, recording_, memory, destinations), presented_(presented),
+          require_image_(require_image)
     {
         const auto info = graphics_.info();
         diagnostics::write(destinations_, diagnostics::log_level::info, "renderer",
@@ -48,7 +50,7 @@ class graphics_handler final : public render_host::frame_handler
         if (extent.width != 0 && extent.height != 0)
         {
             const auto* packet = dynamic_cast<const ui_images::frame_payload*>(frame.content.get());
-            const auto result = scene_.render(surface_, extent, frame.id, packet);
+            const auto result = scene_.render(surface_, extent, frame.id, packet, require_image_);
             presented_.result.store(result, std::memory_order_relaxed);
             if (result == renderer::frame_result::presented && scene_.content_presented())
             {
@@ -85,5 +87,6 @@ class graphics_handler final : public render_host::frame_handler
     renderer_jobs::executor recording_; ///< Reuse the application-owned worker dispatcher.
     primitive_scene scene_;             ///< Thread-affine GPU content and immutable draw packets.
     presentation_feedback& presented_;  ///< Only atomic visibility/completion hints cross to main.
+    bool require_image_;                ///< The engine demo smoke also verifies image decoding.
 };
 } // namespace atlas::application

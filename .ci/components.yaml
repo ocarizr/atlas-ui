@@ -385,6 +385,7 @@ components:
     - renderer-content
     - render-host
     - streaming
+    - ui-content
     build_targets:
     - atlas_game
     - atlas_game_content
@@ -400,6 +401,7 @@ components:
     - renderer-content
     - render-host
     - streaming
+    - ui-content
     vendors:
     - memory
     - ipc

@@ -30,7 +30,7 @@ set(atlas_requires_streaming jobs diagnostics asset-catalog)
 set(atlas_requires_renderer-content renderer streaming)
 set(atlas_requires_application memory jobs-diagnostics ipc)
 set(atlas_requires_memory-integration memory jobs streaming renderer jobs-diagnostics)
-set(atlas_requires_game accessibility-host application renderer renderer-jobs renderer-content render-host ui-renderer ui-images streaming)
+set(atlas_requires_game accessibility-host application renderer renderer-jobs renderer-content render-host ui-renderer ui-images streaming ui-content)
 set(atlas_requires_editor accessibility-host application renderer-jobs editor-flow ui-content mvvm-content ui-text streaming)
 set(atlas_requires_tools application)
 

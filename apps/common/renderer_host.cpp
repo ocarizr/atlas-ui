@@ -4,6 +4,7 @@
 #include "graphics_handler.hpp"
 #include "input_adapter.hpp"
 #include "project_assets.hpp"
+#include "project_view.hpp"
 #include "ui_demo.hpp"
 #include <algorithm>
 #include <atlas/memory/memory_resource.hpp>
@@ -30,7 +31,7 @@ renderer_options parse_renderer_options(int argc, char** argv)
     for (int index = 1; index < argc; ++index)
     {
         const std::string_view argument = argv[index];
-        if (argument == "--graphics-smoke-test")
+        if (argument == "--graphics-smoke-test" || argument == "--smoke-test")
         {
             options.smoke = true;
         }
@@ -80,9 +81,10 @@ mount_runtime_project(const std::filesystem::path& selection, jobs::job_system& 
 }
 
 /// @brief Keep dispatching window messages during full queues, initialization and render teardown.
+template <typename View>
 void run_frames(window::window& target, render_host::render_loop& loop, bool smoke,
                 const presentation_feedback& presented, const diagnostics::services& destinations,
-                ui_demo& ui)
+                View& ui)
 {
     accessibility_window accessible{target, destinations};
     std::uint64_t focus_owner = 0;
@@ -170,9 +172,9 @@ void run_frames(window::window& target, render_host::render_loop& loop, bool smo
 } // namespace
 
 /// @brief Compose the single application pool and window before starting the dedicated GPU owner.
-int run_renderer_host(application_kind kind, int argc, char** argv)
+int run_renderer_host(application_kind kind, int argc, char** argv, std::string_view startup_ui)
 {
-    if (argc == 2 && std::string_view{argv[1]} == "--smoke-test")
+    if (startup_ui.empty() && argc == 2 && std::string_view{argv[1]} == "--smoke-test")
     {
         return run_application(kind, argc, argv);
     }
@@ -205,10 +207,43 @@ int run_renderer_host(application_kind kind, int argc, char** argv)
         options.worker_count = std::clamp(std::thread::hardware_concurrency(), 1U, 4U);
         options.scratch.upstream = memory.get();
         jobs::job_system workers{options};
+        if (!startup_ui.empty() && launch.project.empty())
+        {
+            launch.project = "atlas.project.yaml";
+        }
+
         const auto project = mount_runtime_project(launch.project, workers, memory, {log, {}});
-        window::window target{
-            {kind == application_kind::game ? "Atlas Game" : "Atlas Editor", 960, 540, !smoke}};
-        const auto lease = target.share_presentation();
+        const auto present = [&](auto& ui, const char* title, bool require_image)
+        {
+            window::window target{{title, 960, 540, !smoke}};
+            const auto lease = target.share_presentation();
+            presentation_feedback presented;
+            render_host::render_loop loop{[&]
+                                          {
+                                              return std::make_unique<graphics_handler>(
+                                                  workers, lease, smoke || launch.warp, memory,
+                                                  diagnostics::services{log, {}}, presented,
+                                                  require_image);
+                                          },
+                                          {},
+                                          {log, {}}};
+            run_frames(target, loop, smoke, presented, {log, {}}, ui);
+        };
+        if (!startup_ui.empty())
+        {
+            {
+                project_view ui{{assets::parse_id(startup_ui), assets::asset_type::ui},
+                                *project,
+                                workers.dispatcher(),
+                                memory,
+                                {log, {}}};
+                present(ui, "Atlas Project", false);
+            }
+
+            project->shutdown();
+            return 0;
+        }
+
         const auto content_root = std::filesystem::absolute(argv[0]).parent_path() / "content";
         streaming::asset_streamer streamer{
             workers,
@@ -220,16 +255,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv)
             streamer, renderer_content::make_image_decoder(), {}, memory, {log, {}}};
         const auto image = images.request({"renderer.checker", 0, ATLAS_DEMO_IMAGE_SIZE});
         ui_demo ui{workers.dispatcher(), memory, {log, {}}, images, image};
-        presentation_feedback presented;
-        render_host::render_loop loop{[&]
-                                      {
-                                          return std::make_unique<graphics_handler>(
-                                              workers, lease, smoke || launch.warp, memory,
-                                              diagnostics::services{log, {}}, presented);
-                                      },
-                                      {},
-                                      {log, {}}};
-        run_frames(target, loop, smoke, presented, {log, {}}, ui);
+        present(ui, kind == application_kind::game ? "Atlas Game" : "Atlas Editor", true);
         streamer.shutdown();
         if (project)
         {
