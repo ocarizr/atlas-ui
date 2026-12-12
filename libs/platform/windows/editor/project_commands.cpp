@@ -115,23 +115,22 @@ void initialize_git(const std::filesystem::path& directory)
            L"160000,48a0f000e111d385fa872c55531a080f623f5bf8,vendor/atlas",
            directory, true);
 }
-} // namespace
 
-/// @brief The save dialog accepts a directory name which must still be unused at publication.
-std::optional<std::filesystem::path> choose_project_path(bool create)
+/// @brief Limit the picker to the requested kind of existing editor source.
+std::optional<std::filesystem::path> select_source(const wchar_t* title, const wchar_t* filter,
+                                                   const std::filesystem::path& directory)
 {
     std::wstring buffer(32768, L'\0');
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = GetActiveWindow();
-    dialog.lpstrTitle = create ? L"New Project - enter a new folder name" : L"Open Atlas Project";
-    dialog.lpstrFilter =
-        create ? L"Project folder name\0*.*\0" : L"Atlas project\0atlas.project.yaml\0";
+    dialog.lpstrTitle = title;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrInitialDir = directory.empty() ? nullptr : directory.c_str();
     dialog.lpstrFile = buffer.data();
     dialog.nMaxFile = static_cast<DWORD>(buffer.size());
-    dialog.Flags = OFN_NOCHANGEDIR | OFN_DONTADDTORECENT | OFN_PATHMUSTEXIST |
-                   (create ? OFN_NOTESTFILECREATE : OFN_FILEMUSTEXIST);
-    if (create ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog))
+    dialog.Flags = OFN_NOCHANGEDIR | OFN_DONTADDTORECENT | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+    if (GetOpenFileNameW(&dialog))
     {
         return std::filesystem::path{buffer.c_str()};
     }
@@ -142,6 +141,20 @@ std::optional<std::filesystem::path> choose_project_path(bool create)
     }
 
     return {};
+}
+
+} // namespace
+
+/// @brief Open only an existing Atlas project descriptor.
+std::optional<std::filesystem::path> choose_project_descriptor()
+{
+    return select_source(L"Open Atlas Project", L"Atlas project\0atlas.project.yaml\0", {});
+}
+
+/// @brief Open an authored widget XML source.
+std::optional<std::filesystem::path> choose_widget_document(const std::filesystem::path& directory)
+{
+    return select_source(L"Open Widget Document", L"Widget documents\0*.xml\0", directory);
 }
 
 /// @brief Build beside the chosen destination, then publish once without replacing any folder.

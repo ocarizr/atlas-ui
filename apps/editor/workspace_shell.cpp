@@ -302,7 +302,7 @@ workspace_preferences parse_workspace_preferences(std::string_view bytes)
         {
             require_keys(root, bookmark_fields);
         }
-        else if (version == 3)
+        else if (version == 3 || version == 4)
         {
             require_keys(root, current_fields);
         }
@@ -321,7 +321,7 @@ workspace_preferences parse_workspace_preferences(std::string_view bytes)
 
         result.active = static_cast<workspace_mode>(mode - workspace_keys.begin());
         result.ribbon = root["ribbon"].as<std::size_t>();
-        if (result.ribbon == old_layout_tab)
+        if (version < 4 && result.ribbon == old_layout_tab)
         {
             result.ribbon = view_tab;
         }
@@ -339,7 +339,7 @@ workspace_preferences parse_workspace_preferences(std::string_view bytes)
             read_bookmarks(result, root["bookmarks"]);
         }
 
-        if (version == 3)
+        if (version >= 3)
         {
             read_layouts(result, root["layouts"]);
         }
@@ -358,7 +358,7 @@ std::string write_workspace_preferences(const workspace_preferences& preferences
 {
     validate(preferences);
     YAML::Node root;
-    root["version"] = 3;
+    root["version"] = 4;
     root["workspace"] = workspace_keys[static_cast<std::size_t>(preferences.active)];
     root["ribbon"] = preferences.ribbon;
     root["ribbon_collapsed"] = preferences.ribbon_collapsed;

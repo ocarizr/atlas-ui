@@ -42,11 +42,17 @@ class panel_scene
                  ui::paint_engine& painter); ///< Reuse layout.
 
   private:
+    /// @brief Add theme-owned shallow bevels without changing hit regions or preview paint.
+    void append_stone_edges(editor_frame& frame, const ui::palette& palette) const;
+    std::vector<ui::layout_rect> stone_frames_; ///< Shared ribbon and dock edges.
+    std::vector<ui::layout_rect> field_edges_;  ///< Smooth boundaries for workspace controls.
     void draw_focus_outline(const panel_plan& plan, ui::element_handle root); ///< Paint focus.
     std::vector<std::pair<ui::element_handle, ui::palette_slot>>
         colors_;                 ///< Resolved chrome slots.
     std::size_t tool_begin_ = 0; ///< Optional tool start.
     bool tool_visible_ = false;  ///< A tool owns the middle range even when transparent.
+    std::vector<std::pair<std::size_t, std::size_t>>
+        muted_labels_;           ///< Disabled glyph ranges relative to the text suffix.
     std::size_t text_begin_ = 0; ///< Chrome label suffix.
     std::shared_ptr<const ui::palette> palette_; ///< Exact chrome contract and previous colors.
     std::vector<std::pair<ui::element_handle, control_action>>

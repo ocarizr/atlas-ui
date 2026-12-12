@@ -1,3 +1,7 @@
+if(ATLAS_BUILD_WINDOWS_INTEGRATION AND editor IN_LIST atlas_requested_components)
+    enable_language(RC)
+endif()
+
 set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_commands.cpp apps/editor/flow_panel_bindings.cpp
     apps/editor/flow_panel_inspector.cpp apps/editor/flow_panel_conditions.cpp apps/editor/flow_panel_events.cpp
     apps/editor/flow_preview.cpp)
@@ -72,8 +76,9 @@ function(atlas_add_application target source output label argument)
                 libs/platform/windows/editor/clipboard.cpp
                 libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp
                 libs/platform/windows/editor/project_palette_files.cpp
-                libs/platform/windows/editor/asset_dialog.cpp libs/platform/windows/editor/project_commands.cpp)
-            target_link_libraries(${target} PRIVATE bcrypt comdlg32)
+                libs/platform/windows/editor/asset_dialog.cpp libs/platform/windows/editor/project_commands.cpp
+                libs/platform/windows/editor/new_project_dialog.cpp libs/platform/windows/editor/project_dialog.rc)
+            target_link_libraries(${target} PRIVATE bcrypt comdlg32 shell32 ole32 dwmapi)
             target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
         else()
             target_sources(${target} PRIVATE apps/editor/unavailable_file.cpp apps/editor/unavailable_assets.cpp)
@@ -157,14 +162,15 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
             apps/common/project_assets.cpp apps/editor/project_editor.cpp
             libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp
             libs/platform/windows/editor/project_palette_files.cpp
-            libs/platform/windows/editor/asset_dialog.cpp libs/platform/windows/editor/project_commands.cpp)
+            libs/platform/windows/editor/asset_dialog.cpp libs/platform/windows/editor/project_commands.cpp
+            libs/platform/windows/editor/new_project_dialog.cpp libs/platform/windows/editor/project_dialog.rc)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/accessibility_tests.cpp tests/platform/windows/editor/generation_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/project_palette_tests.cpp
             tests/platform/windows/editor/palette_panel_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE apps/editor/theme_panel.cpp apps/editor/palette_panel.cpp
             apps/editor/palette_panel_commands.cpp apps/editor/panel_theme.cpp
             apps/editor/editor_theme_view.cpp apps/editor/color_inspector.cpp tests/platform/windows/editor/theme_tests.cpp)
-        target_link_libraries(atlas_editor_tests PRIVATE bcrypt comdlg32)
+        target_link_libraries(atlas_editor_tests PRIVATE bcrypt comdlg32 shell32 ole32 dwmapi)
         add_dependencies(atlas_editor_tests atlas_editor_tools)
         target_link_libraries(atlas_editor_tests PRIVATE atlas::ui_text)
         target_compile_definitions(atlas_editor_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)

@@ -19,7 +19,7 @@ paths:
 
 ## Create a project
 
-In the Atlas editor, choose **File → New Project** and enter a new folder name in the desired parent directory. The editor opens the resulting project in a new window. The scaffold stages its Git files locally and pins the engine version that introduced the version 1 project contract. See the [File ribbon](editor.md#file-ribbon) for opening and saving projects.
+In the Atlas editor, choose **Project → New Project**, enter the project name and location, then confirm the displayed destination with **Create Project**. The editor opens the resulting project in a new window. The scaffold stages its Git files locally and pins the engine version that introduced the version 1 project contract. See the [File and Project ribbons](editor.md#file-and-project-ribbons) for opening and saving projects.
 
 ## Launch
 

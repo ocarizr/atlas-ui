@@ -457,14 +457,14 @@ void run(const launch_options& options, const application::project_descriptor* p
     project_actions projects;
     projects.create = [&]
     {
-        if (const auto folder = choose_project_path(true))
+        if (const auto folder = choose_new_project_directory(*view.theme().context()->snapshot()))
         {
             open_project_window(create_editor_project(*folder, workers, sinks), options.warp);
         }
     };
     projects.open = [&]
     {
-        if (const auto descriptor = choose_project_path(false))
+        if (const auto descriptor = choose_project_descriptor())
         {
             if (!project ||
                 !std::filesystem::equivalent(project->root(), descriptor->parent_path()))

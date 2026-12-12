@@ -9,11 +9,11 @@ document. A missing file starts a generic document, and Save creates it at that
 path. The default path is `atlas-ui.xml` in the launch directory. Use `--warp`
 to select software graphics.
 
-## File ribbon
+## File and Project ribbons
 
-Launch `atlas_editor` and select **File**.
+Use **File** to create, open, reopen, close, or recover a widget document. The shared Save command writes the active document. Select **Project** to manage the consumer project.
 
-- **New Project** opens a native dialog. Navigate to the parent directory and enter a new folder name.
+- **New Project** opens a native dialog. Enter a **Project name**, choose a **Location**, review the resulting **Project folder**, and select **Create Project**.
   Git for Windows must be on PATH. The editor prepares a local Git repository with a descriptor,
   catalog, typed content folders, add-ons, Lua tests, README, ignore rules, a VS Code workspace,
   and a staged engine submodule pin. Creation works offline. An existing folder is preserved.

@@ -5,7 +5,13 @@
 namespace atlas::editor
 {
 /// @brief Project selection requires native window integration.
-std::optional<std::filesystem::path> choose_project_path(bool)
+std::optional<std::filesystem::path> choose_new_project_directory(const ui::palette&)
+{
+    throw std::runtime_error("Project creation is unavailable in this build");
+}
+
+/// @brief Descriptor selection requires native window integration.
+std::optional<std::filesystem::path> choose_project_descriptor()
 {
     throw std::runtime_error("Project selection is unavailable in this build");
 }
@@ -15,6 +21,12 @@ std::filesystem::path create_editor_project(const std::filesystem::path&, jobs::
                                             const diagnostics::services&)
 {
     throw std::runtime_error("Project creation is unavailable in this build");
+}
+
+/// @brief SDK-free builds have no native document picker.
+std::optional<std::filesystem::path> choose_widget_document(const std::filesystem::path&)
+{
+    throw std::runtime_error("Document selection is unavailable in this build");
 }
 
 /// @brief A standalone project window requires the native process launcher.

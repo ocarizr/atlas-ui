@@ -1,5 +1,6 @@
 /** @file @brief Workspace transitions and explicit command-owner routing. */
 #include "editor_view_state.hpp"
+#include "project_commands.hpp"
 #include <algorithm>
 #include <charconv>
 
@@ -259,6 +260,19 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
 void editor_view::impl::execute_ribbon_command(const control_action& action)
 {
     const std::string_view target = action.target;
+    if (target == "document-open" && workspace)
+    {
+        if (const auto document = choose_widget_document(path().parent_path()))
+        {
+            (void)workspace->open(*document);
+            auto next = active_workspace_preferences();
+            next.active = workspace_mode::designer;
+            change_workspace(std::move(next));
+        }
+
+        return;
+    }
+
     if (target == "project-new" || target == "project-open" || target == "project-save")
     {
         const auto& command = target == "project-new"    ? projects.create

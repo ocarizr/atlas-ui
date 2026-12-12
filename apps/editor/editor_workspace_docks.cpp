@@ -14,10 +14,12 @@ void dock_header(panel_plan& plan, ui::layout_rect bounds, std::string title)
 {
     if (bounds.width > 0 && bounds.height > 0)
     {
+        plan.stone_frames.push_back(bounds);
         plan.controls.push_back({bounds, surface, {}});
         plan.controls.push_back({{bounds.x, bounds.y, bounds.width, std::min(28.F, bounds.height)},
                                  clear,
                                  std::move(title)});
+        plan.controls.back().heading = true;
     }
 }
 

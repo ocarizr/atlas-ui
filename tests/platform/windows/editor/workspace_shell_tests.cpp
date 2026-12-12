@@ -4,13 +4,17 @@
 namespace atlas::editor::tests
 {
 /// @brief Project operations remain distinct from the open document controls.
-TEST_F(workspace_shell_test, FileTabExposesProjectCommands)
+TEST_F(workspace_shell_test, ProjectTabSeparatesProjectCommandsFromFileActions)
 {
     EXPECT_TRUE(node("File").enabled);
+    EXPECT_TRUE(node("New Document").enabled);
+    EXPECT_THROW((void)node("New Project"), std::runtime_error);
+    invoke("Project");
+    EXPECT_TRUE(node("Project").selected);
+    EXPECT_THROW((void)node("New Document"), std::runtime_error);
     EXPECT_FALSE(node("New Project").enabled);
     EXPECT_FALSE(node("Open Project").enabled);
     EXPECT_FALSE(node("Save Project").enabled);
-    EXPECT_TRUE(node("New").enabled);
     std::vector<std::string> calls;
     view->bind_project_actions({[&]
                                 {
@@ -338,6 +342,7 @@ TEST_F(workspace_shell_test, SavesTheExplicitFlowOwner)
     EXPECT_TRUE(documents.active().dirty());
 
     auto previous_preferences = preferences;
+    previous_preferences.replace(previous_preferences.find("version: 4"), 10, "version: 3");
     const auto ribbon = previous_preferences.find("ribbon: 2");
     ASSERT_NE(ribbon, std::string::npos);
     previous_preferences.replace(ribbon, std::string_view{"ribbon: 2"}.size(), "ribbon: 4");
@@ -364,6 +369,8 @@ TEST_F(workspace_shell_test, TraversesRibbonWithKeyboardAndSkipsUnavailableComma
     EXPECT_TRUE(node("Save second.xml").focused);
     key(input::key::tab);
     EXPECT_TRUE(node("File").focused);
+    key(input::key::tab);
+    EXPECT_TRUE(node("Project").focused);
     key(input::key::tab);
     key(input::key::tab);
     EXPECT_TRUE(node("Workspace").focused);
@@ -438,6 +445,7 @@ TEST_F(workspace_shell_test, PersistsAndResetsDocksAcrossDisplayChanges)
     EXPECT_FALSE(hidden.docks[4].collapsed(workspace_dock::inspector));
     EXPECT_EQ(node("Show Inspector").name, "Show Inspector");
     auto legacy_preferences = preferences;
+    legacy_preferences.replace(legacy_preferences.find("version: 4"), 10, "version: 3");
     const auto ribbon = legacy_preferences.find("ribbon: 3");
     ASSERT_NE(ribbon, std::string::npos);
     legacy_preferences.replace(ribbon, std::string_view{"ribbon: 3"}.size(), "ribbon: 4");

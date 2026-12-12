@@ -133,8 +133,10 @@ void append_hint_glyphs(std::vector<ui_text::text_layout>& labels, std::vector<f
 
 /// @brief Append one label per visible control while preserving its logical clip.
 void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
-                   const diagnostics::services& sinks, std::vector<float>& advances)
+                   const diagnostics::services& sinks, std::vector<float>& advances,
+                   std::vector<std::pair<std::size_t, std::size_t>>& muted)
 {
+    const auto text_begin = packet.quads.size();
     std::vector<ui_text::text_layout> labels;
     labels.reserve(plan.controls.size());
     for (const auto& item : plan.controls)
@@ -143,7 +145,8 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
         const auto label = item.icon.empty() ? std::string{caption}
                                              : std::string{item.icon} + "  " + std::string{caption};
         labels.push_back(ui_text::shape({.text = label,
-                                         .size = 14,
+                                         .family = item.heading ? "Segoe UI Semibold" : "Segoe UI",
+                                         .size = item.heading ? 16.F : 14.F,
                                          .width = std::max(1.f, item.bounds.width - 12),
                                          .dpi = 96.f * scale,
                                          .wrap = false},
@@ -160,12 +163,19 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
     for (std::size_t i = 0; i < plan.controls.size(); ++i)
     {
         const auto& bounds = plan.controls[i].bounds;
+        const bool disabled = !plan.controls[i].enabled && plan.show_focus;
+        const auto key = disabled ? "muted_text" : "text";
         const auto glyphs = ui_text::glyph_quads(
             *packet.atlas, {.label = i,
                             .origin = {bounds.x + 6, bounds.y + 3},
                             .clip = bounds,
-                            .color = plan.palette ? plan.palette->color(plan.palette->find("text"))
+                            .color = plan.palette ? plan.palette->color(plan.palette->find(key))
                                                   : ui::rgba{1, 1, 1, 1}});
+        if (disabled)
+        {
+            muted.emplace_back(packet.quads.size() - text_begin, glyphs.size());
+        }
+
         packet.quads.insert(packet.quads.end(), glyphs.begin(), glyphs.end());
     }
 }
@@ -222,10 +232,17 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
 {
     const auto root = tree_.create();
     palette_ = plan.palette;
+    stone_frames_ = plan.stone_frames;
     tree_.set_panel(root, ui::canvas_layout{});
     for (const auto& item : plan.controls)
     {
         const auto node = make_element(tree_, root, item);
+        if (!stone_frames_.empty() && item.action.kind != control_kind::none && item.enabled &&
+            item.color[3] > 0 && item.bounds.height >= 16 && !item.horizontal_splitter)
+        {
+            field_edges_.push_back(item.bounds);
+        }
+
         if (plan.palette && item.color[3] > 0)
         {
             const auto key =
@@ -286,6 +303,11 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
     result->viewport = viewport;
     result->quads.assign(plan.shell.quads().begin(), plan.shell.quads().end());
     result->quads.insert(result->quads.end(), chrome.quads().begin(), chrome.quads().end());
+    if (palette_)
+    {
+        append_stone_edges(*result, *palette_);
+    }
+
     tool_begin_ = result->quads.size();
     if (plan.flow_preview)
     {
@@ -309,7 +331,7 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
 
     text_begin_ = result->quads.size();
     drag_label_start_ = plan.controls.size();
-    append_labels(*result, plan, scale_, sinks, drag_advances_);
+    append_labels(*result, plan, scale_, sinks, drag_advances_, muted_labels_);
     packet_ = std::move(result);
 }
 
