@@ -53,13 +53,24 @@ TEST_F(native_assets_test, CreatesRelocatableConsumerProject)
     EXPECT_TRUE(std::filesystem::is_directory(project.area("tests") / "lua"));
     EXPECT_TRUE(std::filesystem::is_directory(project.source_root("script")));
     EXPECT_TRUE(std::filesystem::is_regular_file(root / "project.code-workspace"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(root / "CMakeLists.txt"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(root / "CMakePresets.json"));
     EXPECT_TRUE(std::filesystem::is_regular_file(root / ".git" / "index"));
     EXPECT_THROW((void)create_editor_project(root, workers, {}), std::runtime_error);
     const auto relocated = root.parent_path() / "Moved Project";
     std::filesystem::rename(root, relocated);
     const auto reopened = application::load_project_descriptor(relocated / descriptor.filename());
-    EXPECT_TRUE(
-        open_asset_repository(reopened, workers, {})->snapshot().document().records.empty());
+    const auto catalog = open_asset_repository(reopened, workers, {})->snapshot();
+    const auto& records = catalog.document().records;
+    ASSERT_EQ(records.size(), 1U);
+    EXPECT_EQ(records.front().reference.type, assets::asset_type::ui);
+    EXPECT_EQ(records.front().source, (assets::source_locator{"ui", "startup.xml"}));
+    EXPECT_EQ(records.front().byte_size,
+              std::filesystem::file_size(reopened.source_root("ui") / "startup.xml"));
+    const auto startup = open_document(reopened.source_root("ui") / "startup.xml", workers, {});
+    ASSERT_FALSE(startup.elements.empty());
+    EXPECT_TRUE(startup.elements.front().paint.fill);
+    EXPECT_TRUE(std::filesystem::is_regular_file(relocated / "src" / "main.cpp"));
 }
 
 /// @brief Open the Add menu without starting acquisition or selecting a file.

@@ -1,6 +1,7 @@
 /** @file @brief Publish a local project and launch independent editor windows on Windows. */
 #include "project_commands.hpp"
 #include "document_file.hpp"
+#include "project_scaffold.hpp"
 #include <Windows.h>
 #include <commdlg.h>
 #include <random>
@@ -108,11 +109,12 @@ void initialize_git(const std::filesystem::path& directory)
     launch(git,
            L"add -- .gitmodules .gitattributes .gitignore README.md atlas.project.yaml "
            L"atlas.catalog.xml "
-           L"project.code-workspace",
+           L"project.code-workspace CMakeLists.txt CMakePresets.json src/main.cpp "
+           L"content/ui/startup.xml",
            directory, true);
     launch(git,
-           L"update-index --add --cacheinfo "
-           L"160000,48a0f000e111d385fa872c55531a080f623f5bf8,vendor/atlas",
+           L"update-index --add --cacheinfo 160000," +
+               std::wstring{project_scaffold::engine_revision} + L",vendor/atlas",
            directory, true);
 }
 
@@ -180,10 +182,28 @@ std::filesystem::path create_editor_project(const std::filesystem::path& target,
         const auto descriptor = stage / "atlas.project.yaml";
         write_editor_source(descriptor, "version: 1\nengine: vendor/atlas\n");
         const auto project = application::load_project_descriptor(descriptor);
-        (void)open_asset_repository(project, jobs, sinks);
+        auto catalog = open_asset_repository(project, jobs, sinks)->snapshot().document();
+        const auto startup_id = assets::allocate_id(catalog);
+        write_editor_source(project.source_root("ui") / "startup.xml", project_scaffold::startup);
+        catalog.records.push_back({.reference = {startup_id, assets::asset_type::ui},
+                                   .source = {"ui", "startup.xml"},
+                                   .byte_size = project_scaffold::startup.size()});
+        write_editor_source(
+            project.catalog(),
+            assets::write_xml(assets::catalog::compile(std::move(catalog), sinks), sinks));
         std::filesystem::create_directories(project.area("add_ons"));
         std::filesystem::create_directories(project.area("tests") / "lua");
         std::filesystem::create_directories(project.area("engine"));
+        std::filesystem::create_directory(stage / "src");
+        write_editor_source(stage / "src" / "main.cpp",
+                            "#include \"renderer_host.hpp\"\n\n"
+                            "int main(int argc, char** argv)\n{\n"
+                            "    return atlas::application::run_renderer_host(\n"
+                            "        atlas::application::application_kind::game, argc, argv,\n"
+                            "        \"" +
+                                assets::format_id(startup_id) + "\");\n}\n");
+        write_editor_source(stage / "CMakeLists.txt", project_scaffold::cmake);
+        write_editor_source(stage / "CMakePresets.json", project_scaffold::presets);
         write_editor_source(stage / "project.code-workspace", "{\"folders\":[{\"path\":\".\"}]}\n");
         write_editor_source(
             stage / ".gitignore",
@@ -192,12 +212,7 @@ std::filesystem::path create_editor_project(const std::filesystem::path& target,
         write_editor_source(stage / ".gitmodules",
                             "[submodule \"vendor/atlas\"]\n\tpath = vendor/atlas\n\turl = "
                             "https://github.com/ocarizr/atlas-ui.git\n");
-        write_editor_source(
-            stage / "README.md",
-            "# Atlas UI project\n\nOpen atlas.project.yaml in the Atlas editor. "
-            "Open project.code-workspace in VS Code to edit the project sources.\n\n"
-            "Run `git submodule update --init` to check out the pinned engine in vendor/atlas. "
-            "Commit the staged project files and engine pin together.\n");
+        write_editor_source(stage / "README.md", project_scaffold::readme);
         initialize_git(stage);
         if (!MoveFileW(stage.c_str(), target.c_str()))
         {
