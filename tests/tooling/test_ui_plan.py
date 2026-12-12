@@ -61,12 +61,13 @@ def test_ui_imports_the_shared_jobs_and_diagnostics_prerequisites(ui_configurati
     assert len(plan["matrices"]["ui"]["include"]) == len(ui_configuration["profiles"])
 
 
-def test_authoring_restores_only_its_composition_inputs(ui_configuration):
-    """Keep XML composition independent of apps, renderer, and IPC."""
+def test_authoring_validates_hosts_and_restores_only_composition_inputs(ui_configuration):
+    """Validate the hosts that load XML and keep their dependencies out of composition."""
     assert select_components(ui_configuration, ["libs/ui_content/src/instance.cpp"]) == {
         "ui-content",
         "editor-flow",
         "editor",
+        "game",
     }
     plan = plan_components(ui_configuration, {"ui-content"})
     assert plan["prerequisites"]["ui-content"] == [
