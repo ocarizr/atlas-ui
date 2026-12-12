@@ -34,6 +34,9 @@ std::shared_ptr<const ui::palette> editor_preset(std::string_view name)
          {{"background", ui_content::parse_color(light ? "#D4CABAFF" : "#17191DFF")},
           {"surface", ui_content::parse_color(light ? "#EEE6D8FF" : "#26292FFF")},
           {"control", ui_content::parse_color(light ? "#DCD0BBFF" : "#383D46FF")},
+          {"muted_text", ui_content::parse_color(light ? "#817265FF" : "#B6AEA4FF")},
+          {"stone_edge", ui_content::parse_color(light ? "#A48C6DFF" : "#767169FF")},
+          {"stone_shadow", ui_content::parse_color(light ? "#81705FFF" : "#403B37FF")},
           {"accent", ui_content::parse_color(light ? "#E2BB82FF" : "#BD8A45FF")},
           {"text", ui_content::parse_color(light ? "#29251FFF" : "#EFE8DCFF")}}});
 }

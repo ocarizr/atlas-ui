@@ -299,12 +299,12 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
             changed = true;
         }
     };
-    if (shell_visible && shell && !(flow && flow->visible))
+    if (!project_prompt && shell_visible && shell && !(flow && flow->visible))
     {
         admit(shell);
     }
 
-    if (active_tool && !(assets && assets->visible) && !(flow && flow->visible))
+    if (!project_prompt && active_tool && !(assets && assets->visible) && !(flow && flow->visible))
     {
         admit(active_tool);
     }
@@ -334,7 +334,8 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
     commands.insert(commands.end(), std::make_move_iterator(result.commands.begin()),
                     std::make_move_iterator(result.commands.end()));
     const bool dragging = drag.feedback().phase != ui::drag_phase::idle;
-    changed |= !dragging && flow && flow->visible && flow->input(events, density);
+    changed |=
+        !project_prompt && !dragging && flow && flow->visible && flow->input(events, density);
     changed |= !workspace_shell && !dragging && !(flow && flow->visible) && assets &&
                assets->visible && assets->keyboard(events);
     execute_controls(commands);

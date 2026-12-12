@@ -54,8 +54,6 @@ class designer_authoring
     void begin_field(const document_session& session, std::string_view field);
     /// @brief Reveal the selected element’s ancestry.
     void expand_selection(const document_session& session);
-    bool edit_key(input::key key, std::string& status); ///< Apply one focused draft shortcut.
-    std::string draft_label() const; ///< Compose the visible text with its caret or selection.
     void append_widget_library(
         panel_plan& plan, ui::layout_rect bounds, const document_session& session,
         std::span<const assets::asset_record> records); ///< List current project widget sources.

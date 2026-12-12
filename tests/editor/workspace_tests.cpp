@@ -53,6 +53,24 @@ class workspace_test : public testing::Test
     std::filesystem::path fail_path; ///< Reject one owner while other checkpoints succeed.
 };
 
+/// @brief A failed bulk save retains the active tab and can resume with remaining dirty sources.
+TEST_F(workspace_test, ProjectSaveRetriesDirtyDocumentsWithoutSwitchingTabs)
+{
+    document_workspace workspace{{assets}, persistence()};
+    (void)workspace.open("first.xml");
+    const auto first = workspace.path();
+    const auto second = workspace.open("second.xml");
+    fail_path = workspace.path();
+    EXPECT_THROW(workspace.save_all(), std::runtime_error);
+    EXPECT_TRUE(files.contains(first));
+    EXPECT_TRUE(workspace.active().dirty());
+    fail_path.clear();
+    workspace.save_all();
+    EXPECT_EQ(workspace.active_id(), second);
+    EXPECT_FALSE(workspace.active().dirty());
+    EXPECT_EQ(writes, 2U);
+}
+
 /// @brief Switching and closing preserve unrelated preview, selection and history.
 TEST_F(workspace_test, DocumentsOwnIndependentHistoryAndPreview)
 {

@@ -3,14 +3,15 @@ set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_c
     apps/editor/flow_preview.cpp)
 set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp
     apps/editor/editor_workspace_docks.cpp apps/editor/editor_workspace_commands.cpp
-    apps/editor/editor_workspace_layouts.cpp apps/editor/designer_authoring.cpp
+    apps/editor/editor_workspace_layouts.cpp apps/editor/project_prompt.cpp apps/editor/editor_text_field.cpp apps/editor/designer_authoring.cpp
     apps/editor/designer_inspector.cpp apps/editor/designer_widget_library.cpp)
 
 function(atlas_add_application target source output label argument)
     if(NOT label IN_LIST atlas_requested_components)
         return()
     endif()
-    add_executable(${target} "${PROJECT_SOURCE_DIR}/${source}")
+    cmake_path(ABSOLUTE_PATH source BASE_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    add_executable(${target} "${source}")
     target_link_libraries(${target} PRIVATE atlas::application)
     if(label STREQUAL "game" OR label STREQUAL "editor")
         target_sources(${target} PRIVATE apps/common/project_assets.cpp)
@@ -19,13 +20,13 @@ function(atlas_add_application target source output label argument)
     if(label STREQUAL "game")
         target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common/renderer_host.cpp")
         target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common")
-        target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::ui_images atlas::ui_renderer atlas::renderer_jobs atlas::renderer_content atlas::render_host atlas::memory atlas::diagnostics)
+        target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::ui_images atlas::ui_renderer atlas::renderer_jobs atlas::renderer_content atlas::render_host atlas::memory atlas::diagnostics atlas::ui_content)
         file(SIZE "${PROJECT_SOURCE_DIR}/assets/renderer/checker.bmp" atlas_demo_image_size)
-        file(SIZE "${PROJECT_SOURCE_DIR}/assets/renderer/quad.hlsl" atlas_demo_shader_size)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-            "${PROJECT_SOURCE_DIR}/assets/renderer/checker.bmp" "${PROJECT_SOURCE_DIR}/assets/renderer/quad.hlsl")
-        target_compile_definitions(${target} PRIVATE ATLAS_DEMO_IMAGE_SIZE=${atlas_demo_image_size}
-            ATLAS_DEMO_SHADER_SIZE=${atlas_demo_shader_size})
+            "${PROJECT_SOURCE_DIR}/assets/renderer/checker.bmp")
+        target_compile_definitions(${target} PRIVATE ATLAS_DEMO_IMAGE_SIZE=${atlas_demo_image_size})
+    endif()
+    if(target STREQUAL "atlas_game")
         add_custom_target(${target}_content
             COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/content"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -73,8 +74,9 @@ function(atlas_add_application target source output label argument)
                 libs/platform/windows/editor/clipboard.cpp
                 libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp
                 libs/platform/windows/editor/project_palette_files.cpp
-                libs/platform/windows/editor/asset_dialog.cpp)
-            target_link_libraries(${target} PRIVATE bcrypt comdlg32)
+                libs/platform/windows/editor/asset_dialog.cpp libs/platform/windows/editor/project_commands.cpp
+                libs/platform/windows/editor/project_location.cpp)
+            target_link_libraries(${target} PRIVATE bcrypt comdlg32 shell32 ole32)
             target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
         else()
             target_sources(${target} PRIVATE apps/editor/unavailable_file.cpp apps/editor/unavailable_assets.cpp)
@@ -88,13 +90,17 @@ function(atlas_add_application target source output label argument)
             endif()
             add_custom_command(TARGET ${target} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:${target}>")
-            install(FILES "$<TARGET_FILE:Microsoft::DXIL>" DESTINATION bin)
+            if(NOT target STREQUAL "atlas_project")
+                install(FILES "$<TARGET_FILE:Microsoft::DXIL>" DESTINATION bin)
+            endif()
         endif()
     endif()
     set_target_properties(${target} PROPERTIES OUTPUT_NAME "${output}")
     atlas_configure_target(${target})
-    install(TARGETS ${target} RUNTIME_DEPENDENCY_SET atlas_runtime RUNTIME DESTINATION bin)
-    if(BUILD_TESTING)
+    if(NOT target STREQUAL "atlas_project")
+        install(TARGETS ${target} RUNTIME_DEPENDENCY_SET atlas_runtime RUNTIME DESTINATION bin)
+    endif()
+    if(BUILD_TESTING AND NOT target STREQUAL "atlas_project")
         add_test(NAME "${output}.entry_point" COMMAND ${target} "${argument}")
         set_tests_properties("${output}.entry_point" PROPERTIES LABELS "${label}" TIMEOUT 15)
         if(ATLAS_BUILD_WINDOWS_INTEGRATION AND (label STREQUAL "game" OR label STREQUAL "editor"))
@@ -112,7 +118,14 @@ function(atlas_add_application target source output label argument)
     endif()
 endfunction()
 
-atlas_add_application(atlas_game apps/game/main.cpp atlas_game game --smoke-test)
+if(ATLAS_CONSUMER_MAIN)
+    atlas_add_application(atlas_project "${ATLAS_CONSUMER_MAIN}" atlas_project game --smoke-test)
+    set_target_properties(atlas_project PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+else()
+    atlas_add_application(atlas_game apps/game/main.cpp atlas_game game --smoke-test)
+endif()
 atlas_add_application(atlas_editor apps/editor/main.cpp atlas_editor editor --smoke-test)
 atlas_add_application(atlas_cook tools/cook/main.cpp atlas_cook tools --help)
 atlas_add_application(atlas_package tools/package/main.cpp atlas_package tools --help)
@@ -160,14 +173,15 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
             apps/common/project_assets.cpp apps/editor/project_editor.cpp
             libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp
             libs/platform/windows/editor/project_palette_files.cpp
-            libs/platform/windows/editor/asset_dialog.cpp)
+            libs/platform/windows/editor/asset_dialog.cpp libs/platform/windows/editor/project_commands.cpp
+            libs/platform/windows/editor/project_location.cpp)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/accessibility_tests.cpp tests/platform/windows/editor/generation_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/project_palette_tests.cpp
             tests/platform/windows/editor/palette_panel_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE apps/editor/theme_panel.cpp apps/editor/palette_panel.cpp
             apps/editor/palette_panel_commands.cpp apps/editor/panel_theme.cpp
             apps/editor/editor_theme_view.cpp apps/editor/color_inspector.cpp tests/platform/windows/editor/theme_tests.cpp)
-        target_link_libraries(atlas_editor_tests PRIVATE bcrypt comdlg32)
+        target_link_libraries(atlas_editor_tests PRIVATE bcrypt comdlg32 shell32 ole32)
         add_dependencies(atlas_editor_tests atlas_editor_tools)
         target_link_libraries(atlas_editor_tests PRIVATE atlas::ui_text)
         target_compile_definitions(atlas_editor_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)

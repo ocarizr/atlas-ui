@@ -102,8 +102,9 @@ identify the task. Button labels below are proposed captions for the design.
 
 | Tab | Group | Buttons and behavior |
 | --- | --- | --- |
-| **Project** | Documents | **New**, **Open**, **Reopen**, **Close**. New and Open ask for a document type or source. Reopen and Close name the open document they affect and preserve its recovery contract. |
-| **Project** | Save and recovery | **Save All** shows the affected dirty documents and reports failures by owner. **Recover Draft** opens the recovery choice for the active document when a checkpoint is available. |
+| **Project** | Project files | **New Project**, **Open Project**, and **Save Project** manage the consumer project. New Project previews the destination before creating the folder. Project-wide settings belong on this tab. |
+| **File** | Widget documents | **New Document**, **Open Document**, **Reopen**, **Close**. New Document starts a widget document and Open Document selects an existing XML source. Reopen and Close name the open document they affect and preserve its recovery contract. |
+| **File** | Recovery | **Recover Draft** opens the recovery choice for the active document when a checkpoint is available. |
 | **Project** | Delivery | **Validate Project** checks the project and its dependency closure. **Export**, **Cook Content**, and **Package** use their explicit target and output when supported by the project tools. |
 | **Project** | Development | **Open in VS Code** opens the generated project workspace. |
 | **Edit** | Clipboard | **Cut**, **Copy**, **Paste** use the selection and the active surface's accepted types. Paste indicates its destination before committing. |

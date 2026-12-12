@@ -1,5 +1,6 @@
 /** @file @brief Workspace transitions and explicit command-owner routing. */
 #include "editor_view_state.hpp"
+#include "project_commands.hpp"
 #include <algorithm>
 #include <charconv>
 
@@ -178,6 +179,12 @@ void editor_view::impl::restore_workspace_selection(bool document_changed)
 /// @brief Each action's encoded owner is checked again before touching its history.
 bool editor_view::impl::execute_workspace_shell(const control_action& action)
 {
+    if (project_prompt &&
+        (action.kind != control_kind::workspace_shell || !action.target.starts_with("prompt-")))
+    {
+        return true;
+    }
+
     const auto& state = active_workspace_preferences();
     const auto index = static_cast<std::size_t>(state.active);
     const bool viewing_flow = state.active == workspace_mode::flow && flow;
@@ -255,10 +262,52 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
     }
 }
 
+/// @brief Route project actions to the prompt or to the active project owner.
+void editor_view::impl::execute_project_ribbon_command(std::string_view target)
+{
+    if (target == "project-new" || target.starts_with("prompt-"))
+    {
+        project_prompt_command(target);
+        return;
+    }
+
+    const auto& command = target == "project-open" ? projects.open : projects.save;
+    if (!command)
+    {
+        throw std::logic_error("Project command is unavailable");
+    }
+
+    command();
+    if (target == "project-save")
+    {
+        status = "Project saved.";
+    }
+}
+
 /// @brief Apply presentation-only commands without touching document history.
 void editor_view::impl::execute_ribbon_command(const control_action& action)
 {
     const std::string_view target = action.target;
+    if (target == "document-open" && workspace)
+    {
+        if (const auto document = choose_widget_document(path().parent_path()))
+        {
+            (void)workspace->open(*document);
+            auto next = active_workspace_preferences();
+            next.active = workspace_mode::designer;
+            change_workspace(std::move(next));
+        }
+
+        return;
+    }
+
+    if (target == "project-new" || target == "project-open" || target == "project-save" ||
+        target.starts_with("prompt-"))
+    {
+        execute_project_ribbon_command(target);
+        return;
+    }
+
     if (target.starts_with("layout-"))
     {
         execute_layout_command(target);
@@ -330,6 +379,13 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
     {
         restore_workspace_bookmarks();
     }
+}
+
+/// @brief Install the commands for this window's project context.
+void editor_view::bind_project_actions(project_actions actions)
+{
+    impl_->projects = std::move(actions);
+    impl_->chrome.reset();
 }
 
 /// @brief Enable the prototype with a complete, validated preference candidate.
