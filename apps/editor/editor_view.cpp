@@ -8,6 +8,7 @@ namespace atlas::editor
 /// @brief Attach clipboard access without giving the Designer a native window dependency.
 void editor_view::bind_clipboard(editor_clipboard clipboard)
 {
+    impl_->clipboard = clipboard;
     impl_->designer.bind_clipboard(std::move(clipboard));
 }
 

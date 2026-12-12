@@ -1,6 +1,7 @@
 /** @file @brief Native-free editor accessibility attachment and owner text resolution. */
 #include "editor_view_state.hpp"
 #include <algorithm>
+#include <iterator>
 
 namespace atlas::editor
 {
@@ -52,22 +53,25 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     const auto mode = preferences ? preferences->active : workspace_mode::designer;
     const bool designer = mode == workspace_mode::designer;
     std::vector<input::event> layout_events;
-    const bool layout_editing = impl_->route_layout_input(events, layout_events);
-    if (layout_editing)
+    const bool prompting = impl_->project_prompt.has_value();
+    const bool prompt_changed = prompting && impl_->route_project_prompt(events, layout_events);
+    const bool layout_editing = !prompting && impl_->route_layout_input(events, layout_events);
+    const bool isolated = prompting || layout_editing;
+    if (isolated)
     {
         events = layout_events;
     }
 
     std::vector<input::event> designer_events;
-    const bool designer_changed = !layout_editing && designer && preferences &&
-                                  impl_->designer_input(events, designer_events);
-    if (!layout_editing && designer && preferences)
+    const bool designer_changed =
+        !isolated && designer && preferences && impl_->designer_input(events, designer_events);
+    if (!isolated && designer && preferences)
     {
         events = designer_events;
     }
 
     const bool editing =
-        !layout_editing &&
+        !isolated &&
         ((designer && ((impl_->project_palettes && impl_->project_palettes->input(events)) ||
                        impl_->theme_fields.input(events) ||
                        impl_->accessibility_fields.input(events, impl_->session()))) ||
@@ -80,24 +84,23 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     std::vector<input::event> filtered;
     if (editing)
     {
-        for (const auto& event : events)
-        {
-            if (event.device.kind != input::device_kind::keyboard ||
-                event.kind == input::event_kind::focus_lost ||
-                event.kind == input::event_kind::source_reset)
-            {
-                filtered.push_back(event);
-            }
-        }
-
+        std::ranges::copy_if(events, std::back_inserter(filtered),
+                             [](const input::event& event)
+                             {
+                                 return event.device.kind != input::device_kind::keyboard ||
+                                        event.kind == input::event_kind::focus_lost ||
+                                        event.kind == input::event_kind::source_reset;
+                             });
         events = filtered;
     }
 
     const bool preview_changed =
-        impl_->flow && impl_->flow->pump_preview(events, density, frame, impl_->accessible_text);
+        !prompting && impl_->flow &&
+        impl_->flow->pump_preview(events, density, frame, impl_->accessible_text);
     const auto checkpoint = frame ? frame->checkpoint() : 0;
     const bool changed = (!events.empty() || frame) && impl_->dispatch(events, frame);
-    if (changed || preview_changed || editing || searching || layout_editing || designer_changed)
+    if (changed || preview_changed || editing || searching || layout_editing || prompt_changed ||
+        designer_changed)
     {
         if (frame)
         {

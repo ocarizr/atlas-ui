@@ -105,7 +105,7 @@ endif()
 if(scripting IN_LIST atlas_requested_components AND NOT ATLAS_SHIPPING_BUILD)
     add_subdirectory(tools/lua_debug_host)
 endif()
-if(WIN32 AND (game IN_LIST atlas_requested_components OR editor IN_LIST atlas_requested_components
+if(WIN32 AND NOT ATLAS_CONSUMER_MAIN AND (game IN_LIST atlas_requested_components OR editor IN_LIST atlas_requested_components
     OR tools IN_LIST atlas_requested_components))
     include(cmake/atlas_packaging.cmake)
 endif()

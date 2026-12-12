@@ -6,9 +6,31 @@ namespace atlas::editor
 /// @brief Keep dirty state on any persistence or checkpoint-cleanup failure.
 void document_workspace::save()
 {
+    save(selected());
+}
+
+/// @brief Save each dirty tab through the same persistence boundary as an individual save.
+void document_workspace::save_all()
+{
+    for (auto& item : entries_)
+    {
+        if (item.view->dirty())
+        {
+            if (item.recovery_pending)
+            {
+                throw std::logic_error("Resolve document recovery before saving the project");
+            }
+
+            save(item);
+        }
+    }
+}
+
+/// @brief Keep failed writes dirty so a later save can retry them.
+void document_workspace::save(entry& item)
+{
     const diagnostics::operation_scope scope{options_.diagnostics,
                                              {"editor.document.save", "editor"}};
-    auto& item = selected();
     storage_.write(item.path, item.view->document());
     storage_.remove(recovery_path(item.path));
     item.view->mark_saved();

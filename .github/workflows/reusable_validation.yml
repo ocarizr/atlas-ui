@@ -370,6 +370,7 @@ jobs:
   game:
     needs:
     - accessibility-host
+    - ui-content
     - ui-images
     - ui-renderer
     - plan

@@ -198,6 +198,14 @@ TEST_F(workspace_shell_test, ListsAllLayoutsAtCompactViewportSize)
     EXPECT_TRUE(node("Show Inspector").enabled);
 }
 
+/// @brief The Project tab survives a restart independently of the retired Layout tab ID.
+TEST(workspace_shell, PersistsProjectManagementTab)
+{
+    workspace_preferences preferences;
+    preferences.ribbon = 4;
+    EXPECT_EQ(parse_workspace_preferences(write_workspace_preferences(preferences)).ribbon, 4U);
+}
+
 /// @brief Existing preference files remain valid without bookmarks or named layouts.
 TEST(workspace_shell, ReadsVersionOneDocksAndMigratesTheOldViewTab)
 {

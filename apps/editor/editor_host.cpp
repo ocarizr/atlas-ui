@@ -7,6 +7,7 @@
 #include "flow_project.hpp"
 #include "graphics_smoke_watchdog.hpp"
 #include "project_assets.hpp"
+#include "project_commands.hpp"
 #include "project_editor.hpp"
 #include "theme_storage.hpp"
 #include "tool_registry.hpp"
@@ -41,6 +42,7 @@ struct launch_options
 launch_options parse_options(int argc, char** argv)
 {
     launch_options options;
+    std::optional<bool> shell;
     for (int i = 1; i < argc; ++i)
     {
         const std::string_view argument = argv[i];
@@ -83,9 +85,9 @@ launch_options parse_options(int argc, char** argv)
         {
             options.warp = true;
         }
-        else if (argument == "--workspace-shell")
+        else if (argument == "--workspace-shell" || argument == "--classic-shell")
         {
-            options.workspace_shell = true;
+            shell = argument == "--workspace-shell";
         }
         else if (argument == "--graphics-smoke-test")
         {
@@ -101,6 +103,7 @@ launch_options parse_options(int argc, char** argv)
         }
     }
 
+    options.workspace_shell = shell.value_or(!options.smoke);
     return options;
 }
 
@@ -230,7 +233,15 @@ void render_frames(window::window& window, editor_view& view, render_host::rende
 void present_editor(editor_view& view, jobs::job_system& workers, const launch_options& options,
                     const diagnostics::services& sinks)
 {
-    window::window window{{"Atlas Editor", 960, 540, !options.smoke}};
+    std::string title = "Atlas Editor";
+    if (!options.project_file.empty())
+    {
+        const auto name = options.asset_root.filename().u8string();
+        title += " - ";
+        title.append(name.begin(), name.end());
+    }
+
+    window::window window{{title, 960, 540, !options.smoke}};
     application::accessibility_window accessible{window, sinks};
     view.bind_accessibility(accessible.source());
     const auto target = window.share_presentation();
@@ -443,6 +454,40 @@ void run(const launch_options& options, const application::project_descriptor* p
         load_flow_module(view, *options.flow_actions, repository->snapshot(), *preview_sources);
     }
 
+    project_actions projects;
+    projects.create = [&](const std::filesystem::path& folder)
+    {
+        open_project_window(create_editor_project(folder, workers, sinks), options.warp);
+    };
+    projects.open = [&]
+    {
+        if (const auto descriptor = choose_project_descriptor())
+        {
+            if (!project ||
+                !std::filesystem::equivalent(project->root(), descriptor->parent_path()))
+            {
+                open_project_window(*descriptor, options.warp);
+            }
+        }
+    };
+    if (project)
+    {
+        projects.save = [&]
+        {
+            if (flow && flow->recovery_pending())
+            {
+                throw std::logic_error("Resolve flow recovery before saving the project");
+            }
+
+            workspace.save_all();
+            if (flow && flow->edit().dirty() && !flow->pristine_creation())
+            {
+                flow->save();
+            }
+        };
+    }
+
+    view.bind_project_actions(std::move(projects));
     open_workspace_preferences(view, options, workers, sinks);
     present_editor(view, workers, options, sinks);
 }
@@ -466,7 +511,7 @@ int run_editor(int argc, char** argv)
                              "Options: --project <atlas.project.yaml>, --document <file> "
                              "(repeatable), --asset-root <directory>, "
                              "--flow <file>, --recover-flow, --flow-actions <script-asset-id>, "
-                             "--recover, --warp, --workspace-shell, --smoke-test, "
+                             "--recover, --warp, --workspace-shell, --classic-shell, --smoke-test, "
                              "--graphics-smoke-test");
             return 0;
         }

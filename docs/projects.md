@@ -17,6 +17,10 @@ paths:
   package: dist
 ```
 
+## Create a project
+
+In the Atlas editor, choose **Project → New Project**, enter the project name and location, then confirm the displayed destination with **Create Project**. The editor opens the resulting project in a new window. The scaffold stages its Git files locally and pins the engine version that introduced the version 1 project contract. See the [File and Project ribbons](editor.md#file-and-project-ribbons) for opening and saving projects.
+
 ## Launch
 
 Select the descriptor explicitly with `atlas_editor --project path/to/atlas.project.yaml`
@@ -104,3 +108,30 @@ A consumer using the defaults can ignore these generated paths.
 Update the ignore patterns if you override output paths. The project scaffold
 generator and VS Code workspace setup use this contract. See the
 [workspace design](editor_ux_workspace_study.md).
+
+## Build and run a new project
+
+**Project → New Project** generates a consumer-owned CMake project and
+`src/main.cpp`. The entry point selects the starter UI by its persistent ID.
+The runtime acquires `content/ui/startup.xml` through the catalog and the
+streamer. Save edits through Atlas Editor so the catalog and source revision
+stay in sync.
+
+From the new project's root, initialize the engine gitlink and its pinned
+dependencies. The generated preset uses the Visual Studio 2022 ClangCL
+toolset for Windows x64.
+
+```powershell
+git submodule update --init
+python -m pip install -r ./vendor/atlas/scripts/ci/requirements.txt
+& ./vendor/atlas/scripts/bootstrap_dependencies.ps1
+cmake --preset windows
+cmake --build --preset debug
+ctest --preset debug
+./build/bin/Debug/atlas_project.exe
+```
+
+The smoke test presents the starter screen with WARP and exits. For a launch
+from outside the project root, pass `--project` with the descriptor path.
+The runtime mounts loose project sources. Asset bundles and packaged
+execution are tracked in [#82–#85](https://github.com/ocarizr/atlas-ui/issues/29).

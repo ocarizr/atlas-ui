@@ -1,5 +1,6 @@
 /** @file @brief Typed insertion, hierarchy controls, filtering and drop routing. */
 #include "designer_authoring.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 #include <map>
 #include <ranges>
@@ -331,7 +332,7 @@ void designer_authoring::append_hierarchy(panel_plan& plan, ui::layout_rect boun
 
     auto& search = command(plan, {bounds.x + 8, bounds.y + 28, bounds.width - 16, 24},
                            "Search hierarchy", "search");
-    search.label += editing_ == "search" ? " | " + draft_label()
+    search.label += editing_ == "search" ? " | " + editor_field_caption(draft_)
                     : search_.empty()    ? ""
                                          : " | " + search_;
     const auto visible = hierarchy_rows(session.document(), collapsed_, search_);
@@ -584,90 +585,6 @@ std::string designer_authoring::describe_drop(const control_action& target,
     return placement + target.target + (reason.empty() ? "" : " | " + reason);
 }
 
-/// @brief Show the active caret or both ends of the selected range using the text shaper.
-std::string designer_authoring::draft_label() const
-{
-    const auto selected = draft_.selection();
-    auto label = std::string{draft_.value()};
-    if (selected.empty())
-    {
-        label.insert(draft_.caret(), "\u258f");
-    }
-    else
-    {
-        const auto first = static_cast<std::size_t>(selected.data() - draft_.value().data());
-        label.insert(first + selected.size(), "\u27e7");
-        label.insert(first, "\u27e6");
-    }
-
-    return label;
-}
-
-/// @brief Clipboard failures preserve both the draft and its current selection.
-bool designer_authoring::edit_key(input::key key, std::string& status)
-{
-    if (control_ && key == input::key::a)
-    {
-        draft_.select_all();
-        return true;
-    }
-
-    if (control_ && (key == input::key::c || key == input::key::x))
-    {
-        const auto selected = draft_.selection();
-        if (selected.empty())
-        {
-            return false;
-        }
-
-        if (!clipboard_.write || !clipboard_.write(selected))
-        {
-            status = "Clipboard is unavailable";
-        }
-        else if (key == input::key::x)
-        {
-            draft_.erase();
-        }
-
-        return true;
-    }
-
-    if (control_ && key == input::key::v)
-    {
-        const auto text = clipboard_.read ? clipboard_.read() : std::nullopt;
-        status = text && draft_.replace_selection(*text)
-                     ? ""
-                     : "Paste requires single-line text within the field limit";
-        return true;
-    }
-
-    switch (key)
-    {
-        case input::key::left:
-            draft_.move(input::text_motion::left, shift_);
-            break;
-        case input::key::right:
-            draft_.move(input::text_motion::right, shift_);
-            break;
-        case input::key::home:
-            draft_.move(input::text_motion::start, shift_);
-            break;
-        case input::key::end:
-            draft_.move(input::text_motion::end, shift_);
-            break;
-        case input::key::backspace:
-            draft_.backspace();
-            break;
-        case input::key::erase:
-            draft_.erase();
-            break;
-        default:
-            return false;
-    }
-
-    return true;
-}
-
 /// @brief Consume the draft owner’s keyboard events and forward the rest.
 bool designer_authoring::input(std::span<const input::event> events,
                                std::vector<input::event>& forwarded, document_session& session,
@@ -741,7 +658,7 @@ bool designer_authoring::input(std::span<const input::event> events,
             }
             else if (event.value.x != 0)
             {
-                changed |= edit_key(key, status);
+                changed |= edit_field_key(draft_, key, control_, shift_, clipboard_, status);
             }
         }
         else

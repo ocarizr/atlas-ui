@@ -1,8 +1,110 @@
 /** @file @brief Workspace ribbon input, document ownership and dock walkthroughs. */
+#include "../../../streaming/temporary_assets.hpp"
 #include "workspace_shell_test.hpp"
 
 namespace atlas::editor::tests
 {
+/// @brief Project operations remain distinct from the open document controls.
+TEST_F(workspace_shell_test, ProjectTabSeparatesProjectCommandsFromFileActions)
+{
+    EXPECT_TRUE(node("File").enabled);
+    EXPECT_TRUE(node("New Document").enabled);
+    EXPECT_THROW((void)node("New Project"), std::runtime_error);
+    invoke("Project");
+    EXPECT_TRUE(node("Project").selected);
+    EXPECT_THROW((void)node("New Document"), std::runtime_error);
+    EXPECT_FALSE(node("New Project").enabled);
+    EXPECT_FALSE(node("Open Project").enabled);
+    EXPECT_FALSE(node("Save Project").enabled);
+    std::vector<std::string> calls;
+    view->bind_project_actions({[&](const auto&)
+                                {
+                                    calls.emplace_back("new");
+                                },
+                                [&]
+                                {
+                                    calls.emplace_back("open");
+                                },
+                                [&]
+                                {
+                                    calls.emplace_back("save");
+                                }});
+    frame();
+    invoke("New Project");
+    EXPECT_FALSE(node("Create Project").enabled);
+    EXPECT_TRUE(node("Project name").focused);
+    key(input::key::escape);
+    invoke("Open Project");
+    invoke("Save Project");
+    EXPECT_EQ(calls, (std::vector<std::string>{"open", "save"}));
+}
+
+/// @brief A pointer activation spans two rendered frames, including after a creation failure.
+TEST_F(workspace_shell_test, ProjectPromptValidatesAndRetriesPointerSubmission)
+{
+    std::filesystem::path destination;
+    unsigned attempts = 0;
+    view->bind_project_actions({[&](const auto& folder)
+                                {
+                                    destination = folder;
+                                    if (++attempts == 1)
+                                    {
+                                        throw std::runtime_error("Creation failed");
+                                    }
+                                },
+                                {},
+                                {}});
+    frame();
+    invoke("Project");
+    invoke("New Project");
+    streaming::tests::temporary_assets directory;
+    const auto parent = directory.path().parent_path();
+    auto clipboard = parent.string();
+    view->bind_clipboard({[&]
+                          {
+                              return std::optional{clipboard};
+                          },
+                          {}});
+    const auto paste = [&](std::string_view label)
+    {
+        invoke(label);
+        input::event modifier{.device = {1, input::device_kind::keyboard},
+                              .control = static_cast<unsigned>(input::key::control),
+                              .value = {1, 0}};
+        frame(std::span{&modifier, 1});
+        key(input::key::a);
+        key(input::key::v);
+        modifier.value = {};
+        frame(std::span{&modifier, 1});
+    };
+    paste("Location");
+    clipboard = "CON.xml";
+    paste("Project name");
+    EXPECT_FALSE(node("Create Project").enabled);
+    clipboard = "Atlas prompt test project";
+    paste("Project name");
+    ASSERT_TRUE(node("Create Project").enabled);
+    const auto click_create = [&]
+    {
+        const auto bounds = node("Create Project").bounds;
+        input::event pointer{.device = {2, input::device_kind::pointer},
+                             .control = input::pointer_control::primary,
+                             .value = {1, 0},
+                             .position = {static_cast<float>(bounds.x + bounds.width / 2),
+                                          static_cast<float>(bounds.y + bounds.height / 2)}};
+        frame(std::span{&pointer, 1});
+        pointer.value = {};
+        frame(std::span{&pointer, 1});
+    };
+    click_create();
+    ASSERT_EQ(attempts, 1U);
+    EXPECT_EQ(node("Creation failed").name, "Creation failed");
+    click_create();
+    EXPECT_EQ(attempts, 2U);
+    EXPECT_EQ(destination, parent / clipboard);
+    EXPECT_TRUE(node("New Project").focused);
+}
+
 /// @brief Rejected drops expose the candidate and policy while the source is still held.
 TEST_F(workspace_shell_test, DesignerExplainsRejectedDropBeforeRelease)
 {
@@ -310,6 +412,7 @@ TEST_F(workspace_shell_test, SavesTheExplicitFlowOwner)
     EXPECT_TRUE(documents.active().dirty());
 
     auto previous_preferences = preferences;
+    previous_preferences.replace(previous_preferences.find("version: 4"), 10, "version: 3");
     const auto ribbon = previous_preferences.find("ribbon: 2");
     ASSERT_NE(ribbon, std::string::npos);
     previous_preferences.replace(ribbon, std::string_view{"ribbon: 2"}.size(), "ribbon: 4");
@@ -334,6 +437,8 @@ TEST_F(workspace_shell_test, TraversesRibbonWithKeyboardAndSkipsUnavailableComma
     EXPECT_FALSE(node("Undo second.xml").enabled);
     key(input::key::tab);
     EXPECT_TRUE(node("Save second.xml").focused);
+    key(input::key::tab);
+    EXPECT_TRUE(node("File").focused);
     key(input::key::tab);
     EXPECT_TRUE(node("Project").focused);
     key(input::key::tab);
@@ -410,6 +515,7 @@ TEST_F(workspace_shell_test, PersistsAndResetsDocksAcrossDisplayChanges)
     EXPECT_FALSE(hidden.docks[4].collapsed(workspace_dock::inspector));
     EXPECT_EQ(node("Show Inspector").name, "Show Inspector");
     auto legacy_preferences = preferences;
+    legacy_preferences.replace(legacy_preferences.find("version: 4"), 10, "version: 3");
     const auto ribbon = legacy_preferences.find("ribbon: 3");
     ASSERT_NE(ribbon, std::string::npos);
     legacy_preferences.replace(ribbon, std::string_view{"ribbon: 3"}.size(), "ribbon: 4");

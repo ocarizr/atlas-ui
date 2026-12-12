@@ -86,6 +86,8 @@ struct control
     bool selected = false;                                  ///< Current tab or workspace.
     std::optional<bool> horizontal_splitter{}; ///< Horizontal or vertical pointer movement.
     std::string_view icon{};                   ///< Optional visible glyph beside the command label.
+    bool wrap = false; ///< Wrap multiline prompt paths and validation feedback within their bounds.
+    bool heading = false;                            ///< Use the shared section-heading type style.
     std::optional<std::string_view> display_label{}; ///< Compact text for a fully named action.
 };
 
@@ -94,6 +96,7 @@ struct panel_plan
 {
     std::shared_ptr<const ui::palette> palette; ///< Chrome-only colors; preview unchanged.
     ui::layout_rect inspector{};                ///< Dedicated authoring inspector bounds.
+    std::vector<ui::layout_rect> stone_frames;  ///< Workspace panel and ribbon perimeters.
     std::vector<control> controls;              ///< Insertion order, back to front.
     ui::layout_rect preview;                ///< Clip and viewport for the isolated runtime tree.
     ui::element_handle preview_selection{}; ///< Selected authored element in the Designer.

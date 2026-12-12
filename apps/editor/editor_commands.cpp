@@ -172,7 +172,10 @@ void editor_view::impl::execute(const control_action& action)
     catch (const std::exception& error)
     {
         diagnostics::write(sinks, diagnostics::log_level::warning, "editor", error.what());
-        status = "Operation failed. See log.";
+        status =
+            action.kind == control_kind::workspace_shell && action.target.starts_with("project-")
+                ? error.what()
+                : "Operation failed. See log.";
     }
 }
 

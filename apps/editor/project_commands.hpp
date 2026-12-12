@@ -1,0 +1,26 @@
+/** @file @brief Local project creation and host-owned project selection. */
+#pragma once
+#include "asset_files.hpp"
+
+namespace atlas::editor
+{
+/// @brief Publish a fresh consumer project and return its descriptor.
+[[nodiscard]] std::filesystem::path create_editor_project(const std::filesystem::path& target,
+                                                          jobs::job_system& jobs,
+                                                          const diagnostics::services& sinks);
+/// @brief Default parent directory offered by the project prompt.
+[[nodiscard]] std::filesystem::path default_project_location();
+/// @brief Choose a parent directory without publishing project files.
+[[nodiscard]] std::optional<std::filesystem::path>
+browse_project_location(const std::filesystem::path& initial);
+/// @brief Return an actionable message for an unavailable destination.
+[[nodiscard]] std::string project_destination_error(const std::filesystem::path& parent,
+                                                    const std::filesystem::path& name);
+/// @brief Select an existing descriptor through the native file picker.
+[[nodiscard]] std::optional<std::filesystem::path> choose_project_descriptor();
+/// @brief Select an existing UI document relative to the active authoring folder.
+[[nodiscard]] std::optional<std::filesystem::path>
+choose_widget_document(const std::filesystem::path& directory);
+/// @brief Start the installed editor with a dedicated project lifetime.
+void open_project_window(const std::filesystem::path& descriptor, bool warp);
+} // namespace atlas::editor

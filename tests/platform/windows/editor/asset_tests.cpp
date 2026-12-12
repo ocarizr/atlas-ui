@@ -5,6 +5,7 @@
 #include "asset_panel.hpp"
 #include "document_file.hpp"
 #include "editor_view.hpp"
+#include "project_commands.hpp"
 #include "project_editor.hpp"
 #include <Windows.h>
 #include <gtest/gtest.h>
@@ -42,6 +43,35 @@ class native_assets_test : public testing::Test
     jobs::job_system workers{2};              ///< One shared application worker pool.
     std::filesystem::path root = files.path().parent_path() / "content"; ///< Private origin.
 };
+
+/// @brief A fresh project is portable, opens offline and never replaces an existing folder.
+TEST_F(native_assets_test, CreatesRelocatableConsumerProject)
+{
+    const auto descriptor = create_editor_project(root, workers, {});
+    const auto project = application::load_project_descriptor(descriptor);
+    EXPECT_TRUE(std::filesystem::is_directory(project.area("add_ons")));
+    EXPECT_TRUE(std::filesystem::is_directory(project.area("tests") / "lua"));
+    EXPECT_TRUE(std::filesystem::is_directory(project.source_root("script")));
+    EXPECT_TRUE(std::filesystem::is_regular_file(root / "project.code-workspace"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(root / "CMakeLists.txt"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(root / "CMakePresets.json"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(root / ".git" / "index"));
+    EXPECT_THROW((void)create_editor_project(root, workers, {}), std::runtime_error);
+    const auto relocated = root.parent_path() / "Moved Project";
+    std::filesystem::rename(root, relocated);
+    const auto reopened = application::load_project_descriptor(relocated / descriptor.filename());
+    const auto catalog = open_asset_repository(reopened, workers, {})->snapshot();
+    const auto& records = catalog.document().records;
+    ASSERT_EQ(records.size(), 1U);
+    EXPECT_EQ(records.front().reference.type, assets::asset_type::ui);
+    EXPECT_EQ(records.front().source, (assets::source_locator{"ui", "startup.xml"}));
+    const auto bytes = read_editor_source(reopened.source_root("ui") / "startup.xml", workers, {});
+    EXPECT_EQ(records.front().byte_size, bytes.size());
+    const auto startup = ui_content::parse_xml({bytes, "startup.xml"});
+    ASSERT_FALSE(startup.elements.empty());
+    EXPECT_TRUE(startup.elements.front().paint.fill);
+    EXPECT_TRUE(std::filesystem::is_regular_file(relocated / "src" / "main.cpp"));
+}
 
 /// @brief Open the Add menu without starting acquisition or selecting a file.
 TEST_F(native_assets_test, ContentDockOpensAddChoicesWithoutPickingAFile)
