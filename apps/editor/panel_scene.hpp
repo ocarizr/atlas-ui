@@ -42,6 +42,8 @@ class panel_scene
                  ui::paint_engine& painter); ///< Reuse layout.
 
   private:
+    /// @brief Populate the chrome tree and its input registrations.
+    void create_controls(const panel_plan& plan, ui::element_handle root);
     /// @brief Add theme-owned shallow bevels without changing hit regions or preview paint.
     void append_stone_edges(editor_frame& frame, const ui::palette& palette) const;
     std::vector<ui::layout_rect> stone_frames_; ///< Shared ribbon and dock edges.

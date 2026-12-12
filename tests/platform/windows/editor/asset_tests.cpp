@@ -65,9 +65,9 @@ TEST_F(native_assets_test, CreatesRelocatableConsumerProject)
     ASSERT_EQ(records.size(), 1U);
     EXPECT_EQ(records.front().reference.type, assets::asset_type::ui);
     EXPECT_EQ(records.front().source, (assets::source_locator{"ui", "startup.xml"}));
-    EXPECT_EQ(records.front().byte_size,
-              std::filesystem::file_size(reopened.source_root("ui") / "startup.xml"));
-    const auto startup = open_document(reopened.source_root("ui") / "startup.xml", workers, {});
+    const auto bytes = read_editor_source(reopened.source_root("ui") / "startup.xml", workers, {});
+    EXPECT_EQ(records.front().byte_size, bytes.size());
+    const auto startup = ui_content::parse_xml({bytes, "startup.xml"});
     ASSERT_FALSE(startup.elements.empty());
     EXPECT_TRUE(startup.elements.front().paint.fill);
     EXPECT_TRUE(std::filesystem::is_regular_file(relocated / "src" / "main.cpp"));

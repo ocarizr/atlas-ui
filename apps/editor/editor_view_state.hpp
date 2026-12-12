@@ -78,7 +78,10 @@ class editor_view::impl
     void compose_flow(panel_plan& plan,
                       ui::layout_rect bounds); ///< Graph tool and explicit mode switch.
     void compose_workspace(panel_plan& plan,
-                           ui::layout_rect bounds);             ///< Document lifecycle chrome.
+                           ui::layout_rect bounds); ///< Document lifecycle chrome.
+    /// @brief Append the workspace identity and return the top of the ribbon tabs.
+    float compose_workspace_identity(panel_plan& plan, float width, const std::string& owner,
+                                     const char* workspace_name, bool viewing_flow);
     panel_plan compose_workspace_shell(ui::layout_rect bounds); ///< Opt-in ribbon and docks.
     /// @brief Append the document strip and return the top of the authoring surface.
     float compose_document_tabs(panel_plan& plan, ui::layout_rect strip, const std::string& owner,
@@ -87,7 +90,9 @@ class editor_view::impl
     bool
     execute_workspace_shell(const control_action& action);     ///< Validate and route shell intent.
     void execute_ribbon_command(const control_action& action); ///< Change ribbon or dock state.
-    void project_prompt_command(std::string_view target);      ///< Open, browse, confirm or cancel.
+    /// @brief Dispatch the project commands owned by the active window.
+    void execute_project_ribbon_command(std::string_view target);
+    void project_prompt_command(std::string_view target); ///< Open, browse, confirm or cancel.
     void compose_project_prompt(panel_plan& plan, ui::layout_rect bounds); ///< Shared chrome form.
     bool
     route_project_prompt(std::span<const input::event> events,

@@ -262,6 +262,28 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
     }
 }
 
+/// @brief Route project actions to the prompt or to the active project owner.
+void editor_view::impl::execute_project_ribbon_command(std::string_view target)
+{
+    if (target == "project-new" || target.starts_with("prompt-"))
+    {
+        project_prompt_command(target);
+        return;
+    }
+
+    const auto& command = target == "project-open" ? projects.open : projects.save;
+    if (!command)
+    {
+        throw std::logic_error("Project command is unavailable");
+    }
+
+    command();
+    if (target == "project-save")
+    {
+        status = "Project saved.";
+    }
+}
+
 /// @brief Apply presentation-only commands without touching document history.
 void editor_view::impl::execute_ribbon_command(const control_action& action)
 {
@@ -279,26 +301,10 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
         return;
     }
 
-    if (target == "project-new" || target.starts_with("prompt-"))
+    if (target == "project-new" || target == "project-open" || target == "project-save" ||
+        target.starts_with("prompt-"))
     {
-        project_prompt_command(target);
-        return;
-    }
-
-    if (target == "project-open" || target == "project-save")
-    {
-        const auto& command = target == "project-open" ? projects.open : projects.save;
-        if (!command)
-        {
-            throw std::logic_error("Project command is unavailable");
-        }
-
-        command();
-        if (target == "project-save")
-        {
-            status = "Project saved.";
-        }
-
+        execute_project_ribbon_command(target);
         return;
     }
 

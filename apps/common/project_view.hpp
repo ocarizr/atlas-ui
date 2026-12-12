@@ -15,7 +15,7 @@ class project_view
   public:
     /// @brief Read the selected UI through the typed mount before opening a window.
     project_view(assets::asset_ref startup, streaming::catalog_streamer& storage,
-                 jobs::job_dispatcher dispatcher,
+                 const jobs::job_dispatcher& dispatcher,
                  const std::shared_ptr<std::pmr::memory_resource>& memory,
                  const diagnostics::services& sinks)
         : layout_(dispatcher, {}, memory, sinks), paint_(dispatcher, {}, memory, sinks),

@@ -218,22 +218,9 @@ void append_preview_outline(editor_frame& result, const panel_plan& plan,
 }
 } // namespace
 
-/// @brief Build independent layout snapshots for authoring chrome and its preview.
-panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
-                         ui::layout_rect viewport, float scale, ui::layout_engine& layout,
-                         ui::paint_engine& paint, const diagnostics::services& sinks,
-                         std::optional<control_action> focus)
-    : initial_focus_{std::move(focus)},
-      tree_{{.max_elements =
-                 static_cast<std::uint32_t>(plan.controls.size() + (plan.show_focus ? 5 : 1))},
-            {},
-            sinks},
-      input_{tree_, {.max_events = 4096}, {}, sinks}, scale_{scale}
+/// @brief Register chrome controls and retain their paint and input metadata.
+void panel_scene::create_controls(const panel_plan& plan, ui::element_handle root)
 {
-    const auto root = tree_.create();
-    palette_ = plan.palette;
-    stone_frames_ = plan.stone_frames;
-    tree_.set_panel(root, ui::canvas_layout{});
     for (const auto& item : plan.controls)
     {
         const auto node = make_element(tree_, root, item);
@@ -297,7 +284,25 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
             destinations_.emplace_back(node, item.action);
         }
     }
+}
 
+/// @brief Build independent layout snapshots for authoring chrome and its preview.
+panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
+                         ui::layout_rect viewport, float scale, ui::layout_engine& layout,
+                         ui::paint_engine& paint, const diagnostics::services& sinks,
+                         std::optional<control_action> focus)
+    : initial_focus_{std::move(focus)},
+      tree_{{.max_elements =
+                 static_cast<std::uint32_t>(plan.controls.size() + (plan.show_focus ? 5 : 1))},
+            {},
+            sinks},
+      input_{tree_, {.max_events = 4096}, {}, sinks}, scale_{scale}
+{
+    const auto root = tree_.create();
+    palette_ = plan.palette;
+    stone_frames_ = plan.stone_frames;
+    tree_.set_panel(root, ui::canvas_layout{});
+    create_controls(plan, root);
     draw_focus_outline(plan, root);
 
     input_.configure_navigation();

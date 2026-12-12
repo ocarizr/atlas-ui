@@ -265,6 +265,38 @@ float editor_view::impl::compose_document_tabs(panel_plan& plan, ui::layout_rect
     return documents.end();
 }
 
+/// @brief Compose the window identity, document history and playback controls.
+float editor_view::impl::compose_workspace_identity(panel_plan& plan, float width,
+                                                    const std::string& owner,
+                                                    const char* workspace_name, bool viewing_flow)
+{
+    const auto document = workspace ? std::to_string(workspace->active_id()) : std::string{"0"};
+    const auto history_target = viewing_flow ? "flow" : document;
+
+    ribbon_row identity{plan, {.y = 6, .width = width}};
+    identity.add(184, std::string{"Atlas UI  |  "} + workspace_name);
+    identity.add(178, owner);
+    using enum accessibility::role;
+    identity.add(66, "Save " + owner, control_kind::save, history_target, true, false, owner,
+                 button, "\u2193", "Save");
+    identity.add(66, "Undo " + owner, control_kind::undo, history_target,
+                 viewing_flow ? flow->history().can_undo() : session().can_undo(), false, owner,
+                 button, "\u21B6", "Undo");
+    identity.add(66, "Redo " + owner, control_kind::redo, history_target,
+                 viewing_flow ? flow->history().can_redo() : session().can_redo(), false, owner,
+                 button, "\u21B7", "Redo");
+    identity.add(77, "Editing");
+    constexpr std::array playback{"Play", "Pause", "Step", "Stop"};
+    constexpr std::array glyphs{"\u25B6", "\u2016", "\u25B8", "\u25A0"};
+    for (std::size_t command = 0; command < playback.size(); ++command)
+    {
+        identity.add(65, playback[command], control_kind::unavailable, {}, false, false,
+                     "Requires the isolated Play in Editor owner (#91)", button, glyphs[command]);
+    }
+
+    return identity.end();
+}
+
 /// @brief Reuse document and tool owners while changing their on-screen composition.
 panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
 {
@@ -287,32 +319,10 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
 
     const bool viewing_flow = flow && flow->visible;
     const auto owner = viewing_flow ? flow->history().current().id : filename(path());
-    const auto document = workspace ? std::to_string(workspace->active_id()) : std::string{"0"};
-    const auto history_target = viewing_flow ? "flow" : document;
     const char* workspace_name = workspace_names[index];
-
-    ribbon_row identity{plan, {.y = 6, .width = bounds.width}};
-    identity.add(184, std::string{"Atlas UI  |  "} + workspace_name);
-    identity.add(178, owner);
-    using enum accessibility::role;
-    identity.add(66, "Save " + owner, control_kind::save, history_target, true, false, owner,
-                 button, "\u2193", "Save");
-    identity.add(66, "Undo " + owner, control_kind::undo, history_target,
-                 viewing_flow ? flow->history().can_undo() : session().can_undo(), false, owner,
-                 button, "\u21B6", "Undo");
-    identity.add(66, "Redo " + owner, control_kind::redo, history_target,
-                 viewing_flow ? flow->history().can_redo() : session().can_redo(), false, owner,
-                 button, "\u21B7", "Redo");
-    identity.add(77, "Editing");
-    constexpr std::array playback{"Play", "Pause", "Step", "Stop"};
-    constexpr std::array glyphs{"\u25B6", "\u2016", "\u25B8", "\u25A0"};
-    for (std::size_t command = 0; command < playback.size(); ++command)
-    {
-        identity.add(65, playback[command], control_kind::unavailable, {}, false, false,
-                     "Requires the isolated Play in Editor owner (#91)", button, glyphs[command]);
-    }
-
-    ribbon_row tabs{plan, {.y = identity.end(), .width = bounds.width}};
+    const auto ribbon_top =
+        compose_workspace_identity(plan, bounds.width, owner, workspace_name, viewing_flow);
+    ribbon_row tabs{plan, {.y = ribbon_top, .width = bounds.width}};
     ribbon_tabs(tabs, state);
     auto y = tabs.end();
     if (project_prompt)

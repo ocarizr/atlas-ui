@@ -1,15 +1,17 @@
 /** @file @brief Recolor cached chrome without rebuilding layout, input or glyph masks. */
 #include "panel_scene.hpp"
 #include <algorithm>
+#include <array>
 
 namespace atlas::editor
 {
 namespace
 {
 /// @brief Emit a four-corner stone facet in logical coordinates, clipped to its own panel.
-void facet(editor_frame& frame, ui::layout_rect clip, ui::rgba color, ui::layout_point a,
-           ui::layout_point b, ui::layout_point c, ui::layout_point d)
+void facet(editor_frame& frame, ui::layout_rect clip, ui::rgba color,
+           const std::array<ui::layout_point, 4>& corners)
 {
+    const auto& [a, b, c, d] = corners;
     const ui::paint_vertex va{a, {}, color}, vb{b, {}, color}, vc{c, {}, color}, vd{d, {}, color};
     frame.quads.push_back({{}, clip, clip, 0, {va, vb, vc, vc, vb, vd}});
 }
@@ -33,23 +35,23 @@ void panel_scene::append_stone_edges(editor_frame& frame, const ui::palette& pal
         }
 
         const float l = box.x, t = box.y, r = l + box.width, b = t + box.height;
-        facet(frame, box, edge, {l + 4, t}, {r - 3, t}, {l + 6, t + 2}, {r - 5, t + 1});
-        facet(frame, box, edge, {l, t + 4}, {l + 2, t + 3}, {l, b - 4}, {l + 1, b - 6});
-        facet(frame, box, shade, {l + 2, b - 2}, {r - 6, b - 3}, {l + 5, b}, {r - 3, b});
-        facet(frame, box, shade, {r - 2, t + 4}, {r, t + 2}, {r - 3, b - 3}, {r, b - 5});
-        facet(frame, box, edge, {l, t + 4}, {l + 4, t}, {l + 1, t + 6}, {l + 7, t + 1});
-        facet(frame, box, shade, {r - 7, b - 2}, {r - 2, b - 7}, {r - 4, b}, {r, b - 4});
+        facet(frame, box, edge, {{{l + 4, t}, {r - 3, t}, {l + 6, t + 2}, {r - 5, t + 1}}});
+        facet(frame, box, edge, {{{l, t + 4}, {l + 2, t + 3}, {l, b - 4}, {l + 1, b - 6}}});
+        facet(frame, box, shade, {{{l + 2, b - 2}, {r - 6, b - 3}, {l + 5, b}, {r - 3, b}}});
+        facet(frame, box, shade, {{{r - 2, t + 4}, {r, t + 2}, {r - 3, b - 3}, {r, b - 5}}});
+        facet(frame, box, edge, {{{l, t + 4}, {l + 4, t}, {l + 1, t + 6}, {l + 7, t + 1}}});
+        facet(frame, box, shade, {{{r - 7, b - 2}, {r - 2, b - 7}, {r - 4, b}, {r, b - 4}}});
         // A shallow flake breaks the long top cut without texturing the editing surface.
         const float chip = l + box.width * 0.68F;
-        facet(frame, box, shade, {chip, t + 1}, {chip + 6, t}, {chip + 3, t + 3},
-              {chip + 8, t + 1});
+        facet(frame, box, shade,
+              {{{chip, t + 1}, {chip + 6, t}, {chip + 3, t + 3}, {chip + 8, t + 1}}});
     }
 
     edge[3] *= 0.65F;
     for (const auto box : field_edges_)
     {
         const float l = box.x, r = l + box.width, b = box.y + box.height;
-        facet(frame, box, edge, {l, b - 1}, {r, b - 1}, {l, b}, {r, b});
+        facet(frame, box, edge, {{{l, b - 1}, {r, b - 1}, {l, b}, {r, b}}});
     }
 }
 

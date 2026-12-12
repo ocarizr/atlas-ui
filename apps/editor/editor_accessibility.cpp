@@ -1,6 +1,7 @@
 /** @file @brief Native-free editor accessibility attachment and owner text resolution. */
 #include "editor_view_state.hpp"
 #include <algorithm>
+#include <iterator>
 
 namespace atlas::editor
 {
@@ -83,16 +84,13 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     std::vector<input::event> filtered;
     if (editing)
     {
-        for (const auto& event : events)
-        {
-            if (event.device.kind != input::device_kind::keyboard ||
-                event.kind == input::event_kind::focus_lost ||
-                event.kind == input::event_kind::source_reset)
-            {
-                filtered.push_back(event);
-            }
-        }
-
+        std::ranges::copy_if(events, std::back_inserter(filtered),
+                             [](const input::event& event)
+                             {
+                                 return event.device.kind != input::device_kind::keyboard ||
+                                        event.kind == input::event_kind::focus_lost ||
+                                        event.kind == input::event_kind::source_reset;
+                             });
         events = filtered;
     }
 

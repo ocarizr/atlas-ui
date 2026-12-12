@@ -39,7 +39,7 @@ std::vector<wchar_t> project_git_environment()
 }
 
 /// @brief Start an exact executable without command-shell interpretation.
-void launch(const std::filesystem::path& executable, std::wstring arguments,
+void launch(const std::filesystem::path& executable, const std::wstring& arguments,
             const std::filesystem::path& directory, bool wait)
 {
     STARTUPINFOW startup{};
@@ -118,16 +118,23 @@ void initialize_git(const std::filesystem::path& directory)
            directory, true);
 }
 
+/// @brief Native text options for selecting an existing editor source.
+struct source_picker
+{
+    const wchar_t* title;  ///< Caption displayed by the picker.
+    const wchar_t* filter; ///< Null-separated Win32 filter list.
+};
+
 /// @brief Limit the picker to the requested kind of existing editor source.
-std::optional<std::filesystem::path> select_source(const wchar_t* title, const wchar_t* filter,
+std::optional<std::filesystem::path> select_source(source_picker options,
                                                    const std::filesystem::path& directory)
 {
     std::wstring buffer(32768, L'\0');
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = GetActiveWindow();
-    dialog.lpstrTitle = title;
-    dialog.lpstrFilter = filter;
+    dialog.lpstrTitle = options.title;
+    dialog.lpstrFilter = options.filter;
     dialog.lpstrInitialDir = directory.empty() ? nullptr : directory.c_str();
     dialog.lpstrFile = buffer.data();
     dialog.nMaxFile = static_cast<DWORD>(buffer.size());
@@ -150,13 +157,15 @@ std::optional<std::filesystem::path> select_source(const wchar_t* title, const w
 /// @brief Open only an existing Atlas project descriptor.
 std::optional<std::filesystem::path> choose_project_descriptor()
 {
-    return select_source(L"Open Atlas Project", L"Atlas project\0atlas.project.yaml\0", {});
+    return select_source(
+        {.title = L"Open Atlas Project", .filter = L"Atlas project\0atlas.project.yaml\0"}, {});
 }
 
 /// @brief Open an authored widget XML source.
 std::optional<std::filesystem::path> choose_widget_document(const std::filesystem::path& directory)
 {
-    return select_source(L"Open Widget Document", L"Widget documents\0*.xml\0", directory);
+    return select_source({.title = L"Open Widget Document", .filter = L"Widget documents\0*.xml\0"},
+                         directory);
 }
 
 /// @brief Build beside the chosen destination, then publish once without replacing any folder.
