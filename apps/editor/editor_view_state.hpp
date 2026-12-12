@@ -163,7 +163,8 @@ class editor_view::impl
     std::uint64_t input_frame = 0;    ///< Domain identity is independent of panel reconstruction.
     std::unique_ptr<flow_panel> flow; ///< Optional persistent Atlas graph tool.
     std::optional<workspace_preferences>
-        workspace_shell{}; ///< Active prototype layout, if enabled.
+        workspace_shell{};    ///< Active prototype layout, if enabled.
+    project_actions projects; ///< Actions available for the current project context.
     std::function<void(std::string_view)> persist_workspace{}; ///< Host atomic preference writer.
     /// @brief Logical focus for each workspace, without retaining retired tree handles.
     std::array<std::optional<control_action>, workspace_names.size()> workspace_focus{};

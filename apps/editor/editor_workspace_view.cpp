@@ -80,11 +80,15 @@ void background(panel_plan& plan, ui::layout_rect rect, std::string title = {})
 
 /// @brief Compose workspace-specific ribbon groups above the document strip.
 void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool can_close,
-                     bool recovery_pending, bool has_flow, bool sizing_open)
+                     bool recovery_pending, bool has_flow, bool sizing_open,
+                     const project_actions& projects)
 {
     switch (state.ribbon)
     {
         case 0:
+            row.add(106, "New Project", shell_command, "project-new", bool(projects.create));
+            row.add(110, "Open Project", shell_command, "project-open", bool(projects.open));
+            row.add(108, "Save Project", shell_command, "project-save", bool(projects.save));
             row.add(88, "Document");
             row.add(44, "New", control_kind::new_document);
             row.add(64, "Reopen", control_kind::reopen);
@@ -272,7 +276,7 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
         ribbon_row groups{plan, {.y = y, .width = bounds.width}};
         ribbon_commands(groups, state, workspace && workspace->size() > 1,
                         workspace && workspace->recovery_pending(), flow != nullptr,
-                        dock_sizing_open);
+                        dock_sizing_open, projects);
         y = compose_layout_menu(plan, bounds, groups.end());
     }
 

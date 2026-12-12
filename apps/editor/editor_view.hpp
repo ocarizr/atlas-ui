@@ -13,6 +13,14 @@ namespace atlas::editor
 class tool_registry;    ///< Optional editor and project contributions.
 class asset_repository; ///< Optional writable editor content origin.
 
+/// @brief Project operations provided by the editor host for the File ribbon.
+struct project_actions
+{
+    std::function<void()> create; ///< Choose and scaffold a new project folder.
+    std::function<void()> open;   ///< Open an existing project descriptor.
+    std::function<void()> save;   ///< Persist dirty sources owned by the current project.
+};
+
 /// @brief A retained render packet contains only portable CPU values.
 struct editor_frame final : render_host::frame_payload
 {
@@ -38,6 +46,7 @@ class editor_view
     /// @brief Opt into the workspace prototype with optional validated user preferences.
     void enable_workspace_shell(std::string_view preferences = {},
                                 std::function<void(std::string_view)> persist = {});
+    void bind_project_actions(project_actions actions); ///< Install File ribbon handlers.
     void
     bind_clipboard(editor_clipboard clipboard); ///< Install the owner-thread clipboard transport.
     /// @brief Save every dirty session to recovery; failure keeps the editor open.

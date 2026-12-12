@@ -1,0 +1,219 @@
+/** @file @brief Publish a local project and launch independent editor windows on Windows. */
+#include "project_commands.hpp"
+#include "document_file.hpp"
+#include <Windows.h>
+#include <commdlg.h>
+#include <random>
+#include <sstream>
+#include <system_error>
+
+namespace atlas::editor
+{
+namespace
+{
+/// @brief Git's parent repository overrides must never redirect a new project's index or objects.
+std::vector<wchar_t> project_git_environment()
+{
+    const std::unique_ptr<wchar_t, decltype(&FreeEnvironmentStringsW)> block{
+        GetEnvironmentStringsW(), &FreeEnvironmentStringsW};
+    if (!block)
+    {
+        throw std::runtime_error("Could not read the environment for project creation");
+    }
+
+    std::vector<wchar_t> result;
+    for (auto entry = block.get(); *entry != 0;)
+    {
+        const auto size = std::wcslen(entry) + 1;
+        if (_wcsnicmp(entry, L"GIT_", 4) != 0)
+        {
+            result.insert(result.end(), entry, entry + size);
+        }
+
+        entry += size;
+    }
+
+    result.push_back(0);
+    return result;
+}
+
+/// @brief Start an exact executable without command-shell interpretation.
+void launch(const std::filesystem::path& executable, std::wstring arguments,
+            const std::filesystem::path& directory, bool wait)
+{
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    auto command = L"\"" + executable.wstring() + L"\" " + arguments;
+    auto environment = wait ? project_git_environment() : std::vector<wchar_t>{};
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
+                        wait ? CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT : 0,
+                        wait ? environment.data() : nullptr, directory.c_str(), &startup, &process))
+    {
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
+                                "Start project tool");
+    }
+
+    CloseHandle(process.hThread);
+    DWORD result = 0;
+    if (wait)
+    {
+        WaitForSingleObject(process.hProcess, INFINITE);
+        if (!GetExitCodeProcess(process.hProcess, &result))
+        {
+            result = 1;
+        }
+    }
+
+    CloseHandle(process.hProcess);
+    if (result != 0)
+    {
+        throw std::runtime_error("Git could not initialize the new project");
+    }
+}
+
+/// @brief Stage the supported engine gitlink offline. Checkout is an explicit author action.
+void initialize_git(const std::filesystem::path& directory)
+{
+    std::wstring path(32768, L'\0');
+    const auto size =
+        GetEnvironmentVariableW(L"PATH", path.data(), static_cast<DWORD>(path.size()));
+    std::filesystem::path git;
+    if (size > 0 && size < path.size())
+    {
+        path.resize(size);
+        std::wistringstream entries{path};
+        for (std::wstring entry; std::getline(entries, entry, L';');)
+        {
+            if (entry.size() >= 2 && entry.front() == L'"' && entry.back() == L'"')
+            {
+                entry = entry.substr(1, entry.size() - 2);
+            }
+
+            const auto candidate = std::filesystem::path{entry} / L"git.exe";
+            if (candidate.is_absolute() && std::filesystem::is_regular_file(candidate))
+            {
+                git = candidate;
+                break;
+            }
+        }
+    }
+
+    if (git.empty())
+    {
+        throw std::runtime_error("Install Git for Windows and add it to PATH to create a project");
+    }
+
+    launch(git, L"init --object-format=sha1 --initial-branch=main", directory, true);
+    launch(git,
+           L"add -- .gitmodules .gitattributes .gitignore README.md atlas.project.yaml "
+           L"atlas.catalog.xml "
+           L"project.code-workspace",
+           directory, true);
+    launch(git,
+           L"update-index --add --cacheinfo "
+           L"160000,48a0f000e111d385fa872c55531a080f623f5bf8,vendor/atlas",
+           directory, true);
+}
+} // namespace
+
+/// @brief The save dialog accepts a directory name which must still be unused at publication.
+std::optional<std::filesystem::path> choose_project_path(bool create)
+{
+    std::wstring buffer(32768, L'\0');
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = GetActiveWindow();
+    dialog.lpstrTitle = create ? L"New Project - enter a new folder name" : L"Open Atlas Project";
+    dialog.lpstrFilter =
+        create ? L"Project folder name\0*.*\0" : L"Atlas project\0atlas.project.yaml\0";
+    dialog.lpstrFile = buffer.data();
+    dialog.nMaxFile = static_cast<DWORD>(buffer.size());
+    dialog.Flags = OFN_NOCHANGEDIR | OFN_DONTADDTORECENT | OFN_PATHMUSTEXIST |
+                   (create ? OFN_NOTESTFILECREATE : OFN_FILEMUSTEXIST);
+    if (create ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog))
+    {
+        return std::filesystem::path{buffer.c_str()};
+    }
+
+    if (CommDlgExtendedError())
+    {
+        throw std::runtime_error("Project selection failed");
+    }
+
+    return {};
+}
+
+/// @brief Build beside the chosen destination, then publish once without replacing any folder.
+std::filesystem::path create_editor_project(const std::filesystem::path& target,
+                                            jobs::job_system& jobs,
+                                            const diagnostics::services& sinks)
+{
+    if (std::filesystem::exists(target))
+    {
+        throw std::runtime_error(
+            "Choose a new project folder name; the destination already exists");
+    }
+
+    const auto stage =
+        target.parent_path() / (L".atlas-new-" + std::to_wstring(std::random_device{}()));
+    if (!std::filesystem::create_directory(stage))
+    {
+        throw std::runtime_error("Could not reserve a temporary project directory");
+    }
+
+    try
+    {
+        const auto descriptor = stage / "atlas.project.yaml";
+        write_editor_source(descriptor, "version: 1\nengine: vendor/atlas\n");
+        const auto project = application::load_project_descriptor(descriptor);
+        (void)open_asset_repository(project, jobs, sinks);
+        std::filesystem::create_directories(project.area("add_ons"));
+        std::filesystem::create_directories(project.area("tests") / "lua");
+        std::filesystem::create_directories(project.area("engine"));
+        write_editor_source(stage / "project.code-workspace", "{\"folders\":[{\"path\":\".\"}]}\n");
+        write_editor_source(
+            stage / ".gitignore",
+            "/.atlas/\n/build/\n/dist/\n*.atlas-recovery.xml\n*.atlas-flow-recovery.xml\n");
+        write_editor_source(stage / ".gitattributes", "* text=auto\n/content/** -text\n");
+        write_editor_source(stage / ".gitmodules",
+                            "[submodule \"vendor/atlas\"]\n\tpath = vendor/atlas\n\turl = "
+                            "https://github.com/ocarizr/atlas-ui.git\n");
+        write_editor_source(
+            stage / "README.md",
+            "# Atlas UI project\n\nOpen atlas.project.yaml in the Atlas editor. "
+            "Open project.code-workspace in VS Code to edit the project sources.\n\n"
+            "Run `git submodule update --init` to check out the pinned engine in vendor/atlas. "
+            "Commit the staged project files and engine pin together.\n");
+        initialize_git(stage);
+        if (!MoveFileW(stage.c_str(), target.c_str()))
+        {
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
+                                    "Publish new project folder");
+        }
+    }
+    catch (...)
+    {
+        std::filesystem::remove_all(stage);
+        throw;
+    }
+
+    return target / "atlas.project.yaml";
+}
+
+/// @brief Keep the current project and its unsaved editors alive in their original window.
+void open_project_window(const std::filesystem::path& descriptor, bool warp)
+{
+    if (descriptor.filename() != "atlas.project.yaml")
+    {
+        throw std::invalid_argument("Select the project's atlas.project.yaml descriptor");
+    }
+
+    (void)application::load_project_descriptor(descriptor);
+    const auto executable = installed_tools_root().parent_path().parent_path() / "atlas_editor.exe";
+    launch(executable,
+           warp ? L"--project atlas.project.yaml --workspace-shell --warp"
+                : L"--project atlas.project.yaml --workspace-shell",
+           descriptor.parent_path(), false);
+}
+} // namespace atlas::editor

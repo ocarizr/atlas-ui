@@ -406,6 +406,7 @@ components:
     - content
     - graphics
   editor:
+    # The Windows project scaffold test invokes Git from PATH to stage a local engine gitlink.
     # Cold IPC restore and clang-tidy need separate budgets on hosted Windows runners.
     profile_timeouts: {windows-tidy: 80}
     paths:

@@ -3,6 +3,34 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Project operations remain distinct from the open document controls.
+TEST_F(workspace_shell_test, FileTabExposesProjectCommands)
+{
+    EXPECT_TRUE(node("File").enabled);
+    EXPECT_FALSE(node("New Project").enabled);
+    EXPECT_FALSE(node("Open Project").enabled);
+    EXPECT_FALSE(node("Save Project").enabled);
+    EXPECT_TRUE(node("New").enabled);
+    std::vector<std::string> calls;
+    view->bind_project_actions({[&]
+                                {
+                                    calls.emplace_back("new");
+                                },
+                                [&]
+                                {
+                                    calls.emplace_back("open");
+                                },
+                                [&]
+                                {
+                                    calls.emplace_back("save");
+                                }});
+    frame();
+    invoke("New Project");
+    invoke("Open Project");
+    invoke("Save Project");
+    EXPECT_EQ(calls, (std::vector<std::string>{"new", "open", "save"}));
+}
+
 /// @brief Rejected drops expose the candidate and policy while the source is still held.
 TEST_F(workspace_shell_test, DesignerExplainsRejectedDropBeforeRelease)
 {
@@ -335,7 +363,7 @@ TEST_F(workspace_shell_test, TraversesRibbonWithKeyboardAndSkipsUnavailableComma
     key(input::key::tab);
     EXPECT_TRUE(node("Save second.xml").focused);
     key(input::key::tab);
-    EXPECT_TRUE(node("Project").focused);
+    EXPECT_TRUE(node("File").focused);
     key(input::key::tab);
     key(input::key::tab);
     EXPECT_TRUE(node("Workspace").focused);

@@ -39,7 +39,7 @@ inline constexpr std::array dock_names{"Left dock", "Inspector", "Bottom dock", 
 /// @brief Serialized split order.
 inline constexpr std::array dock_keys{"left", "inspector", "bottom", "library", "content"};
 /// @brief Primary and contextual ribbon tab captions.
-inline constexpr std::array ribbon_names{"Project", "Edit", "Workspace", "View"};
+inline constexpr std::array ribbon_names{"File", "Edit", "Workspace", "View"};
 
 /// @brief Relative pane sizes survive display changes without overwriting the desired layout.
 struct dock_preferences

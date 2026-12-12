@@ -259,6 +259,25 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
 void editor_view::impl::execute_ribbon_command(const control_action& action)
 {
     const std::string_view target = action.target;
+    if (target == "project-new" || target == "project-open" || target == "project-save")
+    {
+        const auto& command = target == "project-new"    ? projects.create
+                              : target == "project-open" ? projects.open
+                                                         : projects.save;
+        if (!command)
+        {
+            throw std::logic_error("Project command is unavailable");
+        }
+
+        command();
+        if (target == "project-save")
+        {
+            status = "Project saved.";
+        }
+
+        return;
+    }
+
     if (target.starts_with("layout-"))
     {
         execute_layout_command(target);
@@ -330,6 +349,13 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
     {
         restore_workspace_bookmarks();
     }
+}
+
+/// @brief Install the commands for this window's project context.
+void editor_view::bind_project_actions(project_actions actions)
+{
+    impl_->projects = std::move(actions);
+    impl_->chrome.reset();
 }
 
 /// @brief Enable the prototype with a complete, validated preference candidate.

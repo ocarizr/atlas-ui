@@ -17,6 +17,10 @@ paths:
   package: dist
 ```
 
+## Create a project
+
+In the Atlas editor, choose **File → New Project** and enter a new folder name in the desired parent directory. The editor opens the resulting project in a new window. The scaffold stages its Git files locally and pins the engine version that introduced the version 1 project contract. See the [File ribbon](editor.md#file-ribbon) for opening and saving projects.
+
 ## Launch
 
 Select the descriptor explicitly with `atlas_editor --project path/to/atlas.project.yaml`

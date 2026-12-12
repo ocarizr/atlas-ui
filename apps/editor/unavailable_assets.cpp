@@ -1,8 +1,28 @@
 /** @file @brief Explicit asset-infrastructure availability in SDK-free editor builds. */
 #include "asset_files.hpp"
+#include "project_commands.hpp"
 
 namespace atlas::editor
 {
+/// @brief Project selection requires native window integration.
+std::optional<std::filesystem::path> choose_project_path(bool)
+{
+    throw std::runtime_error("Project selection is unavailable in this build");
+}
+
+/// @brief Scaffolding requires the native project storage and Git adapter.
+std::filesystem::path create_editor_project(const std::filesystem::path&, jobs::job_system&,
+                                            const diagnostics::services&)
+{
+    throw std::runtime_error("Project creation is unavailable in this build");
+}
+
+/// @brief A standalone project window requires the native process launcher.
+void open_project_window(const std::filesystem::path&, bool)
+{
+    throw std::runtime_error("Project windows are unavailable in this build");
+}
+
 /// @brief SDK-free applications retain the same fixed contract without native persistence.
 palette_authoring_services
 make_project_palette_services(asset_repository&, const std::filesystem::path&, jobs::job_system&,

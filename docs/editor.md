@@ -9,12 +9,28 @@ document. A missing file starts a generic document, and Save creates it at that
 path. The default path is `atlas-ui.xml` in the launch directory. Use `--warp`
 to select software graphics.
 
-## Workspace shell prototype
+## File ribbon
+
+Launch `atlas_editor` and select **File**.
+
+- **New Project** opens a native dialog. Navigate to the parent directory and enter a new folder name.
+  Git for Windows must be on PATH. The editor prepares a local Git repository with a descriptor,
+  catalog, typed content folders, add-ons, Lua tests, README, ignore rules, a VS Code workspace,
+  and a staged engine submodule pin. Creation works offline. An existing folder is preserved.
+- **Open Project** selects an existing `atlas.project.yaml`. Both New and Open launch a separate
+  editor window so the current window retains its drafts.
+- **Save Project** writes dirty UI documents across the project's open tabs and an edited flow.
+  Catalog edits already persist as they are applied. If a write fails, correct the error and retry.
+  The document strip's Save command still saves the selected owner.
+
+Run `git submodule update --init` in a generated project when you want the pinned engine sources.
+The project descriptor and VS Code workspace use relative paths. See [External projects](projects.md).
+
+## Workspace shell
 
 Run `atlas_editor --workspace-shell --document first.xml --document second.xml`
 to exercise the [shared application shell design](editor_ux_study.md#shared-application-shell).
-This opt-in enables the #207 implementation slice for the #206 design walkthrough
-and #81 readiness work.
+Interactive launches use the ribbon by default. Use `--classic-shell` for the previous editor layout or `--workspace-shell` to enable the ribbon during a graphics smoke test.
 
 - **Workspace** directly selects UI Designer, Flow, ViewModels, Localization, or
   Accessibility. A Flow source uses the same `--flow` option and independent

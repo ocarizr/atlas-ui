@@ -5,6 +5,7 @@
 #include "asset_panel.hpp"
 #include "document_file.hpp"
 #include "editor_view.hpp"
+#include "project_commands.hpp"
 #include "project_editor.hpp"
 #include <Windows.h>
 #include <gtest/gtest.h>
@@ -42,6 +43,24 @@ class native_assets_test : public testing::Test
     jobs::job_system workers{2};              ///< One shared application worker pool.
     std::filesystem::path root = files.path().parent_path() / "content"; ///< Private origin.
 };
+
+/// @brief A fresh project is portable, opens offline and never replaces an existing folder.
+TEST_F(native_assets_test, CreatesRelocatableConsumerProject)
+{
+    const auto descriptor = create_editor_project(root, workers, {});
+    const auto project = application::load_project_descriptor(descriptor);
+    EXPECT_TRUE(std::filesystem::is_directory(project.area("add_ons")));
+    EXPECT_TRUE(std::filesystem::is_directory(project.area("tests") / "lua"));
+    EXPECT_TRUE(std::filesystem::is_directory(project.source_root("script")));
+    EXPECT_TRUE(std::filesystem::is_regular_file(root / "project.code-workspace"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(root / ".git" / "index"));
+    EXPECT_THROW((void)create_editor_project(root, workers, {}), std::runtime_error);
+    const auto relocated = root.parent_path() / "Moved Project";
+    std::filesystem::rename(root, relocated);
+    const auto reopened = application::load_project_descriptor(relocated / descriptor.filename());
+    EXPECT_TRUE(
+        open_asset_repository(reopened, workers, {})->snapshot().document().records.empty());
+}
 
 /// @brief Import through configured roots and stream the same identities after relocation.
 TEST_F(native_assets_test, ProjectCatalogUsesConfiguredRootsAndPreservesIdsAfterMoving)
