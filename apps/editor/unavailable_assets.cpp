@@ -77,6 +77,20 @@ std::optional<std::filesystem::path> choose_asset_file(const std::filesystem::pa
     throw std::runtime_error("Editor asset selection is unavailable in this build");
 }
 
+/// @brief Fail explicitly when a build has no native browsing adapter.
+content_listing list_editor_content(const std::filesystem::path&, std::string_view,
+                                    const application::project_descriptor*)
+{
+    throw std::runtime_error("Editor asset browsing is unavailable in this build");
+}
+
+/// @brief Fail explicitly when no native folder resolver is available.
+std::filesystem::path locate_content_folder(const std::filesystem::path&, std::string_view,
+                                            const application::project_descriptor*)
+{
+    throw std::runtime_error("Editor asset browsing is unavailable in this build");
+}
+
 /// @brief Report that a build without native storage cannot open a writable project repository.
 std::unique_ptr<asset_repository> open_asset_repository(const application::project_descriptor&,
                                                         jobs::job_system&,

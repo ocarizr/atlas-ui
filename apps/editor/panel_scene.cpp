@@ -14,9 +14,9 @@ class click_handler final : public ui::input_handler
     /// @brief Retain stable authored identity instead of a preview element handle.
     click_handler(control_action action, std::vector<control_action>& output,
                   std::function<bool(const ui::drag_event&)> accepts, std::optional<bool> splitter,
-                  bool tab)
+                  bool semantic_action)
         : action_{std::move(action)}, output_{output}, accepts_{std::move(accepts)},
-          splitter_{splitter}, tab_{tab}
+          splitter_{splitter}, semantic_action_{semantic_action}
     {
     }
 
@@ -36,7 +36,7 @@ class click_handler final : public ui::input_handler
         }
 
         if (event.kind == ui::event_kind::activate ||
-            (tab_ && event.kind == ui::event_kind::action &&
+            (semantic_action_ && event.kind == ui::event_kind::action &&
              event.phase == ui::route_phase::target && event.action && event.action->action == 1))
         {
             output_.push_back(action_);
@@ -87,7 +87,7 @@ class click_handler final : public ui::input_handler
     std::vector<control_action>& output_;                ///< Owned by the panel scene.
     std::function<bool(const ui::drag_event&)> accepts_; ///< Pure editor transaction preflight.
     std::optional<bool> splitter_;                       ///< Pointer movement axis.
-    bool tab_;                                           ///< Supports semantic selection.
+    bool semantic_action_;                               ///< Supports selection or toggling.
     ui::layout_point origin_{};                          ///< Splitter capture origin in DIPs.
     bool pressed_ = false;                               ///< Reset on every matching release.
 };
@@ -259,19 +259,22 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
 
         if (item.action.kind != control_kind::none)
         {
+            const bool tab = item.role == accessibility::role::tab;
+            const bool checkbox = item.role == accessibility::role::checkbox;
             input_.bind(node,
                         std::make_shared<click_handler>(item.action, pending_, item.accepts,
-                                                        item.horizontal_splitter,
-                                                        item.role == accessibility::role::tab),
+                                                        item.horizontal_splitter, tab || checkbox),
                         {.enabled = item.enabled, .focusable = item.enabled});
-            input_.configure_accessibility(
-                node,
-                {.role = item.action.kind == control_kind::drop_asset ? accessibility::role::group
-                                                                      : item.role,
-                 .name = item.label,
-                 .description = item.help,
-                 .select_action = item.role == accessibility::role::tab ? 1U : 0U,
-                 .selected = item.selected});
+            input_.configure_accessibility(node,
+                                           {.role = item.action.kind == control_kind::drop_asset
+                                                        ? accessibility::role::group
+                                                        : item.role,
+                                            .name = item.label,
+                                            .description = item.help,
+                                            .invoke_action = checkbox ? 1U : 0U,
+                                            .select_action = tab ? 1U : 0U,
+                                            .selected = item.selected,
+                                            .checked = checkbox && item.selected});
             if (item.enabled)
             {
                 focus_targets_.emplace_back(node, item.action);
