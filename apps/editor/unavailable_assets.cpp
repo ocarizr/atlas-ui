@@ -5,9 +5,21 @@
 namespace atlas::editor
 {
 /// @brief Project selection requires native window integration.
-std::optional<std::filesystem::path> choose_new_project_directory(const ui::palette&)
+std::filesystem::path default_project_location()
 {
-    throw std::runtime_error("Project creation is unavailable in this build");
+    return {};
+}
+
+/// @brief Native project directories require platform storage.
+std::string project_destination_error(const std::filesystem::path&, const std::filesystem::path&)
+{
+    return "Project creation is unavailable in this build";
+}
+
+/// @brief SDK-free builds have no parent directory picker.
+std::optional<std::filesystem::path> browse_project_location(const std::filesystem::path&)
+{
+    return {};
 }
 
 /// @brief Descriptor selection requires native window integration.

@@ -13,7 +13,7 @@ to select software graphics.
 
 Use **File** to create, open, reopen, close, or recover a widget document. The shared Save command writes the active document. Select **Project** to manage the consumer project.
 
-- **New Project** opens a native dialog. Enter a **Project name**, choose a **Location**, review the resulting **Project folder**, and select **Create Project**.
+- **New Project** opens a form inside the editor, using the active workspace theme. Enter a **Project name**, choose a **Location**, review the resulting **Project folder**, and select **Create Project**.
   Git for Windows must be on PATH. The editor prepares a local Git repository with a descriptor,
   catalog, typed content folders, add-ons, Lua tests, README, ignore rules, a VS Code workspace,
   and a staged engine submodule pin. Creation works offline. An existing folder is preserved.

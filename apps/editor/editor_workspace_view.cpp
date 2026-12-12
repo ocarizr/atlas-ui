@@ -315,6 +315,12 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     ribbon_row tabs{plan, {.y = identity.end(), .width = bounds.width}};
     ribbon_tabs(tabs, state);
     auto y = tabs.end();
+    if (project_prompt)
+    {
+        compose_project_prompt(plan, {bounds.x, y, bounds.width, std::max(1.F, bounds.height - y)});
+        return plan;
+    }
+
     if (!state.ribbon_collapsed)
     {
         ribbon_row groups{plan, {.y = y, .width = bounds.width}};

@@ -24,6 +24,18 @@ enum class layout_menu : std::uint8_t
     replace ///< Await explicit confirmation for a duplicate name.
 };
 
+/// @brief Transient inputs owned by a single in-editor project prompt.
+struct project_prompt_state
+{
+    input::text_entry name{1020};               ///< Encoded project folder component.
+    input::text_entry location{131072};         ///< Editable parent path, including Unicode.
+    std::filesystem::path destination;          ///< Last checked destination.
+    std::string validation;                     ///< Destination validation.
+    std::string message;                        ///< Latest clipboard or creation error.
+    std::string name_caption, location_caption; ///< Owned shaped text including the active caret.
+    bool shift = false, control = false;        ///< Held editor text modifiers.
+};
+
 /// @brief Keep authored values, persistent file and render handoff on their proper owners.
 class editor_view::impl
 {
@@ -75,6 +87,11 @@ class editor_view::impl
     bool
     execute_workspace_shell(const control_action& action);     ///< Validate and route shell intent.
     void execute_ribbon_command(const control_action& action); ///< Change ribbon or dock state.
+    void project_prompt_command(std::string_view target);      ///< Open, browse, confirm or cancel.
+    void compose_project_prompt(panel_plan& plan, ui::layout_rect bounds); ///< Shared chrome form.
+    bool
+    route_project_prompt(std::span<const input::event> events,
+                         std::vector<input::event>& forwarded); ///< Isolate modal keyboard input.
     void execute_layout_command(std::string_view target); ///< Manage one named-layout interaction.
     void close_layout_menu(); ///< Return focus to the command that opened the interaction.
     /// @brief Route layout input while forwarding ordinary navigation and pointer events.
@@ -163,8 +180,10 @@ class editor_view::impl
     std::uint64_t input_frame = 0;    ///< Domain identity is independent of panel reconstruction.
     std::unique_ptr<flow_panel> flow; ///< Optional persistent Atlas graph tool.
     std::optional<workspace_preferences>
-        workspace_shell{};    ///< Active prototype layout, if enabled.
-    project_actions projects; ///< Actions available for the current project context.
+        workspace_shell{};                              ///< Active prototype layout, if enabled.
+    std::optional<project_prompt_state> project_prompt; ///< Present only during project creation.
+    editor_clipboard clipboard; ///< Shared native or test clipboard transport.
+    project_actions projects;   ///< Actions available for the current project context.
     std::function<void(std::string_view)> persist_workspace{}; ///< Host atomic preference writer.
     /// @brief Logical focus for each workspace, without retaining retired tree handles.
     std::array<std::optional<control_action>, workspace_names.size()> workspace_focus{};

@@ -455,12 +455,9 @@ void run(const launch_options& options, const application::project_descriptor* p
     }
 
     project_actions projects;
-    projects.create = [&]
+    projects.create = [&](const std::filesystem::path& folder)
     {
-        if (const auto folder = choose_new_project_directory(*view.theme().context()->snapshot()))
-        {
-            open_project_window(create_editor_project(*folder, workers, sinks), options.warp);
-        }
+        open_project_window(create_editor_project(folder, workers, sinks), options.warp);
     };
     projects.open = [&]
     {

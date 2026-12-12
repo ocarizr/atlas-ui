@@ -149,7 +149,7 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
                                          .size = item.heading ? 16.F : 14.F,
                                          .width = std::max(1.f, item.bounds.width - 12),
                                          .dpi = 96.f * scale,
-                                         .wrap = false},
+                                         .wrap = item.wrap},
                                         sinks));
     }
 
@@ -276,6 +276,11 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
             {
                 focus_targets_.emplace_back(node, item.action);
             }
+        }
+
+        if (item.action.kind == control_kind::none && item.role == accessibility::role::text)
+        {
+            input_.configure_accessibility(node, {.role = item.role, .name = item.label});
         }
 
         if (item.source)

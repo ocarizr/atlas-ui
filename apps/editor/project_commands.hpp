@@ -8,9 +8,14 @@ namespace atlas::editor
 [[nodiscard]] std::filesystem::path create_editor_project(const std::filesystem::path& target,
                                                           jobs::job_system& jobs,
                                                           const diagnostics::services& sinks);
-/// @brief Review a new project's name, location and resulting folder.
+/// @brief Default parent directory offered by the project prompt.
+[[nodiscard]] std::filesystem::path default_project_location();
+/// @brief Choose a parent directory without publishing project files.
 [[nodiscard]] std::optional<std::filesystem::path>
-choose_new_project_directory(const ui::palette& palette);
+browse_project_location(const std::filesystem::path& initial);
+/// @brief Return an actionable message for an unavailable destination.
+[[nodiscard]] std::string project_destination_error(const std::filesystem::path& parent,
+                                                    const std::filesystem::path& name);
 /// @brief Select an existing descriptor through the native file picker.
 [[nodiscard]] std::optional<std::filesystem::path> choose_project_descriptor();
 /// @brief Select an existing UI document relative to the active authoring folder.

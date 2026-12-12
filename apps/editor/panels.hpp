@@ -85,7 +85,8 @@ struct control
     bool selected = false;                                  ///< Current tab or workspace.
     std::optional<bool> horizontal_splitter{}; ///< Horizontal or vertical pointer movement.
     std::string_view icon{};                   ///< Optional visible glyph beside the command label.
-    bool heading = false;                      ///< Use the shared section-heading type style.
+    bool wrap = false; ///< Wrap multiline prompt paths and validation feedback within their bounds.
+    bool heading = false;                            ///< Use the shared section-heading type style.
     std::optional<std::string_view> display_label{}; ///< Compact text for a fully named action.
 };
 

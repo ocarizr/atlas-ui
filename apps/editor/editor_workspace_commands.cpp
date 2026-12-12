@@ -179,6 +179,12 @@ void editor_view::impl::restore_workspace_selection(bool document_changed)
 /// @brief Each action's encoded owner is checked again before touching its history.
 bool editor_view::impl::execute_workspace_shell(const control_action& action)
 {
+    if (project_prompt &&
+        (action.kind != control_kind::workspace_shell || !action.target.starts_with("prompt-")))
+    {
+        return true;
+    }
+
     const auto& state = active_workspace_preferences();
     const auto index = static_cast<std::size_t>(state.active);
     const bool viewing_flow = state.active == workspace_mode::flow && flow;
@@ -273,11 +279,15 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
         return;
     }
 
-    if (target == "project-new" || target == "project-open" || target == "project-save")
+    if (target == "project-new" || target.starts_with("prompt-"))
     {
-        const auto& command = target == "project-new"    ? projects.create
-                              : target == "project-open" ? projects.open
-                                                         : projects.save;
+        project_prompt_command(target);
+        return;
+    }
+
+    if (target == "project-open" || target == "project-save")
+    {
+        const auto& command = target == "project-open" ? projects.open : projects.save;
         if (!command)
         {
             throw std::logic_error("Project command is unavailable");
