@@ -2,6 +2,7 @@
  * @brief Logical read admission, persistent I/O ownership and draining lifecycle.
  */
 #include "streamer_state.hpp"
+#include <algorithm>
 #include <atlas/streaming/asset_streamer.hpp>
 #include <stdexcept>
 #include <thread>
@@ -63,6 +64,22 @@ asset_streamer::~asset_streamer()
 std::future<void> asset_streamer::read(read_request request, read_completion completion,
                                        read_options options)
 {
+    return submit(std::move(request), std::move(completion), std::move(options), std::nullopt);
+}
+
+/// @brief Admit one exact logical result for a validated chunk window.
+std::future<void> asset_streamer::read_bundle(read_request request,
+                                              std::span<const detail::bundle_chunk> chunks,
+                                              read_completion completion, read_options options)
+{
+    return submit(std::move(request), std::move(completion), std::move(options), chunks);
+}
+
+/// @brief Use the same admission for raw and chunked requests, with independent stored-byte quotas.
+std::future<void>
+asset_streamer::submit(read_request request, read_completion completion, read_options options,
+                       std::optional<std::span<const detail::bundle_chunk>> chunks)
+{
     const diagnostics::operation_scope scope{impl_->state->destinations,
                                              {"read.admit", "streaming.cpu"}};
     if (!completion)
@@ -105,8 +122,25 @@ std::future<void> asset_streamer::read(read_request request, read_completion com
         operation->reservation = detail::reserve_buffer(state.memory, operation->request.size,
                                                         state.limits.max_resident_bytes);
         const auto source = state.catalog.find(operation->request.asset_id);
-        file =
-            source != state.catalog.end() && !std::holds_alternative<memory_asset>(source->second);
+        if (chunks)
+        {
+            std::size_t temporary = 0;
+            for (const auto& chunk : *chunks)
+            {
+                temporary = std::max(temporary, chunk.stored_size + chunk.padding);
+            }
+
+            operation->bundle = std::make_unique<detail::bundle_read>(*chunks);
+            if (temporary)
+            {
+                operation->bundle->temporary = detail::reserve_buffer(
+                    state.bundle_memory, temporary, state.limits.max_bundle_temporary_bytes);
+            }
+        }
+
+        file = chunks ? !chunks->empty()
+                      : source != state.catalog.end() &&
+                            !std::holds_alternative<memory_asset>(source->second);
         if (file)
         {
             storage_failure = state.storage_failure;
@@ -114,10 +148,11 @@ std::future<void> asset_streamer::read(read_request request, read_completion com
             {
                 operation->cancellation_wakeup.emplace(operation->options.cancellation,
                                                        detail::io_wakeup{impl_->state});
-                state.queue.push_back(operation);
+                state.queue.push_back(chunks ? detail::bundle_transfer(operation) : operation);
             }
         }
 
+        state.bundle_pending += static_cast<std::size_t>(chunks.has_value());
         ++state.pending;
     }
     if (storage_failure)

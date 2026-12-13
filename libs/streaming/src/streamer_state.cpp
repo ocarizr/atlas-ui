@@ -15,7 +15,8 @@ streamer_state::streamer_state(jobs::job_system& scheduler, asset_catalog assets
                                std::unique_ptr<file_io> storage, diagnostics::services destinations)
     : jobs{scheduler}, destinations{std::move(destinations)}, dispatcher{scheduler.dispatcher()},
       catalog{std::move(assets)}, limits{budgets},
-      memory{std::make_shared<buffer_memory>(std::move(resource))}, files{std::move(storage)}
+      memory{std::make_shared<buffer_memory>(resource)},
+      bundle_memory{std::make_shared<buffer_memory>(std::move(resource))}, files{std::move(storage)}
 {
     if (limits.max_read_bytes == 0 || limits.max_pending_requests == 0 ||
         limits.max_resident_bytes == 0 || limits.max_io_requests == 0 ||
@@ -54,8 +55,16 @@ void streamer_state::retire(const std::shared_ptr<read_operation>& operation,
             diagnostics::profiler::clock::now(), context, operation->submitting_thread);
     }
 #endif
+    const bool bundle = static_cast<bool>(operation->bundle);
+    operation->bundle.reset();
     operation->reservation.reset();
     const std::lock_guard lock{mutex};
+    if (bundle)
+    {
+        --bundle_pending;
+        files->wake();
+    }
+
     --pending;
     ++completed;
     failed += static_cast<std::size_t>(read_failed || static_cast<bool>(failure));
@@ -118,7 +127,11 @@ void streamer_state::schedule(const std::shared_ptr<read_operation>& operation,
                  ready_work{shared_from_this(), operation, std::move(prepared)},
                  [](jobs::job_context& context, ready_work& work)
                  {
-                     if (work.prepared)
+                     if (work.operation->bundle_owner || (work.operation->bundle && !work.prepared))
+                     {
+                         work.state->continue_bundle(work.operation, std::move(work.prepared));
+                     }
+                     else if (work.prepared)
                      {
                          work.state->deliver(work.operation, std::move(*work.prepared));
                      }
@@ -131,7 +144,15 @@ void streamer_state::schedule(const std::shared_ptr<read_operation>& operation,
     catch (...)
     {
         prepared.reset();
-        retire(operation, std::current_exception(), true);
+        if (operation->bundle_owner)
+        {
+            operation->reservation.reset();
+            retire(operation->bundle_owner, std::current_exception(), true);
+        }
+        else
+        {
+            retire(operation, std::current_exception(), true);
+        }
     }
 }
 

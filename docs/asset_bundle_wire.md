@@ -33,3 +33,7 @@ except bytes [160,168). Tables follow immediately in this order.
 
 Members contain zero alignment padding and independent encoded chunks.
 The [design](asset_bundles.md) defines ordering and range invariants.
+
+The runtime accepts schema 1 for original payloads. Prepared payloads use UI
+schemas 2 through 15, Flow schemas 1 and 2, and ViewModel and palette schema 1.
+Type-specific loaders still validate each prepared payload's envelope and content.

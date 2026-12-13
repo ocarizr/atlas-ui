@@ -111,7 +111,7 @@ read_result detail::snapshot_access::read(const file_snapshot& snapshot,
                                           std::stop_token cancellation)
 {
     validate_range(snapshot.size(), request);
-    auto output = allocate_buffer(reservation);
+    auto output = allocate_buffer(reservation, request.size);
     if (scan(snapshot.state_->path, request.offset, *output, cancellation) !=
         snapshot.state_->version)
     {

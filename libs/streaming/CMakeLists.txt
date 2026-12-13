@@ -1,6 +1,7 @@
 add_library(atlas_streaming STATIC src/asset_streamer.cpp src/range_validation.cpp
     src/buffer_memory.cpp src/streamer_state.cpp src/memory_reads.cpp src/file_pump.cpp
-    src/catalog_streamer.cpp src/loose_mount.cpp)
+    src/catalog_streamer.cpp src/loose_mount.cpp src/bundle_manifest.cpp src/bundle_mount.cpp
+    src/bundle_reads.cpp)
 add_library(atlas::streaming ALIAS atlas_streaming)
 target_include_directories(atlas_streaming PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)

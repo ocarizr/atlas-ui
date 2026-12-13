@@ -186,15 +186,18 @@ fails, the owner cancels and drains every pending native operation before releas
 its storage. Queued and later file requests receive the retained backend failure;
 memory sources remain usable. A bounded wait watchdog covers failed wake posts.
 
-Further work includes bundle indexes/ranges, storage priority,
+Further work includes storage priority,
 cache/prefetch policy, handle reuse, storage timing/telemetry adapters and a
 workload-specific performance gate. Bounded concurrency is not a measured disk
 speedup claim; tune the cap on representative devices and assets.
 
-The [bundle design](../../docs/asset_bundles.md) maps typed logical ranges to
-encoded chunks through one package manifest. The existing raw routes support
-registered memory and loose files. Bundle decoding and mounting remain future
-work behind the same [streaming boundary](../../docs/streaming.md).
+Construct a `catalog_streamer` with a `bundle_mount` to read an existing
+[plain 1.0 package](../../docs/asset_bundles.md) on the coordinator. The mount
+checks the manifest and member headers and captures each file generation before
+publication. Typed reads use the same ID, revision and logical offset as raw
+sources. The streamer acquires one intersecting stored chunk per logical read at
+a time. A separate temporary byte limit bounds those transfers, while the
+existing resident limit covers the assembled result and any retained outputs.
 
 ## Validation and remaining gates
 

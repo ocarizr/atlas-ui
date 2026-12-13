@@ -50,4 +50,7 @@ std::shared_ptr<buffer_reservation> reserve_buffer(const std::shared_ptr<buffer_
 /// @brief Allocate one exact-size vector, retaining its allocator and byte reservation.
 std::shared_ptr<asset_bytes>
 allocate_buffer(const std::shared_ptr<buffer_reservation>& reservation);
+/// @brief Allocate an exact extent within a larger reservation reused by sequential transfers.
+std::shared_ptr<asset_bytes> allocate_buffer(const std::shared_ptr<buffer_reservation>& reservation,
+                                             std::size_t extent);
 } // namespace atlas::streaming::detail

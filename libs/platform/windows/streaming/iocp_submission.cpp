@@ -49,7 +49,7 @@ std::optional<read_result> iocp_backend::start(const std::shared_ptr<read_operat
 
     auto request = std::make_unique<iocp_read>(*api_, operation, source);
     validate_range(api_->file_size(request->file), operation->request);
-    request->output = allocate_buffer(operation->reservation);
+    request->output = allocate_buffer(operation->reservation, operation->request.size);
     if (operation->options.cancellation.stop_requested())
     {
         throw jobs::job_cancelled{};

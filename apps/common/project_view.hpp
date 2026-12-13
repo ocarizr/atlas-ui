@@ -1,8 +1,9 @@
-/** @file @brief Main-thread composition of a loose project's startup UI. */
+/** @file @brief Main-thread composition of a project's typed startup UI. */
 #pragma once
 #include "input_adapter.hpp"
 #include <atlas/ui/accessibility_frame.hpp>
 #include <atlas/ui_content/instance.hpp>
+#include <atlas/ui_content/prepared.hpp>
 #include <atlas/ui_images/image_renderer.hpp>
 #include <atlas/window/window.hpp>
 #include <chrono>
@@ -23,7 +24,10 @@ class project_view
     {
         const ui_content::construction context{
             .storage = storage, .memory = memory, .diagnostics = sinks};
-        content_ = ui_content::instance::build(ui_content::load(startup, context), context);
+        content_ =
+            storage.is_prepared(startup)
+                ? ui_content::build_prepared(ui_content::load_prepared(startup, context), context)
+                : ui_content::instance::build(ui_content::load(startup, context), context);
     }
 
     /// @brief Route input and publish immutable authored geometry for the render coordinator.

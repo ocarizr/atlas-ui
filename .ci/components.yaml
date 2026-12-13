@@ -509,6 +509,7 @@ components:
     - libs/streaming/**
     - libs/platform/windows/streaming/**
     - tests/streaming/**
+    - tests/asset_bundles/plain_v1.hpp
     - tests/platform/windows/streaming/**
     - benchmarks/streaming/**
     - docs/streaming_file_read_study.md

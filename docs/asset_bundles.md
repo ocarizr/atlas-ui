@@ -2,8 +2,9 @@
 
 This is the design contract for [#82](https://github.com/ocarizr/atlas-ui/issues/82).
 The [offline writer](../libs/asset_bundles/README.md) implements the
-[plain 1.0 wire format](asset_bundle_wire.md). The [compatibility fixtures](asset_bundle_fixtures.md)
-also define runtime requirements for the future streaming backend.
+[plain 1.0 wire format](asset_bundle_wire.md). The runtime streamer reads that
+profile and shares the [compatibility fixtures](asset_bundle_fixtures.md) with
+the writer.
 
 ## One package, one index
 
@@ -146,9 +147,10 @@ fallbacks are allowed.
 | Integrity | Versioned check over stored bytes per chunk. The manifest covers those checks, all metadata, member header checks and padding rules. Exclude the manifest check field from its own input. |
 
 Verify the manifest and member headers before trusting routes. The writer
-validates all payloads and padding before publishing a package. A runtime
-mount validates metadata and file extents without a full payload scan. Verify
-each touched chunk in full before use, including for a one-byte read. Corruption
+validates all payloads and padding before publishing a package. The native runtime
+mount validates metadata and file extents without a full payload scan. Each read
+verifies the entire intersecting chunk and its preceding padding, including for
+a one-byte read. Corruption
 in an untouched payload can therefore surface on first access. Baseline checks
 detect accidental damage. They cannot establish who produced a package.
 
@@ -193,10 +195,11 @@ identical ciphertext. Neither optional capability is required for the baseline.
    jobs before releasing their buffers and quotas. Report bounded diagnostics
    with stage, reason and known asset, bundle and chunk identifiers.
 
-The existing [raw asset route](../libs/streaming/include/atlas/streaming/catalog_streamer.hpp)
-maps one contiguous extent. Encoded chunks need a resolver behind the typed
-streamer interface. Consumers keep their existing logical requests. Only ready
-work runs on shared CPU jobs. No worker waits for storage.
+The [typed streamer](../libs/streaming/include/atlas/streaming/catalog_streamer.hpp)
+uses contiguous routes for raw sources and chunked routes for packages.
+Consumers keep their existing logical requests. Ready CPU jobs verify the
+encoded bytes and decode directly into the requested intersection. Each job
+queues the next intersecting chunk or delivers the assembled result.
 
 ## Resource limits
 
@@ -217,3 +220,10 @@ that cannot fit by itself. Process larger spans in bounded batches. Charge
 temporary storage separately from the [streamer output budget](streaming.md#read-contract).
 Reject over-budget requests before dispatch. These limits do not require the
 whole asset or package to fit in memory.
+
+The plain reader accepts at most 8 MiB of manifest bytes, 65,536 chunks and
+1 MiB of decoded data per chunk. The host can lower the manifest ceiling and
+set the total temporary-byte budget (8 MiB by default). Each accepted nonempty
+read reserves its largest intersecting stored chunk with padding. A logical
+read holds one stored transfer at a time. Native file slots, pending logical
+requests and retained output bytes keep their own streamer limits.

@@ -110,7 +110,7 @@ void streamer_state::run_io()
         if (active == 0)
         {
             const std::lock_guard lock{mutex};
-            if ((!accepting || storage_failure) && queue.empty())
+            if (queue.empty() && (storage_failure || (!accepting && bundle_pending == 0)))
             {
                 return;
             }
