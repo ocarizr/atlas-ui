@@ -29,33 +29,44 @@ std::string hex(const buffer& data)
         result += digits[n >> 4];
         result += digits[n & 15];
     }
+
     return result;
 }
 
 /// @brief Logical compatibility vector with the production header size.
 struct plain_bundle : testing::Test
 {
+    /// @brief Namespace from the compatibility example.
     namespace_id space = parse_namespace("018d0b95cf2673c6a0d7dd8ce5d29b23");
+    /// @brief Required localization dependency.
     asset_ref locale{{space, 1}, asset_type::localization};
+    /// @brief Script that requires localization.
     asset_ref script{{space, 2}, asset_type::script};
+    /// @brief Texture with an empty payload.
     asset_ref empty{{space, 3}, asset_type::texture};
+    /// @brief Catalog provenance for the fixture inputs.
     catalog_document draft{space,
                            4,
                            {{locale, {"content", "en.txt"}, 7, 19},
                             {script, {"content", "a.lua"}, 3, 8, "raw", 1, 1, {locale}},
                             {empty, {"content", "a.png"}}}};
+    /// @brief Borrowed logical inputs and their context assignments.
     std::vector<payload> inputs{{locale, 7, bytes("Play\nSettings\nQuit\n"), "locale"},
                                 {script, 3, bytes("return 7"), "menu"},
                                 {empty, 1, {}, "menu"}};
+    /// @brief Selected roots for dependency traversal.
     std::vector<asset_ref> roots{script, empty};
+    /// @brief Small chunks and a ceiling that forces locale rollover.
     options profile{8, 96};
 
+    /// @brief Compile the current catalog and build a package.
     package build()
     {
         return write(catalog::compile(draft), roots, inputs, profile);
     }
 };
 
+/// @brief Compare every wire byte across input permutations and source relocation.
 TEST_F(plain_bundle, matches_frozen_v1_after_relocation_and_permutation)
 {
     auto original = build();
@@ -65,6 +76,7 @@ TEST_F(plain_bundle, matches_frozen_v1_after_relocation_and_permutation)
     {
         EXPECT_EQ(hex(original.members[i].bytes), plain_v1[i + 1]);
     }
+
     std::ranges::reverse(inputs);
     std::ranges::reverse(roots);
     draft.records.front().source.path = "other.txt";
@@ -72,6 +84,7 @@ TEST_F(plain_bundle, matches_frozen_v1_after_relocation_and_permutation)
     EXPECT_EQ(build(), original);
 }
 
+/// @brief Accept an encoded extent ending exactly at the ceiling.
 TEST_F(plain_bundle, exact_fit_includes_alignment_and_encoding)
 {
     profile.member_bytes = 100;
@@ -80,6 +93,7 @@ TEST_F(plain_bundle, exact_fit_includes_alignment_and_encoding)
     EXPECT_EQ(result.members.front().bytes.size(), 100U);
 }
 
+/// @brief Keep a header-only member when the selection has no payload bytes.
 TEST_F(plain_bundle, empty_closure_payload_has_one_header)
 {
     roots = {empty};
@@ -89,6 +103,7 @@ TEST_F(plain_bundle, empty_closure_payload_has_one_header)
     EXPECT_EQ(result.members.front().bytes.size(), 64U);
 }
 
+/// @brief Preserve the previous package when validation fails.
 TEST_F(plain_bundle, rejects_invalid_snapshots_and_payloads_before_replacement)
 {
     auto previous = build();
@@ -106,6 +121,7 @@ TEST_F(plain_bundle, rejects_invalid_snapshots_and_payloads_before_replacement)
     EXPECT_EQ(previous, saved);
 }
 
+/// @brief Reject out-of-range chunk sizes and insufficient member space.
 TEST_F(plain_bundle, refuses_unrepresentable_or_impossible_limits)
 {
     profile.member_bytes = 75;
@@ -114,6 +130,7 @@ TEST_F(plain_bundle, refuses_unrepresentable_or_impossible_limits)
     EXPECT_THROW((void)build(), std::invalid_argument);
 }
 
+/// @brief Retain products that have a required edge back to the owner.
 TEST_F(plain_bundle, retains_product_that_depends_on_its_owner)
 {
     roots = {locale};
@@ -125,6 +142,7 @@ TEST_F(plain_bundle, retains_product_that_depends_on_its_owner)
     EXPECT_THROW((void)build(), std::invalid_argument);
 }
 
+/// @brief Verify valid prepared input and reject corruption and stale revisions.
 TEST_F(plain_bundle, prepared_view_checks_identity_revision_and_envelope)
 {
     asset_ref view{{space, 4}, asset_type::ui};
@@ -146,6 +164,7 @@ TEST_F(plain_bundle, prepared_view_checks_identity_revision_and_envelope)
     EXPECT_THROW((void)build(), std::invalid_argument);
 }
 
+/// @brief Exercise the exact member-count boundary.
 TEST_F(plain_bundle, accepts_member_limit_then_rejects_one_more)
 {
     roots = {locale};
@@ -159,12 +178,14 @@ TEST_F(plain_bundle, accepts_member_limit_then_rejects_one_more)
     EXPECT_THROW((void)build(), std::invalid_argument);
 }
 
+/// @brief Reject a root absent from the snapshot.
 TEST_F(plain_bundle, rejects_missing_root_with_build_diagnostic)
 {
     roots = {{{space, 99}, asset_type::ui}};
     EXPECT_THROW((void)build(), std::invalid_argument);
 }
 
+/// @brief Check invalidation on provenance, byte or revision changes.
 TEST_F(plain_bundle, invalidates_previous_output_on_provenance_or_content_change)
 {
     const auto previous = build();
@@ -181,6 +202,7 @@ TEST_F(plain_bundle, invalidates_previous_output_on_provenance_or_content_change
     EXPECT_NE(build(), previous);
 }
 
+/// @brief Deduplicate a shared dependency and verify a padded binary tail.
 TEST_F(plain_bundle, encodes_binary_tail_and_shared_dependencies_once)
 {
     roots.push_back(locale);
@@ -194,6 +216,7 @@ TEST_F(plain_bundle, encodes_binary_tail_and_shared_dependencies_once)
     EXPECT_TRUE(std::ranges::equal(std::span(last).last(4), bytes("/w==")));
 }
 
+/// @brief Check identity uniqueness and namespace despite a matching input count.
 TEST_F(plain_bundle, refuses_duplicate_and_foreign_inputs_even_at_matching_count)
 {
     inputs.back() = inputs.front();
@@ -202,16 +225,21 @@ TEST_F(plain_bundle, refuses_duplicate_and_foreign_inputs_even_at_matching_count
     EXPECT_THROW((void)build(), std::invalid_argument);
 }
 
+/// @brief Named change to an otherwise valid candidate.
 struct mutation
 {
+    /// @brief Stable parameterized test suffix.
     const char* name;
+    /// @brief Change applied to a candidate before validation.
     void (*apply)(package&);
 };
 
+/// @brief Exercise each change against a fresh package.
 class damaged_bundle : public plain_bundle, public testing::WithParamInterface<mutation>
 {
 };
 
+/// @brief Reject each damaged candidate during full validation.
 TEST_P(damaged_bundle, fails_full_validation)
 {
     auto result = build();
@@ -220,6 +248,7 @@ TEST_P(damaged_bundle, fails_full_validation)
                  std::invalid_argument);
 }
 
+/// @brief Independent mutations of framing, extents, payload, padding and names.
 constexpr mutation damage[] = {{"count",
                                 [](package& p)
                                 {

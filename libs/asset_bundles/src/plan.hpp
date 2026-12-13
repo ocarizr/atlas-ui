@@ -18,27 +18,39 @@ inline void require(bool condition, const char* message)
 /// @brief One logical partition and its absolute destination.
 struct chunk
 {
+    /// @brief Logical offset within the asset.
     std::uint64_t logical;
+    /// @brief Borrowed logical chunk bytes.
     std::span<const std::byte> bytes;
+    /// @brief Zero-based slot in the member list.
     std::size_t member_index;
+    /// @brief Absolute offset of the stored bytes.
     std::size_t offset;
+    /// @brief Encoded extent in bytes.
     std::size_t stored;
+    /// @brief Zero padding immediately before the extent.
     std::size_t padding;
 };
 
 /// @brief Snapshot provenance paired with a single checked input.
 struct entry
 {
+    /// @brief Validated catalog provenance.
     const assets::asset_record& record;
+    /// @brief Matching bytes and placement context.
     const payload& input;
+    /// @brief Logical representation schema version.
     std::uint32_t schema = 1;
+    /// @brief Chunks in logical order.
     std::vector<chunk> chunks{};
 };
 
 /// @brief Physical file lengths and the ID-sorted manifest source.
 struct plan
 {
+    /// @brief Assets in canonical identity order.
     std::map<assets::asset_id, entry> assets;
+    /// @brief Exact lengths in member ID order.
     std::vector<std::size_t> lengths;
     /// @brief Validate the complete selection and preflight every physical allocation.
     plan(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,

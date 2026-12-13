@@ -41,6 +41,7 @@ std::set<asset_ref> closure(const catalog& snapshot, std::span<const asset_ref> 
             }
         }
     }
+
     return seen;
 }
 
@@ -55,6 +56,7 @@ void verify_dependencies(const catalog& snapshot, asset_ref root,
                     snapshot.resolve(dependency.source).revision == dependency.revision,
                 "Stale or undeclared prepared dependency");
     }
+
     require(!allowed.contains(root), "Missing prepared source");
 }
 
@@ -68,6 +70,7 @@ std::uint32_t schema_version(const catalog& snapshot, const payload& input, cons
         require(bytes.size() == snapshot.resolve(ref).byte_size, "Original asset extent mismatch");
         return 1;
     }
+
     require(input.form == representation::prepared && bytes.size() >= 6,
             "Invalid prepared envelope");
     if (is_ui(ref.type))
@@ -102,6 +105,7 @@ std::uint32_t schema_version(const catalog& snapshot, const payload& input, cons
     {
         throw std::invalid_argument("Unsupported prepared asset type");
     }
+
     return std::to_integer<std::uint32_t>(bytes[4]) |
            (std::to_integer<std::uint32_t>(bytes[5]) << 8);
 }
@@ -117,6 +121,7 @@ void place(plan& result, options profile)
     {
         order.emplace(item.input.context, &item);
     }
+
     std::string_view previous;
     std::size_t total = 0;
     std::size_t count = 0;
@@ -140,6 +145,7 @@ void place(plan& result, options profile)
                 total += header_size;
                 start = header_size;
             }
+
             total += start + stored - result.lengths.back();
             require(total <= 268435456, "Bundle output budget exceeded");
             item->chunks.push_back({item->input.bytes.size() - rest.size(), part,
@@ -150,6 +156,7 @@ void place(plan& result, options profile)
             rest = rest.subspan(part.size());
         }
     }
+
     if (result.lengths.empty())
     {
         result.lengths.push_back(header_size);
@@ -157,6 +164,7 @@ void place(plan& result, options profile)
 }
 } // namespace
 
+/// @brief Validate the closure and preflight physical allocation.
 plan::plan(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
            std::span<const payload> inputs, options profile)
 {
@@ -176,6 +184,7 @@ plan::plan(const assets::catalog& snapshot, std::span<const assets::asset_ref> r
         require(input.revision == record.revision, "Stale bundle input");
         assets.emplace(input.source.id, entry{record, input});
     }
+
     require(required.empty(), "Missing bundle input");
     place(*this, profile);
     for (auto& [id, item] : assets)

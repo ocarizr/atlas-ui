@@ -9,6 +9,7 @@ namespace atlas::asset_bundles
 namespace
 {
 using namespace detail;
+/// @brief Borrowed bytes for framing and integrity checks.
 using bytes = std::span<const std::byte>;
 
 /// @brief Continue FNV-1a over disjoint regions without including the manifest check.
@@ -18,13 +19,17 @@ std::uint64_t check(bytes data, std::uint64_t state = 14695981039346656037ULL)
     {
         state = (state ^ std::to_integer<unsigned>(value)) * 1099511628211ULL;
     }
+
     return state;
 }
 
 /// @brief Fixed-width little-endian wire fields, independent of host ABI.
 struct table
 {
+    /// @brief Bytes accumulated in field order.
     buffer data;
+
+    /// @brief Append the requested number of low bytes in little-endian order.
 
     template <unsigned width = 8> void number(std::uint64_t value)
     {
@@ -35,11 +40,13 @@ struct table
         }
     }
 
+    /// @brief Append an already serialized extent.
     void append(bytes source)
     {
         data.insert(data.end(), source.begin(), source.end());
     }
 
+    /// @brief Write a length-prefixed string.
     void text(std::string_view value)
     {
         number<4>(value.size());
@@ -66,14 +73,17 @@ buffer encode(bytes source)
             result.push_back(static_cast<std::byte>(alphabet[(bits >> pending) & 63U]));
         }
     }
+
     if (pending != 0)
     {
         result.push_back(static_cast<std::byte>(alphabet[(bits << (6 - pending)) & 63U]));
     }
+
     while (result.size() % 4 != 0)
     {
         result.push_back(std::byte{'='});
     }
+
     return result;
 }
 
@@ -97,10 +107,14 @@ table header(std::string_view magic, std::size_t length, bytes space, std::uint6
 /// @brief Serialize metadata in ID order independently of physical placement.
 struct index
 {
+    /// @brief Manifest tables in wire order.
     table members, assets, links, chunks;
+    /// @brief Next link index.
     std::size_t link_count = 0;
+    /// @brief Next chunk index.
     std::size_t chunk_count = 0;
 
+    /// @brief Write catalog provenance and the canonical link span.
     void add_asset(const entry& item, const plan& layout)
     {
         const auto& record = item.record;
@@ -131,12 +145,14 @@ struct index
         {
             link(ref, {});
         }
+
         for (const auto& product : record.products)
         {
             link(product.target, product.role);
         }
     }
 
+    /// @brief Record both extents and the stored integrity check.
     void add_chunk(std::uint64_t owner, std::size_t ordinal, const chunk& part, bytes stored)
     {
         chunks.number(owner);
@@ -155,6 +171,7 @@ struct index
         ++chunk_count;
     }
 
+    /// @brief Frame the tables and compute the manifest check.
     buffer manifest(const plan& layout, bytes space, std::uint64_t identity) const
     {
         const std::array tables{&members, &assets, &links, &chunks};
@@ -165,6 +182,7 @@ struct index
         {
             size += part->data.size();
         }
+
         auto output = header("ATBM", size, space, identity, 0x1000100000010ULL);
         std::size_t offset = 168;
         for (std::size_t i = 0; i < tables.size(); ++i)
@@ -174,16 +192,19 @@ struct index
             output.number(tables[i]->data.size());
             offset += tables[i]->data.size();
         }
+
         auto digest = check(output.data);
         for (auto part : tables)
         {
             digest = check(part->data, digest);
         }
+
         output.number(digest);
         for (auto part : tables)
         {
             output.append(part->data);
         }
+
         return std::move(output.data);
     }
 };
@@ -220,9 +241,11 @@ template <class File> buffer serialize(const plan& layout, std::span<File> files
                 require(std::ranges::equal(actual.subspan(part.offset, part.stored), encoded),
                         "Damaged stored payload");
             }
+
             records.add_chunk(id.local, ordinal++, part, encoded);
         }
     }
+
     auto identity = check(records.chunks.data,
                           check(records.links.data, check(records.assets.data, check(space))));
     for (std::size_t i = 0; i < files.size(); ++i)
@@ -247,6 +270,7 @@ template <class File> buffer serialize(const plan& layout, std::span<File> files
                     "Wrong bundle member");
         }
     }
+
     return records.manifest(layout, space, identity);
 }
 
@@ -258,25 +282,30 @@ void verify(const package& candidate, const plan& layout)
     {
         require(candidate.members[i].bytes.size() == layout.lengths[i], "Wrong member extent");
     }
+
     require(serialize(layout, std::span(candidate.members)) == candidate.manifest,
             "Wrong manifest");
 }
 } // namespace
 
+/// @brief Build and verify a candidate before transferring ownership.
 package write(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
               std::span<const payload> inputs, options profile)
 {
+    /// @brief Validate the input closure and preflight extents.
     const plan layout(snapshot, roots, inputs, profile);
     package result;
     for (auto length : layout.lengths)
     {
         result.members.push_back({{}, buffer(length)});
     }
+
     result.manifest = serialize(layout, std::span(result.members));
     verify(result, layout);
     return result;
 }
 
+/// @brief Check the caller-owned candidate against the expected build.
 void validate(const package& candidate, const assets::catalog& snapshot,
               std::span<const assets::asset_ref> roots, std::span<const payload> inputs,
               options profile)
