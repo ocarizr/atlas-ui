@@ -15,6 +15,8 @@
 #include <future>
 #include <memory>
 #include <memory_resource>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -45,6 +47,7 @@ namespace detail
 {
 /// @brief Private backend access to the registered file version.
 struct snapshot_access;
+struct bundle_chunk; ///< Private checked chunk route.
 } // namespace detail
 
 /// @brief A versioned read found a different generation at its registered path.
@@ -117,6 +120,8 @@ struct streamer_limits
     std::size_t copy_grain_bytes{std::size_t{256} * 1024};
     /// @brief Maximum outstanding file operations and their per-request native handles.
     std::size_t max_io_requests{4};
+    /// @brief Separate stored-chunk budget shared by accepted bundle requests.
+    std::size_t max_bundle_temporary_bytes{std::size_t{8} * 1024 * 1024};
 };
 
 /// @brief CPU priority and cancellation; native pending transfers receive best-effort OS
@@ -208,6 +213,14 @@ class asset_streamer
     void shutdown();
 
   private:
+    friend class catalog_streamer;
+    /// @brief Admit a logical read with the small window of checked physical routes it intersects.
+    std::future<void> read_bundle(read_request request,
+                                  std::span<const detail::bundle_chunk> chunks,
+                                  read_completion completion, read_options options);
+    /// @brief Share logical admission and shutdown accounting across backing types.
+    std::future<void> submit(read_request request, read_completion completion, read_options options,
+                             std::optional<std::span<const detail::bundle_chunk>> chunks);
     /// @brief Private implementation state; callers interact through the enclosing public API.
     struct impl;
     /// @brief Owned private implementation storage; destruction follows the enclosing lifecycle

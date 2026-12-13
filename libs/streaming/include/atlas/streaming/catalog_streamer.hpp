@@ -16,6 +16,16 @@ struct source_root
     std::filesystem::path directory; ///< Existing absolute directory authorized by the host.
 };
 
+/// @brief Explicit runtime selection of a plain bundle package.
+struct bundle_mount
+{
+    std::filesystem::path
+        directory;                  ///< Existing absolute package directory authorized by the host.
+    std::filesystem::path manifest; ///< Manifest path relative to the package directory.
+    std::size_t max_manifest_bytes{std::size_t{8} * 1024 *
+                                   1024}; ///< Maximum acquired manifest extent.
+};
+
 /// @brief Route a logical asset revision to a raw extent of a registered backing source.
 struct asset_route
 {
@@ -74,12 +84,19 @@ class catalog_streamer
                      streamer_limits limits = {},
                      std::shared_ptr<std::pmr::memory_resource> buffers = {},
                      const diagnostics::services& sinks = {});
+    /// @brief On the coordinator, acquire and validate a read-only package before publication.
+    catalog_streamer(jobs::job_system& jobs, const bundle_mount& package,
+                     streamer_limits limits = {},
+                     std::shared_ptr<std::pmr::memory_resource> buffers = {},
+                     const diagnostics::services& sinks = {});
     ~catalog_streamer(); ///< Drain on the creating coordinator before releasing the job pool.
     catalog_streamer(const catalog_streamer&) = delete;            ///< One storage owner.
     catalog_streamer& operator=(const catalog_streamer&) = delete; ///< Replace mounts explicitly.
 
     /// @brief Resolve typed metadata without exposing a path or a backing key.
     [[nodiscard]] assets::asset_info describe(assets::asset_ref reference) const;
+    /// @brief Return whether the mounted payload uses the type's prepared representation.
+    [[nodiscard]] bool is_prepared(assets::asset_ref reference) const;
     /// @brief Capture typed revision and mount identity without acquiring payload bytes.
     [[nodiscard]] read_stamp stamp(assets::asset_ref reference) const;
     /// @brief Validate logical range and revision before admitting the underlying read.

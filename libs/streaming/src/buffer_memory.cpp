@@ -85,13 +85,19 @@ std::shared_ptr<buffer_reservation> reserve_buffer(const std::shared_ptr<buffer_
 /// cleanup.
 std::shared_ptr<asset_bytes> allocate_buffer(const std::shared_ptr<buffer_reservation>& reservation)
 {
-    auto output =
-        std::shared_ptr<asset_bytes>{new asset_bytes(reservation->size, reservation->memory.get()),
-                                     [owner = reservation](asset_bytes* bytes) mutable
-                                     {
-                                         delete bytes;
-                                         owner.reset();
-                                     }};
+    return allocate_buffer(reservation, reservation->size);
+}
+
+/// @brief A sequential chunk may use less than its parent's precharged maximum.
+std::shared_ptr<asset_bytes> allocate_buffer(const std::shared_ptr<buffer_reservation>& reservation,
+                                             std::size_t extent)
+{
+    auto output = std::shared_ptr<asset_bytes>{new asset_bytes(extent, reservation->memory.get()),
+                                               [owner = reservation](asset_bytes* bytes) mutable
+                                               {
+                                                   delete bytes;
+                                                   owner.reset();
+                                               }};
     return output;
 }
 } // namespace atlas::streaming::detail

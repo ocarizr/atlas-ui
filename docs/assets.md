@@ -6,8 +6,8 @@ The repository maps loose assets through `assets/manifest.xml`. The CI validator
 parses XML, validates asset identities/paths and resolves declared references.
 Shader and image inputs are staged for the native application demonstration.
 See [asset validation](ci_and_delivery.md#assets-and-delivery) for the inventory
-contract. XML is serialized application content; YAML is configuration. There is
-no asset cooker or bundle format implementation. [UI authoring](ui_authoring.md)
+contract. XML is serialized application content; YAML is configuration.
+[UI authoring](ui_authoring.md)
 uses typed catalog references for model definitions, Lua and textures.
 [ViewModel XML and native factories](mvvm.md) are implemented independently of
 asset acquisition and editor persistence.
@@ -107,9 +107,8 @@ replacement. Runtime asset references contain only ID and type, and asset
 consumers receive metadata and bytes through typed reads.
 
 A prepared mount can route an ID and revision to a raw range of a registered
-memory or file source. [Encoded bundle chunks](asset_bundles.md#storage-representation)
-require an additional mapping behind the same typed requests.
-The mount validates all raw routes before creating its storage worker.
+memory or file source. The [bundle backend](asset_bundles.md#storage-representation)
+resolves the same typed requests through a validated manifest of encoded chunks.
 Each completion carries the mount generation and asset
 revision. At the publication boundary the owner checks `accepts(stamp)` on the
 current mount, then applies its frame/activation rules. Replacing a mount
@@ -169,4 +168,10 @@ show context grouping, file rollover and an exact read spanning two files.
 Unencrypted payloads require reversible encoding. Compression and authenticated
 encryption are independent future capabilities. The [offline writer](../libs/asset_bundles/README.md)
 produces and validates [plain 1.0 packages](asset_bundle_wire.md) in memory.
-The runtime backend remains under [#84](https://github.com/ocarizr/atlas-ui/issues/84).
+
+Launch the runtime with `--bundle <manifest>` to use a plain package. Keep the
+manifest and member files together when relocating the package. A standalone
+project executable uses its built-in startup UI ID. The generic game executable
+takes `--startup-ui <asset ID>`. The startup asset can contain authored XML or a
+supported prepared view. Development launches select the loose project with
+`--project <atlas.project.yaml>`.

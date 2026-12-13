@@ -3,6 +3,7 @@
  */
 #pragma once
 #include "buffer_memory.hpp"
+#include "bundle_routes.hpp"
 #include "file_io.hpp"
 #include <condition_variable>
 #include <deque>
@@ -21,6 +22,14 @@ struct io_wakeup
     std::weak_ptr<streamer_state> state;
     /// @brief Wake storage processing after a stop request, without touching its native containers.
     void operator()() const noexcept;
+};
+
+/// @brief Bounded assembly state for one logical bundle read.
+struct bundle_read
+{
+    std::span<const bundle_chunk> remaining; ///< Intersecting chunks still to acquire, in order.
+    std::shared_ptr<buffer_reservation> temporary{}; ///< Budget for the largest single transfer.
+    std::shared_ptr<asset_bytes> output; ///< Private output until every chunk validates.
 };
 
 /// @brief One accepted read retained until CPU delivery and admission retirement.
@@ -42,7 +51,12 @@ struct read_operation
     std::optional<std::stop_callback<io_wakeup>> cancellation_wakeup;
     /// @brief Coordinator observation of callback completion or dispatch/callback failure.
     std::promise<void> finished;
+    std::unique_ptr<bundle_read> bundle;          ///< Present only on a logical bundle read.
+    std::shared_ptr<read_operation> bundle_owner; ///< Logical parent of one native chunk transfer.
 };
+
+/// @brief Create the next native transfer using the existing backend request shape.
+std::shared_ptr<read_operation> bundle_transfer(const std::shared_ptr<read_operation>& parent);
 
 /// @brief Shared catalog, allocator and worker-pool client retained by accepted work.
 struct streamer_state : std::enable_shared_from_this<streamer_state>
@@ -59,6 +73,9 @@ struct streamer_state : std::enable_shared_from_this<streamer_state>
     /// @brief Dispatch capture-free ready work using the shared application's current job API.
     void schedule(const std::shared_ptr<read_operation>& operation,
                   std::optional<read_result> prepared = std::nullopt);
+    /// @brief Verify and copy one ready chunk, then enqueue the next transfer or deliver.
+    void continue_bundle(const std::shared_ptr<read_operation>& operation,
+                         std::optional<read_result> result);
     /// @brief Acquire file bytes off the CPU pool and enqueue only ready completion work.
     void run_io();
     /// @brief Copy memory serially or through joined disjoint children without waiting on workers.
@@ -74,6 +91,7 @@ struct streamer_state : std::enable_shared_from_this<streamer_state>
     const streamer_limits limits;
     /// @brief Shared byte accounting and payload resource.
     std::shared_ptr<buffer_memory> memory;
+    std::shared_ptr<buffer_memory> bundle_memory; ///< Separate stored-chunk accounting.
     /// @brief Selected backend owned through all pending storage and stop-callback activity.
     std::unique_ptr<file_io> files;
     /// @brief Protects admission, queue and terminal counters.
@@ -91,6 +109,7 @@ struct streamer_state : std::enable_shared_from_this<streamer_state>
     std::atomic<std::size_t> peak_io_in_flight{0};
     /// @brief Accepted operations not yet retired.
     std::size_t pending{0};
+    std::size_t bundle_pending{0}; ///< Logical bundle reads that can still submit storage work.
     /// @brief Retired operation count, guarded by mutex.
     std::size_t completed{0};
     /// @brief Retired acquisition/cancellation/callback failure count, guarded by mutex.

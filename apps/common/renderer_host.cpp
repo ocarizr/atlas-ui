@@ -18,16 +18,32 @@ namespace
 /// @brief Startup options shared by graphics and project launch.
 struct renderer_options
 {
-    bool smoke = false;            ///< Exit after presenting the smoke frames.
-    bool warp = false;             ///< Select software rendering.
-    bool help = false;             ///< Print supported arguments.
-    std::filesystem::path project; ///< Explicit external descriptor path.
+    bool smoke = false;             ///< Exit after presenting the smoke frames.
+    bool warp = false;              ///< Select software rendering.
+    bool help = false;              ///< Print supported arguments.
+    std::filesystem::path project;  ///< Explicit external descriptor path.
+    std::filesystem::path manifest; ///< Explicit packaged asset manifest.
+    std::string_view startup;       ///< Startup UI identity for a generic executable.
 };
 
+/// @brief A named startup option takes one nonempty argument.
+std::string_view option_value(int& index, int argc, char** argv, bool already_set)
+{
+    std::string_view value = index + 1 < argc ? argv[index + 1] : "";
+    if (already_set || value.empty() || value.starts_with("--"))
+    {
+        throw std::invalid_argument(std::string{argv[index]} + " requires one argument");
+    }
+
+    ++index;
+    return value;
+}
+
 /// @brief Parse the graphics flags and validate project selection.
-renderer_options parse_renderer_options(int argc, char** argv)
+renderer_options parse_renderer_options(int argc, char** argv, std::string_view startup_ui)
 {
     renderer_options options;
+    options.startup = startup_ui;
     for (int index = 1; index < argc; ++index)
     {
         const std::string_view argument = argv[index];
@@ -45,13 +61,15 @@ renderer_options parse_renderer_options(int argc, char** argv)
         }
         else if (argument == "--project")
         {
-            if (index + 1 == argc || std::string_view{argv[index + 1]}.empty() ||
-                std::string_view{argv[index + 1]}.starts_with("--") || !options.project.empty())
-            {
-                throw std::invalid_argument("--project requires exactly one descriptor path");
-            }
-
-            options.project = argv[++index];
+            options.project = option_value(index, argc, argv, !options.project.empty());
+        }
+        else if (argument == "--bundle")
+        {
+            options.manifest = option_value(index, argc, argv, !options.manifest.empty());
+        }
+        else if (argument == "--startup-ui")
+        {
+            options.startup = option_value(index, argc, argv, !options.startup.empty());
         }
         else
         {
@@ -59,21 +77,39 @@ renderer_options parse_renderer_options(int argc, char** argv)
         }
     }
 
+    if (!options.project.empty() && !options.manifest.empty())
+    {
+        throw std::invalid_argument("Select one of --project and --bundle");
+    }
+
+    if (!options.help && !options.manifest.empty() && options.startup.empty())
+    {
+        throw std::invalid_argument("--bundle requires a startup UI; use --startup-ui");
+    }
+
     return options;
 }
 
-/// @brief The runtime consumes only an existing catalog and never provisions project directories.
+/// @brief Choose the explicit runtime package or a development project catalog.
 std::unique_ptr<streaming::catalog_streamer>
-mount_runtime_project(const std::filesystem::path& selection, jobs::job_system& workers,
+mount_runtime_project(const renderer_options& launch, jobs::job_system& workers,
                       const std::shared_ptr<std::pmr::memory_resource>& memory,
                       const diagnostics::services& sinks)
 {
-    if (selection.empty())
+    if (!launch.manifest.empty())
+    {
+        const auto manifest = std::filesystem::absolute(launch.manifest);
+        return std::make_unique<streaming::catalog_streamer>(
+            workers, streaming::bundle_mount{manifest.parent_path(), manifest.filename()},
+            streaming::streamer_limits{}, memory, sinks);
+    }
+
+    if (launch.project.empty())
     {
         return {};
     }
 
-    const auto project = load_project_descriptor(selection);
+    const auto project = load_project_descriptor(launch.project);
     const auto catalog = read_project_catalog(project, workers, sinks);
     return std::make_unique<streaming::catalog_streamer>(
         workers, catalog, prepare_project_mount(project, catalog, sinks),
@@ -183,7 +219,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
     renderer_options launch;
     try
     {
-        launch = parse_renderer_options(argc, argv);
+        launch = parse_renderer_options(argc, argv, startup_ui);
     }
     catch (const std::invalid_argument& error)
     {
@@ -193,9 +229,10 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
 
     if (launch.help)
     {
-        (void)log->write(
-            diagnostics::log_level::info, "application",
-            "Options: --project <atlas.project.yaml>, --warp, --smoke-test, --graphics-smoke-test");
+        (void)log->write(diagnostics::log_level::info, "application",
+                         "Options: --project <atlas.project.yaml> or --bundle <manifest>, "
+                         "--startup-ui <asset ID>, "
+                         "--warp, --smoke-test, --graphics-smoke-test");
         return 0;
     }
 
@@ -207,12 +244,12 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
         options.worker_count = std::clamp(std::thread::hardware_concurrency(), 1U, 4U);
         options.scratch.upstream = memory.get();
         jobs::job_system workers{options};
-        if (!startup_ui.empty() && launch.project.empty())
+        if (!launch.startup.empty() && launch.project.empty() && launch.manifest.empty())
         {
             launch.project = "atlas.project.yaml";
         }
 
-        const auto project = mount_runtime_project(launch.project, workers, memory, {log, {}});
+        const auto project = mount_runtime_project(launch, workers, memory, {log, {}});
         const auto present = [&](auto& ui, const char* title, bool require_image)
         {
             window::window target{{title, 960, 540, !smoke}};
@@ -229,10 +266,10 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
                                           {log, {}}};
             run_frames(target, loop, smoke, presented, {log, {}}, ui);
         };
-        if (!startup_ui.empty())
+        if (!launch.startup.empty())
         {
             {
-                project_view ui{{assets::parse_id(startup_ui), assets::asset_type::ui},
+                project_view ui{{assets::parse_id(launch.startup), assets::asset_type::ui},
                                 *project,
                                 workers.dispatcher(),
                                 memory,

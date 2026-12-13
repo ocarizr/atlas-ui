@@ -15,7 +15,7 @@ read_result read_file_asset(const loose_file_asset& source, const read_request& 
     {
         auto file = open_file(source.path);
         validate_range(file->size(), request);
-        auto output = allocate_buffer(reservation);
+        auto output = allocate_buffer(reservation, request.size);
         file->read(request.offset, *output);
         return output;
     }

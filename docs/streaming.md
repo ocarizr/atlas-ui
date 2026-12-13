@@ -4,7 +4,9 @@
 
 Streaming infrastructure is the sole application-managed filesystem boundary: content, configuration, catalogs, codecs and rendering/audio consumers do not independently open files. Composition roots register sources and asset IDs. Build tools and isolated test-fixture setup are outside this running-application contract. The API exposes reads only; no storage write adapter is implemented.
 
-Consumers request an asset ID, offset and exact byte count. They receive owned immutable bytes or an error, not a physical path. Memory and loose files are the implemented backends.
+Consumers request an asset ID, offset and exact byte count. They receive owned
+immutable bytes or an error. Typed mounts support memory, loose files and
+plain asset bundles.
 
 ## Read contract
 
@@ -74,12 +76,11 @@ imports. Legacy string-keyed `loose_file_asset` registrations continue to
 resolve the path on each read. A composition root can register a `file_snapshot`
 when it needs version checks on a string-keyed read.
 
-The [bundle design](asset_bundles.md#mount-and-read-transactions) applies these
+The [bundle backend](asset_bundles.md#mount-and-read-transactions) applies these
 generation checks to a single manifest and its member files. Logical requests
 can span encoded chunks in different files without exposing paths to consumers.
-There is no bundle backend, storage-priority scheduler,
-idle-handle cache or aggregate decoded-media budget. Full-asset renderer requests
-currently require caller-provided encoded byte counts. See the
+The mount validates metadata through streaming before accepting requests.
+Full-asset renderer requests currently require caller-provided encoded byte counts. See the
 [streaming API](../libs/streaming/README.md) for quotas, cancellation, diagnostics
 and grain selection; unresolved work is tracked in
 [Streaming](https://github.com/ocarizr/atlas-ui/issues/25).

@@ -1,5 +1,6 @@
 /** @file @brief Validate mount routes and forward stamped typed reads to the existing streamer. */
-#include <atlas/streaming/catalog_streamer.hpp>
+#include "bundle_routes.hpp"
+#include <algorithm>
 #include <atomic>
 #include <limits>
 #include <map>
@@ -106,6 +107,28 @@ auto validate_routes(const assets::catalog& catalog, storage_mount& mount)
 
     return routes;
 }
+
+/// @brief Select precisely the intersecting chunks without allocating per-read route metadata.
+std::span<const detail::bundle_chunk> locate_chunks(const detail::bundle_package& package,
+                                                    const typed_read_request& request)
+{
+    if (!request.size)
+    {
+        return {};
+    }
+
+    const auto& route = package.routes.at(request.reference.id);
+    const auto chunks = std::span{package.chunks}.subspan(route.first_chunk, route.chunk_count);
+    const auto first =
+        std::ranges::upper_bound(chunks, request.offset, {},
+                                 [](const auto& chunk)
+                                 {
+                                     return chunk.logical_offset + chunk.logical_size;
+                                 });
+    const auto last = std::ranges::lower_bound(first, chunks.end(), request.offset + request.size,
+                                               {}, &detail::bundle_chunk::logical_offset);
+    return {first, last};
+}
 } // namespace
 
 /// @brief Immutable route data is fully checked before the storage owner is constructed.
@@ -121,10 +144,20 @@ struct catalog_streamer::impl
     {
     }
 
-    const assets::catalog metadata; ///< Immutable authoring snapshot kept through the mount.
+    /// @brief The bundle candidate has already validated the index and pinned member generations.
+    impl(jobs::job_system& jobs, detail::bundle_package package, streamer_limits limits,
+         std::shared_ptr<std::pmr::memory_resource> buffers, const diagnostics::services& sinks)
+        : metadata{package.catalog}, bundle{std::move(package)},
+          generation{next_mount_generation()},
+          reader{jobs, std::move(bundle->sources), limits, std::move(buffers), sinks}
+    {
+    }
+
+    const assets::catalog metadata; ///< Immutable typed metadata kept through the mount.
     const std::map<assets::asset_id, asset_route> routes; ///< Validated raw backing extents.
-    const std::uint64_t generation; ///< Unique process-local publication identity.
-    std::atomic_bool closed{};      ///< Shutdown retires the publication identity.
+    std::optional<detail::bundle_package> bundle; ///< Immutable package routes for chunked reads.
+    const std::uint64_t generation;               ///< Unique process-local publication identity.
+    std::atomic_bool closed{};                    ///< Shutdown retires the publication identity.
     asset_streamer reader; ///< Existing bounded memory/IOCP backend and coordinator lifecycle.
 };
 
@@ -139,6 +172,16 @@ catalog_streamer::catalog_streamer(jobs::job_system& jobs, const assets::catalog
                                    sinks);
 }
 
+/// @brief Publish the package catalog only after the storage boundary validates every member.
+catalog_streamer::catalog_streamer(jobs::job_system& jobs, const bundle_mount& package,
+                                   streamer_limits limits,
+                                   std::shared_ptr<std::pmr::memory_resource> buffers,
+                                   const diagnostics::services& sinks)
+    : impl_{std::make_unique<impl>(jobs, detail::load_bundle_package(jobs, package, limits, sinks),
+                                   limits, std::move(buffers), sinks)}
+{
+}
+
 /// @brief The storage worker drains before the immutable route metadata is destroyed.
 catalog_streamer::~catalog_streamer() = default;
 
@@ -146,6 +189,18 @@ catalog_streamer::~catalog_streamer() = default;
 assets::asset_info catalog_streamer::describe(assets::asset_ref reference) const
 {
     return impl_->metadata.resolve(reference);
+}
+
+/// @brief Check the exact reference before returning whether its logical bytes are prepared.
+bool catalog_streamer::is_prepared(assets::asset_ref reference) const
+{
+    (void)describe(reference);
+    if (const auto& bundle = impl_->bundle)
+    {
+        return bundle->routes.at(reference.id).prepared_schema != 0;
+    }
+
+    return false;
 }
 
 /// @brief Use the same publication identity for metadata-only dependencies and reads.
@@ -172,15 +227,21 @@ std::future<void> catalog_streamer::read(typed_read_request request,
                                 assets::format_id(request.reference.id));
     }
 
-    const auto& route = impl_->routes.at(request.reference.id);
     const read_stamp stamp{info.reference, info.revision, impl_->generation};
-    return impl_->reader.read(
-        {route.backing, route.offset + request.offset, request.size},
-        [stamp, complete = std::move(completion)](read_result result)
-        {
-            complete(stamp, std::move(result));
-        },
-        std::move(options));
+    auto deliver = [stamp, complete = std::move(completion)](read_result result)
+    {
+        complete(stamp, std::move(result));
+    };
+    if (impl_->bundle)
+    {
+        return impl_->reader.read_bundle(
+            {assets::format_id(request.reference.id), request.offset, request.size},
+            locate_chunks(*impl_->bundle, request), std::move(deliver), std::move(options));
+    }
+
+    const auto& route = impl_->routes.at(request.reference.id);
+    return impl_->reader.read({route.backing, route.offset + request.offset, request.size},
+                              std::move(deliver), std::move(options));
 }
 
 /// @brief The current owner rejects completions from any retired mount or revision.
@@ -191,9 +252,14 @@ bool catalog_streamer::accepts(read_stamp stamp) const noexcept
         return false;
     }
 
-    const auto route = impl_->routes.find(stamp.reference.id);
-    return route != impl_->routes.end() && route->second.reference == stamp.reference &&
-           route->second.revision == stamp.revision;
+    const auto& records = impl_->metadata.document().records;
+    const auto record = std::ranges::lower_bound(records, stamp.reference.id, {},
+                                                 [](const auto& entry)
+                                                 {
+                                                     return entry.reference.id;
+                                                 });
+    return record != records.end() && record->reference == stamp.reference &&
+           record->revision == stamp.revision;
 }
 
 /// @brief Retire publication after the owner successfully drains the native reader.
