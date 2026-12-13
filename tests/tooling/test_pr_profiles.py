@@ -19,24 +19,34 @@ def config():
     return read_yaml(".ci/components.yaml")
 
 
-def test_global_pr_batches_all_functional_components_once_per_profile(config):
-    """Only delivery builds benchmark executables, including the dedicated jobs component."""
+def test_global_pr_splits_only_static_analysis_profiles(config):
+    """Each analysis job validates one owner and builds its affected parents for linking."""
     selected = set(config["components"])
     rows = impact.pr_profiles(config, selected)["include"]
-    assert len(rows) == len(config["profiles"])
-    for row, profile in zip(rows, config["profiles"], strict=True):
-        assert (row["configure"], row["configuration"]) == (
-            profile["configure"],
-            profile["configuration"],
+    plan = plan_components(config, selected)
+    assert len(rows) < 256
+    for profile in config["profiles"]:
+        preset = profile["configure"]
+        jobs = [
+            row
+            for row in rows
+            if row["configure"] == preset and row["configuration"] == profile["configuration"]
+        ]
+        expected = sorted(
+            set(plan["components"])
+            - {"jobs-benchmark"}
+            - set(profile.get("exclude_components", []))
         )
-        expected = {
-            name
-            for name, item in config["components"].items()
-            if item["build_targets"] and name != "jobs-benchmark"
-        } - set(profile.get("exclude_components", []))
-        assert row["components"] == sorted(expected)
-        assert row["prerequisites"] == []
-    assert "jobs-benchmark" in plan_components(config, selected)["components"]
+        split = preset in {"windows-analysis", "windows-tidy"}
+        assert [row["components"] for row in jobs] == (
+            [[name] for name in expected] if split else [expected]
+        )
+        for row in jobs:
+            assert row["prerequisites"] == []
+            owner = row["components"][0]
+            assert row["suffix"] == (f"-{owner}" if split else "")
+            assert row["build_only"] == (plan["prerequisites"][owner] if split else [])
+    assert "jobs-benchmark" in plan["components"]
 
 
 @pytest.mark.parametrize(
@@ -52,12 +62,16 @@ def test_no_native_pr_jobs_for_empty_profiles(config, selected):
 def test_pr_separates_affected_consumers_from_reusable_prerequisites(config):
     """An unchanged transitive dependency may be reused, a consumer never may."""
     selected = impact.select_components(config, ["libs/streaming/src/file_pump.cpp"])
-    plan = plan_components(config, selected)
-    for row in impact.pr_profiles(config, selected)["include"]:
-        assert "editor" in row["components"]
-        assert "jobs" in row["prerequisites"]
-        assert set(row["components"]) == selected.intersection(plan["components"])
-        assert set(row["prerequisites"]) == set(plan["components"]) - selected
+    rows = impact.pr_profiles(config, selected)["include"]
+    assert "editor" in selected
+    for row in rows:
+        owners = set(row["components"])
+        parents = set(plan_components(config, owners)["components"]) - owners
+        assert set(row["prerequisites"]) == parents - selected
+        assert set(row["build_only"]) == parents & selected
+        if "editor" in owners:
+            assert "jobs" in row["prerequisites"]
+            assert "streaming" in owners | set(row["build_only"])
 
 
 def test_native_only_change_skips_portable(config):
@@ -111,13 +125,38 @@ def test_pr_builds_once_and_requires_tests_for_each_label(commands):
     assert not any("--install" in cmd for cmd in commands)
 
 
+def test_analysis_build_only_parents_skip_tests_and_imports(commands, monkeypatch):
+    """An affected parent builds from source and gets its own analysis job."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build_component",
+            "--pr",
+            "--component",
+            "asset-catalog",
+            "--configure",
+            "windows-tidy",
+            "--configuration",
+            "Debug",
+            "--build-only",
+            "diagnostics",
+        ],
+    )
+    build_component.main()
+    assert "-DATLAS_COMPONENTS=asset-catalog" in commands[0]
+    assert "-DATLAS_BUILD_ONLY=diagnostics" in commands[0]
+    assert [cmd[-1] for cmd in commands if cmd[0] == "ctest"] == [r"^(asset\-catalog)$"]
+
+
 def test_profile_verifies_only_external_parents(commands):
     """An in-tree library needs no downloaded artifact, but a missing import must fail."""
     config = build_component.read_yaml(None)
     args = SimpleNamespace(
         configure="windows-msvc",
         configuration="Debug",
-        component=["diagnostics", "jobs-diagnostics"],
+        component=["jobs-diagnostics"],
+        build_only=["diagnostics"],
         pr=True,
     )
     with pytest.raises(ValueError, match="Missing compiled component: jobs$"):
@@ -138,6 +177,11 @@ def test_pr_gate_rejects_skipped_selected_jobs():
     assert set(jobs["required"]["needs"]) == set(jobs) - {"required"}
     assert jobs["native"]["strategy"]["fail-fast"] is True
     assert "needs.plan.outputs.profiles" in jobs["native"]["strategy"]["matrix"]
+    assert "matrix.suffix" in jobs["native"]["name"]
+    upload = next(
+        step for step in jobs["native"]["steps"] if step.get("name", "").startswith("Retain Lua")
+    )
+    assert "matrix.suffix" in upload["with"]["name"]
     assert "vendor" in jobs["native"]["needs"]
     assert "strategy" not in jobs["format"]
     assert "has-build" in jobs["required"]["steps"][0]["run"]

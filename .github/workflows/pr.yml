@@ -43,7 +43,7 @@ jobs:
       needs.vendor.result == 'success' && needs.quality.result == 'success' &&
       needs.reference.result == 'success' &&
       (needs.plan.outputs.has-formatting != 'true' || needs.format.result == 'success')
-    name: ${{ matrix.configure }} / ${{ matrix.configuration }}
+    name: ${{ matrix.configure }} / ${{ matrix.configuration }}${{ matrix.suffix }}
     runs-on: windows-2022
     timeout-minutes: 150
     strategy:
@@ -80,7 +80,7 @@ jobs:
     - uses: ./.github/actions/restore_inputs
       timeout-minutes: 30
       with:
-        component: ${{ join(matrix.components, ' ') }} ${{ join(matrix.prerequisites, ' ') }}
+        component: ${{ join(matrix.components, ' ') }} ${{ join(matrix.build_only, ' ') }} ${{ join(matrix.prerequisites, ' ') }}
         configure: ${{ matrix.configure }}
         configuration: ${{ matrix.configuration }}
         keys: ${{ needs.plan.outputs.keys }}
@@ -95,12 +95,13 @@ jobs:
         COMPONENTS: ${{ steps.restore.outputs.components }}
       run: |
         $task_components = @($env:COMPONENTS | ConvertFrom-Json)
-        python -m scripts.ci.build_component --pr --configure $env:CONFIGURE_PRESET --configuration $env:BUILD_CONFIGURATION --component @task_components
+        $task_parents = ($env:PROFILE | ConvertFrom-Json).build_only
+        python -m scripts.ci.build_component --pr --configure $env:CONFIGURE_PRESET --configuration $env:BUILD_CONFIGURATION --component @task_components --build-only @task_parents
     - name: Retain Lua behavior test results
       if: always() && steps.restore.outputs.components != '' && contains(fromJSON(steps.restore.outputs.components), 'scripting')
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: lua-behavior-${{ matrix.configure }}-${{ matrix.configuration }}-${{ github.sha }}
+        name: lua-behavior-${{ matrix.configure }}-${{ matrix.configuration }}${{ matrix.suffix }}-${{ github.sha }}
         path: build/${{ matrix.configure }}/reports/lua-behavior-${{ matrix.configuration }}.xml
         if-no-files-found: warn
         retention-days: 7

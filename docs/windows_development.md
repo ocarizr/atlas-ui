@@ -99,8 +99,9 @@ The local test preset writes `build/windows-coverage/%m-%p.profraw`. Component C
 
 The native suites cover jobs, streamer memory/file ranges and lifecycle, generated protocol, linked dependencies and entry points. A media integration test decodes streamer-provided Opus bytes on a CPU job. D3D12 uses WARP; XAudio2 initialization does not claim audible playback. Application smoke paths are headless. CI tooling has separate pytest regression tests for impact selection, release gating and assets. These checks do not validate complete UI/media playback or bundle loading.
 
-PR validation groups functional targets by profile and runs each selected CTest
-label separately. Use `-DATLAS_BUILD_BENCHMARKS=OFF` to omit benchmark targets and
+PR validation splits clang-tidy and MSVC analysis by affected component and
+groups other functional builds by profile. Each selected CTest label runs
+separately. Use `-DATLAS_BUILD_BENCHMARKS=OFF` to omit benchmark targets and
 probes locally. Delivery validates separate component products. Both workflows
 restore version/ABI-keyed vendor products. Consumer CMake uses
 the bundled vcpkg helpers with manifest installation disabled. Main packaging

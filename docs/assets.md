@@ -101,15 +101,16 @@ and are checked for case-insensitive collisions within a root.
 Project YAML configuration supplies authorized root keys and directories to the
 composition root. The resolver consumes that typed root mapping. Loose mounting
 checks canonical containment, regular-file status and the declared length
-before starting the streamer. The roots are controlled by the application. Live
-file replacement and protection against hostile concurrent directory changes
-require the source generation work in #59. Runtime asset references contain only
-ID and type, and asset consumers receive metadata and bytes through typed reads.
+before starting the streamer. The application controls the roots. Typed reads
+check [source generations](streaming.md#source-generations) to detect file
+replacement. Runtime asset references contain only ID and type, and asset
+consumers receive metadata and bytes through typed reads.
 
 A prepared mount can route an ID and revision to a raw range of a registered
-memory or file source. Cooking and bundle readers can build this table without
-changing serialized references. The mount validates all routes before creating
-its storage worker. Each completion carries the mount generation and asset
+memory or file source. [Encoded bundle chunks](asset_bundles.md#storage-representation)
+require an additional mapping behind the same typed requests.
+The mount validates all raw routes before creating its storage worker.
+Each completion carries the mount generation and asset
 revision. At the publication boundary the owner checks `accepts(stamp)` on the
 current mount, then applies its frame/activation rules. Replacing a mount
 invalidates completions even when ID and content revision are unchanged.
@@ -159,24 +160,13 @@ See [streaming](streaming.md) and
 
 The main workflow uses CPack to assemble executable deliverables, runtime dependencies,
 documentation and notices. PR workflows validate without packaging/publishing.
-This is executable distribution, not content cooking. `atlas_cook` and
-`atlas_package` are placeholder commands. Bundle layout, reader and writer are
-tracked in [Content](https://github.com/ocarizr/atlas-ui/issues/29), with format
-design required before reader/writer implementation. Loose-asset loading does not
-depend on that format.
+`atlas_cook` and `atlas_package` remain placeholder commands.
 
-The planned bundle manifest is the packaged representation of the shared asset
-catalog. Mounting it builds a validated runtime mapping from persistent IDs to
-entries and logical byte ranges. Changing between loose and bundled storage must
-preserve document references. Duplicate/missing IDs, stale revisions, invalid
-dependencies and corrupt metadata require explicit diagnostics and safe failure.
-
-Optional chunk compression and opt-in authenticated encryption are planned content
-capabilities, tracked in [#129](https://github.com/ocarizr/atlas-ui/issues/129) and
-[#130](https://github.com/ocarizr/atlas-ui/issues/130). The binary layout, codecs,
-cryptographic suite and key provider remain undecided. Transforms preserve asset
-IDs and logical ranges, use bounded ready jobs and retain cancellation/resource
-ownership. Encryption includes an explicit threat model and external key
-provisioning; production secrets do not belong in source, public metadata or logs.
-Plain bundle determinism and encrypted-output reproducibility have separate
-contracts, including nonce uniqueness. No bundle transform is currently shipped.
+The [asset bundle design](asset_bundles.md) defines one read-only manifest
+per package. It maps the same persistent typed IDs to logical chunks in one
+or more binary files. The [compatibility fixtures](asset_bundle_fixtures.md)
+show context grouping, file rollover and an exact read spanning two files.
+Unencrypted payloads require reversible encoding. Compression and authenticated
+encryption are independent future capabilities. The wire layout, algorithms,
+writer and runtime backend remain open work under
+[Content](https://github.com/ocarizr/atlas-ui/issues/29).
