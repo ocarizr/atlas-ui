@@ -11,16 +11,18 @@ Documentation-only plans can omit both matrices.
 Each native job owns one compiler preset and configuration. It configures CMake
 once and builds the `atlas_validation` target once with up to four parallel build
 workers. CMake schedules shared link prerequisites inside that build tree.
-Debug, Release, ASan, MSVC analysis, clang-tidy, LLVM coverage and portable
-builds need separate compiler flags or platform settings. Each profile runs its
-own CTest labels separately with `--no-tests=error` and `--stop-on-failure`.
+Debug, Release, ASan, LLVM coverage and portable builds each group the affected
+targets in one job. The `windows-analysis` and `windows-tidy` profiles each
+schedule one independent job per affected functional component. For example,
+the editor and game can run clang-tidy concurrently. Each job runs its selected
+CTest labels separately with `--no-tests=error` and `--stop-on-failure`.
 A failed matrix job cancels its remaining siblings. The native job timeout is
 150 minutes, including up to 30 minutes to restore vendor inputs.
 
-For a global change the current map schedules seven native jobs, six vendor
-jobs, planning, quality, formatting, Doxygen and the gate. This is 18 jobs.
-Measure elapsed time on hosted runners, including vendor preparation, queueing
-and the slowest profile. A job count alone cannot predict merge latency.
+For a global change the current map schedules 35 jobs for each static analyzer
+and five grouped builds, for 75 native jobs. Independent runners can repeat
+compilation of shared link dependencies. Measure elapsed time on hosted runners,
+including vendor preparation, queueing and the slowest job.
 
 PRs set `ATLAS_BUILD_BENCHMARKS=OFF` and omit targets ending in `_benchmark`.
 This removes benchmark executables, their CTest probes and native performance
@@ -107,9 +109,15 @@ branch protection; CODEOWNERS alone does not enable protection or approvals.
 compiled prerequisites (`build_requires`), vendor groups, targets and CTest labels.
 The planner selects changed components and transitive consumers, then includes
 the libraries needed to link them. Editor-only changes do not select atlas_game.
-Each PR profile separates affected components from unchanged prerequisites.
+Each PR job separates affected components from unchanged prerequisites.
 Only the latter can use trusted main products. A cache miss adds the prerequisite
 and its tests to the same build as its consumers.
+
+In a static analysis job, affected prerequisites already have their own jobs.
+The planner lists these under `build_only`. CMake builds those libraries from
+the PR sources for linking, with analysis disabled only inside their library
+directories. Their own jobs perform analysis and run their tests. The required
+gate covers the entire matrix.
 
 Formatting selects direct source owners independently of build-consumer expansion.
 Shared formatter-policy changes recheck every populated formatting context; an
@@ -231,7 +239,7 @@ update the identity schema when changing compatibility rules.
 
 Recovery checks the original run/revision/profile metadata, identity and entire
 installed payload before copying it into a fresh product directory with current-run
-provenance. Each PR profile batches exact artifact IDs from the single main run
+provenance. Each PR job batches exact artifact IDs from the single main run
 with the most matching candidates. The runner imports verified products locally.
 Products from other runs, missing or expired artifacts and rejected payloads
 fall back to a local build and tests. API authorization errors and exhausted

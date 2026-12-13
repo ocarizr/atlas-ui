@@ -18,6 +18,9 @@ def main():
     """Validate CLI inputs and execute one component build without recompiling its imported inputs."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--component", required=True, nargs="+")
+    parser.add_argument(
+        "--build-only", nargs="*", default=[], help="PR parents analyzed separately"
+    )
     parser.add_argument("--configure", required=True)
     parser.add_argument("--configuration", required=True)
     mode = parser.add_mutually_exclusive_group()
@@ -37,6 +40,11 @@ def main():
     )
     if profile is None:
         raise ValueError("Unknown validation profile")
+    if args.build_only:
+        owners = set(args.component)
+        parents = set(plan_components(config, owners)["components"]) - owners
+        if not args.pr or not set(args.build_only) <= parents:
+            raise ValueError("Build-only components must be PR prerequisites")
     if set(args.component).intersection(profile.get("exclude_components", [])):
         raise ValueError("Selected component is excluded by this profile")
     selected = [config["components"][name] for name in args.component]
@@ -51,7 +59,7 @@ def main():
         raise ValueError("Real build_targets and test_labels are required")
     environment = os.environ.copy()
     environment["ATLAS_BUILD_CONFIGURATION"] = args.configuration
-    with prepared_environment(environment, config, args.component) as environment:
+    with prepared_environment(environment, config, args.component + args.build_only) as environment:
         execute_build(args, config, targets, labels, environment)
 
 
@@ -60,7 +68,7 @@ def execute_build(args, config, targets, labels, environment):
     build = Path("build") / args.configure
     if environment.get("ATLAS_CI_ARTIFACTS") == "1":
         plan = plan_components(config, set(args.component))
-        parents = sorted(set(plan["components"]) - set(args.component))
+        parents = sorted(set(plan["components"]) - set(args.component) - set(args.build_only))
         validate_products(
             environment.get("ATLAS_OWNED_ROOT", "build/owned"),
             parents,
@@ -76,6 +84,7 @@ def execute_build(args, config, targets, labels, environment):
         environment=environment,
     )
     if args.pr:
+        configure.append("-DATLAS_BUILD_ONLY=" + ";".join(args.build_only))
         configure.extend(
             ["-DATLAS_BUILD_BENCHMARKS=OFF", "-DATLAS_VALIDATION_TARGETS=" + ";".join(targets)]
         )

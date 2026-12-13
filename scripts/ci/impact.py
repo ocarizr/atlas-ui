@@ -110,7 +110,7 @@ def build_matrix(config, selected, source_files):
 
 
 def pr_profiles(config, selected):
-    """Build each compatible target graph once, separating trusted reuse from required tests."""
+    """Split static analysis by owner and batch the other functional profiles."""
     rows = []
     for profile in config["profiles"]:
         excluded = set(profile.get("exclude_components", []))
@@ -119,17 +119,23 @@ def pr_profiles(config, selected):
         }
         if not affected:
             continue
-        needed = set(plan_components(config, affected)["components"])
+        plan = plan_components(config, affected)
+        needed = set(plan["components"])
         if needed & excluded:
             raise ValueError(f"Excluded build prerequisites: {sorted(needed & excluded)}")
-        rows.append(
-            {
-                "configure": profile["configure"],
-                "configuration": profile["configuration"],
-                "components": sorted(affected),
-                "prerequisites": sorted(needed - affected),
-            }
-        )
+        split = profile["configure"] in {"windows-tidy", "windows-analysis"}
+        for owner in sorted(affected) if split else [None]:
+            parents = set(plan["prerequisites"][owner]) if owner else needed - affected
+            rows.append(
+                {
+                    "configure": profile["configure"],
+                    "configuration": profile["configuration"],
+                    "suffix": f"-{owner}" if owner else "",
+                    "components": [owner] if owner else sorted(affected),
+                    "build_only": sorted(parents & affected),
+                    "prerequisites": sorted(parents - affected),
+                }
+            )
     return {"include": rows}
 
 
@@ -181,7 +187,7 @@ def main():
     keys = {group: fingerprint(root, group, toolchain) for group in plan["groups"]}
     outputs = {
         "has-build": bool(matrix["include"] if args.all else profiles["include"]),
-        "profiles": json.dumps(profiles),
+        "profiles": json.dumps(profiles, separators=(",", ":")),
         "configure": bool(selected) or args.all,
         "tooling": args.all or any(matches(path, config["global_paths"]) for path in paths),
         "components": json.dumps(plan["components"]),
