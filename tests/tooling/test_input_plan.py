@@ -40,3 +40,15 @@ def test_input_plan_restores_only_required_products(
     assert json.loads(outputs["groups"]) == groups
     assert outputs["owned-pattern"] == pattern
     assert outputs["has-owned"] == ("false" if component == "jobs" else "true")
+
+
+def test_profile_unions_vendors_and_does_not_download_in_tree_libraries(tmp_path, monkeypatch):
+    """All link inputs in a profile are built locally or recovered before vendor restore."""
+    destination = tmp_path / "outputs"
+    monkeypatch.setenv("COMPONENT", "jobs diagnostics jobs-diagnostics")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(destination))
+    monkeypatch.setattr(sys, "argv", ["verify_vendor_inputs", "--plan"])
+    verify_vendor_inputs.main()
+    outputs = dict(line.split("=", 1) for line in destination.read_text().splitlines())
+    assert json.loads(outputs["groups"]) == ["testing", "content"]
+    assert outputs["has-owned"] == "false"

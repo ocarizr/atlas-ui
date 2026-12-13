@@ -68,5 +68,4 @@ jobs:
     needs: gate
     uses: ./.github/workflows/reusable_validation.yml
     with:
-      full: true
       version: ${{ needs.gate.outputs.version }}

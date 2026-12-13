@@ -1,8 +1,7 @@
 name: Pull request validation
 'on':
   pull_request:
-    branches:
-    - main
+    branches: [main]
 permissions:
   contents: read
   actions: read
@@ -10,17 +9,127 @@ concurrency:
   group: pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
-  validation:
-    uses: ./.github/workflows/reusable_validation.yml
+  reference:
+    uses: ./.github/workflows/reusable_reference.yml
+  plan:
+    uses: ./.github/workflows/reusable_plan.yml
+  quality:
+    needs: plan
+    uses: ./.github/workflows/reusable_quality.yml
+    with:
+      tooling: ${{ needs.plan.outputs.tooling == 'true' }}
+      configure: ${{ needs.plan.outputs.configure == 'true' }}
+  format:
+    needs: plan
+    if: needs.plan.outputs.has-formatting == 'true'
+    uses: ./.github/workflows/reusable_format.yml
+    with:
+      matrix: ${{ needs.plan.outputs.formatting }}
+  vendor:
+    needs: plan
+    if: needs.plan.outputs.has-build == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    uses: ./.github/workflows/reusable_dependencies.yml
+    with:
+      group: ${{ matrix.group }}
+      key: ${{ fromJSON(needs.plan.outputs.keys)[matrix.group] }}
+  native:
+    needs: [plan, vendor, quality, reference, format]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has-build == 'true' &&
+      needs.vendor.result == 'success' && needs.quality.result == 'success' &&
+      needs.reference.result == 'success' &&
+      (needs.plan.outputs.has-formatting != 'true' || needs.format.result == 'success')
+    name: ${{ matrix.configure }} / ${{ matrix.configuration }}
+    runs-on: windows-2022
+    timeout-minutes: 150
+    strategy:
+      fail-fast: true
+      matrix: ${{ fromJSON(needs.plan.outputs.profiles) }}
+    env:
+      PROFILE: ${{ toJSON(matrix) }}
+      CONFIGURE_PRESET: ${{ matrix.configure }}
+      BUILD_CONFIGURATION: ${{ matrix.configuration }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: ./.github/actions/setup_ci
+      with:
+        toolchain: 'true'
+    - name: Find unchanged prerequisites from trusted main producers
+      id: lookup
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python -m scripts.ci.pr_products lookup
+    - name: Download exact prerequisite candidates
+      if: steps.lookup.outputs.artifact-ids != ''
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: ${{ steps.lookup.outputs.artifact-ids }}
+        run-id: ${{ steps.lookup.outputs.run-id }}
+        github-token: ${{ github.token }}
+        path: build/trusted
+    - name: Verify prerequisites and schedule cache misses
+      id: restore
+      run: python -m scripts.ci.pr_products restore
+    - uses: ./.github/actions/restore_inputs
+      timeout-minutes: 30
+      with:
+        component: ${{ join(matrix.components, ' ') }} ${{ join(matrix.prerequisites, ' ') }}
+        configure: ${{ matrix.configure }}
+        configuration: ${{ matrix.configuration }}
+        keys: ${{ needs.plan.outputs.keys }}
+    - name: Prepare Lua test and debugger tooling
+      if: contains(fromJSON(steps.restore.outputs.components), 'scripting')
+      run: python -m scripts.dev.setup_lua --tools luapanda luaunit
+    - name: Build shared targets and check each selected suite
+      shell: pwsh
+      env:
+        ATLAS_CI_ARTIFACTS: '1'
+        CMAKE_BUILD_PARALLEL_LEVEL: '4'
+        COMPONENTS: ${{ steps.restore.outputs.components }}
+      run: |
+        $task_components = @($env:COMPONENTS | ConvertFrom-Json)
+        python -m scripts.ci.build_component --pr --configure $env:CONFIGURE_PRESET --configuration $env:BUILD_CONFIGURATION --component @task_components
+    - name: Retain Lua behavior test results
+      if: always() && steps.restore.outputs.components != '' && contains(fromJSON(steps.restore.outputs.components), 'scripting')
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: lua-behavior-${{ matrix.configure }}-${{ matrix.configuration }}-${{ github.sha }}
+        path: build/${{ matrix.configure }}/reports/lua-behavior-${{ matrix.configuration }}.xml
+        if-no-files-found: warn
+        retention-days: 7
+        overwrite: true
+    - name: Retain coverage for the selected suites
+      if: matrix.configure == 'windows-coverage'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: coverage-pr
+        path: build/windows-coverage/coverage/report.txt
+        if-no-files-found: error
+        retention-days: 7
+        overwrite: true
   required:
     name: PR validation
     if: always()
-    needs: validation
+    needs: [plan, quality, reference, format, vendor, native]
     runs-on: windows-2022
     timeout-minutes: 5
     steps:
-    - name: Require successful component pipelines
+    - name: Require all selected PR checks
       shell: pwsh
       env:
-        RESULT: ${{ needs.validation.result }}
-      run: if ($env:RESULT -ne 'success') { throw 'Required validation failed.' }
+        RESULTS: ${{ toJSON(needs) }}
+      run: |
+        $task_results = $env:RESULTS | ConvertFrom-Json -AsHashtable
+        $task_required = @('plan', 'quality', 'reference')
+        if ($task_results.plan.outputs.'has-formatting' -eq 'true') { $task_required += 'format' }
+        if ($task_results.plan.outputs.'has-build' -eq 'true') { $task_required += @('vendor', 'native') }
+        foreach ($task_name in $task_required) {
+          if ($task_results[$task_name].result -ne 'success') { throw "Required check failed: $task_name" }
+        }

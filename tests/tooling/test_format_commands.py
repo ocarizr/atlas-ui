@@ -56,7 +56,7 @@ def test_lua_uses_its_pinned_formatter_instead_of_clang(monkeypatch):
 
 
 def test_component_formatting_workflow_is_independent_and_required():
-    """Each selected formatting context gets its own job and contributes to the merge gate."""
+    """Selected contexts share setup and any failure must reach the merge gate."""
     validation = read_yaml(ROOT / ".github/workflows/reusable_validation.yml")
     assert validation["jobs"]["format"]["needs"] == "plan"
     assert validation["jobs"]["format"]["uses"].endswith("/reusable_format.yml")
@@ -64,7 +64,11 @@ def test_component_formatting_workflow_is_independent_and_required():
     gate = validation["jobs"]["required"]["steps"][0]["run"]
     assert "has-formatting" in gate and "format.result" in gate
     workflow = read_yaml(ROOT / ".github/workflows/reusable_format.yml")
-    assert workflow["jobs"]["format"]["strategy"]["fail-fast"] is False
+    job = workflow["jobs"]["format"]
+    assert "strategy" not in job
+    check = job["steps"][-1]["run"]
+    assert "foreach" in check and "scripts.dev.check_lua" in check
+    assert "scripts.ci.format_sources" in check and "throw" in check
 
 
 def test_formatter_version_cannot_silently_drift_from_ci(monkeypatch):

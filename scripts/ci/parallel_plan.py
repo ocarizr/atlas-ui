@@ -1,6 +1,11 @@
 """Plan independently validated components and their real link prerequisites."""
 
 
+def functional_targets(component):
+    """Exclude benchmark executables from the PR build, including benchmark-only components."""
+    return [target for target in component["build_targets"] if not target.endswith("_benchmark")]
+
+
 def plan_components(config, selected):
     """Resolve real link prerequisites and independently schedulable profile matrices."""
     components = config["components"]

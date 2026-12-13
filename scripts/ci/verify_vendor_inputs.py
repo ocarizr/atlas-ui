@@ -15,14 +15,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", action="store_true")
     args = parser.parse_args()
-    component = os.environ["COMPONENT"]
+    components = os.environ["COMPONENT"].split()
     config = read_yaml(".ci/components.yaml")
+    groups = list(
+        dict.fromkeys(
+            group for name in components for group in config["components"][name]["vendors"]
+        )
+    )
     if args.plan:
-        item = config["components"][component]
-        parents = plan_components(config, {component})["prerequisites"][component]
+        plan = plan_components(config, set(components))
+        parents = sorted(set(plan["components"]) - set(components))
         write_outputs(
             {
-                "groups": json.dumps(item["vendors"]),
+                "groups": json.dumps(groups),
                 "has-owned": bool(parents),
                 "owned-pattern": "@(" + "|".join(parents) + ")",
             },
@@ -31,7 +36,7 @@ def main():
         return
     keys = json.loads(os.environ["KEYS"])
     toolchain = toolchain_identity()
-    for group in config["components"][component]["vendors"]:
+    for group in groups:
         root = Path("build/vendor") / group
         actual = read_yaml(root / "product.yaml")
         expected = {"group": group, "key": fingerprint(Path.cwd(), group, toolchain)}

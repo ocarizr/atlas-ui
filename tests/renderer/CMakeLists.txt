@@ -7,7 +7,9 @@ if(ATLAS_BUILD_WINDOWS_INTEGRATION)
     target_sources(atlas_renderer_tests PRIVATE ../platform/windows/renderer/upload_ring_tests.cpp)
     target_sources(atlas_renderer_tests PRIVATE ../platform/windows/renderer/upload_cancellation_tests.cpp)
     # Build the native studies for CTest without selecting their targets in portable CI.
-    add_dependencies(atlas_renderer_tests atlas_renderer_batching_study atlas_renderer_upload_study)
+    if(ATLAS_BUILD_BENCHMARKS)
+        add_dependencies(atlas_renderer_tests atlas_renderer_batching_study atlas_renderer_upload_study)
+    endif()
     target_sources(atlas_renderer_tests PRIVATE ../platform/windows/renderer/batching_geometry_tests.cpp
         ../platform/windows/renderer_batching/geometry.cpp)
     target_include_directories(atlas_renderer_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests/platform/windows/renderer_batching)

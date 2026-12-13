@@ -10,6 +10,46 @@ from scripts.ci.owned_products import validate_products, write_product
 from scripts.ci.owned_reuse import adopt_product, record_product
 
 
+def test_pr_batches_only_one_trusted_run_and_leaves_other_products_to_build(monkeypatch):
+    """A download cannot mix artifact IDs from different producer runs."""
+    from scripts.ci import pr_products
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "30")
+    keys = {"jobs": "a", "memory": "b", "diagnostics": "c", "ipc": "d"}
+    monkeypatch.setattr(pr_products, "current_keys", lambda *args: keys)
+
+    def find(fetch, repository, name, configure, configuration, key, current_run):
+        """Return two compatible products, an older product and a miss."""
+        if name == "ipc":
+            return {}
+        return {"run-id": "10" if name == "memory" else "20", "artifact-id": key}
+
+    monkeypatch.setattr(pr_products, "find_product", find)
+    products = pr_products.lookup(list(keys), "windows-msvc", "Debug")
+    assert set(products) == {"jobs", "diagnostics"}
+    assert products["diagnostics"]["key"] == "c"
+
+
+@pytest.mark.parametrize("intact", [True, False], ids=["verified", "corrupt"])
+def test_pr_imports_only_intact_prerequisites(product, tmp_path, monkeypatch, intact):
+    """A failed import returns to the profile build without exposing unverified headers."""
+    from scripts.ci.pr_products import restore
+
+    root, _, _ = product
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_SHA", "def")
+    monkeypatch.setenv("GITHUB_RUN_ID", "20")
+    if not intact:
+        (root / "include/generated.hpp").write_text("bad", encoding="utf-8")
+    candidates = {"jobs": {"key": "key", "revision": "abc", "run-id": "10"}}
+    hits = restore(root, candidates, "windows-msvc", "Debug")
+    assert hits == ({"jobs"} if intact else set())
+    assert (tmp_path / "build/owned/include/generated.hpp").exists() == intact
+    if intact:
+        validate_products("build/owned", ["jobs"], "windows-msvc", "Debug", "def", "20")
+
+
 @pytest.fixture
 def product(tmp_path):
     """Create a relocatable product with a generated header and original provenance."""

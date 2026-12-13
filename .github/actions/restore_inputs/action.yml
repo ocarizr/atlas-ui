@@ -2,7 +2,7 @@ name: Restore compiled inputs
 description: Restore exact vendor identities and current-run Atlas library products.
 inputs:
   component:
-    description: component
+    description: Space-separated components supplied by this build
     required: true
   configure:
     description: configure
@@ -14,8 +14,8 @@ inputs:
     description: keys
     required: true
   upstream:
-    description: upstream
-    required: true
+    description: Delivery producer outputs. Profile jobs consume the current run directly.
+    default: '{}'
 runs:
   using: composite
   steps:
@@ -32,7 +32,7 @@ runs:
       name: vendor-testing-${{ fromJSON(inputs.keys).testing }}
       path: build/vendor/testing
       github-token: ${{ github.token }}
-      run-id: ${{ fromJSON(inputs.upstream)['vendor-testing'].outputs.run-id }}
+      run-id: ${{ fromJSON(inputs.upstream)['vendor-testing'].outputs.run-id || github.run_id }}
   - name: Restore memory dependency product
     if: ${{ contains(fromJSON(steps.plan.outputs.groups), 'memory') }}
     uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -40,7 +40,7 @@ runs:
       name: vendor-memory-${{ fromJSON(inputs.keys).memory }}
       path: build/vendor/memory
       github-token: ${{ github.token }}
-      run-id: ${{ fromJSON(inputs.upstream)['vendor-memory'].outputs.run-id }}
+      run-id: ${{ fromJSON(inputs.upstream)['vendor-memory'].outputs.run-id || github.run_id }}
   - name: Restore content dependency product
     if: ${{ contains(fromJSON(steps.plan.outputs.groups), 'content') }}
     uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -48,7 +48,7 @@ runs:
       name: vendor-content-${{ fromJSON(inputs.keys).content }}
       path: build/vendor/content
       github-token: ${{ github.token }}
-      run-id: ${{ fromJSON(inputs.upstream)['vendor-content'].outputs.run-id }}
+      run-id: ${{ fromJSON(inputs.upstream)['vendor-content'].outputs.run-id || github.run_id }}
   - name: Restore media dependency product
     if: ${{ contains(fromJSON(steps.plan.outputs.groups), 'media') }}
     uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -56,7 +56,7 @@ runs:
       name: vendor-media-${{ fromJSON(inputs.keys).media }}
       path: build/vendor/media
       github-token: ${{ github.token }}
-      run-id: ${{ fromJSON(inputs.upstream)['vendor-media'].outputs.run-id }}
+      run-id: ${{ fromJSON(inputs.upstream)['vendor-media'].outputs.run-id || github.run_id }}
   - name: Restore ipc dependency product
     if: ${{ contains(fromJSON(steps.plan.outputs.groups), 'ipc') }}
     uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -64,7 +64,7 @@ runs:
       name: vendor-ipc-${{ fromJSON(inputs.keys).ipc }}
       path: build/vendor/ipc
       github-token: ${{ github.token }}
-      run-id: ${{ fromJSON(inputs.upstream)['vendor-ipc'].outputs.run-id }}
+      run-id: ${{ fromJSON(inputs.upstream)['vendor-ipc'].outputs.run-id || github.run_id }}
   - name: Restore graphics dependency product
     if: ${{ contains(fromJSON(steps.plan.outputs.groups), 'graphics') }}
     uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -72,7 +72,7 @@ runs:
       name: vendor-graphics-${{ fromJSON(inputs.keys).graphics }}
       path: build/vendor/graphics
       github-token: ${{ github.token }}
-      run-id: ${{ fromJSON(inputs.upstream)['vendor-graphics'].outputs.run-id }}
+      run-id: ${{ fromJSON(inputs.upstream)['vendor-graphics'].outputs.run-id || github.run_id }}
   - name: Restore same-run compiled libraries
     uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
     with:
