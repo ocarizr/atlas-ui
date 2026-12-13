@@ -4,9 +4,9 @@
 
 Streaming infrastructure is the sole application-managed filesystem boundary: content, configuration, catalogs, codecs and rendering/audio consumers do not independently open files. Composition roots register sources and asset IDs. Build tools and isolated test-fixture setup are outside this running-application contract. The API exposes reads only; no storage write adapter is implemented.
 
-Consumers request an asset ID, offset and exact byte count. They receive owned
-immutable bytes or an error. Typed mounts support memory, loose files and
-plain asset bundles.
+Consumers receive owned immutable bytes or an error. Typed mounts support
+metadata lookup, exact ranges and bounded full-asset reads by stable asset ID
+across memory, loose files and plain asset bundles.
 
 ## Read contract
 
@@ -80,9 +80,12 @@ The [bundle backend](asset_bundles.md#mount-and-read-transactions) applies these
 generation checks to a single manifest and its member files. Logical requests
 can span encoded chunks in different files without exposing paths to consumers.
 The mount validates metadata through streaming before accepting requests.
-Full-asset renderer requests currently require caller-provided encoded byte counts. See the
-[streaming API](../libs/streaming/README.md) for quotas, cancellation, diagnostics
-and grain selection; unresolved work is tracked in
+`catalog_streamer::metadata` returns the typed reference, logical byte length,
+revision and mount generation from the mounted catalog without opening storage
+or consuming read capacity. `catalog_streamer::read_full` resolves the extent
+internally using a caller-supplied byte ceiling and the usual streamer quotas.
+See the [streaming API](../libs/streaming/README.md) for quotas, cancellation,
+diagnostics and grain selection. Unresolved work is tracked in
 [Streaming](https://github.com/ocarizr/atlas-ui/issues/25).
 
 The [Windows file read study](streaming_file_read_study.md) measures per-read

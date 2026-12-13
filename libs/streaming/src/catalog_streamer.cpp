@@ -191,6 +191,13 @@ assets::asset_info catalog_streamer::describe(assets::asset_ref reference) const
     return impl_->metadata.resolve(reference);
 }
 
+/// @brief Stamp the logical extent from the same immutable catalog lookup.
+asset_metadata catalog_streamer::metadata(assets::asset_ref reference) const
+{
+    const auto info = describe(reference);
+    return {{info.reference, info.revision, impl_->generation}, info.byte_size};
+}
+
 /// @brief Check the exact reference before returning whether its logical bytes are prepared.
 bool catalog_streamer::is_prepared(assets::asset_ref reference) const
 {
@@ -206,29 +213,53 @@ bool catalog_streamer::is_prepared(assets::asset_ref reference) const
 /// @brief Use the same publication identity for metadata-only dependencies and reads.
 read_stamp catalog_streamer::stamp(assets::asset_ref reference) const
 {
-    const auto info = describe(reference);
-    return {info.reference, info.revision, impl_->generation};
+    return metadata(reference).stamp;
 }
 
 /// @brief Check the logical extent before translating to the raw backing offset.
 std::future<void> catalog_streamer::read(typed_read_request request,
                                          typed_read_completion completion, read_options options)
 {
-    const auto info = describe(request.reference);
-    if (!completion || (request.expected_revision && request.expected_revision != info.revision))
+    return read_resolved(request, metadata(request.reference), std::move(completion),
+                         std::move(options));
+}
+
+/// @brief Check the caller's ceiling before narrowing the logical length to a read size.
+std::future<void> catalog_streamer::read_full(full_read_request request,
+                                              typed_read_completion completion,
+                                              read_options options)
+{
+    const auto asset = metadata(request.reference);
+    if (asset.byte_size > request.max_bytes)
+    {
+        throw std::length_error("Full read exceeds the caller byte limit: " +
+                                assets::format_id(request.reference.id));
+    }
+
+    return read_resolved({request.reference, 0, static_cast<std::size_t>(asset.byte_size),
+                          request.expected_revision},
+                         asset, std::move(completion), std::move(options));
+}
+
+/// @brief Share validation and delivery across exact-range and full-asset requests.
+std::future<void> catalog_streamer::read_resolved(typed_read_request request, asset_metadata asset,
+                                                  typed_read_completion completion,
+                                                  read_options options)
+{
+    if (!completion ||
+        (request.expected_revision && request.expected_revision != asset.stamp.revision))
     {
         throw std::invalid_argument("Missing typed read callback or stale revision: " +
                                     assets::format_id(request.reference.id));
     }
 
-    if (request.offset > info.byte_size || request.size > info.byte_size - request.offset)
+    if (request.offset > asset.byte_size || request.size > asset.byte_size - request.offset)
     {
         throw std::out_of_range("Typed read exceeds logical asset extent: " +
                                 assets::format_id(request.reference.id));
     }
 
-    const read_stamp stamp{info.reference, info.revision, impl_->generation};
-    auto deliver = [stamp, complete = std::move(completion)](read_result result)
+    auto deliver = [stamp = asset.stamp, complete = std::move(completion)](read_result result)
     {
         complete(stamp, std::move(result));
     };

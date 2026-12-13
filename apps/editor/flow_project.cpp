@@ -74,8 +74,9 @@ void load_flow_module(editor_view& view, assets::asset_ref entry, const assets::
             throw std::invalid_argument("Missing callable module catalog dependency");
         }
 
-        const auto info = storage.describe(reference);
-        if (!info.byte_size || info.byte_size > scripting::session_limits{}.max_source_bytes)
+        const auto info = storage.metadata(reference);
+        const auto maximum = scripting::session_limits{}.max_source_bytes;
+        if (!info.byte_size || info.byte_size > maximum)
         {
             throw std::length_error("Callable source exceeds the Lua source budget");
         }
@@ -83,12 +84,12 @@ void load_flow_module(editor_view& view, assets::asset_ref entry, const assets::
         std::optional<streaming::read_result> result;
         streaming::read_stamp stamp{};
         storage
-            .read({reference, 0, static_cast<std::size_t>(info.byte_size), info.revision},
-                  [&](auto completed, auto data)
-                  {
-                      stamp = completed;
-                      result.emplace(std::move(data));
-                  })
+            .read_full({reference, maximum, info.stamp.revision},
+                       [&](auto completed, auto data)
+                       {
+                           stamp = completed;
+                           result.emplace(std::move(data));
+                       })
             .get();
         if (!result || !storage.accepts(stamp))
         {
@@ -102,7 +103,7 @@ void load_flow_module(editor_view& view, assets::asset_ref entry, const assets::
 
         const auto& bytes = *std::get<std::shared_ptr<const streaming::asset_bytes>>(*result);
         sources.push_back({assets::format_id(reference.id),
-                           info.revision,
+                           stamp.revision,
                            "@" + record->source.path,
                            {reinterpret_cast<const char*>(bytes.data()), bytes.size()}});
         pending.insert(pending.end(), record->dependencies.begin(), record->dependencies.end());
