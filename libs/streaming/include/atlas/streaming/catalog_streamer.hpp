@@ -72,6 +72,21 @@ struct read_stamp
     std::uint64_t mount_generation{}; ///< Distinguishes replacement mounts even at equal revision.
 };
 
+/// @brief Logical metadata for one immutable mount, independent of its backing storage.
+struct asset_metadata
+{
+    read_stamp stamp;          ///< Typed persistent identity, revision and mount generation.
+    std::uint64_t byte_size{}; ///< Logical payload length in bytes.
+};
+
+/// @brief Read an entire typed asset within an explicit caller budget.
+struct full_read_request
+{
+    assets::asset_ref reference;       ///< Identity and expected type.
+    std::size_t max_bytes{};           ///< Inclusive byte ceiling; zero permits empty assets.
+    std::uint64_t expected_revision{}; ///< Zero accepts the mounted revision.
+};
+
 /// @brief Ready callback owns its result and carries the generation to the publication owner.
 using typed_read_completion = std::function<void(read_stamp, read_result)>;
 
@@ -95,6 +110,8 @@ class catalog_streamer
 
     /// @brief Resolve typed metadata without exposing a path or a backing key.
     [[nodiscard]] assets::asset_info describe(assets::asset_ref reference) const;
+    /// @brief Resolve the mounted logical length and stamp without I/O or read admission.
+    [[nodiscard]] asset_metadata metadata(assets::asset_ref reference) const;
     /// @brief Return whether the mounted payload uses the type's prepared representation.
     [[nodiscard]] bool is_prepared(assets::asset_ref reference) const;
     /// @brief Capture typed revision and mount identity without acquiring payload bytes.
@@ -102,12 +119,19 @@ class catalog_streamer
     /// @brief Validate logical range and revision before admitting the underlying read.
     std::future<void> read(typed_read_request request, typed_read_completion completion,
                            read_options options = {});
+    /// @brief Acquire the whole payload as one bounded, stamped read using the same quotas.
+    std::future<void> read_full(full_read_request request, typed_read_completion completion,
+                                read_options options = {});
     /// @brief Check the stamp against the current mount on the resource publication owner.
     [[nodiscard]] bool accepts(read_stamp stamp) const noexcept;
     /// @brief Stop admission and drain accepted callbacks on the coordinator.
     void shutdown();
 
   private:
+    /// @brief Admit an already resolved logical range through its mounted storage route.
+    std::future<void> read_resolved(typed_read_request request, asset_metadata asset,
+                                    typed_read_completion completion, read_options options);
+
     struct impl;                 ///< Validated immutable routes and native storage owner.
     std::unique_ptr<impl> impl_; ///< Private mount implementation.
 };

@@ -25,7 +25,24 @@ TEST(bundle_streaming, resolves_equivalent_ranges_across_members)
     catalog_streamer packaged{pool, bundle_mount{directory, "manifest.bin"}};
     for (auto* mount : {&loose, &memory, &packaged})
     {
-        EXPECT_EQ(mount->describe(reference).byte_size, logical.size());
+        const auto metadata = mount->metadata(reference);
+        EXPECT_EQ(metadata.byte_size, logical.size());
+        EXPECT_EQ(metadata.stamp.reference, reference);
+        EXPECT_EQ(metadata.stamp.revision, 7U);
+        EXPECT_TRUE(mount->accepts(metadata.stamp));
+        mount
+            ->read_full({reference, logical.size(), 7},
+                        [metadata, logical](read_stamp stamp, const read_result& result)
+                        {
+                            EXPECT_EQ(stamp.reference, metadata.stamp.reference);
+                            EXPECT_EQ(stamp.revision, metadata.stamp.revision);
+                            EXPECT_EQ(stamp.mount_generation, metadata.stamp.mount_generation);
+                            ASSERT_TRUE(
+                                std::holds_alternative<std::shared_ptr<const asset_bytes>>(result));
+                            EXPECT_EQ(*std::get<std::shared_ptr<const asset_bytes>>(result),
+                                      (asset_bytes{logical.begin(), logical.end()}));
+                        })
+            .get();
         mount
             ->read({reference, 7, 12, 7},
                    [mount, logical](read_stamp stamp, const read_result& result)
@@ -55,6 +72,14 @@ TEST(bundle_streaming, resolves_equivalent_ranges_across_members)
                  std::out_of_range);
     EXPECT_THROW(packaged.read({reference, 19, 0, 6}, callback), std::invalid_argument);
     std::filesystem::remove(directory / "bundle_2.bin");
+    EXPECT_EQ(packaged.metadata(reference).byte_size, logical.size());
+    packaged
+        .read_full({empty, 0},
+                   [](read_stamp, const read_result& result)
+                   {
+                       EXPECT_TRUE(std::get<std::shared_ptr<const asset_bytes>>(result)->empty());
+                   })
+        .get();
     for (const typed_read_request request : {typed_read_request{empty, 0, 0}, {reference, 19, 0}})
     {
         packaged
@@ -182,22 +207,22 @@ TEST(bundle_streaming, cancels_between_chunks_and_reuses_admission)
                            buffers};
     const auto reference = fixture_reference();
     mount
-        .read({reference, 0, 19},
-              [](read_stamp, const read_result& result)
-              {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               jobs::job_cancelled);
-              },
-              {.cancellation = buffers->cancellation.get_token()})
+        .read_full({reference, 19},
+                   [](read_stamp, const read_result& result)
+                   {
+                       ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
+                       EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
+                                    jobs::job_cancelled);
+                   },
+                   {.cancellation = buffers->cancellation.get_token()})
         .get();
     ASSERT_TRUE(buffers->cancellation.stop_requested());
     mount
-        .read({reference, 0, 19},
-              [](read_stamp, const read_result& result)
-              {
-                  EXPECT_EQ(std::get<std::shared_ptr<const asset_bytes>>(result)->size(), 19U);
-              })
+        .read_full({reference, 19},
+                   [](read_stamp, const read_result& result)
+                   {
+                       EXPECT_EQ(std::get<std::shared_ptr<const asset_bytes>>(result)->size(), 19U);
+                   })
         .get();
 }
 

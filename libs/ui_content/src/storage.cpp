@@ -42,8 +42,8 @@ std::string acquire(assets::asset_info asset, std::size_t maximum, const constru
     std::optional<streaming::read_result> result;
     streaming::read_stamp stamp{};
     options.storage
-        .read(
-            {asset.reference, 0, static_cast<std::size_t>(asset.byte_size), asset.revision},
+        .read_full(
+            {asset.reference, maximum, asset.revision},
             [&](streaming::read_stamp completed, streaming::read_result data)
             {
                 stamp = completed;

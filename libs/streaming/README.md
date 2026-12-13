@@ -2,8 +2,7 @@
 
 `atlas::streaming` is the exclusive running-application storage boundary. Consumers
 request logical asset ranges and receive immutable owned bytes or an acquisition
-exception. Memory sources and registered loose files are implemented. Bundles,
-compression, caches, writes and complete media playback are not implemented.
+exception. Typed mounts support memory, registered loose files and plain bundles.
 
 ```cpp
 atlas::jobs::job_system pool{4};
@@ -198,6 +197,20 @@ publication. Typed reads use the same ID, revision and logical offset as raw
 sources. The streamer acquires one intersecting stored chunk per logical read at
 a time. A separate temporary byte limit bounds those transfers, while the
 existing resident limit covers the assembled result and any retained outputs.
+
+`catalog_streamer::metadata(reference)` looks up the logical length and publication
+stamp in the immutable mounted catalog. It uses no payload allocation, read slot
+or filesystem access. Missing IDs raise `std::out_of_range` and type mismatches
+raise `std::invalid_argument`.
+
+Use `read_full({reference, max_bytes, expected_revision}, completion, options)`
+to acquire one complete logical asset without supplying its encoded length. The
+ceiling is inclusive, so zero admits only an empty asset. An omitted revision
+accepts the mounted revision. Exceeding the caller ceiling or the streamer's
+per-read ceiling raises `std::length_error` before I/O or callback dispatch.
+Request, resident and bundle temporary limits still apply. Exact-range and full
+reads share cancellation, ready callbacks and the publication stamp checked by
+`accepts` on the current mount.
 
 ## Validation and remaining gates
 

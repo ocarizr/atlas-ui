@@ -163,6 +163,37 @@ TEST(typed_catalog_streaming, RejectsIncompleteOrStaleMountAndInvalidRead)
     EXPECT_FALSE(called.load());
 }
 
+/// @brief Failed resolution and oversize requests never admit work or invoke the callback.
+TEST(typed_catalog_streaming, RejectsInvalidFullReadsBeforeAdmission)
+{
+    jobs::job_system pool{1};
+    const auto catalog = example_catalog();
+    const auto reference = catalog.document().records.front().reference;
+    catalog_streamer mount{pool, catalog, packed(catalog), {.max_read_bytes = 4}};
+    catalog_streamer small{pool, catalog, packed(catalog), {.max_read_bytes = 3}};
+    ASSERT_FALSE(small.accepts(mount.metadata(reference).stamp));
+    EXPECT_EQ(small.metadata(reference).byte_size, 4U);
+    const assets::asset_ref wrong_type{reference.id, assets::asset_type::texture};
+    const assets::asset_ref missing{{reference.id.space, 2}, reference.type};
+    std::atomic_bool called{};
+    const auto callback = [&](read_stamp, const read_result&)
+    {
+        called = true;
+    };
+    EXPECT_THROW((void)mount.metadata(missing), std::out_of_range);
+    EXPECT_THROW((void)mount.metadata(wrong_type), std::invalid_argument);
+    EXPECT_THROW(mount.read_full({missing, 4}, callback), std::out_of_range);
+    EXPECT_THROW(mount.read_full({wrong_type, 4}, callback), std::invalid_argument);
+    EXPECT_THROW(mount.read_full({reference, 4, 2}, callback), std::invalid_argument);
+    EXPECT_THROW(mount.read_full({reference, 4}, {}), std::invalid_argument);
+    EXPECT_THROW(mount.read_full({reference, 3}, callback), std::length_error);
+    EXPECT_THROW(small.read_full({reference, 4}, callback), std::length_error);
+    mount.shutdown();
+    small.shutdown();
+    EXPECT_THROW(mount.read_full({reference, 4}, callback), std::logic_error);
+    EXPECT_FALSE(called.load());
+}
+
 /// @brief Loose preparation fails before publication if the root or source is unavailable.
 TEST(typed_catalog_streaming, RejectsUnauthorizedAndMissingLooseSources)
 {

@@ -3,6 +3,7 @@
 #include "material_validation.hpp"
 #include "prepared_binary.hpp"
 #include "prepared_flow_loader.hpp"
+#include <algorithm>
 #include <atlas/mvvm_content/document.hpp>
 #include <atlas/ui_content/flow.hpp>
 #include <chrono>
@@ -130,26 +131,25 @@ class stream_load final : public flow_load
     /// @brief Reserve only a bounded exact read. The worker moves bytes and exits.
     void begin(assets::asset_ref source)
     {
-        const auto info = options_.storage.describe(source);
+        const auto info = options_.storage.metadata(source);
         const auto maximum = contract_ && assets::is_ui(source.type) ? detail::max_prepared_bytes
                                                                      : limit(source.type);
-        if (!info.byte_size || info.byte_size > maximum ||
-            info.byte_size > max_bootstrap_bytes - admitted_)
+        const auto budget = std::min(maximum, max_bootstrap_bytes - admitted_);
+        if (!info.byte_size || info.byte_size > budget)
         {
             throw std::length_error("Flow bootstrap exceeds its byte budget");
         }
 
-        const auto size = static_cast<std::size_t>(info.byte_size);
-        admitted_ += size;
         slot_ = std::make_shared<delivery>();
-        read_ = options_.storage.read(
-            {source, 0, size, info.revision},
+        read_ = options_.storage.read_full(
+            {source, budget, info.stamp.revision},
             [out = slot_](streaming::read_stamp stamp, streaming::read_result result)
             {
                 out->stamp = stamp;
                 out->result = std::move(result);
             },
             options_.reads);
+        admitted_ += static_cast<std::size_t>(info.byte_size);
     }
 
     /// @brief Match an independently stored view against the Flow dependency contract.
