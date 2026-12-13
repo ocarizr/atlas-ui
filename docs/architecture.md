@@ -40,7 +40,8 @@ requirements.
 `atlas_game` and `atlas_editor` currently share a generic rendering demonstration.
 The editor has no authoring state or preview session implementation. Existing IPC
 bootstrap linkage does not mean that isolated preview/frame transport exists.
-`atlas_cook` and `atlas_package` expose placeholder tool entry points.
+The [offline content tools](assets.md#packaging-boundary) prepare project
+assets and assemble relocatable plain bundles.
 
 ## Native boundary
 

@@ -37,6 +37,7 @@ def test_mvvm_changes_validate_adapters_without_retesting_upstream_libraries():
         "editor-flow",
         "editor",
         "game",
+        "tools",
     }
     assert select_components(configuration, ["libs/mvvm_content/src/xml_read.cpp"]) == {
         "mvvm-content",
@@ -45,4 +46,5 @@ def test_mvvm_changes_validate_adapters_without_retesting_upstream_libraries():
         "editor-flow",
         "editor",
         "game",
+        "tools",
     }

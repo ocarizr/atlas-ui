@@ -465,16 +465,23 @@ components:
     paths:
     - tools/**
     - tests/content_tools/**
+    - apps/common/project_assets.*
     depends_on:
     - content
     - application
+    - asset-bundles
     build_targets:
     - atlas_cook
     - atlas_package
+    - atlas_content_tools_verify
     test_labels:
     - tools
     build_requires:
     - application
+    - asset-bundles
+    - streaming
+    - ui-content
+    - mvvm-content
     vendors:
     - memory
     - ipc

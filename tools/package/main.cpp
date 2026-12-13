@@ -4,11 +4,11 @@
  * composition.
  */
 
-#include <atlas/application/entry_point.hpp>
+#include "../content/commands.hpp"
 
 /// @brief Forward process arguments into this executable's composition root and return its exit
 /// status.
 int main(int argc, char** argv)
 {
-    return atlas::application::run_tool(atlas::application::tool_kind::package, argc, argv);
+    return atlas::content_tools::run(argc, argv, atlas::content_tools::package, false);
 }

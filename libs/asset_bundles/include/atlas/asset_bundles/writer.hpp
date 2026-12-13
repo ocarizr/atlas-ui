@@ -50,6 +50,10 @@ struct package
     bool operator==(const package&) const = default; ///< Exact build equality.
 };
 
+/// @brief Validate the selected payloads and placement without allocating bundle members.
+void validate_inputs(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
+                     std::span<const payload> inputs, options profile = {});
+
 /// @brief Construct privately and validate before returning. Reject invalid inputs with
 /// invalid_argument.
 [[nodiscard]] package write(const assets::catalog& snapshot,

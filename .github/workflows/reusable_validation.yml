@@ -427,6 +427,10 @@ jobs:
     - vendor-content
     - vendor-memory
     - application
+    - asset-bundles
+    - streaming
+    - ui-content
+    - mvvm-content
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'tools') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
