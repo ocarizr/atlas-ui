@@ -74,6 +74,9 @@ imports. Legacy string-keyed `loose_file_asset` registrations continue to
 resolve the path on each read. A composition root can register a `file_snapshot`
 when it needs version checks on a string-keyed read.
 
+The [bundle design](asset_bundles.md#mount-and-read-transactions) applies these
+generation checks to a single manifest and its member files. Logical requests
+can span encoded chunks in different files without exposing paths to consumers.
 There is no bundle backend, storage-priority scheduler,
 idle-handle cache or aggregate decoded-media budget. Full-asset renderer requests
 currently require caller-provided encoded byte counts. See the

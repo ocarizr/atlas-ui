@@ -64,11 +64,11 @@ Gameplay, physics and a world/entity editor are outside the implementation scope
 No additional OS, graphics backend or production-scale performance guarantee is
 advertised by the current Windows validation.
 
-Asset management shares a persistent identity contract across authoring and
-packaged content. The editor's loose-source catalog and the runtime bundle
-manifest resolve the same asset ID; temporary image/GPU handles have separate
-lifetimes. The database, stable-ID mapping, bundle format and transforms are
-planned rather than implemented. See [assets and storage](assets.md).
+The [asset catalog](assets.md) provides persistent typed IDs and validated
+snapshots for loose and prepared mounts. Temporary image and GPU handles have
+separate lifetimes. The [bundle design](asset_bundles.md) preserves these IDs
+in a packaged manifest. Bundle writing, mounting and storage transforms remain
+unimplemented.
 
 Outstanding delivery scope and acceptance criteria live in
 [repository milestones](https://github.com/ocarizr/atlas-ui/milestones).

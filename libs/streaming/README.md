@@ -190,12 +190,11 @@ Further work includes bundle indexes/ranges, storage priority,
 cache/prefetch policy, handle reuse, storage timing/telemetry adapters and a
 workload-specific performance gate. Bounded concurrency is not a measured disk
 speedup claim; tune the cap on representative devices and assets.
-The bundle format has not been defined: bundle reading and bundle-aware cooking/
-assembly depend on a reviewed format contract and are deferred. Continue with
-registered loose assets; memory sources remain supported. Do not assume a temporary
-bundle layout in consumers. Format decisions and independent follow-ups are tracked
-in the bundle dependency section of the design below.
-See the [design and implementation sequence](../../docs/streaming.md).
+
+The [bundle design](../../docs/asset_bundles.md) maps typed logical ranges to
+encoded chunks through one package manifest. The existing raw routes support
+registered memory and loose files. Bundle decoding and mounting remain future
+work behind the same [streaming boundary](../../docs/streaming.md).
 
 ## Validation and remaining gates
 
