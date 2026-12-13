@@ -32,6 +32,7 @@ def test_mvvm_changes_validate_adapters_without_retesting_upstream_libraries():
         "ui-mvvm",
         "scripting",
         "ui-scripting",
+        "asset-bundles",
         "ui-content",
         "editor-flow",
         "editor",
@@ -39,6 +40,7 @@ def test_mvvm_changes_validate_adapters_without_retesting_upstream_libraries():
     }
     assert select_components(configuration, ["libs/mvvm_content/src/xml_read.cpp"]) == {
         "mvvm-content",
+        "asset-bundles",
         "ui-content",
         "editor-flow",
         "editor",

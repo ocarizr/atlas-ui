@@ -22,6 +22,13 @@ components:
     test_labels: [localization]
     build_requires: [diagnostics]
     vendors: [testing, content]
+  asset-bundles:
+    paths: [libs/asset_bundles/**, tests/asset_bundles/**]
+    depends_on: [asset-catalog, ui-content, mvvm-content]
+    build_targets: [atlas_asset_bundles, atlas_asset_bundles_tests]
+    test_labels: [asset-bundles]
+    build_requires: [asset-catalog, ui-content, mvvm-content]
+    vendors: [testing, content]
   asset-catalog:
     paths:
     - libs/asset_catalog/**
@@ -773,6 +780,7 @@ global_paths:
 documentation_paths:
 - libs/accessibility/README.md
 - libs/accessibility_host/README.md
+- libs/asset_bundles/README.md
 - libs/asset_catalog/README.md
 - libs/scripting/README.md
 - libs/ui_scripting/README.md

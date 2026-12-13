@@ -1,9 +1,9 @@
 # Versioned asset bundles
 
 This is the design contract for [#82](https://github.com/ocarizr/atlas-ui/issues/82).
-It defines the v1 data model and observable behavior. There is no released wire
-format or bundle backend. The [compatibility fixtures](asset_bundle_fixtures.md)
-define what the writer and reader must agree on before either ships.
+The [offline writer](../libs/asset_bundles/README.md) implements the
+[plain 1.0 wire format](asset_bundle_wire.md). The [compatibility fixtures](asset_bundle_fixtures.md)
+also define runtime requirements for the future streaming backend.
 
 ## One package, one index
 

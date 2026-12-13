@@ -167,6 +167,6 @@ per package. It maps the same persistent typed IDs to logical chunks in one
 or more binary files. The [compatibility fixtures](asset_bundle_fixtures.md)
 show context grouping, file rollover and an exact read spanning two files.
 Unencrypted payloads require reversible encoding. Compression and authenticated
-encryption are independent future capabilities. The wire layout, algorithms,
-writer and runtime backend remain open work under
-[Content](https://github.com/ocarizr/atlas-ui/issues/29).
+encryption are independent future capabilities. The [offline writer](../libs/asset_bundles/README.md)
+produces and validates [plain 1.0 packages](asset_bundle_wire.md) in memory.
+The runtime backend remains under [#84](https://github.com/ocarizr/atlas-ui/issues/84).

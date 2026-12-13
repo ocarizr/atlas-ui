@@ -1,0 +1,62 @@
+/**
+ * @file
+ * @brief Deterministic offline package construction from one catalog snapshot.
+ */
+#pragma once
+#include <atlas/assets/catalog.hpp>
+#include <cstddef>
+#include <span>
+
+namespace atlas::asset_bundles
+{
+using buffer = std::vector<std::byte>; ///< Owned binary output.
+/// @brief Select original bytes or the type's validated prepared envelope.
+enum class representation : std::uint8_t
+{
+    original, ///< Unmodified logical source.
+    prepared  ///< Validated typed binary envelope.
+};
+
+/// @brief One borrowed generation in the exact root closure, stable throughout the call.
+struct payload
+{
+    assets::asset_ref source;                       ///< Typed catalog identity.
+    std::uint64_t revision;                         ///< Expected authored revision.
+    std::span<const std::byte> bytes;               ///< Original or prepared logical bytes.
+    std::string_view context{};                     ///< Placement key, compared bytewise.
+    representation form = representation::original; ///< Stored representation before encoding.
+};
+
+/// @brief Physical placement limits including headers and padding.
+struct options
+{
+    std::uint64_t chunk_bytes = 65536;     ///< Logical bytes per full chunk.
+    std::uint64_t member_bytes = 67108864; ///< Maximum encoded member length.
+};
+
+/// @brief One relocatable member.
+struct member
+{
+    std::string name;                               ///< Portable filename.
+    buffer bytes;                                   ///< Header and encoded payload.
+    bool operator==(const member&) const = default; ///< Exact physical equality.
+};
+
+/// @brief Complete value owned by the caller after successful validation.
+struct package
+{
+    buffer manifest;                                 ///< Single binary route index.
+    std::vector<member> members;                     ///< Files ordered by member ID.
+    bool operator==(const package&) const = default; ///< Exact build equality.
+};
+
+/// @brief Construct privately and validate before returning. Reject invalid inputs with
+/// invalid_argument.
+[[nodiscard]] package write(const assets::catalog& snapshot,
+                            std::span<const assets::asset_ref> roots,
+                            std::span<const payload> inputs, options profile = {});
+/// @brief Verify exact canonical output against trusted build inputs without trusting file fields.
+void validate(const package& candidate, const assets::catalog& snapshot,
+              std::span<const assets::asset_ref> roots, std::span<const payload> inputs,
+              options profile = {});
+} // namespace atlas::asset_bundles

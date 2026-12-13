@@ -205,6 +205,16 @@ jobs:
       matrix: ${{ toJSON(fromJSON(needs.plan.outputs.matrices)['editor-flow']) }}
       keys: ${{ needs.plan.outputs.keys }}
       upstream: ${{ toJSON(needs) }}
+  asset-bundles:
+    needs: [plan, vendor-testing, vendor-content, asset-catalog, ui-content, mvvm-content]
+    if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'asset-bundles') }}
+    uses: ./.github/workflows/reusable_build.yml
+    with:
+      component: asset-bundles
+      version: ${{ inputs.version }}
+      matrix: ${{ toJSON(fromJSON(needs.plan.outputs.matrices)['asset-bundles']) }}
+      keys: ${{ needs.plan.outputs.keys }}
+      upstream: ${{ toJSON(needs) }}
   ui-content:
     needs: [plan, vendor-testing, vendor-content, streaming, mvvm-content, ui-mvvm, ui-scripting]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'ui-content') }}
@@ -621,6 +631,7 @@ jobs:
     - ui-scripting
     - ui-content
     - jobs-diagnostics
+    - asset-bundles
     - jobs-benchmark
     - asset-catalog
     - streaming

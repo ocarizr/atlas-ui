@@ -1,0 +1,8 @@
+add_library(atlas_asset_bundles STATIC src/writer.cpp src/plan.cpp)
+add_library(atlas::asset_bundles ALIAS atlas_asset_bundles)
+target_compile_features(atlas_asset_bundles PUBLIC cxx_std_20)
+target_include_directories(atlas_asset_bundles PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
+target_link_libraries(atlas_asset_bundles PUBLIC atlas::asset_catalog PRIVATE atlas::ui_content atlas::mvvm_content)
+atlas_configure_target(atlas_asset_bundles)
+atlas_export_library(atlas_asset_bundles asset_bundles asset_bundles)
