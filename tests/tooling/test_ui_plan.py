@@ -42,6 +42,7 @@ def test_command_changes_do_not_select_unrelated_consumers(ui_configuration, pat
         "ui",
         "ui-mvvm",
         "ui-scripting",
+        "asset-bundles",
         "ui-content",
         "ui-renderer",
         "ui-images",
@@ -64,6 +65,7 @@ def test_ui_imports_the_shared_jobs_and_diagnostics_prerequisites(ui_configurati
 def test_authoring_validates_hosts_and_restores_only_composition_inputs(ui_configuration):
     """Validate the hosts that load XML and keep their dependencies out of composition."""
     assert select_components(ui_configuration, ["libs/ui_content/src/instance.cpp"]) == {
+        "asset-bundles",
         "ui-content",
         "editor-flow",
         "editor",

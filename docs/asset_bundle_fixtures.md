@@ -67,10 +67,12 @@ stale expected revision fails even for zero bytes.
 
 ## Compatibility gates
 
-Before implementing the [writer](https://github.com/ocarizr/atlas-ui/issues/83)
-and [reader](https://github.com/ocarizr/atlas-ui/issues/84), review the wire
-specification and freeze independently verified manifest and member bytes for
-each supported profile. Keep expected inputs, decoded outputs, checks and
+The [frozen plain 1.0 bytes](../tests/asset_bundles/plain_v1.hpp) use the
+[wire specification](asset_bundle_wire.md) and the inputs above. Independent
+Python struct packing and FNV-1a calculations establish the expected bytes.
+The 64-byte header shifts each physical offset by 32 bytes. A 96-byte ceiling
+produces lengths 92, 68 and 76. At 100 bytes the final locale chunk fits exactly.
+Freeze independent bytes before adding another profile. Keep expected inputs, decoded outputs, checks and
 rejection cases alongside the versioned fixtures. Never regenerate expected
 bytes with the implementation under test. Add new fixtures when a version
 changes and retain earlier ones with explicit acceptance or rejection results.
