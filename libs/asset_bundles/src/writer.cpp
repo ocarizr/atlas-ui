@@ -60,7 +60,7 @@ buffer encode(bytes source)
     constexpr std::string_view alphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     buffer result;
-    result.reserve(((source.size() + 2) / 3) * 4);
+    result.reserve(encoded_size(source.size()));
     unsigned bits = 0;
     unsigned pending = 0;
     for (auto value : source)
@@ -89,15 +89,15 @@ buffer encode(bytes source)
 
 /// @brief Common framing shared by both file kinds.
 table header(std::string_view magic, std::size_t length, bytes space, std::uint64_t identity,
-             std::uint64_t last)
+             std::uint64_t last, bool compressed)
 {
     table output;
     output.append(std::as_bytes(std::span(magic)));
     output.number<2>(1);
-    output.number<2>(0);
+    output.number<2>(compressed ? 1 : 0);
     output.number(magic == "ATBM" ? 168 : header_size);
     output.number(length);
-    output.number(0);
+    output.number(compressed ? 1 : 0);
     output.append(space);
     output.number(identity);
     output.number(last);
@@ -163,11 +163,14 @@ struct index
         chunks.number(part.offset);
         chunks.number(part.stored);
         chunks.number(check(stored));
-        chunks.number(0);    // Compression absent.
-        chunks.number<4>(1); // Base64.
+        const auto codec = part.frame.empty() ? 0U : 1U;
+        chunks.number<4>(codec);
+        chunks.number<4>(codec); // Codec version.
+        chunks.number<4>(1);     // Base64.
         chunks.number<4>(1);
-        chunks.number(0); // Encryption absent.
-        chunks.number(0); // No parameters or reserved bits.
+        chunks.number(0);                    // Encryption absent.
+        chunks.number<4>(part.frame.size()); // Extent before Base64, zero for plain chunks.
+        chunks.number<4>(0);                 // Reserved.
         ++chunk_count;
     }
 
@@ -183,7 +186,7 @@ struct index
             size += part->data.size();
         }
 
-        auto output = header("ATBM", size, space, identity, 0x1000100000010ULL);
+        auto output = header("ATBM", size, space, identity, 0x1000100000010ULL, layout.compressed);
         std::size_t offset = 168;
         for (std::size_t i = 0; i < tables.size(); ++i)
         {
@@ -220,7 +223,7 @@ template <class File> buffer serialize(const plan& layout, std::span<File> files
         std::size_t ordinal = 0;
         for (const auto& part : item.chunks)
         {
-            const auto encoded = encode(part.bytes);
+            const auto encoded = encode(part.frame.empty() ? part.bytes : bytes(part.frame));
             require(encoded.size() == part.stored, "Wrong encoding length");
             auto i = part.member_index;
             if constexpr (!std::is_const_v<File>)
@@ -252,7 +255,7 @@ template <class File> buffer serialize(const plan& layout, std::span<File> files
     {
         const auto name = "bundle_" + std::to_string(i + 1) + ".bin";
         auto length = layout.lengths[i];
-        auto prefix = header("ATBB", length, space, identity, i + 1);
+        auto prefix = header("ATBB", length, space, identity, i + 1, layout.compressed);
         records.members.number(i + 1);
         records.members.number(length);
         records.members.number(header_size);

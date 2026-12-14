@@ -23,7 +23,7 @@ components:
     build_requires: [diagnostics]
     vendors: [testing, content]
   asset-bundles:
-    paths: [libs/asset_bundles/**, tests/asset_bundles/**]
+    paths: [libs/asset_bundles/**, tests/asset_bundles/**, docs/asset_bundle_compression.md]
     depends_on: [asset-catalog, ui-content, mvvm-content]
     build_targets: [atlas_asset_bundles, atlas_asset_bundles_tests]
     test_labels: [asset-bundles]
@@ -520,6 +520,7 @@ components:
     - tests/platform/windows/streaming/**
     - benchmarks/streaming/**
     - docs/streaming_file_read_study.md
+    - docs/asset_bundle_compression.md
     depends_on:
     - jobs
     - dependencies

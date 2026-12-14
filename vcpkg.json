@@ -17,6 +17,7 @@
     "pugixml",
     "re2",
     "spdlog",
-    "yaml-cpp"
+    "yaml-cpp",
+    "zstd"
   ]
 }

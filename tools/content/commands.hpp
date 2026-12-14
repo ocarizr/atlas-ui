@@ -11,6 +11,7 @@ struct arguments
     std::filesystem::path input;          ///< Project descriptor or cooked generation.
     std::filesystem::path output;         ///< Immutable output generation.
     std::vector<assets::asset_ref> roots; ///< Explicit selection for cooking.
+    bool compress = false;                ///< Opt into the Zstandard bundle profile.
 };
 
 /// @brief Build and publish the versioned cooked directory.

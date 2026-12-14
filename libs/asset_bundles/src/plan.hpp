@@ -30,6 +30,8 @@ struct chunk
     std::size_t stored;
     /// @brief Zero padding immediately before the extent.
     std::size_t padding;
+    /// @brief One independent frame, or empty for a plain chunk.
+    buffer frame;
 };
 
 /// @brief Snapshot provenance paired with a single checked input.
@@ -52,6 +54,8 @@ struct plan
     std::map<assets::asset_id, entry> assets;
     /// @brief Exact lengths in member ID order.
     std::vector<std::size_t> lengths;
+    /// @brief Whether any chunk requires the 1.1 feature flag.
+    bool compressed = false;
     /// @brief Validate the complete selection and preflight every physical allocation.
     plan(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
          std::span<const payload> inputs, options profile);
@@ -59,4 +63,10 @@ struct plan
 
 /// @brief Common header size in bytes.
 inline constexpr std::size_t header_size = 64;
+
+/// @brief Exact extent of the padded Base64 representation.
+constexpr std::size_t encoded_size(std::size_t size)
+{
+    return ((size + 2) / 3) * 4;
+}
 } // namespace atlas::asset_bundles::detail

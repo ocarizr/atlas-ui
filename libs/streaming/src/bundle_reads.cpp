@@ -1,8 +1,8 @@
-/** @file @brief Ready-job verification and exact assembly of plain bundle chunks. */
+/** @file @brief Ready-job verification and exact assembly of bundle chunks. */
 #include "streamer_state.hpp"
 #include <algorithm>
 #include <array>
-#include <limits>
+#include <zstd.h>
 
 namespace atlas::streaming::detail
 {
@@ -35,8 +35,78 @@ void require_chunk(bool condition, const read_operation& read, const bundle_chun
     }
 }
 
-/// @brief Verify the entire stored chunk and decode directly into the requested intersection.
-void copy_chunk(read_operation& read, std::span<const std::uint8_t> transfer)
+/// @brief Validate canonical Base64 while writing only the selected decoded interval.
+void decode_base64(const read_operation& read, const bundle_chunk& chunk,
+                   std::span<const std::uint8_t> stored, std::size_t decoded_size,
+                   std::size_t first, std::span<std::uint8_t> output)
+{
+    const auto padding = (3 - decoded_size % 3) % 3;
+    const auto encoded_digits = stored.size() - padding;
+    unsigned bits = 0;
+    unsigned pending = 0;
+    std::size_t position = 0;
+    for (auto value : stored.first(encoded_digits))
+    {
+        const auto digit = digits[value];
+        require_chunk(digit != invalid_digit, read, chunk);
+        bits = (bits << 6) | digit;
+        pending += 6;
+        if (pending >= 8)
+        {
+            pending -= 8;
+            if (position >= first && position - first < output.size())
+            {
+                output[position - first] = static_cast<std::uint8_t>(bits >> pending);
+            }
+
+            ++position;
+        }
+    }
+
+    require_chunk(position == decoded_size && (bits & ((1U << pending) - 1)) == 0 &&
+                      std::ranges::all_of(stored.last(padding),
+                                          [](auto byte)
+                                          {
+                                              return byte == '=';
+                                          }),
+                  read, chunk);
+}
+
+/// @brief Decode exactly one current, self-contained frame into the reserved logical extent.
+void decode_zstd(const read_operation& read, const bundle_chunk& chunk,
+                 std::span<const std::uint8_t> stored, std::size_t first,
+                 std::span<std::uint8_t> output)
+{
+    auto scratch = allocate_buffer(read.bundle->temporary, chunk.frame_size + chunk.logical_size);
+    auto frame = std::span(*scratch).first(chunk.frame_size);
+    auto decoded = std::span(*scratch).subspan(chunk.frame_size);
+    decode_base64(read, chunk, stored, frame.size(), 0, frame);
+
+    constexpr std::array<std::uint8_t, 4> magic{0x28, 0xb5, 0x2f, 0xfd};
+    require_chunk(std::ranges::equal(frame.first(magic.size()), magic) &&
+                      ZSTD_getFrameContentSize(frame.data(), frame.size()) == decoded.size() &&
+                      ZSTD_getDictID_fromFrame(frame.data(), frame.size()) == 0 &&
+                      ZSTD_findFrameCompressedSize(frame.data(), frame.size()) == frame.size(),
+                  read, chunk);
+
+    // The pinned one-shot decoder uses a fixed-size context and the destination as its history.
+    const std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> context{ZSTD_createDCtx(),
+                                                                       &ZSTD_freeDCtx};
+    if (!context)
+    {
+        throw std::bad_alloc{};
+    }
+
+    require_chunk(ZSTD_sizeof_DCtx(context.get()) <= zstd_context_budget &&
+                      ZSTD_decompressDCtx(context.get(), decoded.data(), decoded.size(),
+                                          frame.data(), frame.size()) == decoded.size(),
+                  read, chunk);
+    std::ranges::copy(decoded.subspan(first, output.size()), output.begin());
+}
+
+/// @brief Verify the entire stored chunk and copy just its intersection with the logical read.
+void copy_chunk(read_operation& read, std::span<const std::uint8_t> transfer,
+                const diagnostics::services& destinations)
 {
     auto& plan = *read.bundle;
     const auto& chunk = plan.remaining.front();
@@ -54,38 +124,19 @@ void copy_chunk(read_operation& read, std::span<const std::uint8_t> transfer)
     const auto first = std::max(chunk.logical_offset, read.request.offset);
     const auto last = std::min(chunk.logical_offset + chunk.logical_size,
                                read.request.offset + read.request.size);
-    const auto padding = (3 - chunk.logical_size % 3) % 3;
-    const auto encoded_digits = stored.size() - padding;
-    unsigned bits = 0;
-    unsigned pending = 0;
-    auto position = chunk.logical_offset;
-    for (auto value : stored.first(encoded_digits))
+    auto output = std::span(*plan.output).subspan(first - read.request.offset, last - first);
+    const auto skip = first - chunk.logical_offset;
+    if (chunk.frame_size)
     {
-        const auto digit = digits[value];
-        require_chunk(digit != invalid_digit, read, chunk);
-        bits = (bits << 6) | digit;
-        pending += 6;
-        if (pending >= 8)
-        {
-            pending -= 8;
-            if (position >= first && position < last)
-            {
-                (*plan.output)[position - read.request.offset] =
-                    static_cast<std::uint8_t>(bits >> pending);
-            }
-
-            ++position;
-        }
+        const diagnostics::operation_scope scope{destinations,
+                                                 {"bundle.decompress", "streaming.cpu"}};
+        decode_zstd(read, chunk, stored, skip, output);
+    }
+    else
+    {
+        decode_base64(read, chunk, stored, chunk.logical_size, skip, output);
     }
 
-    require_chunk(position == chunk.logical_offset + chunk.logical_size &&
-                      (bits & ((1U << pending) - 1)) == 0 &&
-                      std::ranges::all_of(stored.last(padding),
-                                          [](auto byte)
-                                          {
-                                              return byte == '=';
-                                          }),
-                  read, chunk);
     plan.remaining = plan.remaining.subspan(1);
 }
 } // namespace
@@ -135,8 +186,13 @@ void streamer_state::continue_bundle(const std::shared_ptr<read_operation>& oper
 
         if (result)
         {
-            copy_chunk(*parent, *std::get<std::shared_ptr<const asset_bytes>>(*result));
+            copy_chunk(*parent, *std::get<std::shared_ptr<const asset_bytes>>(*result),
+                       destinations);
             result.reset();
+            if (parent->options.cancellation.stop_requested())
+            {
+                throw jobs::job_cancelled{};
+            }
         }
 
         if (!plan.remaining.empty())

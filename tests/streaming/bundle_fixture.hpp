@@ -11,13 +11,13 @@ namespace atlas::streaming::tests
 /// @brief Fully decoded fixture files in manifest/member order.
 using package_bytes = std::array<std::vector<std::uint8_t>, asset_bundles::plain_v1.size()>;
 
-/// @brief Decode the independent wire compatibility vector.
-inline package_bytes fixture_bytes()
+/// @brief Decode independent wire compatibility vectors.
+template <std::size_t Size> auto decode_fixture(const std::array<std::string_view, Size>& source)
 {
-    package_bytes files;
+    std::array<std::vector<std::uint8_t>, Size> files;
     for (std::size_t index = 0; index < files.size(); ++index)
     {
-        const auto hex = asset_bundles::plain_v1[index];
+        const auto hex = source[index];
         for (std::size_t offset = 0; offset < hex.size(); offset += 2)
         {
             unsigned value{};
@@ -31,9 +31,17 @@ inline package_bytes fixture_bytes()
     return files;
 }
 
+/// @brief Decode the plain compatibility package.
+inline package_bytes fixture_bytes()
+{
+    return decode_fixture(asset_bundles::plain_v1);
+}
+
 /// @brief Write an isolated copy of an intact or deliberately damaged package.
-inline void write_package(const std::filesystem::path& directory,
-                          const package_bytes& files = fixture_bytes())
+template <std::size_t Size = asset_bundles::plain_v1.size()>
+inline void
+write_package(const std::filesystem::path& directory,
+              const std::array<std::vector<std::uint8_t>, Size>& files = fixture_bytes())
 {
     for (std::size_t index = 0; index < files.size(); ++index)
     {

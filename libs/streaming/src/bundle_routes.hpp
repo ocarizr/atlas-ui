@@ -1,10 +1,13 @@
-/** @file @brief Checked plain bundle routing shared by mount and read execution. */
+/** @file @brief Checked bundle routing shared by mount and read execution. */
 #pragma once
 #include <atlas/streaming/catalog_streamer.hpp>
 #include <map>
 
 namespace atlas::streaming::detail
 {
+/// @brief Budget for the pinned Zstandard one-shot decoder context.
+inline constexpr std::size_t zstd_context_budget = 256 * 1024;
+
 /// @brief One verified manifest extent; the stored transfer also covers preceding alignment bytes.
 struct bundle_chunk
 {
@@ -15,6 +18,14 @@ struct bundle_chunk
     std::size_t stored_size;      ///< Full encoded extent.
     std::uint64_t check;          ///< FNV-1a over encoded bytes.
     std::size_t padding{};        ///< Zero bytes between the preceding extent and this chunk.
+    std::size_t frame_size{};     ///< Exact Zstandard frame extent, zero for plain chunks.
+
+    /// @brief Peak charged bytes while processing this chunk, including the native transfer.
+    [[nodiscard]] std::size_t temporary_size() const noexcept
+    {
+        const auto scratch = frame_size ? frame_size + logical_size + zstd_context_budget : 0;
+        return stored_size + padding + scratch;
+    }
 };
 
 /// @brief Validated index entry into the immutable chunk table.

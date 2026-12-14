@@ -2,9 +2,9 @@
 
 This is the design contract for [#82](https://github.com/ocarizr/atlas-ui/issues/82).
 The [offline writer](../libs/asset_bundles/README.md) implements the
-[plain 1.0 wire format](asset_bundle_wire.md). The runtime streamer reads that
-profile and shares the [compatibility fixtures](asset_bundle_fixtures.md) with
-the writer.
+[plain 1.0 and compressed 1.1 wire formats](asset_bundle_wire.md). The runtime
+streamer reads both profiles. The [compatibility fixtures](asset_bundle_fixtures.md)
+cover the original plain format.
 
 ## One package, one index
 
@@ -221,9 +221,12 @@ temporary storage separately from the [streamer output budget](streaming.md#read
 Reject over-budget requests before dispatch. These limits do not require the
 whole asset or package to fit in memory.
 
-The plain reader accepts at most 8 MiB of manifest bytes, 65,536 chunks and
+The reader accepts at most 8 MiB of manifest bytes, 65,536 chunks and
 1 MiB of decoded data per chunk. The host can lower the manifest ceiling and
 set the total temporary-byte budget (8 MiB by default). Each accepted nonempty
-read reserves its largest intersecting stored chunk with padding. A logical
-read holds one stored transfer at a time. Native file slots, pending logical
-requests and retained output bytes keep their own streamer limits.
+read reserves the largest combined temporary extent of any intersecting chunk.
+The extent includes alignment padding and stored bytes, plus the intermediate
+frame, decoded bytes and decoder context allowance for compressed chunks. A
+logical read holds one stored transfer and processes one chunk at a time. Native
+file slots, pending logical requests and retained output bytes keep their own
+streamer limits.

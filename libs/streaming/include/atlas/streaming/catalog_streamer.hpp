@@ -16,7 +16,7 @@ struct source_root
     std::filesystem::path directory; ///< Existing absolute directory authorized by the host.
 };
 
-/// @brief Explicit runtime selection of a plain bundle package.
+/// @brief Explicit runtime selection of a read-only bundle package.
 struct bundle_mount
 {
     std::filesystem::path
@@ -124,6 +124,8 @@ class catalog_streamer
                                 read_options options = {});
     /// @brief Check the stamp against the current mount on the resource publication owner.
     [[nodiscard]] bool accepts(read_stamp stamp) const noexcept;
+    /// @brief Read admission, I/O and buffer accounting for this mount.
+    [[nodiscard]] streamer_statistics statistics() const;
     /// @brief Stop admission and drain accepted callbacks on the coordinator.
     void shutdown();
 

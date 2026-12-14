@@ -7,6 +7,11 @@ payload per reachable ID. Include every dependency and named product. Assign
 each shared ID one context. The writer orders contexts bytewise, then IDs.
 An empty context for all inputs gives size-only placement.
 
+Use `options::codec = compression::zstd` to let the writer try Zstandard
+level 3 per chunk. It keeps a frame if encoding it saves at least 5% and
+16 stored bytes. Audio and video assets use plain chunks. The default is
+the plain 1.0 profile. See the [measurements](../../docs/asset_bundle_compression.md).
+
 Original bytes must match the catalog extent. The caller owns acquisition
 and binds the source revision to its bytes. For prepared UI, Flow, ViewModel
 and palette inputs the corresponding decoder checks the complete envelope.

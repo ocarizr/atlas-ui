@@ -120,7 +120,7 @@ struct streamer_limits
     std::size_t copy_grain_bytes{std::size_t{256} * 1024};
     /// @brief Maximum outstanding file operations and their per-request native handles.
     std::size_t max_io_requests{4};
-    /// @brief Separate stored-chunk budget shared by accepted bundle requests.
+    /// @brief Shared bundle budget for transfers, decoded chunks and codec workspace.
     std::size_t max_bundle_temporary_bytes{std::size_t{8} * 1024 * 1024};
 };
 
@@ -163,6 +163,10 @@ struct streamer_statistics
     std::size_t io_cancellation_races;
     /// @brief Other native cancellation-call failures, still followed by completion draining.
     std::size_t io_cancellation_errors;
+    /// @brief Temporary bytes reserved by accepted bundle reads.
+    std::size_t bundle_temporary_bytes{};
+    /// @brief Highest simultaneous temporary byte reservation.
+    std::size_t peak_bundle_temporary_bytes{};
 };
 
 /// @brief Owned immutable exact bytes or the original acquisition failure.
