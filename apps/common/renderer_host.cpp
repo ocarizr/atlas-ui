@@ -8,6 +8,7 @@
 #include "ui_demo.hpp"
 #include <algorithm>
 #include <atlas/application/bundle_settings.hpp>
+#include <atlas/application/runtime_literal.hpp>
 #include <atlas/memory/memory_resource.hpp>
 #include <string_view>
 #include <thread>
@@ -35,7 +36,8 @@ std::string_view option_value(int& index, int argc, char** argv, bool already_se
     std::string_view value = index + 1 < argc ? argv[index + 1] : "";
     if (already_set || value.empty() || value.starts_with("--"))
     {
-        throw std::invalid_argument(std::string{argv[index]} + " requires one argument");
+        throw std::invalid_argument(std::string{argv[index]} +
+                                    ATLAS_RUNTIME_LITERAL(" requires one argument"));
     }
 
     ++index;
@@ -81,23 +83,25 @@ renderer_options parse_renderer_options(int argc, char** argv, std::string_view 
         }
         else
         {
-            throw std::invalid_argument("Unknown graphics argument; use --help");
+            throw std::invalid_argument(
+                ATLAS_RUNTIME_LITERAL("Unknown graphics argument; use --help"));
         }
     }
 
     if (!options.project.empty() && !options.manifest.empty())
     {
-        throw std::invalid_argument("Select one of --project and --bundle");
+        throw std::invalid_argument(ATLAS_RUNTIME_LITERAL("Select one of --project and --bundle"));
     }
 
     if (options.encrypted_project && options.manifest.empty())
     {
-        throw std::invalid_argument("--encrypted-project requires --bundle");
+        throw std::invalid_argument(ATLAS_RUNTIME_LITERAL("--encrypted-project requires --bundle"));
     }
 
     if (!options.help && !options.manifest.empty() && options.startup.empty())
     {
-        throw std::invalid_argument("--bundle requires a startup UI; use --startup-ui");
+        throw std::invalid_argument(
+            ATLAS_RUNTIME_LITERAL("--bundle requires a startup UI; use --startup-ui"));
     }
 
     return options;
@@ -165,9 +169,9 @@ void run_frames(window::window& target, render_host::render_loop& loop, bool smo
             const auto native_input = target.take_input();
             if (native_input.overflow)
             {
-                diagnostics::write(destinations, diagnostics::log_level::warning,
-                                   "application.input",
-                                   "native input overflow; logical ownership reset");
+                diagnostics::write(
+                    destinations, diagnostics::log_level::warning, "application.input",
+                    ATLAS_RUNTIME_LITERAL("native input overflow; logical ownership reset"));
             }
 
             ui::accessibility_frame semantics{*accessible.source(), accessible.coordinates(false),
@@ -192,7 +196,8 @@ void run_frames(window::window& target, render_host::render_loop& loop, bool smo
             target.wait_for_events(inactive ? 16U : 1U);
             if (smoke && std::chrono::steady_clock::now() - started > std::chrono::seconds{10})
             {
-                throw std::runtime_error("threaded graphics smoke test timed out");
+                throw std::runtime_error(
+                    ATLAS_RUNTIME_LITERAL("threaded graphics smoke test timed out"));
             }
         }
 
@@ -208,8 +213,10 @@ void run_frames(window::window& target, render_host::render_loop& loop, bool smo
         }
         catch (...)
         {
-            diagnostics::write(destinations, diagnostics::log_level::error, "render_host",
-                               "Render cleanup also failed; preserving the original exception");
+            diagnostics::write(
+                destinations, diagnostics::log_level::error, "render_host",
+                ATLAS_RUNTIME_LITERAL(
+                    "Render cleanup also failed; preserving the original exception"));
         }
 
         try
@@ -218,12 +225,24 @@ void run_frames(window::window& target, render_host::render_loop& loop, bool smo
         }
         catch (...)
         {
-            diagnostics::write(destinations, diagnostics::log_level::error, "application.input",
-                               "UI cleanup also failed; preserving the original exception");
+            diagnostics::write(
+                destinations, diagnostics::log_level::error, "application.input",
+                ATLAS_RUNTIME_LITERAL("UI cleanup also failed; preserving the original exception"));
         }
 
         std::rethrow_exception(original);
     }
+}
+
+/// @brief Print the runtime launcher options without exposing the text in shipping images.
+void print_graphics_help(diagnostics::logger& log)
+{
+    (void)log.write(
+        diagnostics::log_level::info, "application",
+        ATLAS_RUNTIME_LITERAL("Options: --project <atlas.project.yaml> or --bundle <manifest>, "
+                              "--encrypted-project <namespace>, "
+                              "--startup-ui <asset ID>, "
+                              "--warp, --smoke-test, --graphics-smoke-test"));
 }
 } // namespace
 
@@ -249,11 +268,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
 
     if (launch.help)
     {
-        (void)log->write(diagnostics::log_level::info, "application",
-                         "Options: --project <atlas.project.yaml> or --bundle <manifest>, "
-                         "--encrypted-project <namespace>, "
-                         "--startup-ui <asset ID>, "
-                         "--warp, --smoke-test, --graphics-smoke-test");
+        print_graphics_help(*log);
         return 0;
     }
 
@@ -267,13 +282,13 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
         jobs::job_system workers{options};
         if (!launch.startup.empty() && launch.project.empty() && launch.manifest.empty())
         {
-            launch.project = "atlas.project.yaml";
+            launch.project = ATLAS_RUNTIME_LITERAL("atlas.project.yaml");
         }
 
         const auto project = mount_runtime_project(launch, workers, memory, {log, {}});
-        const auto present = [&](auto& ui, const char* title, bool require_image)
+        const auto present = [&](auto& ui, std::string title, bool require_image)
         {
-            window::window target{{title, 960, 540, !smoke}};
+            window::window target{{std::move(title), 960, 540, !smoke}};
             const auto lease = target.share_presentation();
             presentation_feedback presented;
             render_host::render_loop loop{[&]
@@ -295,7 +310,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
                                 workers.dispatcher(),
                                 memory,
                                 {log, {}}};
-                present(ui, "Atlas Project", false);
+                present(ui, ATLAS_RUNTIME_LITERAL("Atlas Project"), false);
             }
 
             project->shutdown();
@@ -313,7 +328,10 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
             streamer, renderer_content::make_image_decoder(), {}, memory, {log, {}}};
         const auto image = images.request({"renderer.checker", 0, ATLAS_DEMO_IMAGE_SIZE});
         ui_demo ui{workers.dispatcher(), memory, {log, {}}, images, image};
-        present(ui, kind == application_kind::game ? "Atlas Game" : "Atlas Editor", true);
+        present(ui,
+                kind == application_kind::game ? ATLAS_RUNTIME_LITERAL("Atlas Game")
+                                               : ATLAS_RUNTIME_LITERAL("Atlas Editor"),
+                true);
         streamer.shutdown();
         if (project)
         {

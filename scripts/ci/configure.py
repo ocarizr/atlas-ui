@@ -32,6 +32,12 @@ def configure_command(preset, version=None, environment=None, components=None):
         command.append("-DATLAS_COMPONENTS=" + ";".join(components))
     if environment.get("ATLAS_CI_ARTIFACTS") == "1":
         command.extend(prepared_options(environment))
+        if (
+            preset == "windows-msvc"
+            and environment["ATLAS_BUILD_CONFIGURATION"] == "Release"
+            and {"game", "editor", "tools"}.intersection(components or ())
+        ):
+            command.append("-DATLAS_SHIPPING_BUILD=ON")
     else:
         installed = environment.get("ATLAS_VCPKG_INSTALLED_DIR")
         if installed:

@@ -99,10 +99,22 @@ function(atlas_add_application target source output label argument)
     endif()
     set_target_properties(${target} PROPERTIES OUTPUT_NAME "${output}")
     atlas_configure_target(${target})
+    if(ATLAS_SHIPPING_BUILD AND WIN32 AND MSVC)
+        target_compile_definitions(${target} PRIVATE
+            "$<$<NOT:$<CONFIG:Debug>>:ATLAS_OBFUSCATE_LITERALS>")
+        target_link_options(${target} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBUG:NONE>")
+    endif()
     if(NOT target STREQUAL "atlas_project")
         install(TARGETS ${target} RUNTIME_DEPENDENCY_SET atlas_runtime RUNTIME DESTINATION bin)
     endif()
     if(BUILD_TESTING AND NOT target STREQUAL "atlas_project")
+        if(ATLAS_SHIPPING_BUILD AND WIN32 AND MSVC)
+            add_test(NAME "${output}.shipping_image"
+                COMMAND ${CMAKE_COMMAND} "-Dexecutable=$<TARGET_FILE:${target}>" "-Dhost=${label}"
+                    -P "${PROJECT_SOURCE_DIR}/tests/game/shipping_image.cmake"
+                CONFIGURATIONS Release RelWithDebInfo MinSizeRel)
+            set_tests_properties("${output}.shipping_image" PROPERTIES LABELS "${label}" TIMEOUT 15)
+        endif()
         add_test(NAME "${output}.entry_point" COMMAND ${target} "${argument}")
         set_tests_properties("${output}.entry_point" PROPERTIES LABELS "${label}" TIMEOUT 15)
         if(ATLAS_BUILD_WINDOWS_INTEGRATION AND (label STREQUAL "game" OR label STREQUAL "editor"))

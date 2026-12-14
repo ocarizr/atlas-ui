@@ -61,6 +61,32 @@ def test_artifact_consumers_cannot_be_redirected_to_legacy_installation(tmp_path
 
 
 @pytest.mark.parametrize(
+    ("preset", "configuration", "component", "shipping"),
+    [
+        pytest.param("windows-msvc", "Release", "game", True, id="game-delivery"),
+        pytest.param("windows-msvc", "Release", "editor", True, id="editor-delivery"),
+        pytest.param("windows-msvc", "Release", "tools", True, id="tool-delivery"),
+        pytest.param("windows-msvc", "Release", "application", False, id="library-product"),
+        pytest.param("windows-msvc", "Debug", "game", False, id="developer-game"),
+        pytest.param("windows-coverage", "Debug", "editor", False, id="coverage-editor"),
+    ],
+)
+def test_delivery_executables_use_shipping_build(preset, configuration, component, shipping):
+    """Enable shipping policy on the exact application products consumed by packaging."""
+    command = configure_command(
+        preset,
+        components=[component],
+        environment={
+            "ATLAS_CI_ARTIFACTS": "1",
+            "ATLAS_CI_INSTALLED_DIR": "build/installed",
+            "ATLAS_CI_TOOLCHAIN": "vcpkg.cmake",
+            "ATLAS_BUILD_CONFIGURATION": configuration,
+        },
+    )
+    assert ("-DATLAS_SHIPPING_BUILD=ON" in command) is shipping
+
+
+@pytest.mark.parametrize(
     "version",
     [
         pytest.param("", id="empty"),

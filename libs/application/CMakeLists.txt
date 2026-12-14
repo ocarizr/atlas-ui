@@ -1,5 +1,5 @@
 add_library(atlas_application STATIC src/entry_point.cpp src/project_descriptor.cpp src/project_path.cpp
-    src/bundle_settings.cpp src/bundle_credentials.cpp)
+    src/bundle_settings.cpp src/bundle_credentials.cpp src/runtime_literal.cpp)
 add_library(atlas::application ALIAS atlas_application)
 target_include_directories(atlas_application PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)

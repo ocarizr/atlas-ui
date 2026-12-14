@@ -436,6 +436,7 @@ components:
     - libs/platform/windows/editor/**
     - tests/editor/**
     - tests/platform/windows/editor/**
+    - tests/game/shipping_image.cmake
     - apps/common/input_adapter.hpp
     depends_on:
     - accessibility-host
@@ -472,6 +473,7 @@ components:
     paths:
     - tools/**
     - tests/content_tools/**
+    - tests/game/shipping_image.cmake
     - apps/common/project_assets.*
     depends_on:
     - content
