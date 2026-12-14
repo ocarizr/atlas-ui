@@ -25,7 +25,7 @@ struct generation_file
 [[nodiscard]] asset_bundles::representation cooked_form(assets::asset_type type);
 /// @brief Read a regular generation member within its authorized directory and byte budget.
 [[nodiscard]] asset_bundles::buffer read_file(const std::filesystem::path& directory,
-                                              const std::string& name, std::size_t limit);
+                                              const std::filesystem::path& name, std::size_t limit);
 /// @brief Publish together at a fresh destination or accept an exact existing generation.
 void publish(const std::filesystem::path& destination, std::span<const generation_file> files);
 } // namespace atlas::content_tools

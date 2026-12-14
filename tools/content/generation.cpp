@@ -102,25 +102,26 @@ asset_bundles::representation cooked_form(assets::asset_type type)
 }
 
 /// @brief Read the observed extent exactly and reject growth, truncation and path aliases.
-asset_bundles::buffer read_file(const fs::path& directory, const std::string& name,
-                                std::size_t limit)
+asset_bundles::buffer read_file(const fs::path& directory, const fs::path& name, std::size_t limit)
 {
+    const auto utf8 = name.u8string();
+    const std::string label{utf8.begin(), utf8.end()};
     const auto path = application::authorize_project_path(directory, directory / name);
     if (fs::symlink_status(path).type() != fs::file_type::regular)
     {
-        throw std::invalid_argument("Expected a regular generation file: " + name);
+        throw std::invalid_argument("Expected a regular generation file: " + label);
     }
 
     std::ifstream input{path, std::ios::binary | std::ios::ate};
     const std::streamoff extent = input.tellg();
     if (extent < 0 || !input.seekg(0))
     {
-        throw std::runtime_error("Cannot open generation file: " + name);
+        throw std::runtime_error("Cannot open generation file: " + label);
     }
 
     if (static_cast<std::uintmax_t>(extent) > limit)
     {
-        throw std::length_error("Generation file exceeds its byte budget: " + name);
+        throw std::length_error("Generation file exceeds its byte budget: " + label);
     }
 
     asset_bundles::buffer bytes;
@@ -129,7 +130,7 @@ asset_bundles::buffer read_file(const fs::path& directory, const std::string& na
                                        static_cast<std::streamsize>(bytes.size()))) ||
         input.peek() != std::ifstream::traits_type::eof() || input.bad())
     {
-        throw std::runtime_error("Cannot read complete generation file: " + name);
+        throw std::runtime_error("Cannot read complete generation file: " + label);
     }
 
     return bytes;

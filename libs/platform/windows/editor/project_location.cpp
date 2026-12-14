@@ -58,13 +58,18 @@ int CALLBACK initial_folder(HWND window, UINT message, LPARAM, LPARAM directory)
 
 } // namespace
 
+bool valid_project_name(const std::filesystem::path& name)
+{
+    return valid_name(name.native());
+}
+
 /// @brief Validate a prospective project folder without publishing anything.
 std::string project_destination_error(const std::filesystem::path& parent,
                                       const std::filesystem::path& name)
 {
     std::string status;
     std::error_code error;
-    if (!valid_name(name.native()))
+    if (!valid_project_name(name))
     {
         status = name.empty() ? "Enter a project name." : "Enter a valid folder name.";
     }
@@ -105,7 +110,7 @@ std::optional<std::filesystem::path> browse_project_location(const std::filesyst
 {
     BROWSEINFOW options{};
     options.hwndOwner = GetActiveWindow();
-    options.lpszTitle = L"Choose the location for the new project";
+    options.lpszTitle = L"Choose a folder";
     options.ulFlags = BIF_RETURNONLYFSDIRS;
     options.lpfn = initial_folder;
     options.lParam = reinterpret_cast<LPARAM>(initial.c_str());

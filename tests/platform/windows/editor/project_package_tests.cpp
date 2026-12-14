@@ -1,0 +1,94 @@
+/** @file @brief Exercise project settings, transient Flow cooking and atomic publication. */
+#include "../../../streaming/temporary_assets.hpp"
+#include "document_file.hpp"
+#include "libs/platform/windows/editor/project_package_icon.hpp"
+#include "project_package.hpp"
+#include <Windows.h>
+#include <atlas/ui_content/palette.hpp>
+#include <gtest/gtest.h>
+
+namespace atlas::editor::tests
+{
+TEST(project_package, replaces_the_icon_in_an_executable_copy)
+{
+    streaming::tests::temporary_assets workspace;
+    std::wstring path(32768, L'\0');
+    const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    ASSERT_GT(length, 0U);
+    ASSERT_LT(length, path.size());
+    path.resize(length);
+    const auto executable = workspace.path().parent_path() / "Example.exe";
+    std::filesystem::copy_file(path, executable);
+    set_package_icon(executable, ATLAS_PACKAGE_TEST_ICON);
+    const auto module = LoadLibraryExW(executable.c_str(), nullptr,
+                                       LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    ASSERT_NE(module, nullptr);
+    const std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> image{
+        module, &FreeLibrary};
+    EXPECT_NE(FindResourceW(image.get(), MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(14)), nullptr);
+    EXPECT_NE(FindResourceW(image.get(), MAKEINTRESOURCEW(200), MAKEINTRESOURCEW(3)), nullptr);
+}
+
+TEST(project_package, cooks_the_editor_graph_and_preserves_existing_distributions)
+{
+    streaming::tests::temporary_assets workspace;
+    const auto root = workspace.path().parent_path();
+    const auto source = root / "content" / "ui";
+    const auto kit = root / "kit";
+    std::filesystem::create_directories(source);
+    std::filesystem::create_directories(kit / "bin");
+    constexpr std::string_view space = "018d0b95cf2673c6a0d7dd8ce5d29b23";
+    const auto view = std::string{space} + ":0000000000000001";
+    constexpr std::string_view ui = "<ui version='1'><element id='home'/></ui>";
+    const auto descriptor = root / "atlas.project.yaml";
+    write_editor_source(descriptor, "version: 1\n");
+    write_editor_source(source / "home.xml", ui);
+    const auto catalog = "<asset-catalog version='1' namespace='" + std::string{space} +
+                         "' next-local='2'><asset id='" + view +
+                         "' type='ui' root='ui' path='home.xml' revision='1' byte-size='" +
+                         std::to_string(ui.size()) +
+                         "' importer='raw' importer-version='1' settings-version='1'/>"
+                         "</asset-catalog>";
+    write_editor_source(root / "atlas.catalog.xml", catalog);
+    write_editor_source(kit / "atlas.runtime", "atlas-runtime-v1\ndebug\n");
+    write_editor_source(kit / "bin" / "atlas_game.exe", "runtime fixture");
+    write_editor_source(kit / "bin" / "dependency.dll", "dependency fixture");
+    write_editor_source(kit / "LICENSE", "license fixture");
+    const auto project = application::load_project_descriptor(descriptor);
+    auto settings = load_project_package_settings(project);
+    settings.launch.name = "Example";
+    settings.launch.version = "1.2";
+    settings.runtime = kit;
+    save_project_package_settings(project, settings);
+    settings = load_project_package_settings(project);
+    const auto graph = "<flow version='1'><region id='main' initial='home'/>"
+                       "<screen id='home' region='main' asset='" +
+                       view + "'/></flow>";
+    const auto palette = ui::palette::compile({"test", {{"background", {0, 0, 0, 1}}}});
+    const project_package_sources sources{graph, ui_content::write_palette_xml(*palette)};
+
+    EXPECT_THROW((void)export_project_package(project, settings, sources), std::invalid_argument);
+    EXPECT_FALSE(std::filesystem::exists(settings.destination));
+    settings.profile = "debug";
+    EXPECT_THROW(
+        (void)export_project_package(project, settings, {.flow = "<invalid/>", .palette = {}}),
+        std::invalid_argument);
+    EXPECT_TRUE(std::filesystem::is_empty(settings.destination));
+    const auto output = export_project_package(project, settings, sources);
+    EXPECT_EQ(output.filename(), "Example-1.2-debug");
+    EXPECT_TRUE(std::filesystem::is_regular_file(output / "Example.exe"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(output / "dependency.dll"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(output / "content" / "manifest.atlas"));
+    const auto launch = application::read_package_launch(output / application::package_launch_file);
+    EXPECT_EQ(launch.name, "Example");
+    EXPECT_EQ(launch.version, "1.2");
+    EXPECT_EQ(launch.flow, assets::parse_id(std::string{space} + ":0000000000000002"));
+    EXPECT_EQ(launch.palette, assets::parse_id(std::string{space} + ":0000000000000003"));
+    EXPECT_FALSE(launch.encrypted);
+    EXPECT_FALSE(std::filesystem::exists(project.source_root("flow")));
+    EXPECT_THROW((void)export_project_package(project, settings, sources), std::invalid_argument);
+    EXPECT_EQ(std::distance(std::filesystem::directory_iterator{settings.destination},
+                            std::filesystem::directory_iterator{}),
+              1);
+}
+} // namespace atlas::editor::tests

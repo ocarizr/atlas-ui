@@ -59,7 +59,7 @@ class primitive_scene
         {
             in_flight_[slot] = images_.submit(*packet, output_, extent, &executor_);
             asset_drawn = require_image ? images_.statistics().drawn_images != 0
-                                        : !packet->paint.quads().empty();
+                                        : !packet->geometry().quads.empty();
         }
         else
         {

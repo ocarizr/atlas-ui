@@ -80,8 +80,10 @@ void save_document(const std::filesystem::path&, const ui_content::document&,
 }
 
 /// @brief Report unavailable native project settings.
-void edit_project_bundle_settings(const application::project_descriptor&, assets::namespace_id)
+void edit_project_settings(const application::project_descriptor&, const assets::catalog_document&,
+                           const std::function<void()>&, const std::function<std::string()>&,
+                           const ui::palette&)
 {
-    throw std::runtime_error("Project bundle settings require Windows integration");
+    throw std::runtime_error("Project settings require Windows integration");
 }
 } // namespace atlas::editor

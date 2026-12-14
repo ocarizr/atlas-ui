@@ -76,7 +76,7 @@ void image_renderer::impl::prepare(const frame_payload& frame)
 {
     const diagnostics::operation_scope scope{destinations, {"ui.images.gpu.prepare", "ui.cpu"}};
     wanted.clear();
-    for (const auto& quad : frame.paint.quads())
+    for (const auto& quad : frame.geometry().quads)
     {
         if (quad.texture != 0)
         {

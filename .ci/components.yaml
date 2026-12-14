@@ -432,6 +432,12 @@ components:
     profile_timeouts: {windows-tidy: 80}
     paths:
     - apps/common/project_assets.*
+    - apps/common/package_launch.*
+    - apps/game/application.ico
+    - tools/cook/cook.cpp
+    - tools/package/package.cpp
+    - tools/content/commands.hpp
+    - tools/content/generation.*
     - apps/common/accessibility_window.hpp
     - apps/editor/**
     - assets/editor_tools/**
@@ -449,6 +455,7 @@ components:
     - mvvm-content
     - ui-text
     - streaming
+    - asset-bundles
     build_targets:
     - atlas_editor
     - atlas_editor_tests
@@ -465,6 +472,7 @@ components:
     - mvvm-content
     - ui-text
     - streaming
+    - asset-bundles
     vendors:
     - testing
     - memory

@@ -1,0 +1,102 @@
+/** @file @brief Update the application icon before a distribution becomes visible. */
+#include "project_package_icon.hpp"
+#include "tools/content/generation.hpp"
+#include <Windows.h>
+#include <algorithm>
+#include <system_error>
+
+namespace atlas::editor
+{
+namespace
+{
+template <typename Integer> Integer number(std::span<const std::byte> bytes, std::size_t offset)
+{
+    std::uint32_t value = 0;
+    for (std::size_t index = 0; index < sizeof(Integer); ++index)
+    {
+        value |= std::to_integer<std::uint32_t>(bytes[offset + index]) << (8 * index);
+    }
+
+    return static_cast<Integer>(value);
+}
+
+[[noreturn]] void resource_error()
+{
+    throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
+                            "Set packaged executable icon");
+}
+} // namespace
+
+void set_package_icon(const std::filesystem::path& executable, const std::filesystem::path& icon)
+{
+    const auto source = std::filesystem::canonical(icon);
+    auto bytes =
+        content_tools::read_file(source.parent_path(), source.filename(), 16 * 1024 * 1024);
+    constexpr std::size_t header_size = 6;
+    constexpr std::size_t entry_size = 16;
+    constexpr std::size_t group_entry_size = 14;
+    constexpr WORD group_id = 101;
+    constexpr WORD language = MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL);
+    if (bytes.size() < header_size || number<WORD>(bytes, 0) != 0 || number<WORD>(bytes, 2) != 1)
+    {
+        throw std::invalid_argument("Select a Windows ICO file");
+    }
+
+    const auto count = number<WORD>(bytes, 4);
+    const auto table_end = header_size + count * entry_size;
+    if (!count || count > 64 || bytes.size() < table_end)
+    {
+        throw std::invalid_argument("Invalid ICO image table");
+    }
+
+    const auto update = BeginUpdateResourceW(executable.c_str(), FALSE);
+    if (!update)
+    {
+        resource_error();
+    }
+
+    try
+    {
+        std::vector<std::byte> group(header_size + count * group_entry_size);
+        std::ranges::copy_n(bytes.begin(), header_size, group.begin());
+        for (WORD index = 0; index < count; ++index)
+        {
+            const auto entry = header_size + index * entry_size;
+            const auto size = number<DWORD>(bytes, entry + 8);
+            const auto offset = number<DWORD>(bytes, entry + 12);
+            if (!size || offset < table_end || offset > bytes.size() ||
+                size > bytes.size() - offset)
+            {
+                throw std::invalid_argument("Invalid ICO image extent");
+            }
+
+            const auto id = static_cast<WORD>(200 + index);
+            auto destination = group.begin() + header_size + index * group_entry_size;
+            std::ranges::copy_n(bytes.begin() + entry, 12, destination);
+            destination[12] = static_cast<std::byte>(id & 255);
+            destination[13] = static_cast<std::byte>(id >> 8);
+            if (!UpdateResourceW(update, MAKEINTRESOURCEW(3), MAKEINTRESOURCEW(id), language,
+                                 bytes.data() + offset, size))
+            {
+                resource_error();
+            }
+        }
+
+        if (!UpdateResourceW(update, MAKEINTRESOURCEW(14), MAKEINTRESOURCEW(group_id), language,
+                             group.data(), static_cast<DWORD>(group.size())))
+        {
+            resource_error();
+        }
+    }
+    catch (...)
+    {
+        EndUpdateResourceW(update, TRUE);
+        throw;
+    }
+
+    if (!EndUpdateResourceW(update, FALSE))
+    {
+        resource_error();
+    }
+}
+} // namespace atlas::editor

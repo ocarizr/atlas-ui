@@ -1,0 +1,35 @@
+/** @file @brief Project packaging settings and Windows distribution assembly. */
+#pragma once
+#include "package_launch.hpp"
+#include <atlas/application/project_descriptor.hpp>
+
+namespace atlas::editor
+{
+/// @brief Inputs stored alongside the project for repeated exports.
+struct project_package_settings
+{
+    application::package_launch launch; ///< Release name, version and Flow graph.
+    std::filesystem::path destination;  ///< Parent for the versioned output directory.
+    std::filesystem::path runtime;      ///< Installed Windows runtime kit root.
+    std::filesystem::path icon;         ///< Optional ICO source.
+    std::string profile = "shipping";   ///< Required kit build profile.
+};
+
+/// @brief Owner snapshots supplied to the offline cook.
+struct project_package_sources
+{
+    std::string flow;    ///< Compiled authoring graph, or empty for a catalog Flow.
+    std::string palette; ///< Serialized project palette.
+};
+
+/// @brief Read a project-owned settings sidecar, with defaults for old projects.
+project_package_settings
+load_project_package_settings(const application::project_descriptor& project);
+/// @brief Validate and persist settings without storing bundle secrets.
+void save_project_package_settings(const application::project_descriptor& project,
+                                   const project_package_settings& settings);
+/// @brief Cook and atomically publish a versioned Windows distribution from saved sources.
+std::filesystem::path export_project_package(const application::project_descriptor& project,
+                                             const project_package_settings& settings,
+                                             const project_package_sources& sources = {});
+} // namespace atlas::editor

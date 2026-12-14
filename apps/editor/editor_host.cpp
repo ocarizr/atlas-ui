@@ -502,9 +502,30 @@ void run(const launch_options& options, const application::project_descriptor* p
 
     if (project && repository)
     {
-        projects.settings = [&]
+        projects.settings = [&, save_sources = projects.save]
         {
-            edit_project_bundle_settings(*project, repository->snapshot().document().space);
+            const std::function<std::string()> compile_flow =
+                flow ? std::function<
+                           std::string()>{[&]
+                                          {
+                                              const auto candidate = flow->edit().compile();
+                                              if (!candidate.conditions().empty())
+                                              {
+                                                  throw std::invalid_argument(
+                                                      "Packaging callable Flow conditions requires "
+                                                      "a runtime callable registry");
+                                              }
+
+                                              return candidate.xml();
+                                          }}
+                     : std::function<std::string()>{};
+            const auto catalog = repository->snapshot();
+            const auto palette =
+                workspace.active_id()
+                    ? workspace.active().palette_context()->snapshot()
+                    : restore_project_palette(*repository, asset_root, workers, sinks);
+            edit_project_settings(*project, catalog.document(), save_sources, compile_flow,
+                                  *palette);
         };
     }
 

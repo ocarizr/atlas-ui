@@ -133,15 +133,65 @@ ctest --preset debug
 
 The smoke test presents the starter screen with WARP and exits. For a launch
 from outside the project root, pass `--project` with the descriptor path.
-The runtime mounts loose project sources. Asset bundles and packaged
-execution are tracked in [#82–#85](https://github.com/ocarizr/atlas-ui/issues/29).
+The generated development launcher mounts loose project sources. Use the
+editor's packaging workflow to distribute a standalone build.
+
+## Package a Windows game
+
+Open **Project → Project Settings** in the Ribbon. Enter the game name, version
+and output parent folder. Choose a build profile and the matching runtime kit.
+Leave the icon field empty to use the Atlas icon, or select a Windows ICO.
+**Save** keeps these choices in `project_package.yaml`. This sidecar can hold
+machine-specific paths, so keep it local if collaborators use different locations.
+
+**Startup Flow** defaults to the graph open in Flow Manager. It can also select
+a runtime Flow asset from the project catalog. The graph's initial nodes and
+screen bindings determine what opens. Complete those bindings before packaging.
+Callable conditions authored for editor preview require a runtime callable
+registry and are rejected when exporting the current graph.
+
+Choose **Package Project** to save the current sources, cook the Flow, its
+dependencies and the selected project palette, and publish
+`<name>-<version>-<profile>` in the output folder.
+The folder includes the renamed executable, runtime DLLs, licenses, and the
+Zstandard bundle. An existing folder is preserved. Move the entire folder
+together and open the executable directly. This workflow uses the Atlas game
+host from the selected runtime kit. The consumer project's generated C++
+launcher remains a development entry point.
+
+### Runtime kits
+
+Create a kit from a Windows x64 engine build that includes the `game` component.
+Configure a separate build directory for each profile. Build `atlas_game`, then
+install the `game_runtime` component to an empty folder and select that folder
+in Project Settings.
+
+| Profile | CMake configuration | Configure options |
+| --- | --- | --- |
+| Debug | `Debug` | `-DATLAS_SHIPPING_BUILD=OFF -DATLAS_PROFILING=auto` |
+| Test | `Release` | `-DATLAS_SHIPPING_BUILD=OFF -DATLAS_PROFILING=on` |
+| Shipping | `Release` | `-DATLAS_SHIPPING_BUILD=ON -DATLAS_PROFILING=off` |
+
+```powershell
+cmake --preset windows-clang -B build/game-shipping -DATLAS_COMPONENTS=game -DATLAS_SHIPPING_BUILD=ON -DATLAS_PROFILING=off
+cmake --build build/game-shipping --config Release --target atlas_game
+cmake --install build/game-shipping --config Release --component game_runtime --prefix build/runtime-shipping
+```
+
+Debug uses the developer CRT. Test runs optimized code with runtime diagnostics
+and supports `--profile-output <trace.json>` to capture a Chrome trace.
+Shipping uses the optimized protected executable with profiling compiled out
+and runtime diagnostic sinks disabled. Kits exclude sanitizer and coverage builds.
 
 ## Bundle encryption settings
 
-Open **Project → Project Settings** in the Windows editor to select a bundle
+Open **Project → Project Settings → Bundle Encryption** in the Windows editor to select a bundle
 encryption suite and the default key version. Leave asset type overrides
 empty to use one key for the project. Set an override such as `audio=2` to
 use a separate credential for that type. The editor stores the public
 policy in `bundle-encryption.yaml` alongside the descriptor and saves key
 material through Windows Credential Manager. See
-[bundle encryption](asset_bundle_encryption.md) for packaging and launch commands.
+[bundle encryption](asset_bundle_encryption.md) for key provisioning. An encrypted
+distribution requires provisioning the corresponding credentials for its running
+user on the target computer. The export contains public policy and encrypted
+payloads; credentials stay in the configured key provider.
