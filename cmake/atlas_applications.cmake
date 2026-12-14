@@ -1,3 +1,5 @@
+option(ATLAS_PROTECT_EXECUTABLES "Apply Windows shipping executable protection during validation" OFF)
+
 set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_commands.cpp apps/editor/flow_panel_bindings.cpp
     apps/editor/flow_panel_inspector.cpp apps/editor/flow_panel_conditions.cpp apps/editor/flow_panel_events.cpp
     apps/editor/flow_preview.cpp)
@@ -99,7 +101,7 @@ function(atlas_add_application target source output label argument)
     endif()
     set_target_properties(${target} PROPERTIES OUTPUT_NAME "${output}")
     atlas_configure_target(${target})
-    if(ATLAS_SHIPPING_BUILD AND WIN32 AND MSVC)
+    if(WIN32 AND MSVC AND (ATLAS_SHIPPING_BUILD OR ATLAS_PROTECT_EXECUTABLES))
         target_compile_definitions(${target} PRIVATE
             "$<$<NOT:$<CONFIG:Debug>>:ATLAS_OBFUSCATE_LITERALS>")
         target_link_options(${target} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBUG:NONE>")
@@ -108,7 +110,7 @@ function(atlas_add_application target source output label argument)
         install(TARGETS ${target} RUNTIME_DEPENDENCY_SET atlas_runtime RUNTIME DESTINATION bin)
     endif()
     if(BUILD_TESTING AND NOT target STREQUAL "atlas_project")
-        if(ATLAS_SHIPPING_BUILD AND WIN32 AND MSVC)
+        if(WIN32 AND MSVC AND (ATLAS_SHIPPING_BUILD OR ATLAS_PROTECT_EXECUTABLES))
             add_test(NAME "${output}.shipping_image"
                 COMMAND ${CMAKE_COMMAND} "-Dexecutable=$<TARGET_FILE:${target}>" "-Dhost=${label}"
                     -P "${PROJECT_SOURCE_DIR}/tests/game/shipping_image.cmake"

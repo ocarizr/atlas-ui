@@ -24,7 +24,7 @@ def prepared_options(environment):
     ]
 
 
-def configure_command(preset, version=None, environment=None, components=None):
+def configure_command(preset, version=None, environment=None, components=None, *, pr=False):
     """Construct one profile/component CMake configure command with validated delivery metadata."""
     environment = os.environ if environment is None else environment
     command = ["cmake", "--preset", preset]
@@ -37,7 +37,9 @@ def configure_command(preset, version=None, environment=None, components=None):
             and environment["ATLAS_BUILD_CONFIGURATION"] == "Release"
             and {"game", "editor", "tools"}.intersection(components or ())
         ):
-            command.append("-DATLAS_SHIPPING_BUILD=ON")
+            # PRs also validate development targets that a shipping build omits.
+            option = "ATLAS_PROTECT_EXECUTABLES" if pr else "ATLAS_SHIPPING_BUILD"
+            command.append(f"-D{option}=ON")
     else:
         installed = environment.get("ATLAS_VCPKG_INSTALLED_DIR")
         if installed:

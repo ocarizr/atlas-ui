@@ -82,6 +82,7 @@ def execute_build(args, config, targets, labels, environment):
         version=environment.get("ATLAS_BUILD_VERSION"),
         components=args.component,
         environment=environment,
+        pr=args.pr,
     )
     if args.pr:
         configure.append("-DATLAS_BUILD_ONLY=" + ";".join(args.build_only))

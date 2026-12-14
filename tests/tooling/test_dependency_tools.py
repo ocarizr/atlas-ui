@@ -86,6 +86,23 @@ def test_delivery_executables_use_shipping_build(preset, configuration, componen
     assert ("-DATLAS_SHIPPING_BUILD=ON" in command) is shipping
 
 
+def test_release_pr_hardens_executables_and_keeps_lua_validation():
+    """A mixed Release PR build still needs the Lua developer test targets."""
+    command = configure_command(
+        "windows-msvc",
+        components=["game", "editor", "tools", "scripting"],
+        environment={
+            "ATLAS_CI_ARTIFACTS": "1",
+            "ATLAS_CI_INSTALLED_DIR": "build/installed",
+            "ATLAS_CI_TOOLCHAIN": "vcpkg.cmake",
+            "ATLAS_BUILD_CONFIGURATION": "Release",
+        },
+        pr=True,
+    )
+    assert "-DATLAS_PROTECT_EXECUTABLES=ON" in command
+    assert "-DATLAS_SHIPPING_BUILD=ON" not in command
+
+
 @pytest.mark.parametrize(
     "version",
     [

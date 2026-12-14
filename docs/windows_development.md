@@ -117,7 +117,9 @@ The Windows delivery pipeline enables `ATLAS_SHIPPING_BUILD` for its Release
 application products. For a local build, configure the Windows preset with
 `-DATLAS_SHIPPING_BUILD=ON` and build the Release configuration. The shipping
 Windows executables link with `/DEBUG:NONE` to omit symbol debugging information.
-Use a developer build for debugger symbols.
+Use a developer build for debugger symbols. Release PR validation enables
+`ATLAS_PROTECT_EXECUTABLES` to run the same executable checks alongside the
+Lua development tools and their tests.
 
 Game and editor launchers use `ATLAS_RUNTIME_LITERAL("text")` for selected
 startup messages, errors and titles. The public helper in
