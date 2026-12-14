@@ -18,6 +18,32 @@ def test_native_harness_uses_owned_child_instead_of_python(tmp_path):
     assert coverage_executables(inventory, build) == [str(host.resolve())]
 
 
+def test_cmake_script_definitions_use_owned_executable_values(tmp_path):
+    """CMake script arguments contribute the native tools rather than their option strings."""
+    build = tmp_path / "build"
+    cook = build / "Debug/atlas_cook.exe"
+    package = build / "Debug/atlas_package.exe"
+    verifier = build / "verification = tools/atlas_content_tools_verify.exe"
+    inventory = {
+        "tests": [
+            {
+                "command": [
+                    str(tmp_path / "cmake/bin/cmake.exe"),
+                    f"-Dcook={cook}",
+                    f"-Dpackage={package}",
+                    f"-Dverify:FILEPATH={verifier}",
+                    "-P",
+                    "cli.cmake",
+                ]
+            }
+        ]
+    }
+
+    assert coverage_executables(inventory, build) == sorted(
+        str(path.resolve()) for path in (cook, package, verifier)
+    )
+
+
 def test_external_uninstrumented_command_cannot_be_reported_as_owned(tmp_path):
     """A foreign interpreter is not an instrumented Atlas test product."""
     inventory = {"tests": [{"command": [str(tmp_path / "python/python.exe"), "smoke.py"]}]}
