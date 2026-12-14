@@ -19,12 +19,17 @@ struct bundle_chunk
     std::uint64_t check;          ///< FNV-1a over encoded bytes.
     std::size_t padding{};        ///< Zero bytes between the preceding extent and this chunk.
     std::size_t frame_size{};     ///< Exact Zstandard frame extent, zero for plain chunks.
+    std::shared_ptr<const asset_crypto::bundle_cipher> cipher{}; ///< Derived package key.
+    std::uint64_t counter{}; ///< Canonical chunk index plus one.
 
     /// @brief Peak charged bytes while processing this chunk, including the native transfer.
     [[nodiscard]] std::size_t temporary_size() const noexcept
     {
-        const auto scratch = frame_size ? frame_size + logical_size + zstd_context_budget : 0;
-        return stored_size + padding + scratch;
+        const auto decoded = frame_size ? frame_size + logical_size + zstd_context_budget : 0;
+        const auto encrypted = cipher ? asset_crypto::tag_bytes + asset_crypto::context_budget +
+                                            (frame_size ? 0 : logical_size)
+                                      : 0;
+        return stored_size + padding + decoded + encrypted;
     }
 };
 

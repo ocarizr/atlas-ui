@@ -39,6 +39,7 @@ def test_graph_products_include_content_inputs_without_native_graphics_or_ipc(co
     assert plan["prerequisites"]["editor-flow"] == [
         "accessibility",
         "asset-catalog",
+        "asset-crypto",
         "diagnostics",
         "input",
         "jobs",
@@ -54,6 +55,7 @@ def test_graph_products_include_content_inputs_without_native_graphics_or_ipc(co
     assert set(plan["components"]) == {
         "accessibility",
         "asset-catalog",
+        "asset-crypto",
         "diagnostics",
         "editor-flow",
         "input",

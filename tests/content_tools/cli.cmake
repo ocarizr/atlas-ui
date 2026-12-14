@@ -62,6 +62,43 @@ run(2 "${package}" --input "${cooked}" --output "${work}/unsupported" --profile 
 run(2 "${package}" --input "${cooked}" --output "${work}/unsupported" --profile encrypted)
 require_absent("${work}/unsupported")
 
+# These synthetic keys are scoped to the fixture namespace and process.
+set(key_prefix "ATLAS_BUNDLE_KEY_${space}_")
+string(REPEAT "0123456789abcdef" 4 fixture_key)
+string(REPEAT "fedcba9876543210" 4 other_key)
+file(WRITE "${project}/bundle-encryption.yaml"
+    "version: 1\nsuite: aes-256-gcm\ndefault_key: 9001\ntype_keys: {ui: 9002}\n")
+set(encrypted_args --input "${cooked}" --profile zstd --encrypt-project "${project}/atlas.project.yaml")
+run(1 "${CMAKE_COMMAND}" -E env --unset=${key_prefix}9001 --unset=${key_prefix}9002
+    "${package}" ${encrypted_args} --output "${work}/missing_key")
+require_absent("${work}/missing_key")
+set(ENV{${key_prefix}9001} "${fixture_key}")
+set(ENV{${key_prefix}9002} "${other_key}")
+run(0 "${package}" ${encrypted_args} --output "${work}/encrypted")
+run(0 "${package}" ${encrypted_args} --output "${work}/encrypted_again")
+run(0 "${verify}" "${project}/atlas.project.yaml" "${work}/encrypted" "${view}" --encrypted)
+run(0 "${verify}" "${project}/atlas.project.yaml" "${work}/encrypted_again" "${view}" --encrypted)
+run(1 "${verify}" "${project}/atlas.project.yaml" "${work}/encrypted" "${view}")
+run(1 "${verify}" "${project}/atlas.project.yaml" "${work}/relocated_package" "${view}" --encrypted)
+run(1 "${CMAKE_COMMAND}" -E env "${key_prefix}9002=${fixture_key}"
+    "${verify}" "${project}/atlas.project.yaml" "${work}/encrypted" "${view}" --encrypted)
+run(1 "${CMAKE_COMMAND}" -E env "${key_prefix}9001=${other_key}"
+    "${verify}" "${project}/atlas.project.yaml" "${work}/encrypted" "${view}" --encrypted)
+file(SHA256 "${work}/encrypted/manifest.atlas" encrypted_first)
+file(SHA256 "${work}/encrypted_again/manifest.atlas" encrypted_second)
+if(encrypted_first STREQUAL encrypted_second)
+    message(FATAL_ERROR "Encrypted generations must use fresh package salts")
+endif()
+set(ENV{${key_prefix}9003} "${fixture_key}")
+file(WRITE "${project}/bundle-encryption.yaml"
+    "version: 1\nsuite: chacha20-poly1305\ndefault_key: 9003\n")
+run(0 "${package}" ${encrypted_args} --output "${work}/rotated")
+run(0 "${verify}" "${project}/atlas.project.yaml" "${work}/rotated" "${view}" --encrypted)
+run(0 "${verify}" "${project}/atlas.project.yaml" "${work}/encrypted" "${view}" --encrypted)
+run(1 "${CMAKE_COMMAND}" -E env --unset=${key_prefix}9001
+    "${verify}" "${project}/atlas.project.yaml" "${work}/encrypted" "${view}" --encrypted)
+
+
 set(flow_xml "<flow version='1'><region id='main' initial='home'/><screen id='home' region='main' asset='${view}'/></flow>")
 string(LENGTH "${flow_xml}" flow_size)
 file(MAKE_DIRECTORY "${project}/content/flows")

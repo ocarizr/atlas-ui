@@ -74,13 +74,9 @@ void decode_base64(const read_operation& read, const bundle_chunk& chunk,
 
 /// @brief Decode exactly one current, self-contained frame into the reserved logical extent.
 void decode_zstd(const read_operation& read, const bundle_chunk& chunk,
-                 std::span<const std::uint8_t> stored, std::size_t first,
-                 std::span<std::uint8_t> output)
+                 std::span<const std::uint8_t> frame, std::span<std::uint8_t> decoded,
+                 std::size_t first, std::span<std::uint8_t> output)
 {
-    auto scratch = allocate_buffer(read.bundle->temporary, chunk.frame_size + chunk.logical_size);
-    auto frame = std::span(*scratch).first(chunk.frame_size);
-    auto decoded = std::span(*scratch).subspan(chunk.frame_size);
-    decode_base64(read, chunk, stored, frame.size(), 0, frame);
 
     constexpr std::array<std::uint8_t, 4> magic{0x28, 0xb5, 0x2f, 0xfd};
     require_chunk(std::ranges::equal(frame.first(magic.size()), magic) &&
@@ -126,11 +122,32 @@ void copy_chunk(read_operation& read, std::span<const std::uint8_t> transfer,
                                read.request.offset + read.request.size);
     auto output = std::span(*plan.output).subspan(first - read.request.offset, last - first);
     const auto skip = first - chunk.logical_offset;
-    if (chunk.frame_size)
+    if (chunk.cipher || chunk.frame_size)
     {
-        const diagnostics::operation_scope scope{destinations,
-                                                 {"bundle.decompress", "streaming.cpu"}};
-        decode_zstd(read, chunk, stored, skip, output);
+        const auto size = chunk.frame_size ? chunk.frame_size : chunk.logical_size;
+        const auto extent = size + (chunk.cipher ? asset_crypto::tag_bytes : 0);
+        const auto decoded_size = chunk.frame_size ? chunk.logical_size : 0;
+        auto scratch = allocate_buffer(plan.temporary, extent + decoded_size);
+        auto transformed = std::span(*scratch).first(extent);
+        decode_base64(read, chunk, stored, extent, 0, transformed);
+        auto bytes = transformed.first(size);
+        if (chunk.cipher)
+        {
+            asset_crypto::tag proof{};
+            std::ranges::copy(std::as_bytes(transformed.last(proof.size())), proof.begin());
+            chunk.cipher->open(chunk.counter, {}, std::as_writable_bytes(bytes), proof);
+        }
+
+        if (chunk.frame_size)
+        {
+            const diagnostics::operation_scope scope{destinations,
+                                                     {"bundle.decompress", "streaming.cpu"}};
+            decode_zstd(read, chunk, bytes, std::span(*scratch).subspan(extent), skip, output);
+        }
+        else
+        {
+            std::ranges::copy(bytes.subspan(skip, output.size()), output.begin());
+        }
     }
     else
     {

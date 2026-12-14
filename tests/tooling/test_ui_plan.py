@@ -77,6 +77,7 @@ def test_authoring_validates_hosts_and_restores_only_composition_inputs(ui_confi
     assert plan["prerequisites"]["ui-content"] == [
         "accessibility",
         "asset-catalog",
+        "asset-crypto",
         "diagnostics",
         "input",
         "jobs",

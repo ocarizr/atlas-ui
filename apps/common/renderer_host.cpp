@@ -7,6 +7,7 @@
 #include "project_view.hpp"
 #include "ui_demo.hpp"
 #include <algorithm>
+#include <atlas/application/bundle_settings.hpp>
 #include <atlas/memory/memory_resource.hpp>
 #include <string_view>
 #include <thread>
@@ -23,7 +24,9 @@ struct renderer_options
     bool help = false;              ///< Print supported arguments.
     std::filesystem::path project;  ///< Explicit external descriptor path.
     std::filesystem::path manifest; ///< Explicit packaged asset manifest.
-    std::string_view startup;       ///< Startup UI identity for a generic executable.
+    std::optional<assets::namespace_id>
+        encrypted_project;    ///< Trusted namespace for encrypted launch.
+    std::string_view startup; ///< Startup UI identity for a generic executable.
 };
 
 /// @brief A named startup option takes one nonempty argument.
@@ -67,6 +70,11 @@ renderer_options parse_renderer_options(int argc, char** argv, std::string_view 
         {
             options.manifest = option_value(index, argc, argv, !options.manifest.empty());
         }
+        else if (argument == "--encrypted-project")
+        {
+            options.encrypted_project = assets::parse_namespace(
+                option_value(index, argc, argv, options.encrypted_project.has_value()));
+        }
         else if (argument == "--startup-ui")
         {
             options.startup = option_value(index, argc, argv, !options.startup.empty());
@@ -80,6 +88,11 @@ renderer_options parse_renderer_options(int argc, char** argv, std::string_view 
     if (!options.project.empty() && !options.manifest.empty())
     {
         throw std::invalid_argument("Select one of --project and --bundle");
+    }
+
+    if (options.encrypted_project && options.manifest.empty())
+    {
+        throw std::invalid_argument("--encrypted-project requires --bundle");
     }
 
     if (!options.help && !options.manifest.empty() && options.startup.empty())
@@ -99,9 +112,16 @@ mount_runtime_project(const renderer_options& launch, jobs::job_system& workers,
     if (!launch.manifest.empty())
     {
         const auto manifest = std::filesystem::absolute(launch.manifest);
+        streaming::bundle_mount package{manifest.parent_path(), manifest.filename()};
+        if (launch.encrypted_project)
+        {
+            package.expected_space = launch.encrypted_project;
+            package.require_encryption = true;
+            package.keys = project_bundle_keys(*launch.encrypted_project);
+        }
+
         return std::make_unique<streaming::catalog_streamer>(
-            workers, streaming::bundle_mount{manifest.parent_path(), manifest.filename()},
-            streaming::streamer_limits{}, memory, sinks);
+            workers, package, streaming::streamer_limits{}, memory, sinks);
     }
 
     if (launch.project.empty())
@@ -231,6 +251,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
     {
         (void)log->write(diagnostics::log_level::info, "application",
                          "Options: --project <atlas.project.yaml> or --bundle <manifest>, "
+                         "--encrypted-project <namespace>, "
                          "--startup-ui <asset ID>, "
                          "--warp, --smoke-test, --graphics-smoke-test");
         return 0;

@@ -17,9 +17,10 @@ class asset_repository; ///< Optional writable editor content origin.
 struct project_actions
 {
     std::function<void(const std::filesystem::path&)>
-        create;                 ///< Choose and scaffold a new project folder.
-    std::function<void()> open; ///< Open an existing project descriptor.
-    std::function<void()> save; ///< Persist dirty sources owned by the current project.
+        create;                       ///< Choose and scaffold a new project folder.
+    std::function<void()> open;       ///< Open an existing project descriptor.
+    std::function<void()> save;       ///< Persist dirty sources owned by the current project.
+    std::function<void()> settings{}; ///< Open settings for the current project.
 };
 
 /// @brief A retained render packet contains only portable CPU values.

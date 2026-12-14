@@ -271,7 +271,9 @@ void editor_view::impl::execute_project_ribbon_command(std::string_view target)
         return;
     }
 
-    const auto& command = target == "project-open" ? projects.open : projects.save;
+    const auto& command = target == "project-open"       ? projects.open
+                          : target == "project-settings" ? projects.settings
+                                                         : projects.save;
     if (!command)
     {
         throw std::logic_error("Project command is unavailable");
@@ -302,7 +304,7 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
     }
 
     if (target == "project-new" || target == "project-open" || target == "project-save" ||
-        target.starts_with("prompt-"))
+        target == "project-settings" || target.starts_with("prompt-"))
     {
         execute_project_ribbon_command(target);
         return;

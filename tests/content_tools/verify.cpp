@@ -1,5 +1,6 @@
 /** @file @brief Compare real loose and relocated CLI package mounts without a window. */
 #include "project_assets.hpp"
+#include <atlas/application/bundle_settings.hpp>
 #include <atlas/ui_content/prepared.hpp>
 #include <cstdio>
 #include <iostream>
@@ -20,8 +21,15 @@ int main(int argc, char** argv)
         const auto catalog = application::read_project_catalog(project, jobs, {});
         streaming::catalog_streamer loose{jobs, catalog,
                                           application::prepare_project_mount(project, catalog, {})};
-        const streaming::bundle_mount package{std::filesystem::canonical(argv[2]),
-                                              "manifest.atlas"};
+        streaming::bundle_mount package{std::filesystem::canonical(argv[2]), "manifest.atlas"};
+        const bool encrypted = argc == 5 && std::string_view{argv[4]} == "--encrypted";
+        if (encrypted)
+        {
+            package.expected_space = catalog.document().space;
+            package.require_encryption = true;
+            package.keys = application::project_bundle_keys(*package.expected_space);
+        }
+
         streaming::catalog_streamer bundled{jobs, package};
         const assets::asset_ref view{assets::parse_id(argv[3]), assets::asset_type::ui};
         const auto prepared = ui_content::prepare_view(view, {loose});
@@ -34,7 +42,7 @@ int main(int argc, char** argv)
         }
 
         const auto instance = ui_content::build_prepared(loaded, {bundled});
-        if (argc == 5)
+        if (argc == 5 && !encrypted)
         {
             const assets::asset_ref flow{assets::parse_id(argv[4]), assets::asset_type::flow};
             const auto expected = ui_content::prepare_flow(flow, {loose});

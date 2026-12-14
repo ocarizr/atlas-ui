@@ -487,6 +487,14 @@ void run(const launch_options& options, const application::project_descriptor* p
         };
     }
 
+    if (project && repository)
+    {
+        projects.settings = [&]
+        {
+            edit_project_bundle_settings(*project, repository->snapshot().document().space);
+        };
+    }
+
     view.bind_project_actions(std::move(projects));
     open_workspace_preferences(view, options, workers, sinks);
     present_editor(view, workers, options, sinks);

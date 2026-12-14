@@ -32,6 +32,7 @@ struct chunk
     std::size_t padding;
     /// @brief One independent frame, or empty for a plain chunk.
     buffer frame;
+    asset_crypto::key_id key{}; ///< Zero for the plaintext profile.
 };
 
 /// @brief Snapshot provenance paired with a single checked input.
@@ -56,9 +57,10 @@ struct plan
     std::vector<std::size_t> lengths;
     /// @brief Whether any chunk requires the 1.1 feature flag.
     bool compressed = false;
+    const encryption& protection; ///< Borrowed policy and provisioning callback for this call.
     /// @brief Validate the complete selection and preflight every physical allocation.
     plan(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
-         std::span<const payload> inputs, options profile);
+         std::span<const payload> inputs, const options& profile);
 };
 
 /// @brief Common header size in bytes.

@@ -1,5 +1,6 @@
-/** @file @brief Canonical plain 1.0 serialization and build-time verification. */
+/** @file @brief Canonical bundle serialization and build-time verification. */
 #include "plan.hpp"
+#include "protection.hpp"
 #include <algorithm>
 #include <array>
 #include <type_traits>
@@ -57,8 +58,6 @@ struct table
 /// @brief Padded Base64 with a fresh bit accumulator for each logical chunk.
 buffer encode(bytes source)
 {
-    constexpr std::string_view alphabet =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     buffer result;
     result.reserve(encoded_size(source.size()));
     unsigned bits = 0;
@@ -70,13 +69,13 @@ buffer encode(bytes source)
         while (pending >= 6)
         {
             pending -= 6;
-            result.push_back(static_cast<std::byte>(alphabet[(bits >> pending) & 63U]));
+            result.push_back(static_cast<std::byte>(base64_alphabet[(bits >> pending) & 63U]));
         }
     }
 
     if (pending != 0)
     {
-        result.push_back(static_cast<std::byte>(alphabet[(bits << (6 - pending)) & 63U]));
+        result.push_back(static_cast<std::byte>(base64_alphabet[(bits << (6 - pending)) & 63U]));
     }
 
     while (result.size() % 4 != 0)
@@ -89,15 +88,15 @@ buffer encode(bytes source)
 
 /// @brief Common framing shared by both file kinds.
 table header(std::string_view magic, std::size_t length, bytes space, std::uint64_t identity,
-             std::uint64_t last, bool compressed)
+             std::uint64_t last, std::uint64_t features)
 {
     table output;
     output.append(std::as_bytes(std::span(magic)));
     output.number<2>(1);
-    output.number<2>(compressed ? 1 : 0);
+    output.number<2>((features & 2) ? 2 : features);
     output.number(magic == "ATBM" ? 168 : header_size);
     output.number(length);
-    output.number(compressed ? 1 : 0);
+    output.number(features);
     output.append(space);
     output.number(identity);
     output.number(last);
@@ -153,7 +152,8 @@ struct index
     }
 
     /// @brief Record both extents and the stored integrity check.
-    void add_chunk(std::uint64_t owner, std::size_t ordinal, const chunk& part, bytes stored)
+    void add_chunk(std::uint64_t owner, std::size_t ordinal, const chunk& part, bytes stored,
+                   asset_crypto::suite suite)
     {
         chunks.number(owner);
         chunks.number(ordinal);
@@ -168,14 +168,16 @@ struct index
         chunks.number<4>(codec); // Codec version.
         chunks.number<4>(1);     // Base64.
         chunks.number<4>(1);
-        chunks.number(0);                    // Encryption absent.
+        chunks.number<4>(static_cast<std::uint32_t>(suite));
+        chunks.number<4>(part.key ? 1 : 0);
         chunks.number<4>(part.frame.size()); // Extent before Base64, zero for plain chunks.
-        chunks.number<4>(0);                 // Reserved.
+        chunks.number<4>(part.key);          // Credential version for encrypted chunks.
         ++chunk_count;
     }
 
     /// @brief Frame the tables and compute the manifest check.
-    buffer manifest(const plan& layout, bytes space, std::uint64_t identity) const
+    buffer manifest(const plan& layout, bytes space, std::uint64_t identity,
+                    const package_protection& protection, std::uint64_t features) const
     {
         const std::array tables{&members, &assets, &links, &chunks};
         const std::array counts{layout.lengths.size(), layout.assets.size(), link_count,
@@ -186,7 +188,9 @@ struct index
             size += part->data.size();
         }
 
-        auto output = header("ATBM", size, space, identity, 0x1000100000010ULL, layout.compressed);
+        const auto length = size + (protection.enabled() ? asset_crypto::trailer_bytes : 0);
+        require(length <= std::size_t{8} * 1024 * 1024, "Bundle manifest size limit exceeded");
+        auto output = header("ATBM", length, space, identity, 0x1000100000010ULL, features);
         std::size_t offset = 168;
         for (std::size_t i = 0; i < tables.size(); ++i)
         {
@@ -208,14 +212,23 @@ struct index
             output.append(part->data);
         }
 
+        if (protection.enabled())
+        {
+            output.number<4>(static_cast<std::uint32_t>(layout.protection.algorithm));
+            output.number<4>(layout.protection.default_key);
+            output.append(protection.salt);
+        }
+
         return std::move(output.data);
     }
 };
 
 /// @brief Compute the expected routes from trusted inputs. Only access preflighted extents.
-template <class File> buffer serialize(const plan& layout, std::span<File> files)
+template <class File>
+buffer serialize(const plan& layout, std::span<File> files, package_protection& protection)
 {
     index records;
+    const auto features = (protection.enabled() ? 2U : 0U) | (layout.compressed ? 1U : 0U);
     auto space = std::as_bytes(std::span(layout.assets.begin()->first.space.bytes));
     for (const auto& [id, item] : layout.assets)
     {
@@ -223,29 +236,39 @@ template <class File> buffer serialize(const plan& layout, std::span<File> files
         std::size_t ordinal = 0;
         for (const auto& part : item.chunks)
         {
-            const auto encoded = encode(part.frame.empty() ? part.bytes : bytes(part.frame));
-            require(encoded.size() == part.stored, "Wrong encoding length");
-            auto i = part.member_index;
+            const auto source = part.frame.empty() ? part.bytes : bytes(part.frame);
+            const auto counter = records.chunk_count + 1;
+            auto& file = files[part.member_index];
+            const auto stored = std::span(file.bytes).subspan(part.offset, part.stored);
             if constexpr (!std::is_const_v<File>)
             {
-                std::ranges::copy(
-                    encoded, std::span(files[i].bytes).subspan(part.offset, part.stored).begin());
+                const auto encoded = protection.enabled()
+                                         ? encode(protection.seal(source, part.key, counter))
+                                         : encode(source);
+                require(encoded.size() == part.stored, "Wrong encoding length");
+                std::ranges::copy(encoded, stored.begin());
             }
             else
             {
-                auto actual = bytes(files[i].bytes);
-                auto gap = actual.subspan(part.offset - part.padding, part.padding);
+                const auto gap =
+                    bytes(file.bytes).subspan(part.offset - part.padding, part.padding);
                 require(std::ranges::all_of(gap,
                                             [](std::byte b)
                                             {
                                                 return b == std::byte{};
                                             }),
                         "Nonzero bundle padding");
-                require(std::ranges::equal(actual.subspan(part.offset, part.stored), encoded),
-                        "Damaged stored payload");
+                if (protection.enabled())
+                {
+                    protection.verify(stored, source, part.key, counter);
+                }
+                else
+                {
+                    require(std::ranges::equal(stored, encode(source)), "Damaged stored payload");
+                }
             }
 
-            records.add_chunk(id.local, ordinal++, part, encoded);
+            records.add_chunk(id.local, ordinal++, part, stored, layout.protection.algorithm);
         }
     }
 
@@ -255,7 +278,7 @@ template <class File> buffer serialize(const plan& layout, std::span<File> files
     {
         const auto name = "bundle_" + std::to_string(i + 1) + ".bin";
         auto length = layout.lengths[i];
-        auto prefix = header("ATBB", length, space, identity, i + 1, layout.compressed);
+        auto prefix = header("ATBB", length, space, identity, i + 1, features);
         records.members.number(i + 1);
         records.members.number(length);
         records.members.number(header_size);
@@ -274,11 +297,11 @@ template <class File> buffer serialize(const plan& layout, std::span<File> files
         }
     }
 
-    return records.manifest(layout, space, identity);
+    return records.manifest(layout, space, identity, protection, features);
 }
 
 /// @brief Compare all bytes, including alignment gaps, before transferring ownership.
-void verify(const package& candidate, const plan& layout)
+void verify(const package& candidate, const plan& layout, package_protection& protection)
 {
     require(candidate.members.size() == layout.lengths.size(), "Wrong member count");
     for (std::size_t i = 0; i < layout.lengths.size(); ++i)
@@ -286,21 +309,23 @@ void verify(const package& candidate, const plan& layout)
         require(candidate.members[i].bytes.size() == layout.lengths[i], "Wrong member extent");
     }
 
-    require(serialize(layout, std::span(candidate.members)) == candidate.manifest,
-            "Wrong manifest");
+    const auto manifest = protection.authenticate(candidate.manifest);
+    require(
+        std::ranges::equal(serialize(layout, std::span(candidate.members), protection), manifest),
+        "Wrong manifest");
 }
 } // namespace
 
 /// @brief Run the same checks as the writer before publishing an intermediate generation.
 void validate_inputs(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
-                     std::span<const payload> inputs, options profile)
+                     std::span<const payload> inputs, const options& profile)
 {
     (void)plan(snapshot, roots, inputs, profile);
 }
 
 /// @brief Build and verify a candidate before transferring ownership.
 package write(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
-              std::span<const payload> inputs, options profile)
+              std::span<const payload> inputs, const options& profile)
 {
     /// @brief Validate the input closure and preflight extents.
     const plan layout(snapshot, roots, inputs, profile);
@@ -310,16 +335,21 @@ package write(const assets::catalog& snapshot, std::span<const assets::asset_ref
         result.members.push_back({{}, buffer(length)});
     }
 
-    result.manifest = serialize(layout, std::span(result.members));
-    verify(result, layout);
+    package_protection protection(layout.protection);
+    result.manifest = serialize(layout, std::span(result.members), protection);
+    protection.sign(result.manifest);
+    verify(result, layout, protection);
     return result;
 }
 
 /// @brief Check the caller-owned candidate against the expected build.
 void validate(const package& candidate, const assets::catalog& snapshot,
               std::span<const assets::asset_ref> roots, std::span<const payload> inputs,
-              options profile)
+              const options& profile)
 {
-    verify(candidate, plan(snapshot, roots, inputs, profile));
+    /// @brief Reconstruct expected routes and transforms from trusted build inputs.
+    const plan layout(snapshot, roots, inputs, profile);
+    package_protection protection(layout.protection, candidate.manifest);
+    verify(candidate, layout, protection);
 }
 } // namespace atlas::asset_bundles

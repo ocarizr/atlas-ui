@@ -135,3 +135,13 @@ The smoke test presents the starter screen with WARP and exits. For a launch
 from outside the project root, pass `--project` with the descriptor path.
 The runtime mounts loose project sources. Asset bundles and packaged
 execution are tracked in [#82–#85](https://github.com/ocarizr/atlas-ui/issues/29).
+
+## Bundle encryption settings
+
+Open **Project → Project Settings** in the Windows editor to select a bundle
+encryption suite and the default key version. Leave asset type overrides
+empty to use one key for the project. Set an override such as `audio=2` to
+use a separate credential for that type. The editor stores the public
+policy in `bundle-encryption.yaml` alongside the descriptor and saves key
+material through Windows Credential Manager. See
+[bundle encryption](asset_bundle_encryption.md) for packaging and launch commands.

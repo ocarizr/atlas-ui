@@ -1,12 +1,42 @@
 /** @file @brief Assemble a relocatable runtime bundle from one cooked generation. */
 #include "../content/commands.hpp"
 #include "../content/generation.hpp"
-#include <atlas/application/project_descriptor.hpp>
+#include <atlas/application/bundle_settings.hpp>
 #include <atlas/streaming/asset_streamer.hpp>
 #include <stdexcept>
 
 namespace atlas::content_tools
 {
+namespace
+{
+/// @brief Resolve policy only for an explicitly selected matching source project.
+asset_bundles::encryption encryption_for(const arguments& args, assets::namespace_id space)
+{
+    if (args.encryption_project.empty())
+    {
+        return {};
+    }
+
+    const auto project = application::load_project_descriptor(args.encryption_project);
+    const auto project_xml =
+        read_file(project.root(), project.catalog().filename().string(), max_catalog_bytes);
+    const auto catalog = assets::read_xml({as_text(project_xml), "project catalog"});
+    if (catalog.document().space != space)
+    {
+        throw std::invalid_argument("Encryption project does not own the cooked asset namespace");
+    }
+
+    const auto settings = application::load_bundle_settings(project);
+    if (settings.algorithm == asset_crypto::suite::none)
+    {
+        throw std::invalid_argument("Bundle encryption is disabled in the project settings");
+    }
+
+    return {settings.algorithm, settings.default_key, settings.type_keys,
+            application::project_bundle_keys(space)};
+}
+} // namespace
+
 /// @brief Revalidate cooked identities and payloads before publishing any package output.
 void package(const arguments& args)
 {
@@ -56,7 +86,9 @@ void package(const arguments& args)
     catalog_file.validate();
     const auto codec =
         args.compress ? asset_bundles::compression::zstd : asset_bundles::compression::none;
-    const auto bundle = asset_bundles::write(catalog, roots, inputs, {.codec = codec});
+    const auto bundle = asset_bundles::write(
+        catalog, roots, inputs,
+        {.codec = codec, .protection = encryption_for(args, catalog.document().space)});
     std::vector<generation_file> files;
     files.reserve(bundle.members.size() + 1);
     files.push_back({manifest_name, bundle.manifest});

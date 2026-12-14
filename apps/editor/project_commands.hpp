@@ -1,6 +1,7 @@
 /** @file @brief Local project creation and host-owned project selection. */
 #pragma once
 #include "asset_files.hpp"
+#include <atlas/application/project_descriptor.hpp>
 
 namespace atlas::editor
 {
@@ -23,4 +24,7 @@ browse_project_location(const std::filesystem::path& initial);
 choose_widget_document(const std::filesystem::path& directory);
 /// @brief Start the installed editor with a dedicated project lifetime.
 void open_project_window(const std::filesystem::path& descriptor, bool warp);
+/// @brief Configure bundle encryption and provision project-scoped credentials.
+void edit_project_bundle_settings(const application::project_descriptor& project,
+                                  assets::namespace_id space);
 } // namespace atlas::editor

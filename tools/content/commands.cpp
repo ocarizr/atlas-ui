@@ -42,6 +42,10 @@ arguments parse(std::span<char*> options, bool cooking)
             const auto type = assets::parse_type(take(current, options.end()));
             result.roots.push_back({assets::parse_id(take(current, options.end())), type});
         }
+        else if (!cooking && key == "--encrypt-project" && result.encryption_project.empty())
+        {
+            result.encryption_project = take(current, options.end());
+        }
         else if (!cooking && key == "--profile" && !has_profile)
         {
             const auto value = take(current, options.end());
@@ -77,7 +81,7 @@ int run(int argc, char** argv, void (*command)(const arguments&), bool cooking)
     const auto usage = cooking ? "atlas_cook --project <descriptor> --root <type> <id> "
                                  "[--root <type> <id> ...] --output <directory>"
                                : "atlas_package --input <cooked directory> --output <directory> "
-                                 "--profile <plain|zstd>";
+                                 "--profile <plain|zstd> [--encrypt-project <descriptor>]";
     if (argc == 2 && std::string_view{argv[1]} == "--help")
     {
         std::cout << usage << '\n';

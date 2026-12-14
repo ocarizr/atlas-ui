@@ -205,8 +205,18 @@ jobs:
       matrix: ${{ toJSON(fromJSON(needs.plan.outputs.matrices)['editor-flow']) }}
       keys: ${{ needs.plan.outputs.keys }}
       upstream: ${{ toJSON(needs) }}
+  asset-crypto:
+    needs: [plan, vendor-testing, vendor-content]
+    if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'asset-crypto') }}
+    uses: ./.github/workflows/reusable_build.yml
+    with:
+      component: asset-crypto
+      version: ${{ inputs.version }}
+      matrix: ${{ toJSON(fromJSON(needs.plan.outputs.matrices)['asset-crypto']) }}
+      keys: ${{ needs.plan.outputs.keys }}
+      upstream: ${{ toJSON(needs) }}
   asset-bundles:
-    needs: [plan, vendor-testing, vendor-content, asset-catalog, ui-content, mvvm-content]
+    needs: [plan, vendor-testing, vendor-content, asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'asset-bundles') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
@@ -299,6 +309,7 @@ jobs:
   streaming:
     needs:
     - plan
+    - asset-crypto
     - vendor-testing
     - vendor-media
     - jobs
@@ -329,6 +340,8 @@ jobs:
   application:
     needs:
     - plan
+    - asset-crypto
+    - asset-catalog
     - vendor-testing
     - vendor-ipc
     - vendor-content
@@ -635,6 +648,7 @@ jobs:
     - ui-scripting
     - ui-content
     - jobs-diagnostics
+    - asset-crypto
     - asset-bundles
     - jobs-benchmark
     - asset-catalog

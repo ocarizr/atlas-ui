@@ -35,6 +35,7 @@ The manifest uses vcpkg's required JSON format, an exception for tool-owned conf
 | Audio decode | libopus / `atlas::audio_dependencies` (`Opus::opus`) |
 | Video decode | dav1d / `atlas::video_dependencies` |
 | Video/audio container | libwebm / `atlas::video_dependencies` |
+| Bundle authenticated encryption and key derivation | OpenSSL 3 / `OpenSSL::Crypto`, Apache-2.0 |
 | Lossless bundle chunk compression | Zstandard / `zstd::libzstd`, BSD-3-Clause option |
 
 Domain-oriented interface targets expose dependencies without coupling the scheduler to graphics, serialization, ECS or IPC. Dependency tests exercise real library symbols; generating and round-tripping a session message verifies the Protobuf toolchain. No proprietary video SDK or fallback is retained.

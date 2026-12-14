@@ -62,3 +62,37 @@ touched chunk before publishing a logical result. Decode to at most the declared
 logical size and require that exact length. Each logical chunk is at most 1 MiB.
 Readers use a fresh, bounded one-shot decoder for each frame. A plain-only package
 continues to use 1.0. See the [codec measurements](asset_bundle_compression.md).
+
+## Authenticated encryption in bundle 1.2
+
+Headers use minor version 2 and required flags `0x2` (encryption) or `0x3`
+(encryption with at least one compressed chunk). The manifest keeps the
+168-byte header and the same four tables, followed by a 56-byte trailer.
+The common header file size includes the trailer. The FNV manifest check
+and package identity retain their original coverage and exclude the trailer.
+
+The trailer contains u32 suite ID, u32 default credential version, 32 salt
+bytes and a 16-byte tag. Suite IDs 1, 2 and 3 identify AES-256-GCM,
+AES-128-GCM and ChaCha20-Poly1305 respectively. The manifest tag authenticates
+all preceding file bytes as AEAD associated data, using an empty plaintext.
+Validate it before parsing tables or opening members. A host requiring
+encryption rejects both earlier format revisions.
+
+Each project credential is 32 bytes. Derive 32 bytes with HKDF-SHA-256 using
+the trailer salt and the ASCII string `ATLAS-BUNDLE-1.2` followed by the
+little-endian u32 suite and u32 credential version as the info field.
+AES-128-GCM uses the first 16 derived bytes. Each nonce is four zero bytes
+followed by a little-endian u64 counter. The manifest counter is zero. Each
+chunk counter is its one-based position in the manifest chunk table. A fresh
+OS-backed random salt is required for every package build.
+
+All chunks declare the selected encryption suite and version 1. The final
+pair contains the compressed frame length (zero for an uncompressed chunk)
+and the nonzero credential version for this chunk. Encrypt the complete
+frame or logical chunk in place, with no separate associated data. The
+authenticated manifest binds the nonce's table index to the asset ID,
+revision, type, offsets, sizes, encoding, compression and credential version.
+Append the complete 16-byte tag to the ciphertext, then encode the result as
+padded standard Base64. The stored length is
+`4 * ceil((intermediate length + 16) / 3)` and the stored FNV check covers that
+extent. Verify the AEAD tag before handing bytes to the codec or caller.

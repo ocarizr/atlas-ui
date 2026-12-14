@@ -21,11 +21,12 @@ struct bundle_index
     bundle_package package;             ///< Validated routes and typed metadata.
     std::uint64_t identity;             ///< Wire package ID shared by all files.
     std::vector<bundle_member> members; ///< Ordered by one-based member ID.
-    bool compressed;                    ///< Requires the 1.1 compression feature.
+    std::uint64_t features;             ///< Exact required flags shared by all files.
 };
 
 /// @brief Reject incompatible, damaged or noncanonical bundle metadata.
-bundle_index parse_manifest(std::span<const std::uint8_t> bytes, std::size_t temporary_limit);
+bundle_index parse_manifest(std::span<const std::uint8_t> bytes, std::size_t temporary_limit,
+                            const bundle_mount& mount);
 /// @brief Require exact framing and package/member identity for a pinned member generation.
 void validate_member(std::span<const std::uint8_t> header, const bundle_index& index,
                      std::size_t member_slot);

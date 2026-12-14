@@ -75,7 +75,9 @@ function(atlas_add_application target source output label argument)
                 libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp
                 libs/platform/windows/editor/project_palette_files.cpp
                 libs/platform/windows/editor/asset_dialog.cpp libs/platform/windows/editor/project_commands.cpp
-                libs/platform/windows/editor/project_location.cpp)
+                libs/platform/windows/editor/project_location.cpp
+                libs/platform/windows/editor/bundle_settings_dialog.cpp
+                libs/platform/windows/editor/bundle_settings.rc)
             target_link_libraries(${target} PRIVATE bcrypt comdlg32 shell32 ole32)
             target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
         else()

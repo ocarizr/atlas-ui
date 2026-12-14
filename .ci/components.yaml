@@ -22,12 +22,19 @@ components:
     test_labels: [localization]
     build_requires: [diagnostics]
     vendors: [testing, content]
+  asset-crypto:
+    paths: [libs/asset_crypto/**, tests/asset_crypto/**, docs/asset_bundle_encryption.md]
+    depends_on: []
+    build_targets: [atlas_asset_crypto, atlas_asset_crypto_tests]
+    test_labels: [asset-crypto]
+    build_requires: []
+    vendors: [testing, content]
   asset-bundles:
-    paths: [libs/asset_bundles/**, tests/asset_bundles/**, docs/asset_bundle_compression.md]
-    depends_on: [asset-catalog, ui-content, mvvm-content]
+    paths: [libs/asset_bundles/**, tests/asset_bundles/**, tests/streaming/temporary_assets.hpp, docs/asset_bundle_compression.md, docs/asset_bundle_wire.md]
+    depends_on: [asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
     build_targets: [atlas_asset_bundles, atlas_asset_bundles_tests]
     test_labels: [asset-bundles]
-    build_requires: [asset-catalog, ui-content, mvvm-content]
+    build_requires: [asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
     vendors: [testing, content]
   asset-catalog:
     paths:
@@ -522,6 +529,7 @@ components:
     - docs/streaming_file_read_study.md
     - docs/asset_bundle_compression.md
     depends_on:
+    - asset-crypto
     - jobs
     - dependencies
     - diagnostics
@@ -532,6 +540,7 @@ components:
     test_labels:
     - streaming
     build_requires:
+    - asset-crypto
     - jobs
     - diagnostics
     - asset-catalog
@@ -570,8 +579,11 @@ components:
   application:
     paths:
     - libs/application/**
+    - libs/platform/windows/application/**
     - tests/application/**
     depends_on:
+    - asset-crypto
+    - asset-catalog
     - memory
     - jobs
     - jobs-diagnostics
@@ -583,6 +595,8 @@ components:
     test_labels:
     - application
     build_requires:
+    - asset-crypto
+    - asset-catalog
     - memory
     - jobs-diagnostics
     - ipc

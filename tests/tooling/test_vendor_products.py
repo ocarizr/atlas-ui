@@ -33,6 +33,7 @@ def test_content_group_does_not_include_unrelated_grpc_or_media():
         "spdlog",
         {"name": "lua", "features": ["cpp"]},
         "zstd",
+        "openssl",
     ]
 
 

@@ -3,6 +3,7 @@
  * @brief Typed catalog mounts and generation-stamped reads over the existing streamer.
  */
 #pragma once
+#include <atlas/asset_crypto/bundle_cipher.hpp>
 #include <atlas/assets/catalog.hpp>
 #include <atlas/streaming/asset_streamer.hpp>
 #include <span>
@@ -24,6 +25,9 @@ struct bundle_mount
     std::filesystem::path manifest; ///< Manifest path relative to the package directory.
     std::size_t max_manifest_bytes{std::size_t{8} * 1024 *
                                    1024}; ///< Maximum acquired manifest extent.
+    asset_crypto::key_provider keys{};    ///< Explicit project-scoped credentials.
+    bool require_encryption{};            ///< Reject replacement by a plain package.
+    std::optional<assets::namespace_id> expected_space{}; ///< Trusted project identity, if pinned.
 };
 
 /// @brief Route a logical asset revision to a raw extent of a registered backing source.
