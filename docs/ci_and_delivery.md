@@ -175,6 +175,13 @@ triplet. Unchanged versions can still require new binaries after a toolchain or 
 policy change. Bump the schema/identity policy when changing producer build flags.
 Application source changes do not invalidate vendor products.
 
+The IPC vendor product supplies the pinned OpenSSL binaries to both gRPC and
+bundle encryption. Components that use bundle crypto restore this product
+for OpenSSL. Their compiled prerequisites still follow the declared Atlas
+library dependencies. Independent vendor trees can produce different bytes
+for the same DLL, so keep OpenSSL in one product and retain the merge check
+for conflicting files.
+
 Each producer looks up an exact, unexpired product from a successful producer job
 in a **main push** of `delivery.yml` in this repository. It never trusts products
 from another PR/fork. A main producer can be reused while unrelated validation is

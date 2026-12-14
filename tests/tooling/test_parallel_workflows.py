@@ -73,10 +73,12 @@ def test_library_jobs_do_not_wait_for_grpc_or_quality():
     assert "quality" not in needs
 
 
-def test_streaming_and_native_checks_can_run_without_ipc():
-    """Verify streaming and native checks can run without ipc."""
+def test_streaming_restores_openssl_without_the_atlas_ipc_library():
+    """Use the shared Windows OpenSSL product while keeping native probes independent."""
     jobs = read_yaml(ROOT / ".github/workflows/reusable_validation.yml")["jobs"]
-    for name in ("streaming", "windows", "dependencies"):
+    assert "vendor-ipc" in jobs["streaming"]["needs"]
+    assert "ipc" not in jobs["streaming"]["needs"]
+    for name in ("windows", "dependencies"):
         assert "vendor-ipc" not in jobs[name]["needs"]
         assert "ipc" not in jobs[name]["needs"]
 

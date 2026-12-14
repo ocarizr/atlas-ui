@@ -28,14 +28,14 @@ components:
     build_targets: [atlas_asset_crypto, atlas_asset_crypto_tests]
     test_labels: [asset-crypto]
     build_requires: []
-    vendors: [testing, content]
+    vendors: [testing, ipc]
   asset-bundles:
     paths: [libs/asset_bundles/**, tests/asset_bundles/**, tests/streaming/temporary_assets.hpp, docs/asset_bundle_compression.md, docs/asset_bundle_wire.md]
     depends_on: [asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
     build_targets: [atlas_asset_bundles, atlas_asset_bundles_tests]
     test_labels: [asset-bundles]
     build_requires: [asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
-    vendors: [testing, content]
+    vendors: [testing, content, ipc]
   asset-catalog:
     paths:
     - libs/asset_catalog/**
@@ -74,7 +74,7 @@ components:
     build_targets: [atlas_editor_flow, atlas_editor_flow_tests]
     test_labels: [editor-flow]
     build_requires: [ui-content]
-    vendors: [testing, content]
+    vendors: [testing, content, ipc]
   ui-content:
     paths:
     - libs/ui_content/**
@@ -91,7 +91,7 @@ components:
     - atlas_ui_generation_benchmark
     test_labels: [ui-content]
     build_requires: [streaming, mvvm-content, ui-mvvm, ui-scripting]
-    vendors: [testing, content]
+    vendors: [testing, content, ipc]
   memory:
     paths:
     - libs/memory/**
@@ -130,6 +130,7 @@ components:
     - renderer
     - jobs-diagnostics
     vendors:
+    - ipc
     - testing
     - memory
     - content
@@ -367,6 +368,7 @@ components:
     - ui-renderer
     - renderer-content
     vendors:
+    - ipc
     - testing
     - content
     - graphics
@@ -547,6 +549,7 @@ components:
     - diagnostics
     - asset-catalog
     vendors:
+    - ipc
     - testing
     - media
     - content
@@ -685,6 +688,7 @@ components:
     - streaming
     - jobs-diagnostics
     vendors:
+    - ipc
     - testing
     - graphics
     - content
@@ -707,6 +711,7 @@ components:
     - renderer
     - streaming
     vendors:
+    - ipc
     - testing
     - graphics
     - content
@@ -751,6 +756,7 @@ components:
     - renderer-jobs
     - memory
     vendors:
+    - ipc
     - testing
     - graphics
     - content

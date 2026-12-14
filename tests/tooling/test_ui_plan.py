@@ -89,7 +89,7 @@ def test_authoring_validates_hosts_and_restores_only_composition_inputs(ui_confi
         "ui-mvvm",
         "ui-scripting",
     ]
-    assert plan["vendors"]["ui-content"] == ["content", "testing"]
+    assert plan["vendors"]["ui-content"] == ["content", "ipc", "testing"]
 
 
 @pytest.mark.parametrize(

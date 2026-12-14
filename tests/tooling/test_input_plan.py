@@ -14,7 +14,7 @@ from scripts.ci import verify_vendor_inputs
         pytest.param("jobs", ["testing"], "@()", id="independent-library"),
         pytest.param(
             "streaming",
-            ["testing", "media", "content"],
+            ["ipc", "testing", "media", "content"],
             "@(asset-catalog|asset-crypto|diagnostics|jobs)",
             id="streaming-prerequisites",
         ),
