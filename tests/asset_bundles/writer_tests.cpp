@@ -118,6 +118,7 @@ TEST_F(plain_bundle, compresses_repetitive_chunks_and_preserves_plain_media)
     const auto packaged_media = build();
     profile.codec = compression::none;
     EXPECT_EQ(packaged_media, build());
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) -- Exercise codec rejection.
     profile.codec = static_cast<compression>(255);
     EXPECT_THROW((void)build(), std::invalid_argument);
 }

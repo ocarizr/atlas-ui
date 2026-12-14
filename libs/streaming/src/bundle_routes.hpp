@@ -6,7 +6,7 @@
 namespace atlas::streaming::detail
 {
 /// @brief Budget for the pinned Zstandard one-shot decoder context.
-inline constexpr std::size_t zstd_context_budget = 256 * 1024;
+inline constexpr std::size_t zstd_context_budget = std::size_t{256} * 1024;
 
 /// @brief One verified manifest extent; the stored transfer also covers preceding alignment bytes.
 struct bundle_chunk

@@ -29,9 +29,9 @@ std::uint64_t hash(std::span<const std::uint8_t> first, std::span<const std::uin
 }
 
 /// @brief Write a little-endian checksum or identity into the fixed fixture.
-void set_word(std::span<std::uint8_t> bytes, std::size_t offset, std::uint64_t value)
+void set_word(std::span<std::uint8_t, 8> field, std::uint64_t value)
 {
-    for (auto& byte : bytes.subspan(offset, 8))
+    for (auto& byte : field)
     {
         byte = static_cast<std::uint8_t>(value);
         value >>= 8;
@@ -42,10 +42,10 @@ void set_word(std::span<std::uint8_t> bytes, std::size_t offset, std::uint64_t v
 void repair_checks(std::span<std::uint8_t> manifest, std::span<std::uint8_t> member)
 {
     const auto identity = hash(manifest.subspan(32, 16), manifest.subspan(216));
-    set_word(manifest, 48, identity);
-    set_word(member, 48, identity);
-    set_word(manifest, 192, hash(member.first(64)));
-    set_word(manifest, 160, hash(manifest.first(160), manifest.subspan(168)));
+    set_word(manifest.subspan<48, 8>(), identity);
+    set_word(member.subspan<48, 8>(), identity);
+    set_word(manifest.subspan<192, 8>(), hash(member.first(64)));
+    set_word(manifest.subspan<160, 8>(), hash(manifest.first(160), manifest.subspan(168)));
 }
 
 /// @brief Isolated loose and bundle paths using the same authoritative asset identity.
@@ -208,7 +208,7 @@ TEST_F(compressed_bundle, rejects_corruption_and_false_decoded_length_without_pa
         package.back()[second_frame + offset] = static_cast<std::uint8_t>(replacement);
         if (repair)
         {
-            set_word(package.front(), chunk_table + 96 + 56,
+            set_word(std::span(package.front()).subspan<chunk_table + 96 + 56, 8>(),
                      hash(std::span(package.back()).subspan(second_frame, encoded_size)));
             repair_checks(package.front(), package.back());
         }
