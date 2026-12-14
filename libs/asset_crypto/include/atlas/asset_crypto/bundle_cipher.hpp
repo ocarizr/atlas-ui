@@ -1,4 +1,7 @@
-/** @file @brief Portable authenticated encryption for independent bundle extents. */
+/**
+ * @file
+ * @brief Portable authenticated encryption for independent bundle extents.
+ */
 #pragma once
 #include <array>
 #include <cstddef>

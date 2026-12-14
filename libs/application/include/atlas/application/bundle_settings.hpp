@@ -1,4 +1,7 @@
-/** @file @brief Non-secret project packaging policy and project-scoped credential lookup. */
+/**
+ * @file
+ * @brief Non-secret project packaging policy and project-scoped credential lookup.
+ */
 #pragma once
 #include <atlas/application/project_descriptor.hpp>
 #include <atlas/asset_crypto/bundle_cipher.hpp>

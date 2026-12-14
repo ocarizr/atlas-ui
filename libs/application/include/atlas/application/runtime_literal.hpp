@@ -1,4 +1,7 @@
-/** @file @brief Opt-in obfuscation for narrow C++ literals in shipping executables. */
+/**
+ * @file
+ * @brief Opt-in obfuscation for narrow C++ literals in shipping executables.
+ */
 #pragma once
 #include <array>
 #include <cstddef>
