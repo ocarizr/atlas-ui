@@ -159,14 +159,43 @@ See [streaming](streaming.md) and
 
 The main workflow uses CPack to assemble executable deliverables, runtime dependencies,
 documentation and notices. PR workflows validate without packaging/publishing.
-`atlas_cook` and `atlas_package` remain placeholder commands.
+
+```powershell
+atlas_cook --project atlas.project.yaml --root ui 018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001 --output cooked_v1
+atlas_package --input cooked_v1 --output package_v1 --profile plain
+```
+
+Pass `--root <type> <id>` once for each selected root. The cooker reads the
+project's catalog and captures the required dependency and named-product
+closure through the streamer. It encodes UI, Flow, ViewModel and palette
+records with their prepared codecs and copies other payloads as original
+bytes. The intermediate directory contains `catalog_v1.xml` and one file per
+retained ordinal. Asset IDs, authored revisions, links and importer versions
+carry through both commands. The package contains `manifest.atlas` and its
+relocatable member files.
+
+Create the output parent directory before running either command. The tools
+validate all selected content before publishing through a sibling-directory
+rename. An existing output is accepted only if its entire file set and bytes
+match. Use a fresh directory when a dependency, importer, or payload change
+produces a new generation. Revisions embedded in prepared descriptors are
+recomputed from the current snapshot on each cook. Identical inputs produce
+identical plain packages after relocating the authored or cooked directory.
+Each tool admits at most
+192 MiB of logical payloads, and the writer applies its own file and encoded
+size limits.
+
+`--profile plain` is required. Compression and encryption are pending
+[#129](https://github.com/ocarizr/atlas-ui/issues/129) and
+[#130](https://github.com/ocarizr/atlas-ui/issues/130). Exit status 2 indicates
+invalid arguments or an unsupported profile. Exit status 1 indicates an input,
+validation or publication failure.
 
 The [asset bundle design](asset_bundles.md) defines one read-only manifest
 per package. It maps the same persistent typed IDs to logical chunks in one
 or more binary files. The [compatibility fixtures](asset_bundle_fixtures.md)
 show context grouping, file rollover and an exact read spanning two files.
-Unencrypted payloads require reversible encoding. Compression and authenticated
-encryption are independent future capabilities. The [offline writer](../libs/asset_bundles/README.md)
+Unencrypted payloads require reversible encoding. The [offline writer](../libs/asset_bundles/README.md)
 produces and validates [plain 1.0 packages](asset_bundle_wire.md) in memory.
 
 Launch the runtime with `--bundle <manifest>` to use a plain package. Keep the

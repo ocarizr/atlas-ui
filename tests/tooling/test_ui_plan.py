@@ -50,6 +50,7 @@ def test_command_changes_do_not_select_unrelated_consumers(ui_configuration, pat
         "game",
         "editor-flow",
         "editor",
+        "tools",
     }
 
 
@@ -70,6 +71,7 @@ def test_authoring_validates_hosts_and_restores_only_composition_inputs(ui_confi
         "editor-flow",
         "editor",
         "game",
+        "tools",
     }
     plan = plan_components(ui_configuration, {"ui-content"})
     assert plan["prerequisites"]["ui-content"] == [

@@ -33,7 +33,7 @@ the composition root; the main owner continues pumping messages during joined te
 | `--graphics-smoke-test` | Hidden WARP presentation check |
 | `--smoke-test` | Headless bootstrap check |
 | `--help` | Executable-specific command-line help |
-| `atlas_cook`, `atlas_package` | Tool entry points; content preparation also has reusable APIs |
+| `atlas_cook`, `atlas_package` | Prepare typed content and assemble [plain runtime bundles](assets.md#packaging-boundary) |
 
 The runtime host is a technology exercise. Editor documents and Lua tools remain separate from
 project-specific gameplay. Existing gRPC/Protobuf contracts do not require ordinary editor UI

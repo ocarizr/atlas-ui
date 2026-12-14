@@ -288,6 +288,13 @@ void verify(const package& candidate, const plan& layout)
 }
 } // namespace
 
+/// @brief Run the same checks as the writer before publishing an intermediate generation.
+void validate_inputs(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
+                     std::span<const payload> inputs, options profile)
+{
+    (void)plan(snapshot, roots, inputs, profile);
+}
+
 /// @brief Build and verify a candidate before transferring ownership.
 package write(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
               std::span<const payload> inputs, options profile)

@@ -1,0 +1,207 @@
+/** @file @brief Capture the selected authored snapshot and prepare typed viewport content. */
+#include "../content/commands.hpp"
+#include "../content/generation.hpp"
+#include "project_assets.hpp"
+#include <algorithm>
+#include <atlas/mvvm_content/document.hpp>
+#include <atlas/mvvm_content/prepared.hpp>
+#include <atlas/ui_content/material.hpp>
+#include <atlas/ui_content/palette.hpp>
+#include <atlas/ui_content/prepared.hpp>
+#include <set>
+
+namespace atlas::content_tools
+{
+namespace
+{
+/// @brief Preserve catalog metadata while retaining only the selected dependency and product graph.
+assets::catalog select(const assets::catalog& catalog, std::span<const assets::asset_ref> roots)
+{
+    const std::set unique(roots.begin(), roots.end());
+    if (unique.size() != roots.size())
+    {
+        throw std::invalid_argument("Duplicate cook root");
+    }
+
+    const auto& source = catalog.document();
+    assets::catalog_document selected{source.space, source.next_local};
+    std::set<assets::asset_ref> seen;
+    std::vector<assets::asset_ref> pending(roots.begin(), roots.end());
+    while (!pending.empty())
+    {
+        const auto reference = pending.back();
+        pending.pop_back();
+        if (!seen.insert(reference).second)
+        {
+            continue;
+        }
+
+        (void)catalog.resolve(reference);
+        const auto& record = *std::ranges::lower_bound(source.records, reference, {},
+                                                       &assets::asset_record::reference);
+        selected.records.push_back(record);
+        pending.insert(pending.end(), record.dependencies.begin(), record.dependencies.end());
+        for (const auto& product : record.products)
+        {
+            pending.push_back(product.target);
+        }
+    }
+
+    return assets::catalog::compile(std::move(selected));
+}
+
+/// @brief Pin one immutable view of all selected source bytes before any codec consumes them.
+streaming::storage_mount capture(jobs::job_system& jobs, const assets::catalog& catalog,
+                                 const streaming::storage_mount& loose)
+{
+    streaming::catalog_streamer storage{jobs, catalog, loose};
+    streaming::storage_mount pinned;
+    pinned.routes = loose.routes;
+    std::size_t remaining = max_payload_bytes;
+    for (const auto& route : loose.routes)
+    {
+        const auto extent = storage.describe(route.reference).byte_size;
+        if (extent > remaining)
+        {
+            throw std::length_error("Source closure exceeds the logical byte budget");
+        }
+
+        remaining -= static_cast<std::size_t>(extent);
+        auto bytes = std::make_shared<streaming::asset_bytes>();
+        bytes->reserve(static_cast<std::size_t>(extent));
+        constexpr streaming::streamer_limits limits;
+        while (bytes->size() < extent)
+        {
+            const auto size =
+                std::min(limits.max_read_bytes, static_cast<std::size_t>(extent) - bytes->size());
+            storage
+                .read({route.reference, bytes->size(), size, route.revision},
+                      [&](streaming::read_stamp, const streaming::read_result& result)
+                      {
+                          if (const auto* error = std::get_if<std::exception_ptr>(&result))
+                          {
+                              std::rethrow_exception(*error);
+                          }
+
+                          const auto& part =
+                              *std::get<std::shared_ptr<const streaming::asset_bytes>>(result);
+                          bytes->insert(bytes->end(), part.begin(), part.end());
+                      })
+                .get();
+        }
+
+        pinned.sources.emplace(route.backing, streaming::memory_asset{std::move(bytes)});
+    }
+
+    for (const auto& [key, value] : loose.sources)
+    {
+        std::get<streaming::file_snapshot>(value).validate();
+    }
+
+    return pinned;
+}
+
+/// @brief Check the reference of an unprepared material against its declared typed links.
+void require_material_link(const assets::asset_record& record,
+                           std::optional<assets::asset_ref> link)
+{
+    if (link && !std::ranges::binary_search(record.dependencies, *link))
+    {
+        throw std::invalid_argument("Undeclared material dependency: " +
+                                    assets::format_id(link->id));
+    }
+}
+
+/// @brief Reuse the authored and prepared codecs for each supported representation.
+asset_bundles::buffer prepare(const assets::asset_record& record,
+                              const ui_content::construction& context,
+                              std::span<const std::byte> source)
+{
+    using enum assets::asset_type;
+    const auto ref = record.reference;
+    if (assets::is_ui(ref.type))
+    {
+        return ui_content::encode_prepared(ui_content::prepare_view(ref, context));
+    }
+
+    if (ref.type == flow)
+    {
+        return ui_content::encode_prepared(ui_content::prepare_flow(ref, context));
+    }
+
+    if (ref.type == view_model)
+    {
+        return mvvm_content::encode_prepared(mvvm_content::parse_xml(as_text(source)));
+    }
+
+    const ui_content::xml_source xml{as_text(source), record.source.path};
+    if (ref.type == palette)
+    {
+        return ui_content::encode_palette(*ui_content::parse_palette_xml(xml));
+    }
+
+    if (ref.type == material)
+    {
+        const auto value = ui_content::parse_material_xml(xml);
+        if (const auto* base = std::get_if<ui_content::material_template>(&value))
+        {
+            require_material_link(record, base->shader);
+            require_material_link(record, base->texture);
+        }
+        else
+        {
+            const auto& instance = std::get<ui_content::material_instance>(value);
+            require_material_link(record, instance.source);
+            require_material_link(record, instance.texture);
+        }
+    }
+
+    return {source.begin(), source.end()};
+}
+} // namespace
+
+/// @brief Translate one coherent project selection into a portable cooked generation.
+void cook(const arguments& args)
+{
+    const auto project = application::load_project_descriptor(args.input);
+    const streaming::file_snapshot catalog_file{project.catalog()};
+    jobs::job_system jobs{2};
+    const auto selected = select(application::read_project_catalog(project, jobs, {}), args.roots);
+    const auto loose = application::prepare_project_mount(project, selected, {});
+    const auto pinned = capture(jobs, selected, loose);
+    catalog_file.validate();
+    streaming::catalog_streamer storage{jobs, selected, pinned};
+
+    auto draft = selected.document();
+    std::vector<asset_bundles::buffer> bytes;
+    std::vector<asset_bundles::payload> inputs;
+    std::vector<generation_file> files;
+    bytes.reserve(draft.records.size());
+    inputs.reserve(draft.records.size());
+    files.reserve(draft.records.size() + 1);
+    std::size_t remaining = max_payload_bytes;
+    for (auto& record : draft.records)
+    {
+        const auto ref = record.reference;
+        const auto key = assets::format_id(ref.id);
+        const auto& memory = std::get<streaming::memory_asset>(pinned.sources.at(key));
+        const auto& encoded =
+            bytes.emplace_back(prepare(record, {storage}, std::as_bytes(std::span{*memory.bytes})));
+        if (encoded.size() > remaining)
+        {
+            throw std::length_error("Cooked closure exceeds the logical byte budget");
+        }
+
+        remaining -= encoded.size();
+        record.source = {"cooked", payload_name(ref.id)};
+        inputs.push_back({ref, record.revision, encoded, {}, cooked_form(ref.type)});
+        files.push_back({record.source.path, encoded});
+    }
+
+    const auto catalog = assets::catalog::compile(std::move(draft));
+    asset_bundles::validate_inputs(catalog, args.roots, inputs);
+    const auto xml = assets::write_xml(catalog);
+    files.push_back({cooked_catalog_name, std::as_bytes(std::span{xml})});
+    publish(args.output, files);
+}
+} // namespace atlas::content_tools

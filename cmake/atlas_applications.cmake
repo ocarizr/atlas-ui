@@ -129,6 +129,30 @@ endif()
 atlas_add_application(atlas_editor apps/editor/main.cpp atlas_editor editor --smoke-test)
 atlas_add_application(atlas_cook tools/cook/main.cpp atlas_cook tools --help)
 atlas_add_application(atlas_package tools/package/main.cpp atlas_package tools --help)
+if(tools IN_LIST atlas_requested_components)
+    foreach(target atlas_cook atlas_package)
+        target_sources(${target} PRIVATE tools/content/commands.cpp tools/content/generation.cpp)
+        target_link_libraries(${target} PRIVATE atlas::asset_bundles)
+    endforeach()
+    target_sources(atlas_cook PRIVATE tools/cook/cook.cpp apps/common/project_assets.cpp)
+    target_include_directories(atlas_cook PRIVATE "${PROJECT_SOURCE_DIR}/apps/common")
+    target_link_libraries(atlas_cook PRIVATE atlas::streaming atlas::ui_content atlas::mvvm_content)
+    target_sources(atlas_package PRIVATE tools/package/package.cpp)
+    target_link_libraries(atlas_package PRIVATE atlas::streaming)
+endif()
+if(BUILD_TESTING AND tools IN_LIST atlas_requested_components)
+    add_executable(atlas_content_tools_verify tests/content_tools/verify.cpp
+        apps/common/project_assets.cpp)
+    target_include_directories(atlas_content_tools_verify PRIVATE apps/common)
+    target_link_libraries(atlas_content_tools_verify PRIVATE
+        atlas::application atlas::streaming atlas::ui_content)
+    atlas_configure_target(atlas_content_tools_verify)
+    add_test(NAME atlas_content_tools.cli COMMAND ${CMAKE_COMMAND}
+        "-Dcook=$<TARGET_FILE:atlas_cook>" "-Dpackage=$<TARGET_FILE:atlas_package>"
+        "-Dverify=$<TARGET_FILE:atlas_content_tools_verify>"
+        -P "${PROJECT_SOURCE_DIR}/tests/content_tools/cli.cmake")
+    set_tests_properties(atlas_content_tools.cli PROPERTIES LABELS tools TIMEOUT 30)
+endif()
 if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
     add_executable(atlas_editor_accessibility_walkthrough
         tests/editor/virtual_accessibility_walkthrough.cpp)

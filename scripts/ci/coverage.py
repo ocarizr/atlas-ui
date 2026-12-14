@@ -11,7 +11,12 @@ def coverage_executables(inventory, build):
     executables = set()
     for test in inventory["tests"]:
         owned = set()
-        for argument in test.get("command", []):
+        command = test.get("command", [])
+        cmake = bool(command) and Path(command[0]).stem.lower() == "cmake"
+        for argument in command:
+            if cmake and argument.startswith("-D"):
+                # A CMake script receives its native child paths as variable values.
+                _, _, argument = argument.partition("=")
             if not argument.lower().endswith(".exe"):
                 continue
             path = Path(argument)
