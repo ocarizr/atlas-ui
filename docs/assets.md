@@ -180,14 +180,15 @@ rename. An existing output is accepted only if its entire file set and bytes
 match. Use a fresh directory when a dependency, importer, or payload change
 produces a new generation. Revisions embedded in prepared descriptors are
 recomputed from the current snapshot on each cook. Identical inputs produce
-identical plain packages after relocating the authored or cooked directory.
+identical packages with the same profile after relocating the authored or cooked directory.
 Each tool admits at most
 192 MiB of logical payloads, and the writer applies its own file and encoded
 size limits.
 
-`--profile plain` is required. Compression and encryption are pending
-[#129](https://github.com/ocarizr/atlas-ui/issues/129) and
-[#130](https://github.com/ocarizr/atlas-ui/issues/130). Exit status 2 indicates
+Select `--profile plain` for 1.0 or `--profile zstd` to allow lossless chunk
+compression. Audio and video assets retain their source codecs and use plain
+chunks. Encryption is tracked in [#130](https://github.com/ocarizr/atlas-ui/issues/130).
+Exit status 2 indicates
 invalid arguments or an unsupported profile. Exit status 1 indicates an input,
 validation or publication failure.
 
@@ -196,9 +197,9 @@ per package. It maps the same persistent typed IDs to logical chunks in one
 or more binary files. The [compatibility fixtures](asset_bundle_fixtures.md)
 show context grouping, file rollover and an exact read spanning two files.
 Unencrypted payloads require reversible encoding. The [offline writer](../libs/asset_bundles/README.md)
-produces and validates [plain 1.0 packages](asset_bundle_wire.md) in memory.
+produces and validates [plain and compressed packages](asset_bundle_wire.md) in memory.
 
-Launch the runtime with `--bundle <manifest>` to use a plain package. Keep the
+Launch the runtime with `--bundle <manifest>` to use a package. Keep the
 manifest and member files together when relocating the package. A standalone
 project executable uses its built-in startup UI ID. The generic game executable
 takes `--startup-ui <asset ID>`. The startup asset can contain authored XML or a

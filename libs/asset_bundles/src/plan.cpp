@@ -5,6 +5,7 @@
 #include <atlas/ui_content/palette.hpp>
 #include <atlas/ui_content/prepared.hpp>
 #include <set>
+#include <zstd.h>
 
 namespace atlas::asset_bundles::detail
 {
@@ -110,12 +111,39 @@ std::uint32_t schema_version(const catalog& snapshot, const payload& input, cons
            (std::to_integer<std::uint32_t>(bytes[5]) << 8);
 }
 
+/// @brief Use a frame only if its stored representation saves at least 5% and 16 bytes.
+buffer compress_chunk(compression codec, asset_type type, std::span<const std::byte> source,
+                      buffer& scratch)
+{
+    const auto plain = encoded_size(source.size());
+    if (codec == compression::none || type == asset_type::video || type == asset_type::audio ||
+        plain <= 16)
+    {
+        return {};
+    }
+
+    scratch.resize(ZSTD_compressBound(source.size()));
+    const auto size =
+        ZSTD_compress(scratch.data(), scratch.size(), source.data(), source.size(), 3);
+    require(!ZSTD_isError(size), "Zstandard bundle compression failed");
+    const auto saved = std::max<std::size_t>(16, (plain + 19) / 20);
+    if (encoded_size(size) > plain - saved)
+    {
+        return {};
+    }
+
+    const auto frame = std::span(scratch).first(size);
+    return {frame.begin(), frame.end()};
+}
+
 /// @brief Visit contexts lexically and break ties by persistent identity.
 void place(plan& result, options profile)
 {
     require(profile.chunk_bytes > 0 && profile.chunk_bytes <= 1048576 &&
                 profile.member_bytes >= header_size,
             "Invalid bundle profile");
+    require(profile.codec == compression::none || profile.codec == compression::zstd,
+            "Unsupported bundle compression codec");
     std::multimap<std::string_view, entry*> order;
     for (auto& [id, item] : result.assets)
     {
@@ -125,6 +153,7 @@ void place(plan& result, options profile)
     std::string_view previous;
     std::size_t total = 0;
     std::size_t count = 0;
+    buffer scratch;
     for (auto [context, item] : order)
     {
         auto rest = item->input.bytes;
@@ -133,7 +162,8 @@ void place(plan& result, options profile)
             require(++count <= 65536, "Bundle chunk limit exceeded");
             auto part = rest.first(
                 std::min<std::size_t>(rest.size(), static_cast<std::size_t>(profile.chunk_bytes)));
-            const auto stored = ((part.size() + 2) / 3) * 4;
+            auto frame = compress_chunk(profile.codec, item->input.source.type, part, scratch);
+            const auto stored = encoded_size(frame.empty() ? part.size() : frame.size());
             require(stored <= profile.member_bytes - header_size, "Chunk exceeds member ceiling");
             auto start =
                 result.lengths.empty() ? 0U : (result.lengths.back() + 15U) & ~std::size_t{15};
@@ -148,9 +178,10 @@ void place(plan& result, options profile)
 
             total += start + stored - result.lengths.back();
             require(total <= 268435456, "Bundle output budget exceeded");
+            result.compressed |= !frame.empty();
             item->chunks.push_back({item->input.bytes.size() - rest.size(), part,
                                     result.lengths.size() - 1, start, stored,
-                                    start - result.lengths.back()});
+                                    start - result.lengths.back(), std::move(frame)});
             result.lengths.back() = start + stored;
             previous = context;
             rest = rest.subspan(part.size());

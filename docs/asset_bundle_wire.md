@@ -1,4 +1,6 @@
-# Plain bundle 1.0
+# Asset bundle wire format
+
+## Plain bundle 1.0
 
 All fields are unsigned little-endian u64 unless marked u32 or u16. Strings
 are u32 byte count then ASCII bytes. Records concatenate without padding.
@@ -37,3 +39,26 @@ The [design](asset_bundles.md) defines ordering and range invariants.
 The runtime accepts schema 1 for original payloads. Prepared payloads use UI
 schemas 2 through 15, Flow schemas 1 and 2, and ViewModel and palette schema 1.
 Type-specific loaders still validate each prepared payload's envelope and content.
+
+## Chunk compression in bundle 1.1
+
+Both headers use minor version 1 and required flags `0x1` (chunk compression).
+All table shapes, checksum coverage, alignment and member routes are the same
+as in 1.0. At least one chunk must declare compression. Member headers must
+match the manifest version and flags.
+
+- Compression `(0,0)` retains the 1.0 descriptor and chunk bytes.
+- Compression `(1,1)` means one standard Zstandard frame with a declared content
+  size equal to the logical size. The frame has no dictionary, contains no
+  trailing bytes, and is encoded as padded standard Base64. The first u32 in
+  the final pair is the exact frame length before Base64. The second stays zero.
+  The frame must be at least 9 bytes and smaller than the logical size. The
+  stored size must be exactly `4 * ceil(frame length / 3)`. The existing stored
+  check covers the complete Base64 extent. Encryption remains `(0,0)`.
+
+Reject unknown versions, required flags, codecs and inconsistent extents during
+mount. Verify the stored checksum, padding and complete encoded extent of every
+touched chunk before publishing a logical result. Decode to at most the declared
+logical size and require that exact length. Each logical chunk is at most 1 MiB.
+Readers use a fresh, bounded one-shot decoder for each frame. A plain-only package
+continues to use 1.0. See the [codec measurements](asset_bundle_compression.md).

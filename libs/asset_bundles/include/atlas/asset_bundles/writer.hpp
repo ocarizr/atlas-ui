@@ -27,11 +27,19 @@ struct payload
     representation form = representation::original; ///< Stored representation before encoding.
 };
 
+/// @brief Optional lossless storage profiles.
+enum class compression : std::uint8_t
+{
+    none, ///< Plain Base64 chunks.
+    zstd  ///< Store beneficial Zstandard frames before Base64 encoding.
+};
+
 /// @brief Physical placement limits including headers and padding.
 struct options
 {
     std::uint64_t chunk_bytes = 65536;     ///< Logical bytes per full chunk.
     std::uint64_t member_bytes = 67108864; ///< Maximum encoded member length.
+    compression codec = compression::none; ///< Optional compression before storage encoding.
 };
 
 /// @brief One relocatable member.

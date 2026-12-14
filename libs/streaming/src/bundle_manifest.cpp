@@ -1,4 +1,4 @@
-/** @file @brief Parse bounded plain bundle tables and validate their logical and physical routes.
+/** @file @brief Parse bounded bundle tables and validate their logical and physical routes.
  */
 #include "bundle_manifest.hpp"
 #include <algorithm>
@@ -37,7 +37,7 @@ namespace
 {
 using byte_span = std::span<const std::uint8_t>;   ///< Borrow immutable acquired metadata.
 constexpr std::size_t manifest_check_offset = 160; ///< Skip this u64 in the manifest check.
-constexpr std::size_t chunk_record_bytes = 96;     ///< Fixed-width plain chunk descriptor.
+constexpr std::size_t chunk_record_bytes = 96;     ///< Fixed-width chunk descriptor.
 constexpr std::size_t logical_chunk_limit =
     std::size_t{1024} * 1024; ///< Maximum writer chunk size.
 
@@ -100,18 +100,22 @@ struct header
     assets::namespace_id space; ///< Immutable project identity.
     std::uint64_t identity;     ///< Package ID binding the manifest and members.
     std::uint64_t final_word;   ///< Manifest profile or one-based member ID.
+    bool compressed;            ///< Whether the compression feature is required.
 };
 
-/// @brief Check common plain framing before reading a profile-dependent table.
+/// @brief Check common framing before reading the profile-dependent tables.
 header read_header(cursor& input, std::string_view magic, std::size_t header_size,
                    std::uint64_t file_size)
 {
     const auto signature = input.take(magic.size());
     require(std::ranges::equal(signature, magic), "Invalid bundle signature");
-    require(input.number(2) == 1 && input.number(2) == 0, "Unsupported bundle format version");
-    require(input.number() == header_size && input.number() == file_size && input.number() == 0,
-            "Invalid bundle extent or required features");
+    const auto major = input.number(2);
+    const auto minor = input.number(2);
+    require(major == 1 && minor <= 1, "Unsupported bundle format version");
+    require(input.number() == header_size && input.number() == file_size, "Invalid bundle extent");
+    require(input.number() == minor, "Unsupported bundle required features");
     header result{};
+    result.compressed = minor == 1;
     std::ranges::copy(input.take(result.space.bytes.size()), result.space.bytes.begin());
     result.identity = input.number();
     result.final_word = input.number();
@@ -259,13 +263,14 @@ void read_links(table& links, assets::catalog_document& draft, std::span<const a
     require(data.remaining.empty(), "Trailing bundle link bytes");
 }
 
-/// @brief Read plain descriptors and prove an exact partition for each logical asset.
+/// @brief Read transform descriptors and prove an exact partition for each logical asset.
 auto read_chunks(table& chunks, const assets::catalog_document& draft,
-                 std::span<const asset_entry> index)
+                 std::span<const asset_entry> index, bool compressed)
 {
     auto& data = chunks.data;
     std::vector<bundle_chunk> result;
     result.reserve(chunks.count);
+    bool has_frame = false;
     for (std::size_t slot = 0; slot < index.size(); ++slot)
     {
         const auto& owner = draft.records[slot];
@@ -280,21 +285,29 @@ auto read_chunks(table& chunks, const assets::catalog_document& draft,
             const auto offset = data.number();
             const auto stored = data.number();
             const auto check = data.number();
-            require(size > 0 && size <= logical_chunk_limit && size <= owner.byte_size - logical &&
-                        stored == ((size + 2) / 3) * 4,
-                    "Invalid bundle chunk lengths");
-            require(data.number() == 0 && data.u32() == 1 && data.u32() == 1 &&
-                        data.number() == 0 && data.number() == 0,
+            const auto codec = data.u32();
+            const auto version = data.u32();
+            require(((codec == 0 && version == 0) || (compressed && codec == 1 && version == 1)) &&
+                        data.u32() == 1 && data.u32() == 1 && data.number() == 0,
                     "Unsupported bundle chunk transform");
+            const auto frame = data.u32();
+            require(data.u32() == 0, "Unsupported bundle chunk parameters");
+            const auto intermediate = codec == 0 ? size : frame;
+            require(size > 0 && size <= logical_chunk_limit && size <= owner.byte_size - logical &&
+                        (codec == 0 ? frame == 0 : frame >= 9 && frame < size) &&
+                        stored == ((intermediate + 2) / 3) * 4,
+                    "Invalid bundle chunk lengths");
             result.push_back({logical, static_cast<std::size_t>(size), member, offset,
-                              static_cast<std::size_t>(stored), check});
+                              static_cast<std::size_t>(stored), check, 0, frame});
+            has_frame |= frame != 0;
             logical += size;
         }
 
         require(logical == owner.byte_size, "Incomplete logical bundle extent");
     }
 
-    require(data.remaining.empty(), "Trailing bundle chunk bytes");
+    require(data.remaining.empty() && has_frame == compressed,
+            "Inconsistent bundle compression feature or chunk extent");
     return result;
 }
 
@@ -327,7 +340,7 @@ void validate_placement(std::vector<bundle_chunk>& chunks, std::span<const bundl
                         chunk.stored_size <= extent - chunk.stored_offset,
                     "Invalid or overflowing physical bundle extent");
             chunk.padding = static_cast<std::size_t>(gap);
-            require(chunk.padding + chunk.stored_size <= temporary_limit,
+            require(chunk.temporary_size() <= temporary_limit,
                     "Bundle chunk exceeds temporary byte limit");
             end = chunk.stored_offset + chunk.stored_size;
         }
@@ -388,7 +401,7 @@ bundle_index parse_manifest(std::span<const std::uint8_t> bytes, std::size_t tem
     assets::catalog_document draft{header.space};
     const auto entries = read_assets(assets, links, chunks, draft);
     read_links(links, draft, entries);
-    auto parts = read_chunks(chunks, draft, entries);
+    auto parts = read_chunks(chunks, draft, entries, header.compressed);
     validate_placement(parts, member_list, temporary_limit);
     std::map<assets::asset_id, bundle_route> routes;
     for (std::size_t slot = 0; slot < entries.size(); ++slot)
@@ -398,7 +411,8 @@ bundle_index parse_manifest(std::span<const std::uint8_t> bytes, std::size_t tem
 
     return {{assets::catalog::compile(std::move(draft)), std::move(routes), std::move(parts)},
             header.identity,
-            std::move(member_list)};
+            std::move(member_list),
+            header.compressed};
 }
 
 /// @brief Validate every actual member against its pinned extent and package identity.
@@ -411,7 +425,8 @@ void validate_member(std::span<const std::uint8_t> bytes, const bundle_index& in
     cursor input{bytes};
     const auto header = read_header(input, "ATBB", bundle_header_bytes, member.size);
     require(header.space == index.package.catalog.document().space &&
-                header.identity == index.identity && header.final_word == slot + 1,
+                header.identity == index.identity && header.final_word == slot + 1 &&
+                header.compressed == index.compressed,
             "Bundle member does not belong to the mounted package");
 }
 } // namespace atlas::streaming::detail

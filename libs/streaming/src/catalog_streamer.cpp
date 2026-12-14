@@ -293,6 +293,12 @@ bool catalog_streamer::accepts(read_stamp stamp) const noexcept
            record->revision == stamp.revision;
 }
 
+/// @brief Read the underlying stream and buffer high-water counters.
+streamer_statistics catalog_streamer::statistics() const
+{
+    return impl_->reader.statistics();
+}
+
 /// @brief Retire publication after the owner successfully drains the native reader.
 void catalog_streamer::shutdown()
 {

@@ -24,7 +24,7 @@ std::string_view take(std::span<char*>::iterator& current, std::span<char*>::ite
 arguments parse(std::span<char*> options, bool cooking)
 {
     arguments result;
-    bool plain_profile = false;
+    bool has_profile = false;
     auto current = options.begin();
     while (current != options.end())
     {
@@ -42,15 +42,17 @@ arguments parse(std::span<char*> options, bool cooking)
             const auto type = assets::parse_type(take(current, options.end()));
             result.roots.push_back({assets::parse_id(take(current, options.end())), type});
         }
-        else if (!cooking && key == "--profile" && !plain_profile)
+        else if (!cooking && key == "--profile" && !has_profile)
         {
             const auto value = take(current, options.end());
-            if (value != "plain")
+            if (value != "plain" && value != "zstd")
             {
-                throw std::invalid_argument("Unsupported packaging profile; available: plain");
+                throw std::invalid_argument(
+                    "Unsupported packaging profile; available: plain, zstd");
             }
 
-            plain_profile = true;
+            has_profile = true;
+            result.compress = value == "zstd";
         }
         else
         {
@@ -60,7 +62,7 @@ arguments parse(std::span<char*> options, bool cooking)
     }
 
     if (result.input.empty() || result.output.empty() ||
-        (cooking ? result.roots.empty() : !plain_profile))
+        (cooking ? result.roots.empty() : !has_profile))
     {
         throw std::invalid_argument("Required options are missing");
     }
@@ -75,7 +77,7 @@ int run(int argc, char** argv, void (*command)(const arguments&), bool cooking)
     const auto usage = cooking ? "atlas_cook --project <descriptor> --root <type> <id> "
                                  "[--root <type> <id> ...] --output <directory>"
                                : "atlas_package --input <cooked directory> --output <directory> "
-                                 "--profile plain";
+                                 "--profile <plain|zstd>";
     if (argc == 2 && std::string_view{argv[1]} == "--help")
     {
         std::cout << usage << '\n';

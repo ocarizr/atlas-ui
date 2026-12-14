@@ -91,7 +91,8 @@ struct streamer_state : std::enable_shared_from_this<streamer_state>
     const streamer_limits limits;
     /// @brief Shared byte accounting and payload resource.
     std::shared_ptr<buffer_memory> memory;
-    std::shared_ptr<buffer_memory> bundle_memory; ///< Separate stored-chunk accounting.
+    std::shared_ptr<buffer_memory>
+        bundle_memory; ///< Separate chunk transfer and decoder accounting.
     /// @brief Selected backend owned through all pending storage and stop-callback activity.
     std::unique_ptr<file_io> files;
     /// @brief Protects admission, queue and terminal counters.

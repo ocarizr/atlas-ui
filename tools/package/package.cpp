@@ -54,7 +54,9 @@ void package(const arguments& args)
     }
 
     catalog_file.validate();
-    const auto bundle = asset_bundles::write(catalog, roots, inputs);
+    const auto codec =
+        args.compress ? asset_bundles::compression::zstd : asset_bundles::compression::none;
+    const auto bundle = asset_bundles::write(catalog, roots, inputs, {.codec = codec});
     std::vector<generation_file> files;
     files.reserve(bundle.members.size() + 1);
     files.push_back({manifest_name, bundle.manifest});

@@ -32,6 +32,7 @@ def test_content_group_does_not_include_unrelated_grpc_or_media():
         "yaml-cpp",
         "spdlog",
         {"name": "lua", "features": ["cpp"]},
+        "zstd",
     ]
 
 

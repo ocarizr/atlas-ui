@@ -93,6 +93,36 @@ TEST_F(plain_bundle, exact_fit_includes_alignment_and_encoding)
     EXPECT_EQ(result.members.front().bytes.size(), 100U);
 }
 
+/// @brief Select compression by stored size while preserving a plain profile when no chunk wins.
+TEST_F(plain_bundle, compresses_repetitive_chunks_and_preserves_plain_media)
+{
+    buffer data(4099, std::byte{'X'});
+    draft.records.front().byte_size = data.size();
+    roots = {locale};
+    inputs = {{locale, 7, data}};
+    profile = {.chunk_bytes = 1024};
+    const auto plain = build();
+    profile.codec = compression::zstd;
+    const auto compressed = build();
+    ASSERT_EQ(compressed.members.size(), 1U);
+    EXPECT_LT(compressed.members.front().bytes.size(), plain.members.front().bytes.size() / 4);
+    EXPECT_EQ(compressed.manifest[6], std::byte{1});
+    EXPECT_EQ(compressed.members.front().bytes[6], std::byte{1});
+    EXPECT_EQ(compressed, build());
+    validate(compressed, catalog::compile(draft), roots, inputs, profile);
+
+    const auto media = asset_ref{locale.id, asset_type::video};
+    draft.records = {{media, {"content", "menu.webm"}, 7, data.size()}};
+    roots = {media};
+    inputs.front().source = media;
+    const auto packaged_media = build();
+    profile.codec = compression::none;
+    EXPECT_EQ(packaged_media, build());
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) -- Exercise codec rejection.
+    profile.codec = static_cast<compression>(255);
+    EXPECT_THROW((void)build(), std::invalid_argument);
+}
+
 /// @brief Keep a header-only member when the selection has no payload bytes.
 TEST_F(plain_bundle, empty_closure_payload_has_one_header)
 {

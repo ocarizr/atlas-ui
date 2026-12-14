@@ -75,7 +75,7 @@ std::future<void> asset_streamer::read_bundle(read_request request,
     return submit(std::move(request), std::move(completion), std::move(options), chunks);
 }
 
-/// @brief Use the same admission for raw and chunked requests, with independent stored-byte quotas.
+/// @brief Use the same admission for raw and chunked requests, with independent temporary quotas.
 std::future<void>
 asset_streamer::submit(read_request request, read_completion completion, read_options options,
                        std::optional<std::span<const detail::bundle_chunk>> chunks)
@@ -127,7 +127,7 @@ asset_streamer::submit(read_request request, read_completion completion, read_op
             std::size_t temporary = 0;
             for (const auto& chunk : *chunks)
             {
-                temporary = std::max(temporary, chunk.stored_size + chunk.padding);
+                temporary = std::max(temporary, chunk.temporary_size());
             }
 
             operation->bundle = std::make_unique<detail::bundle_read>(*chunks);
@@ -188,7 +188,9 @@ streamer_statistics asset_streamer::statistics() const
             state.peak_io_in_flight.load(),
             io.cancellation_requests,
             io.cancellation_races,
-            io.cancellation_errors};
+            io.cancellation_errors,
+            state.bundle_memory->resident.load(),
+            state.bundle_memory->peak.load()};
 }
 
 /// @brief Close admission, join storage and wait only on the coordinator for accepted deliveries.

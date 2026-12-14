@@ -2,7 +2,7 @@
 
 `atlas::streaming` is the exclusive running-application storage boundary. Consumers
 request logical asset ranges and receive immutable owned bytes or an acquisition
-exception. Typed mounts support memory, registered loose files and plain bundles.
+exception. Typed mounts support memory, registered loose files and asset bundles.
 
 ```cpp
 atlas::jobs::job_system pool{4};
@@ -191,12 +191,15 @@ workload-specific performance gate. Bounded concurrency is not a measured disk
 speedup claim; tune the cap on representative devices and assets.
 
 Construct a `catalog_streamer` with a `bundle_mount` to read an existing
-[plain 1.0 package](../../docs/asset_bundles.md) on the coordinator. The mount
+[plain 1.0 or compressed 1.1 package](../../docs/asset_bundles.md) on the coordinator. The mount
 checks the manifest and member headers and captures each file generation before
 publication. Typed reads use the same ID, revision and logical offset as raw
 sources. The streamer acquires one intersecting stored chunk per logical read at
-a time. A separate temporary byte limit bounds those transfers, while the
-existing resident limit covers the assembled result and any retained outputs.
+a time. A shared temporary byte limit bounds those transfers, intermediate frames,
+decoded chunks and codec workspace. The resident limit covers the assembled result
+and any retained outputs. Zstandard decoding runs in the shared ready CPU job
+after storage completion. Inspect `catalog_streamer::statistics()` for temporary
+and resident high-water reservations and `bundle.decompress` in profiling traces.
 
 `catalog_streamer::metadata(reference)` looks up the logical length and publication
 stamp in the immutable mounted catalog. It uses no payload allocation, read slot

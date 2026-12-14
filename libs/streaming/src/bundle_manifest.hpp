@@ -1,11 +1,11 @@
-/** @file @brief Plain 1.0 manifest and member header validation over acquired bytes. */
+/** @file @brief Manifest and member header validation over acquired bytes. */
 #pragma once
 #include "bundle_routes.hpp"
 
 namespace atlas::streaming::detail
 {
-inline constexpr std::size_t bundle_header_bytes = 64;    ///< Fixed plain member header size.
-inline constexpr std::size_t manifest_header_bytes = 168; ///< Fixed plain manifest header size.
+inline constexpr std::size_t bundle_header_bytes = 64;    ///< Fixed member header size.
+inline constexpr std::size_t manifest_header_bytes = 168; ///< Fixed manifest header size.
 inline constexpr std::size_t manifest_byte_limit = std::size_t{8} * 1024 * 1024; ///< Wire ceiling.
 
 /// @brief One declared member with its exact physical extent and integrity check.
@@ -21,9 +21,10 @@ struct bundle_index
     bundle_package package;             ///< Validated routes and typed metadata.
     std::uint64_t identity;             ///< Wire package ID shared by all files.
     std::vector<bundle_member> members; ///< Ordered by one-based member ID.
+    bool compressed;                    ///< Requires the 1.1 compression feature.
 };
 
-/// @brief Reject incompatible, damaged or noncanonical plain 1.0 metadata.
+/// @brief Reject incompatible, damaged or noncanonical bundle metadata.
 bundle_index parse_manifest(std::span<const std::uint8_t> bytes, std::size_t temporary_limit);
 /// @brief Require exact framing and package/member identity for a pinned member generation.
 void validate_member(std::span<const std::uint8_t> header, const bundle_index& index,
