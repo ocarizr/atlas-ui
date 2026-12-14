@@ -13,6 +13,7 @@
 #include "tool_registry.hpp"
 #include <algorithm>
 #include <atlas/application/entry_point.hpp>
+#include <atlas/application/runtime_literal.hpp>
 #include <atlas/memory/memory_resource.hpp>
 #include <thread>
 
@@ -99,7 +100,7 @@ launch_options parse_options(int argc, char** argv)
         }
         else
         {
-            throw std::invalid_argument("Unknown editor option; use --help");
+            throw std::invalid_argument(ATLAS_RUNTIME_LITERAL("Unknown editor option; use --help"));
         }
     }
 
@@ -201,7 +202,8 @@ void render_frames(window::window& window, editor_view& view, render_host::rende
             if (smoke && watchdog.expired(std::chrono::steady_clock::now(),
                                           presented.load(std::memory_order_relaxed)))
             {
-                throw std::runtime_error("Editor graphics smoke test timed out");
+                throw std::runtime_error(
+                    ATLAS_RUNTIME_LITERAL("Editor graphics smoke test timed out"));
             }
         }
     }
@@ -220,7 +222,8 @@ void render_frames(window::window& window, editor_view& view, render_host::rende
         catch (...)
         {
             diagnostics::write(sinks, diagnostics::log_level::error, "editor",
-                               "Render cleanup also failed while handling the original error");
+                               ATLAS_RUNTIME_LITERAL(
+                                   "Render cleanup also failed while handling the original error"));
         }
 
         std::rethrow_exception(error);
@@ -233,7 +236,7 @@ void render_frames(window::window& window, editor_view& view, render_host::rende
 void present_editor(editor_view& view, jobs::job_system& workers, const launch_options& options,
                     const diagnostics::services& sinks)
 {
-    std::string title = "Atlas Editor";
+    std::string title = ATLAS_RUNTIME_LITERAL("Atlas Editor");
     if (!options.project_file.empty())
     {
         const auto name = options.asset_root.filename().u8string();
@@ -313,6 +316,25 @@ editor_assets_scope open_editor_assets(const launch_options& options,
     }
 
     return content;
+}
+
+/// @brief Keep graphics smoke tests independent of authored document reads.
+document_storage launch_document_storage(const launch_options& options,
+                                         const application::project_descriptor* project,
+                                         jobs::job_system& workers,
+                                         const diagnostics::services& sinks)
+{
+    auto storage = project ? make_project_document_storage(*project, workers, sinks)
+                           : make_document_storage(workers, sinks);
+    if (options.smoke)
+    {
+        storage.read = [](const auto&) -> std::optional<ui_content::document>
+        {
+            return {};
+        };
+    }
+
+    return storage;
 }
 
 /// @brief Mount the editor's preview catalog and compose one application-owned worker pool.
@@ -399,16 +421,7 @@ void run(const launch_options& options, const application::project_descriptor* p
     auto [asset_root, repository, preview_sources] =
         open_editor_assets(options, project, workers, memory, sinks);
 
-    auto storage = project ? make_project_document_storage(*project, workers, sinks)
-                           : make_document_storage(workers, sinks);
-    if (options.smoke)
-    {
-        storage.read = [](const auto&) -> std::optional<ui_content::document>
-        {
-            return {};
-        };
-    }
-
+    auto storage = launch_document_storage(options, project, workers, sinks);
     const auto colors = repository
                             ? restore_project_palette(*repository, asset_root, workers, sinks)
                             : default_project_palette();
@@ -487,6 +500,14 @@ void run(const launch_options& options, const application::project_descriptor* p
         };
     }
 
+    if (project && repository)
+    {
+        projects.settings = [&]
+        {
+            edit_project_bundle_settings(*project, repository->snapshot().document().space);
+        };
+    }
+
     view.bind_project_actions(std::move(projects));
     open_workspace_preferences(view, options, workers, sinks);
     present_editor(view, workers, options, sinks);
@@ -507,12 +528,14 @@ int run_editor(int argc, char** argv)
         auto options = parse_options(argc, argv);
         if (options.help)
         {
-            (void)log->write(diagnostics::log_level::info, "editor",
-                             "Options: --project <atlas.project.yaml>, --document <file> "
-                             "(repeatable), --asset-root <directory>, "
-                             "--flow <file>, --recover-flow, --flow-actions <script-asset-id>, "
-                             "--recover, --warp, --workspace-shell, --classic-shell, --smoke-test, "
-                             "--graphics-smoke-test");
+            (void)log->write(
+                diagnostics::log_level::info, "editor",
+                ATLAS_RUNTIME_LITERAL(
+                    "Options: --project <atlas.project.yaml>, --document <file> "
+                    "(repeatable), --asset-root <directory>, "
+                    "--flow <file>, --recover-flow, --flow-actions <script-asset-id>, "
+                    "--recover, --warp, --workspace-shell, --classic-shell, --smoke-test, "
+                    "--graphics-smoke-test"));
             return 0;
         }
 

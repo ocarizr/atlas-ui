@@ -21,4 +21,9 @@ def test_catalog_changes_select_typed_streamer_consumers():
     assert {"asset-catalog", "streaming", "renderer-content"} <= selected
     assert not {"mvvm", "scripting", "ipc"}.intersection(selected)
     plan = plan_components(configuration, {"streaming"})
-    assert plan["prerequisites"]["streaming"] == ["asset-catalog", "diagnostics", "jobs"]
+    assert plan["prerequisites"]["streaming"] == [
+        "asset-catalog",
+        "asset-crypto",
+        "diagnostics",
+        "jobs",
+    ]

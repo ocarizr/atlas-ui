@@ -110,3 +110,26 @@ local full configure may still install missing manifest packages. See
 [cold-build cost and recovery](ci_and_delivery.md#cold-build-cost-and-cache-recovery).
 
 See [CI and delivery](ci_and_delivery.md) for selective builds, packages and release rules.
+
+## Shipping executable literals and symbols
+
+The Windows delivery pipeline enables `ATLAS_SHIPPING_BUILD` for its Release
+application products. For a local build, configure the Windows preset with
+`-DATLAS_SHIPPING_BUILD=ON` and build the Release configuration. The shipping
+Windows executables link with `/DEBUG:NONE` to omit symbol debugging information.
+Use a developer build for debugger symbols. Release PR validation enables
+`ATLAS_PROTECT_EXECUTABLES` to run the same executable checks alongside the
+Lua development tools and their tests.
+
+Game and editor launchers use `ATLAS_RUNTIME_LITERAL("text")` for selected
+startup messages, errors and titles. The public helper in
+`<atlas/application/runtime_literal.hpp>` returns an owning `std::string` and
+preserves embedded null bytes. Consumer launchers can use it for narrow literals
+in runtime expressions. The shipping target stores those literals encoded and
+decodes them at their point of use. Use ordinary literals for shared protocol
+and resource identifiers or expressions that require compile-time text.
+
+Literal obfuscation makes a static string scan less revealing. A debugger can
+still recover strings while the process runs. Windows import and export names,
+C++ RTTI and vendor-provided resources may remain visible. Protected bundle
+payloads use the separate [authenticated encryption profile](asset_bundle_encryption.md).

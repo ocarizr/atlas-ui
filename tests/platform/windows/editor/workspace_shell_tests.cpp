@@ -16,6 +16,7 @@ TEST_F(workspace_shell_test, ProjectTabSeparatesProjectCommandsFromFileActions)
     EXPECT_FALSE(node("New Project").enabled);
     EXPECT_FALSE(node("Open Project").enabled);
     EXPECT_FALSE(node("Save Project").enabled);
+    EXPECT_FALSE(node("Project Settings").enabled);
     std::vector<std::string> calls;
     view->bind_project_actions({[&](const auto&)
                                 {
@@ -28,6 +29,10 @@ TEST_F(workspace_shell_test, ProjectTabSeparatesProjectCommandsFromFileActions)
                                 [&]
                                 {
                                     calls.emplace_back("save");
+                                },
+                                [&]
+                                {
+                                    calls.emplace_back("settings");
                                 }});
     frame();
     invoke("New Project");
@@ -36,7 +41,8 @@ TEST_F(workspace_shell_test, ProjectTabSeparatesProjectCommandsFromFileActions)
     key(input::key::escape);
     invoke("Open Project");
     invoke("Save Project");
-    EXPECT_EQ(calls, (std::vector<std::string>{"open", "save"}));
+    invoke("Project Settings");
+    EXPECT_EQ(calls, (std::vector<std::string>{"open", "save", "settings"}));
 }
 
 /// @brief A pointer activation spans two rendered frames, including after a creation failure.

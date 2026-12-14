@@ -1,6 +1,7 @@
 /** @file @brief SDK-free editor retains model tests without a filesystem backend. */
 #include "document_file.hpp"
 #include "editor_clipboard.hpp"
+#include "project_commands.hpp"
 
 namespace atlas::editor
 {
@@ -76,5 +77,11 @@ void save_document(const std::filesystem::path&, const ui_content::document&,
                    const diagnostics::services&)
 {
     throw std::runtime_error("Editor document storage is unavailable in this build");
+}
+
+/// @brief Report unavailable native project settings.
+void edit_project_bundle_settings(const application::project_descriptor&, assets::namespace_id)
+{
+    throw std::runtime_error("Project bundle settings require Windows integration");
 }
 } // namespace atlas::editor

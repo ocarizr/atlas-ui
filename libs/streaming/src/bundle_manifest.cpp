@@ -100,7 +100,7 @@ struct header
     assets::namespace_id space; ///< Immutable project identity.
     std::uint64_t identity;     ///< Package ID binding the manifest and members.
     std::uint64_t final_word;   ///< Manifest profile or one-based member ID.
-    bool compressed;            ///< Whether the compression feature is required.
+    std::uint64_t features;     ///< Required transform features.
 };
 
 /// @brief Check common framing before reading the profile-dependent tables.
@@ -111,15 +111,73 @@ header read_header(cursor& input, std::string_view magic, std::size_t header_siz
     require(std::ranges::equal(signature, magic), "Invalid bundle signature");
     const auto major = input.number(2);
     const auto minor = input.number(2);
-    require(major == 1 && minor <= 1, "Unsupported bundle format version");
+    require(major == 1 && minor <= 2, "Unsupported bundle format version");
     require(input.number() == header_size && input.number() == file_size, "Invalid bundle extent");
-    require(input.number() == minor, "Unsupported bundle required features");
+    const auto features = input.number();
+    require(minor < 2 ? features == minor : (features == 2 || features == 3),
+            "Unsupported bundle required features");
     header result{};
-    result.compressed = minor == 1;
+    result.features = features;
     std::ranges::copy(input.take(result.space.bytes.size()), result.space.bytes.begin());
     result.identity = input.number();
     result.final_word = input.number();
     return result;
+}
+
+/// @brief Authenticate the fixed footer before interpreting any table or opening members.
+struct protection
+{
+    /// @brief Authenticated encryption suite selected by the footer.
+    asset_crypto::suite suite{};
+    /// @brief Public salt used for each credential in the package.
+    asset_crypto::salt salt{};
+    /// @brief Package-local ciphers cached during coordinator bootstrap.
+    std::map<asset_crypto::key_id, std::shared_ptr<const asset_crypto::bundle_cipher>> keys;
+
+    /// @brief Load an explicit credential once and retain only its derived key.
+    std::shared_ptr<const asset_crypto::bundle_cipher> resolve(asset_crypto::key_id id,
+                                                               const bundle_mount& mount)
+    {
+        require(id != 0, "Invalid bundle credential ID");
+        auto [slot, inserted] = keys.try_emplace(id);
+        if (inserted)
+        {
+            const auto key = mount.keys(id);
+            require(bool(key), "Missing bundle encryption credential");
+            slot->second = std::make_shared<asset_crypto::bundle_cipher>(suite, *key, salt, id);
+        }
+
+        return slot->second;
+    }
+};
+
+/// @brief Check host policy and authenticate the complete manifest prefix.
+protection authenticate(byte_span& bytes, const header& common, const bundle_mount& mount)
+{
+    protection result;
+    const bool encrypted = (common.features & 2) != 0;
+    require(!mount.expected_space || common.space == *mount.expected_space,
+            "Bundle project identity mismatch");
+    require(encrypted || !mount.require_encryption, "Bundle encryption is required");
+    if (!encrypted)
+    {
+        return {};
+    }
+
+    require(bool(mount.keys), "Missing bundle encryption credential provider");
+    require(bytes.size() >= manifest_header_bytes + asset_crypto::trailer_bytes,
+            "Truncated encrypted bundle manifest");
+    cursor footer{bytes.last(asset_crypto::trailer_bytes)};
+    result.suite = static_cast<asset_crypto::suite>(footer.u32());
+    require(asset_crypto::supported(result.suite), "Unsupported bundle encryption suite");
+    const auto key = footer.u32();
+    std::ranges::copy(std::as_bytes(footer.take(result.salt.size())), result.salt.begin());
+    asset_crypto::tag proof{};
+    std::ranges::copy(std::as_bytes(footer.take(proof.size())), proof.begin());
+    result.resolve(key, mount)
+        ->open(0, std::as_bytes(bytes.first(bytes.size() - proof.size())), {}, proof);
+    bytes = bytes.first(bytes.size() - asset_crypto::trailer_bytes);
+    return {result.suite, result.salt, std::move(result.keys)};
 }
 
 /// @brief Bounded record count and exact table region.
@@ -265,7 +323,8 @@ void read_links(table& links, assets::catalog_document& draft, std::span<const a
 
 /// @brief Read transform descriptors and prove an exact partition for each logical asset.
 auto read_chunks(table& chunks, const assets::catalog_document& draft,
-                 std::span<const asset_entry> index, bool compressed)
+                 std::span<const asset_entry> index, bool compressed, protection& encryption,
+                 const bundle_mount& mount)
 {
     auto& data = chunks.data;
     std::vector<bundle_chunk> result;
@@ -288,17 +347,27 @@ auto read_chunks(table& chunks, const assets::catalog_document& draft,
             const auto codec = data.u32();
             const auto version = data.u32();
             require(((codec == 0 && version == 0) || (compressed && codec == 1 && version == 1)) &&
-                        data.u32() == 1 && data.u32() == 1 && data.number() == 0,
+                        data.u32() == 1 && data.u32() == 1,
                     "Unsupported bundle chunk transform");
+            const auto suite = data.u32();
+            const auto version_encryption = data.u32();
             const auto frame = data.u32();
-            require(data.u32() == 0, "Unsupported bundle chunk parameters");
-            const auto intermediate = codec == 0 ? size : frame;
+            const auto key = data.u32();
+            const bool encrypted = encryption.suite != asset_crypto::suite::none;
+            require(suite == static_cast<std::uint32_t>(encryption.suite) &&
+                        (encrypted ? version_encryption == 1 && key != 0
+                                   : version_encryption == 0 && key == 0),
+                    "Unsupported bundle chunk encryption");
+            const auto intermediate =
+                (codec == 0 ? size : frame) + (encrypted ? asset_crypto::tag_bytes : 0);
             require(size > 0 && size <= logical_chunk_limit && size <= owner.byte_size - logical &&
                         (codec == 0 ? frame == 0 : frame >= 9 && frame < size) &&
                         stored == ((intermediate + 2) / 3) * 4,
                     "Invalid bundle chunk lengths");
             result.push_back({logical, static_cast<std::size_t>(size), member, offset,
-                              static_cast<std::size_t>(stored), check, 0, frame});
+                              static_cast<std::size_t>(stored), check, 0, frame,
+                              encrypted ? encryption.resolve(key, mount) : nullptr,
+                              result.size() + 1});
             has_frame |= frame != 0;
             logical += size;
         }
@@ -376,11 +445,13 @@ auto read_members(table& members)
 } // namespace
 
 /// @brief Validate private metadata before the storage owner checks the actual member generations.
-bundle_index parse_manifest(std::span<const std::uint8_t> bytes, std::size_t temporary_limit)
+bundle_index parse_manifest(std::span<const std::uint8_t> bytes, std::size_t temporary_limit,
+                            const bundle_mount& mount)
 {
     cursor input{bytes};
     const auto header = read_header(input, "ATBM", manifest_header_bytes, bytes.size());
     require(header.final_word == 0x1000100000010ULL, "Unsupported bundle manifest profile");
+    auto encryption = authenticate(bytes, header, mount);
     std::size_t start = manifest_header_bytes;
     require(bytes.size() >= start, "Truncated bundle manifest header");
     auto members = read_table(input, bytes, start, 4096, 48);
@@ -401,7 +472,7 @@ bundle_index parse_manifest(std::span<const std::uint8_t> bytes, std::size_t tem
     assets::catalog_document draft{header.space};
     const auto entries = read_assets(assets, links, chunks, draft);
     read_links(links, draft, entries);
-    auto parts = read_chunks(chunks, draft, entries, header.compressed);
+    auto parts = read_chunks(chunks, draft, entries, (header.features & 1) != 0, encryption, mount);
     validate_placement(parts, member_list, temporary_limit);
     std::map<assets::asset_id, bundle_route> routes;
     for (std::size_t slot = 0; slot < entries.size(); ++slot)
@@ -412,7 +483,7 @@ bundle_index parse_manifest(std::span<const std::uint8_t> bytes, std::size_t tem
     return {{assets::catalog::compile(std::move(draft)), std::move(routes), std::move(parts)},
             header.identity,
             std::move(member_list),
-            header.compressed};
+            header.features};
 }
 
 /// @brief Validate every actual member against its pinned extent and package identity.
@@ -426,7 +497,7 @@ void validate_member(std::span<const std::uint8_t> bytes, const bundle_index& in
     const auto header = read_header(input, "ATBB", bundle_header_bytes, member.size);
     require(header.space == index.package.catalog.document().space &&
                 header.identity == index.identity && header.final_word == slot + 1 &&
-                header.compressed == index.compressed,
+                header.features == index.features,
             "Bundle member does not belong to the mounted package");
 }
 } // namespace atlas::streaming::detail

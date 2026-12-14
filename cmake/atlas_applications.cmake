@@ -1,3 +1,5 @@
+option(ATLAS_PROTECT_EXECUTABLES "Apply Windows shipping executable protection during validation" OFF)
+
 set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_commands.cpp apps/editor/flow_panel_bindings.cpp
     apps/editor/flow_panel_inspector.cpp apps/editor/flow_panel_conditions.cpp apps/editor/flow_panel_events.cpp
     apps/editor/flow_preview.cpp)
@@ -75,7 +77,9 @@ function(atlas_add_application target source output label argument)
                 libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp
                 libs/platform/windows/editor/project_palette_files.cpp
                 libs/platform/windows/editor/asset_dialog.cpp libs/platform/windows/editor/project_commands.cpp
-                libs/platform/windows/editor/project_location.cpp)
+                libs/platform/windows/editor/project_location.cpp
+                libs/platform/windows/editor/bundle_settings_dialog.cpp
+                libs/platform/windows/editor/bundle_settings.rc)
             target_link_libraries(${target} PRIVATE bcrypt comdlg32 shell32 ole32)
             target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
         else()
@@ -97,10 +101,22 @@ function(atlas_add_application target source output label argument)
     endif()
     set_target_properties(${target} PROPERTIES OUTPUT_NAME "${output}")
     atlas_configure_target(${target})
+    if(WIN32 AND MSVC AND (ATLAS_SHIPPING_BUILD OR ATLAS_PROTECT_EXECUTABLES))
+        target_compile_definitions(${target} PRIVATE
+            "$<$<NOT:$<CONFIG:Debug>>:ATLAS_OBFUSCATE_LITERALS>")
+        target_link_options(${target} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBUG:NONE>")
+    endif()
     if(NOT target STREQUAL "atlas_project")
         install(TARGETS ${target} RUNTIME_DEPENDENCY_SET atlas_runtime RUNTIME DESTINATION bin)
     endif()
     if(BUILD_TESTING AND NOT target STREQUAL "atlas_project")
+        if(WIN32 AND MSVC AND (ATLAS_SHIPPING_BUILD OR ATLAS_PROTECT_EXECUTABLES))
+            add_test(NAME "${output}.shipping_image"
+                COMMAND ${CMAKE_COMMAND} "-Dexecutable=$<TARGET_FILE:${target}>" "-Dhost=${label}"
+                    -P "${PROJECT_SOURCE_DIR}/tests/game/shipping_image.cmake"
+                CONFIGURATIONS Release RelWithDebInfo MinSizeRel)
+            set_tests_properties("${output}.shipping_image" PROPERTIES LABELS "${label}" TIMEOUT 15)
+        endif()
         add_test(NAME "${output}.entry_point" COMMAND ${target} "${argument}")
         set_tests_properties("${output}.entry_point" PROPERTIES LABELS "${label}" TIMEOUT 15)
         if(ATLAS_BUILD_WINDOWS_INTEGRATION AND (label STREQUAL "game" OR label STREQUAL "editor"))

@@ -125,7 +125,9 @@ std::filesystem::path resolve_directory(const std::filesystem::path& root, std::
 /// @brief Reject paths that overlap another project storage owner.
 void validate_ownership(const project_descriptor& project, const std::filesystem::path& descriptor)
 {
-    std::vector<std::filesystem::path> owned{descriptor, project.catalog()};
+    const auto encryption =
+        authorize_project_path(project.root(), project.root() / "bundle-encryption.yaml");
+    std::vector<std::filesystem::path> owned{descriptor, project.catalog(), encryption};
     const auto preview = project.root() / "editor-preview.yaml";
     owned.push_back(preview);
     const auto add = [&](const auto& entries)
@@ -152,6 +154,7 @@ void validate_ownership(const project_descriptor& project, const std::filesystem
 
     if (project_paths::covers(descriptor, project.catalog()) ||
         project_paths::covers(descriptor, preview) ||
+        project_paths::covers(descriptor, encryption) ||
         std::filesystem::is_directory(project.catalog()))
     {
         throw std::invalid_argument("Invalid project catalog destination");

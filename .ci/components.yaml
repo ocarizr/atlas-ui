@@ -22,13 +22,20 @@ components:
     test_labels: [localization]
     build_requires: [diagnostics]
     vendors: [testing, content]
+  asset-crypto:
+    paths: [libs/asset_crypto/**, tests/asset_crypto/**, docs/asset_bundle_encryption.md]
+    depends_on: []
+    build_targets: [atlas_asset_crypto, atlas_asset_crypto_tests]
+    test_labels: [asset-crypto]
+    build_requires: []
+    vendors: [testing, ipc]
   asset-bundles:
-    paths: [libs/asset_bundles/**, tests/asset_bundles/**, docs/asset_bundle_compression.md]
-    depends_on: [asset-catalog, ui-content, mvvm-content]
+    paths: [libs/asset_bundles/**, tests/asset_bundles/**, tests/streaming/temporary_assets.hpp, docs/asset_bundle_compression.md, docs/asset_bundle_wire.md]
+    depends_on: [asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
     build_targets: [atlas_asset_bundles, atlas_asset_bundles_tests]
     test_labels: [asset-bundles]
-    build_requires: [asset-catalog, ui-content, mvvm-content]
-    vendors: [testing, content]
+    build_requires: [asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
+    vendors: [testing, content, ipc]
   asset-catalog:
     paths:
     - libs/asset_catalog/**
@@ -67,7 +74,7 @@ components:
     build_targets: [atlas_editor_flow, atlas_editor_flow_tests]
     test_labels: [editor-flow]
     build_requires: [ui-content]
-    vendors: [testing, content]
+    vendors: [testing, content, ipc]
   ui-content:
     paths:
     - libs/ui_content/**
@@ -84,7 +91,7 @@ components:
     - atlas_ui_generation_benchmark
     test_labels: [ui-content]
     build_requires: [streaming, mvvm-content, ui-mvvm, ui-scripting]
-    vendors: [testing, content]
+    vendors: [testing, content, ipc]
   memory:
     paths:
     - libs/memory/**
@@ -123,6 +130,7 @@ components:
     - renderer
     - jobs-diagnostics
     vendors:
+    - ipc
     - testing
     - memory
     - content
@@ -360,6 +368,7 @@ components:
     - ui-renderer
     - renderer-content
     vendors:
+    - ipc
     - testing
     - content
     - graphics
@@ -429,6 +438,7 @@ components:
     - libs/platform/windows/editor/**
     - tests/editor/**
     - tests/platform/windows/editor/**
+    - tests/game/shipping_image.cmake
     - apps/common/input_adapter.hpp
     depends_on:
     - accessibility-host
@@ -465,6 +475,7 @@ components:
     paths:
     - tools/**
     - tests/content_tools/**
+    - tests/game/shipping_image.cmake
     - apps/common/project_assets.*
     depends_on:
     - content
@@ -522,6 +533,7 @@ components:
     - docs/streaming_file_read_study.md
     - docs/asset_bundle_compression.md
     depends_on:
+    - asset-crypto
     - jobs
     - dependencies
     - diagnostics
@@ -532,10 +544,12 @@ components:
     test_labels:
     - streaming
     build_requires:
+    - asset-crypto
     - jobs
     - diagnostics
     - asset-catalog
     vendors:
+    - ipc
     - testing
     - media
     - content
@@ -570,8 +584,11 @@ components:
   application:
     paths:
     - libs/application/**
+    - libs/platform/windows/application/**
     - tests/application/**
     depends_on:
+    - asset-crypto
+    - asset-catalog
     - memory
     - jobs
     - jobs-diagnostics
@@ -583,6 +600,8 @@ components:
     test_labels:
     - application
     build_requires:
+    - asset-crypto
+    - asset-catalog
     - memory
     - jobs-diagnostics
     - ipc
@@ -669,6 +688,7 @@ components:
     - streaming
     - jobs-diagnostics
     vendors:
+    - ipc
     - testing
     - graphics
     - content
@@ -691,6 +711,7 @@ components:
     - renderer
     - streaming
     vendors:
+    - ipc
     - testing
     - graphics
     - content
@@ -735,6 +756,7 @@ components:
     - renderer-jobs
     - memory
     vendors:
+    - ipc
     - testing
     - graphics
     - content

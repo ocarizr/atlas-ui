@@ -117,6 +117,7 @@ jobs:
   memory-integration:
     needs:
     - plan
+    - vendor-ipc
     - vendor-testing
     - vendor-memory
     - memory
@@ -196,7 +197,7 @@ jobs:
       keys: ${{ needs.plan.outputs.keys }}
       upstream: ${{ toJSON(needs) }}
   editor-flow:
-    needs: [plan, vendor-testing, vendor-content, ui-content]
+    needs: [plan, vendor-testing, vendor-content, ui-content, vendor-ipc]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'editor-flow') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
@@ -205,8 +206,18 @@ jobs:
       matrix: ${{ toJSON(fromJSON(needs.plan.outputs.matrices)['editor-flow']) }}
       keys: ${{ needs.plan.outputs.keys }}
       upstream: ${{ toJSON(needs) }}
+  asset-crypto:
+    needs: [plan, vendor-testing, vendor-ipc]
+    if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'asset-crypto') }}
+    uses: ./.github/workflows/reusable_build.yml
+    with:
+      component: asset-crypto
+      version: ${{ inputs.version }}
+      matrix: ${{ toJSON(fromJSON(needs.plan.outputs.matrices)['asset-crypto']) }}
+      keys: ${{ needs.plan.outputs.keys }}
+      upstream: ${{ toJSON(needs) }}
   asset-bundles:
-    needs: [plan, vendor-testing, vendor-content, asset-catalog, ui-content, mvvm-content]
+    needs: [plan, vendor-testing, vendor-content, asset-crypto, asset-catalog, ui-content, mvvm-content, streaming, vendor-ipc]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'asset-bundles') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
@@ -216,7 +227,7 @@ jobs:
       keys: ${{ needs.plan.outputs.keys }}
       upstream: ${{ toJSON(needs) }}
   ui-content:
-    needs: [plan, vendor-testing, vendor-content, streaming, mvvm-content, ui-mvvm, ui-scripting]
+    needs: [plan, vendor-testing, vendor-content, streaming, mvvm-content, ui-mvvm, ui-scripting, vendor-ipc]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'ui-content') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
@@ -299,6 +310,8 @@ jobs:
   streaming:
     needs:
     - plan
+    - vendor-ipc
+    - asset-crypto
     - vendor-testing
     - vendor-media
     - jobs
@@ -329,6 +342,8 @@ jobs:
   application:
     needs:
     - plan
+    - asset-crypto
+    - asset-catalog
     - vendor-testing
     - vendor-ipc
     - vendor-content
@@ -472,6 +487,7 @@ jobs:
   renderer-jobs:
     needs:
     - plan
+    - vendor-ipc
     - vendor-testing
     - vendor-content
     - vendor-graphics
@@ -490,6 +506,7 @@ jobs:
   renderer-content:
     needs:
     - plan
+    - vendor-ipc
     - vendor-testing
     - vendor-content
     - vendor-graphics
@@ -521,6 +538,7 @@ jobs:
   renderer-readiness:
     needs:
     - plan
+    - vendor-ipc
     - vendor-testing
     - vendor-content
     - vendor-graphics
@@ -595,6 +613,7 @@ jobs:
   ui-images:
     needs:
     - plan
+    - vendor-ipc
     - vendor-testing
     - vendor-content
     - vendor-graphics
@@ -635,6 +654,7 @@ jobs:
     - ui-scripting
     - ui-content
     - jobs-diagnostics
+    - asset-crypto
     - asset-bundles
     - jobs-benchmark
     - asset-catalog

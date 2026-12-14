@@ -64,7 +64,7 @@ bundle_index load_manifest(jobs::job_system& jobs, const file_snapshot& manifest
                            {},
                            sinks};
     return parse_manifest(*read_metadata(storage, "manifest", size),
-                          limits.max_bundle_temporary_bytes);
+                          limits.max_bundle_temporary_bytes, mount);
 }
 
 /// @brief Capture every generation before reading any headers, then check every captured extent.

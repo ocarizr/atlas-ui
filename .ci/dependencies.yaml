@@ -3,5 +3,6 @@ groups:
   memory: [mimalloc]
   content: [entt, pugixml, yaml-cpp, spdlog, lua, zstd]
   media: [dav1d, libwebm, opus]
-  ipc: [grpc, protobuf, re2]
+  # gRPC and asset encryption consume the same pinned OpenSSL product.
+  ipc: [grpc, protobuf, re2, openssl]
   graphics: [directx-dxc, d3d12-memory-allocator]

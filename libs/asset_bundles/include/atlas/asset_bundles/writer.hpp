@@ -1,10 +1,12 @@
 /**
  * @file
- * @brief Deterministic offline package construction from one catalog snapshot.
+ * @brief Offline package construction from one catalog snapshot.
  */
 #pragma once
+#include <atlas/asset_crypto/bundle_cipher.hpp>
 #include <atlas/assets/catalog.hpp>
 #include <cstddef>
+#include <map>
 #include <span>
 
 namespace atlas::asset_bundles
@@ -34,12 +36,26 @@ enum class compression : std::uint8_t
     zstd  ///< Store beneficial Zstandard frames before Base64 encoding.
 };
 
+/// @brief Project policy. Key bytes are provided separately for each immutable credential ID.
+struct encryption
+{
+    /// @brief Suite shared by this package's index and payloads.
+    asset_crypto::suite algorithm = asset_crypto::suite::none;
+    /// @brief Credential version used for the manifest and unmatched assets.
+    asset_crypto::key_id default_key{};
+    /// @brief Credential overrides keyed by authored asset type.
+    std::map<assets::asset_type, asset_crypto::key_id> type_keys{};
+    /// @brief External lookup owned by the host.
+    asset_crypto::key_provider keys{};
+};
+
 /// @brief Physical placement limits including headers and padding.
 struct options
 {
     std::uint64_t chunk_bytes = 65536;     ///< Logical bytes per full chunk.
     std::uint64_t member_bytes = 67108864; ///< Maximum encoded member length.
     compression codec = compression::none; ///< Optional compression before storage encoding.
+    encryption protection{};               ///< Optional authenticated encryption.
 };
 
 /// @brief One relocatable member.
@@ -60,15 +76,15 @@ struct package
 
 /// @brief Validate the selected payloads and placement without allocating bundle members.
 void validate_inputs(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
-                     std::span<const payload> inputs, options profile = {});
+                     std::span<const payload> inputs, const options& profile = {});
 
 /// @brief Construct privately and validate before returning. Reject invalid inputs with
 /// invalid_argument.
 [[nodiscard]] package write(const assets::catalog& snapshot,
                             std::span<const assets::asset_ref> roots,
-                            std::span<const payload> inputs, options profile = {});
+                            std::span<const payload> inputs, const options& profile = {});
 /// @brief Verify exact canonical output against trusted build inputs without trusting file fields.
 void validate(const package& candidate, const assets::catalog& snapshot,
               std::span<const assets::asset_ref> roots, std::span<const payload> inputs,
-              options profile = {});
+              const options& profile = {});
 } // namespace atlas::asset_bundles

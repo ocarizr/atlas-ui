@@ -14,14 +14,14 @@ from scripts.ci import verify_vendor_inputs
         pytest.param("jobs", ["testing"], "@()", id="independent-library"),
         pytest.param(
             "streaming",
-            ["testing", "media", "content"],
-            "@(asset-catalog|diagnostics|jobs)",
+            ["ipc", "testing", "media", "content"],
+            "@(asset-catalog|asset-crypto|diagnostics|jobs)",
             id="streaming-prerequisites",
         ),
         pytest.param(
             "editor",
             ["testing", "memory", "ipc", "content", "graphics"],
-            "@(accessibility|accessibility-host|application|asset-catalog|diagnostics|editor-flow|input|ipc|jobs|jobs-diagnostics|localization|memory|mvvm|mvvm-content|render-host|renderer|renderer-jobs|scripting|streaming|ui|ui-content|ui-mvvm|ui-renderer|ui-scripting|ui-text|window)",
+            "@(accessibility|accessibility-host|application|asset-catalog|asset-crypto|diagnostics|editor-flow|input|ipc|jobs|jobs-diagnostics|localization|memory|mvvm|mvvm-content|render-host|renderer|renderer-jobs|scripting|streaming|ui|ui-content|ui-mvvm|ui-renderer|ui-scripting|ui-text|window)",
             id="transitive-prerequisites",
         ),
     ],

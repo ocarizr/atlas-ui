@@ -8,10 +8,11 @@ namespace atlas::content_tools
 /// @brief Paths and selection validated by the command-line composition root.
 struct arguments
 {
-    std::filesystem::path input;          ///< Project descriptor or cooked generation.
-    std::filesystem::path output;         ///< Immutable output generation.
-    std::vector<assets::asset_ref> roots; ///< Explicit selection for cooking.
-    bool compress = false;                ///< Opt into the Zstandard bundle profile.
+    std::filesystem::path input;              ///< Project descriptor or cooked generation.
+    std::filesystem::path output;             ///< Immutable output generation.
+    std::vector<assets::asset_ref> roots;     ///< Explicit selection for cooking.
+    std::filesystem::path encryption_project; ///< Opt in using this project's encryption settings.
+    bool compress = false;                    ///< Opt into the Zstandard bundle profile.
 };
 
 /// @brief Build and publish the versioned cooked directory.

@@ -154,20 +154,12 @@ a one-byte read. Corruption
 in an untouched payload can therefore surface on first access. Baseline checks
 detect accidental damage. They cannot establish who produced a package.
 
-For [#130](https://github.com/ocarizr/atlas-ui/issues/130), the manifest needs
-its own versioned suite, key reference, nonce and authentication tag. Authenticate
-the full manifest excluding its tag, including bootstrap fields, feature
-requirements and key IDs. Define the threat model and exposed metadata before
-selecting a suite or provider.
-Treat the bounded bootstrap as untrusted until verified against host policy.
-Bind each authenticated chunk to the package, asset ID, type, revision, ordinal,
-both ranges, bundle ID and transform parameters. Require unique nonces per key,
-including across builds and the manifest. Keys come from external provisioning.
-Never log keys or payload bytes. Reject missing keys, failed authentication
-and downgrade attempts. Authenticate before releasing decrypted data to
-[#129](https://github.com/ocarizr/atlas-ui/issues/129) decompression or use.
-Compare verified logical results across encrypted builds without requiring
-identical ciphertext. Neither optional capability is required for the baseline.
+Bundle 1.2 authenticates the full manifest before trusting routes. Each
+chunk is bound to its package, canonical table index and credential version.
+The manifest authenticates the mapping from that index to the asset identity,
+revision, ranges and transforms. The reader checks the chunk tag before
+decompression or use. See [encryption and key provisioning](asset_bundle_encryption.md)
+and the [wire format](asset_bundle_wire.md#authenticated-encryption-in-bundle-12).
 
 ## Mount and read transactions
 

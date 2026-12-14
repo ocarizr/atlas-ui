@@ -39,6 +39,7 @@ def test_renderer_jobs_profile_includes_streaming_and_causal_capture(configurati
         "diagnostics",
         "streaming",
         "asset-catalog",
+        "asset-crypto",
     }
     assert "ipc" not in adapter["components"]
 
@@ -68,6 +69,7 @@ def test_editor_requires_link_inputs_without_selecting_game(configuration):
         "ui-renderer",
         "application",
         "asset-catalog",
+        "asset-crypto",
         "ipc",
         "jobs",
         "diagnostics",
@@ -90,6 +92,7 @@ def test_editor_requires_link_inputs_without_selecting_game(configuration):
         "accessibility-host",
         "application",
         "asset-catalog",
+        "asset-crypto",
         "diagnostics",
         "editor-flow",
         "input",

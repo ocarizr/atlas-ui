@@ -129,13 +129,15 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
             row.add(92, "Recover Draft", control_kind::recover_document, {}, recovery_pending);
             break;
         case 4:
-            row.group("Project files", 375);
+            row.group("Project files", 523);
             row.add(117, "New Project", shell_command, "project-new", bool(projects.create), false,
                     "Create a project folder", accessibility::role::button, "+");
             row.add(122, "Open Project", shell_command, "project-open", bool(projects.open), false,
                     "Open an Atlas project", accessibility::role::button, "\U0001F5C1");
             row.add(119, "Save Project", shell_command, "project-save", bool(projects.save), false,
                     "Save project documents and flow", accessibility::role::button, "\U0001F4BE");
+            row.add(136, "Project Settings", shell_command, "project-settings",
+                    bool(projects.settings), false, "Configure bundle encryption");
             row.group("Development", 148);
             row.add(148, "Open in VS Code", control_kind::unavailable, {}, false, false,
                     "Requires a generated project workspace (#105)");

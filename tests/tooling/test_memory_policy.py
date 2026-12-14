@@ -70,6 +70,7 @@ def test_memory_producer_is_independent_of_jobs_streaming_and_grpc():
     consumers = plan_components(configuration, {"memory-integration"})
     assert consumers["prerequisites"]["memory-integration"] == [
         "asset-catalog",
+        "asset-crypto",
         "diagnostics",
         "input",
         "jobs",
@@ -79,4 +80,5 @@ def test_memory_producer_is_independent_of_jobs_streaming_and_grpc():
         "streaming",
         "window",
     ]
-    assert "ipc" not in consumers["groups"]
+    assert "ipc" not in consumers["components"]
+    assert "ipc" in consumers["groups"]

@@ -12,6 +12,7 @@
     "libwebm",
     { "name": "lua", "features": ["cpp"] },
     "mimalloc",
+    "openssl",
     "opus",
     "protobuf",
     "pugixml",

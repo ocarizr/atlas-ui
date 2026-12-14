@@ -137,13 +137,24 @@ buffer compress_chunk(compression codec, asset_type type, std::span<const std::b
 }
 
 /// @brief Visit contexts lexically and break ties by persistent identity.
-void place(plan& result, options profile)
+void place(plan& result, const options& profile)
 {
     require(profile.chunk_bytes > 0 && profile.chunk_bytes <= 1048576 &&
                 profile.member_bytes >= header_size,
             "Invalid bundle profile");
     require(profile.codec == compression::none || profile.codec == compression::zstd,
             "Unsupported bundle compression codec");
+    const auto& protection = result.protection;
+    const auto encrypted = protection.algorithm != asset_crypto::suite::none;
+    require(encrypted ? asset_crypto::supported(protection.algorithm) && protection.default_key &&
+                            bool(protection.keys)
+                      : !protection.default_key && protection.type_keys.empty(),
+            "Invalid bundle encryption profile");
+    for (const auto& assignment : protection.type_keys)
+    {
+        require(assignment.second != 0, "Invalid bundle encryption key assignment");
+    }
+
     std::multimap<std::string_view, entry*> order;
     for (auto& [id, item] : result.assets)
     {
@@ -157,13 +168,17 @@ void place(plan& result, options profile)
     for (auto [context, item] : order)
     {
         auto rest = item->input.bytes;
+        const auto key = protection.type_keys.find(item->input.source.type);
+        const auto key_id =
+            key == protection.type_keys.end() ? protection.default_key : key->second;
         while (!rest.empty())
         {
             require(++count <= 65536, "Bundle chunk limit exceeded");
             auto part = rest.first(
                 std::min<std::size_t>(rest.size(), static_cast<std::size_t>(profile.chunk_bytes)));
             auto frame = compress_chunk(profile.codec, item->input.source.type, part, scratch);
-            const auto stored = encoded_size(frame.empty() ? part.size() : frame.size());
+            const auto stored = encoded_size((frame.empty() ? part.size() : frame.size()) +
+                                             (encrypted ? asset_crypto::tag_bytes : 0));
             require(stored <= profile.member_bytes - header_size, "Chunk exceeds member ceiling");
             auto start =
                 result.lengths.empty() ? 0U : (result.lengths.back() + 15U) & ~std::size_t{15};
@@ -181,7 +196,7 @@ void place(plan& result, options profile)
             result.compressed |= !frame.empty();
             item->chunks.push_back({item->input.bytes.size() - rest.size(), part,
                                     result.lengths.size() - 1, start, stored,
-                                    start - result.lengths.back(), std::move(frame)});
+                                    start - result.lengths.back(), std::move(frame), key_id});
             result.lengths.back() = start + stored;
             previous = context;
             rest = rest.subspan(part.size());
@@ -197,7 +212,8 @@ void place(plan& result, options profile)
 
 /// @brief Validate the closure and preflight physical allocation.
 plan::plan(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
-           std::span<const payload> inputs, options profile)
+           std::span<const payload> inputs, const options& profile)
+    : protection{profile.protection}
 {
     const auto& records = snapshot.document().records;
     require(!roots.empty() && roots.size() <= records.size() && inputs.size() <= records.size(),
