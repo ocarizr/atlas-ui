@@ -17,11 +17,15 @@ browse_project_location(const std::filesystem::path& initial);
 /// @brief Return an actionable message for an unavailable destination.
 [[nodiscard]] std::string project_destination_error(const std::filesystem::path& parent,
                                                     const std::filesystem::path& name);
+/// @brief Validate a single Windows filesystem component.
+[[nodiscard]] bool valid_project_name(const std::filesystem::path& name);
 /// @brief Select an existing descriptor through the native file picker.
 [[nodiscard]] std::optional<std::filesystem::path> choose_project_descriptor();
 /// @brief Select an existing UI document relative to the active authoring folder.
 [[nodiscard]] std::optional<std::filesystem::path>
 choose_widget_document(const std::filesystem::path& directory);
+/// @brief Select an ICO for the distributed executable.
+[[nodiscard]] std::optional<std::filesystem::path> choose_project_icon();
 /// @brief Start the installed editor with a dedicated project lifetime.
 void open_project_window(const std::filesystem::path& descriptor, bool warp);
 /// @brief Configure bundle encryption and provision project-scoped credentials.

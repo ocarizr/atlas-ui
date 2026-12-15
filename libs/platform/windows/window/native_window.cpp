@@ -111,6 +111,7 @@ native_window::native_window(const window_options& options) : visible_{options.v
                        description.cbSize = sizeof(description);
                        description.lpfnWndProc = procedure;
                        description.hInstance = GetModuleHandleW(nullptr);
+                       description.hIcon = LoadIconW(description.hInstance, MAKEINTRESOURCEW(101));
                        description.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
                        description.lpszClassName = L"atlas_presentation_window";
                        check(RegisterClassExW(&description) != 0);

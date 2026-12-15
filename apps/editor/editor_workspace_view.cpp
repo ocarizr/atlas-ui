@@ -137,7 +137,7 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
             row.add(119, "Save Project", shell_command, "project-save", bool(projects.save), false,
                     "Save project documents and flow", accessibility::role::button, "\U0001F4BE");
             row.add(136, "Project Settings", shell_command, "project-settings",
-                    bool(projects.settings), false, "Configure bundle encryption");
+                    bool(projects.settings.load), false, "Configure and package the project");
             row.group("Development", 148);
             row.add(148, "Open in VS Code", control_kind::unavailable, {}, false, false,
                     "Requires a generated project workspace (#105)");
@@ -327,6 +327,13 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     ribbon_row tabs{plan, {.y = ribbon_top, .width = bounds.width}};
     ribbon_tabs(tabs, state);
     auto y = tabs.end();
+    if (project_settings)
+    {
+        compose_project_settings(plan,
+                                 {bounds.x, y, bounds.width, std::max(1.F, bounds.height - y)});
+        return plan;
+    }
+
     if (project_prompt)
     {
         compose_project_prompt(plan, {bounds.x, y, bounds.width, std::max(1.F, bounds.height - y)});

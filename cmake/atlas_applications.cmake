@@ -6,7 +6,7 @@ set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_c
 set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp
     apps/editor/editor_workspace_docks.cpp apps/editor/editor_workspace_commands.cpp
     apps/editor/editor_workspace_layouts.cpp apps/editor/project_prompt.cpp apps/editor/editor_text_field.cpp apps/editor/designer_authoring.cpp
-    apps/editor/designer_inspector.cpp apps/editor/designer_widget_library.cpp)
+    apps/editor/designer_inspector.cpp apps/editor/designer_widget_library.cpp apps/editor/project_settings.cpp)
 
 function(atlas_add_application target source output label argument)
     if(NOT label IN_LIST atlas_requested_components)
@@ -20,15 +20,27 @@ function(atlas_add_application target source output label argument)
         target_link_libraries(${target} PRIVATE atlas::streaming)
     endif()
     if(label STREQUAL "game")
-        target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common/renderer_host.cpp")
+        target_sources(${target} PRIVATE apps/common/renderer_host.cpp apps/common/package_launch.cpp)
         target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common")
         target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::ui_images atlas::ui_renderer atlas::renderer_jobs atlas::renderer_content atlas::render_host atlas::memory atlas::diagnostics atlas::ui_content)
+        target_link_libraries(${target} PRIVATE yaml-cpp::yaml-cpp)
+        if(ATLAS_BUILD_WINDOWS_INTEGRATION)
+            target_sources(${target} PRIVATE libs/platform/windows/application/game_directory.cpp)
+            target_compile_definitions(${target} PRIVATE ATLAS_NATIVE_GAME_PATH WIN32_LEAN_AND_MEAN NOMINMAX)
+        endif()
+        if(ATLAS_SHIPPING_BUILD)
+            target_compile_definitions(${target} PRIVATE ATLAS_SHIPPING_RUNTIME)
+        endif()
         file(SIZE "${PROJECT_SOURCE_DIR}/assets/renderer/checker.bmp" atlas_demo_image_size)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${PROJECT_SOURCE_DIR}/assets/renderer/checker.bmp")
         target_compile_definitions(${target} PRIVATE ATLAS_DEMO_IMAGE_SIZE=${atlas_demo_image_size})
     endif()
     if(target STREQUAL "atlas_game")
+        if(ATLAS_BUILD_WINDOWS_INTEGRATION)
+            target_sources(${target} PRIVATE apps/game/application_icon.rc)
+            target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/game")
+        endif()
         add_custom_target(${target}_content
             COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/content"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -79,9 +91,14 @@ function(atlas_add_application target source output label argument)
                 libs/platform/windows/editor/asset_dialog.cpp libs/platform/windows/editor/project_commands.cpp
                 libs/platform/windows/editor/project_location.cpp
                 libs/platform/windows/editor/bundle_settings_dialog.cpp
+                libs/platform/windows/editor/project_package.cpp
+                libs/platform/windows/editor/project_package_icon.cpp
+                apps/common/package_launch.cpp
+                tools/cook/cook.cpp tools/package/package.cpp tools/content/generation.cpp
                 libs/platform/windows/editor/bundle_settings.rc)
-            target_link_libraries(${target} PRIVATE bcrypt comdlg32 shell32 ole32)
-            target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+            target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}")
+            target_link_libraries(${target} PRIVATE atlas::asset_bundles bcrypt comdlg32 shell32 ole32)
+            target_compile_definitions(${target} PRIVATE ATLAS_NATIVE_PROJECT_PACKAGING WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
         else()
             target_sources(${target} PRIVATE apps/editor/unavailable_file.cpp apps/editor/unavailable_assets.cpp)
         endif()
@@ -163,9 +180,13 @@ if(BUILD_TESTING AND tools IN_LIST atlas_requested_components)
     target_link_libraries(atlas_content_tools_verify PRIVATE
         atlas::application atlas::streaming atlas::ui_content)
     atlas_configure_target(atlas_content_tools_verify)
+    if(TARGET atlas_game AND ATLAS_BUILD_WINDOWS_INTEGRATION)
+        set(atlas_tools_game_test "-Dgame=$<TARGET_FILE:atlas_game>")
+    endif()
     add_test(NAME atlas_content_tools.cli COMMAND ${CMAKE_COMMAND}
         "-Dcook=$<TARGET_FILE:atlas_cook>" "-Dpackage=$<TARGET_FILE:atlas_package>"
         "-Dverify=$<TARGET_FILE:atlas_content_tools_verify>"
+        ${atlas_tools_game_test}
         -P "${PROJECT_SOURCE_DIR}/tests/content_tools/cli.cmake")
     set_tests_properties(atlas_content_tools.cli PROPERTIES LABELS tools TIMEOUT 30)
 endif()
@@ -218,6 +239,13 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/accessibility_tests.cpp tests/platform/windows/editor/generation_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/project_palette_tests.cpp
             tests/platform/windows/editor/palette_panel_tests.cpp)
+        target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/project_package_tests.cpp
+            libs/platform/windows/editor/project_package.cpp libs/platform/windows/editor/project_package_icon.cpp
+            apps/common/package_launch.cpp tools/cook/cook.cpp tools/package/package.cpp tools/content/generation.cpp)
+        target_include_directories(atlas_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}")
+        target_compile_definitions(atlas_editor_tests PRIVATE
+            ATLAS_PACKAGE_TEST_ICON="${PROJECT_SOURCE_DIR}/apps/game/application.ico")
+        target_link_libraries(atlas_editor_tests PRIVATE atlas::asset_bundles)
         target_sources(atlas_editor_tests PRIVATE apps/editor/theme_panel.cpp apps/editor/palette_panel.cpp
             apps/editor/palette_panel_commands.cpp apps/editor/panel_theme.cpp
             apps/editor/editor_theme_view.cpp apps/editor/color_inspector.cpp tests/platform/windows/editor/theme_tests.cpp)

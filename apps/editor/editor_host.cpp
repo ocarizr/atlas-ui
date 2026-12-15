@@ -337,6 +337,138 @@ document_storage launch_document_storage(const launch_options& options,
     return storage;
 }
 
+/// @brief Borrow project services for the lifetime of the editor's Ribbon callbacks.
+struct project_action_context
+{
+    const application::project_descriptor* project; ///< Active descriptor, if present.
+    asset_repository* repository;                   ///< Saved project asset catalog.
+    editor_flow::persistence* flow;                 ///< Current Flow Manager document.
+    document_workspace& workspace;                  ///< Open document owners.
+    const std::filesystem::path& asset_root;        ///< Source root for project palette lookup.
+    jobs::job_system& workers;                      ///< Editor's application worker pool.
+    const diagnostics::services& sinks;             ///< Project operation diagnostics.
+    bool warp; ///< Preserve software rendering when opening another editor.
+};
+
+#ifdef ATLAS_NATIVE_PROJECT_PACKAGING
+/// @brief Expose durable project settings and snapshot sources before starting offline work.
+project_settings_actions make_package_actions(const project_action_context& context,
+                                              const std::function<void()>& save_sources)
+{
+    project_settings_actions settings_actions;
+    settings_actions.load = [context]
+    {
+        project_settings_data settings{load_project_package_settings(*context.project), {}};
+        if (context.flow)
+        {
+            settings.flows.emplace_back(assets::asset_id{}, "Current Flow Manager graph");
+        }
+
+        const auto catalog = context.repository->snapshot();
+        for (const auto& record : catalog.document().records)
+        {
+            if (record.reference.type == assets::asset_type::flow)
+            {
+                settings.flows.emplace_back(record.reference.id, record.source.path);
+            }
+        }
+
+        if (settings.flows.size() == 1)
+        {
+            settings.values.launch.flow = settings.flows.front().first;
+        }
+
+        return settings;
+    };
+    settings_actions.save = [context](const auto& settings)
+    {
+        save_project_package_settings(*context.project, settings);
+    };
+    settings_actions.encryption = [context]
+    {
+        edit_project_bundle_settings(*context.project,
+                                     context.repository->snapshot().document().space);
+    };
+    settings_actions.export_game = [context, save_sources](auto settings)
+    {
+        save_sources();
+        project_package_sources sources;
+        if (context.flow && !settings.launch.flow.local)
+        {
+            const auto candidate = context.flow->edit().compile();
+            if (!candidate.conditions().empty())
+            {
+                throw std::invalid_argument(
+                    "Packaging callable Flow conditions requires a runtime callable registry");
+            }
+
+            sources.flow = candidate.xml();
+        }
+
+        const auto palette = context.workspace.active_id()
+                                 ? context.workspace.active().palette_context()->snapshot()
+                                 : restore_project_palette(*context.repository, context.asset_root,
+                                                           context.workers, context.sinks);
+        sources.palette = ui_content::write_palette_xml(*palette);
+        return std::async(
+            std::launch::async,
+            [project = std::make_shared<const application::project_descriptor>(*context.project),
+             settings = std::move(settings), sources = std::move(sources)]
+            {
+                return export_project_package(*project, settings, sources);
+            });
+    };
+    return settings_actions;
+}
+#endif
+
+/// @brief Bind project operations without transferring ownership out of the editor host.
+project_actions make_project_actions(const project_action_context& context)
+{
+    project_actions projects;
+    projects.create = [context](const std::filesystem::path& folder)
+    {
+        open_project_window(create_editor_project(folder, context.workers, context.sinks),
+                            context.warp);
+    };
+    projects.open = [context]
+    {
+        if (const auto descriptor = choose_project_descriptor())
+        {
+            if (!context.project ||
+                !std::filesystem::equivalent(context.project->root(), descriptor->parent_path()))
+            {
+                open_project_window(*descriptor, context.warp);
+            }
+        }
+    };
+    if (context.project)
+    {
+        projects.save = [context]
+        {
+            if (context.flow && context.flow->recovery_pending())
+            {
+                throw std::logic_error("Resolve flow recovery before saving the project");
+            }
+
+            context.workspace.save_all();
+            if (context.flow && context.flow->edit().dirty() && !context.flow->pristine_creation())
+            {
+                context.flow->save();
+            }
+        };
+    }
+
+#ifdef ATLAS_NATIVE_PROJECT_PACKAGING
+    if (context.project && context.repository)
+    {
+        projects.settings = make_package_actions(context, projects.save);
+    }
+#endif
+
+    return projects;
+}
+
 /// @brief Mount the editor's preview catalog and compose one application-owned worker pool.
 ui_content::construction preview_options(streaming::catalog_streamer& storage,
                                          std::shared_ptr<std::pmr::memory_resource> memory,
@@ -467,48 +599,9 @@ void run(const launch_options& options, const application::project_descriptor* p
         load_flow_module(view, *options.flow_actions, repository->snapshot(), *preview_sources);
     }
 
-    project_actions projects;
-    projects.create = [&](const std::filesystem::path& folder)
-    {
-        open_project_window(create_editor_project(folder, workers, sinks), options.warp);
-    };
-    projects.open = [&]
-    {
-        if (const auto descriptor = choose_project_descriptor())
-        {
-            if (!project ||
-                !std::filesystem::equivalent(project->root(), descriptor->parent_path()))
-            {
-                open_project_window(*descriptor, options.warp);
-            }
-        }
-    };
-    if (project)
-    {
-        projects.save = [&]
-        {
-            if (flow && flow->recovery_pending())
-            {
-                throw std::logic_error("Resolve flow recovery before saving the project");
-            }
-
-            workspace.save_all();
-            if (flow && flow->edit().dirty() && !flow->pristine_creation())
-            {
-                flow->save();
-            }
-        };
-    }
-
-    if (project && repository)
-    {
-        projects.settings = [&]
-        {
-            edit_project_bundle_settings(*project, repository->snapshot().document().space);
-        };
-    }
-
-    view.bind_project_actions(std::move(projects));
+    view.bind_project_actions(
+        make_project_actions({project, repository.get(), flow.get(), workspace, asset_root, workers,
+                              sinks, options.warp}));
     open_workspace_preferences(view, options, workers, sinks);
     present_editor(view, workers, options, sinks);
 }

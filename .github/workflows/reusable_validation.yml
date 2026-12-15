@@ -427,6 +427,7 @@ jobs:
     - mvvm-content
     - ui-text
     - streaming
+    - asset-bundles
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'editor') }}
     uses: ./.github/workflows/reusable_build.yml
     with:

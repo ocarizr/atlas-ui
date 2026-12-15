@@ -16,8 +16,27 @@ class frame_payload final : public render_host::frame_payload
     {
     } ///< Retain immutable CPU values and decoded leases through render consumption.
 
+    frame_payload(ui::layout_rect viewport, std::vector<ui::paint_quad> quads)
+        : viewport_(viewport), quads_(std::move(quads)), custom_(true)
+    {
+    } ///< Retain geometry composed across several Flow regions.
+
+    [[nodiscard]] ui_renderer::paint_list geometry() const noexcept
+    {
+        if (custom_)
+        {
+            return {viewport_, quads_};
+        }
+
+        return {paint.viewport(), paint.quads()};
+    } ///< Borrow immutable geometry for one GPU submission.
+
     const ui::paint_snapshot paint; ///< Ordered geometry.
     const image_frame images;       ///< Image states corresponding to the submitted UI.
+  private:
+    ui::layout_rect viewport_{};          ///< Projection of an externally composed list.
+    std::vector<ui::paint_quad> quads_{}; ///< Custom ordered geometry.
+    bool custom_ = false;                 ///< Select the external list even when empty.
 }; ///< No native objects are destroyed on the handoff thread.
 
 struct residency_limits

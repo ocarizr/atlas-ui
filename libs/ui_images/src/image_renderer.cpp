@@ -117,7 +117,8 @@ renderer::completion_token image_renderer::submit(const frame_payload& frame,
         bindings.push_back({key, view});
     }
 
-    const auto completion = impl_->painter.submit(frame.paint, target, extent, bindings, recorder);
+    const auto completion =
+        impl_->painter.submit_quads(frame.geometry(), target, extent, bindings, recorder);
     for (auto& entry : impl_->entries)
     {
         if (entry.wanted && entry.view.owner != 0)

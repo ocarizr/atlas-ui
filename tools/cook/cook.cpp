@@ -158,18 +158,70 @@ asset_bundles::buffer prepare(const assets::asset_record& record,
 
     return {source.begin(), source.end()};
 }
-} // namespace
+
+/// @brief Append an editor-owned capture to the isolated catalog and memory mount.
+assets::asset_ref add_generated(assets::catalog_document& draft, streaming::storage_mount& pinned,
+                                assets::asset_type type, std::string_view xml,
+                                const std::vector<assets::asset_ref>& dependencies = {})
+{
+    const assets::asset_ref ref{assets::allocate_id(draft), type};
+    const auto key = assets::format_id(ref.id);
+    draft.records.push_back({.reference = ref,
+                             .source = {"generated", payload_name(ref.id)},
+                             .byte_size = xml.size(),
+                             .dependencies = dependencies});
+    pinned.sources.emplace(key, streaming::memory_asset{std::make_shared<streaming::asset_bytes>(
+                                    xml.begin(), xml.end())});
+    pinned.routes.push_back({ref, draft.records.back().revision, key});
+    return ref;
+}
 
 /// @brief Translate one coherent project selection into a portable cooked generation.
-void cook(const arguments& args)
+cooked_project cook_generation(const arguments& args, const project_sources& sources)
 {
     const auto project = application::load_project_descriptor(args.input);
     const streaming::file_snapshot catalog_file{project.catalog()};
     jobs::job_system jobs{2};
-    const auto selected = select(application::read_project_catalog(project, jobs, {}), args.roots);
+    auto roots = args.roots;
+    if (!sources.flow.empty())
+    {
+        const auto graph = ui_content::parse_flow_xml({sources.flow, "Project Flow"});
+        for (const auto& screen : graph.screens)
+        {
+            roots.push_back(screen.asset);
+        }
+
+        std::ranges::sort(roots);
+        roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+    }
+
+    auto selected = select(application::read_project_catalog(project, jobs, {}), roots);
     const auto loose = application::prepare_project_mount(project, selected, {});
-    const auto pinned = capture(jobs, selected, loose);
+    auto pinned = capture(jobs, selected, loose);
     catalog_file.validate();
+    cooked_project generated{};
+    if (!sources.flow.empty() || !sources.palette.empty())
+    {
+        auto draft = selected.document();
+        if (!sources.flow.empty())
+        {
+            const auto flow =
+                add_generated(draft, pinned, assets::asset_type::flow, sources.flow, roots);
+            generated.flow = flow.id;
+            roots = {flow};
+        }
+
+        if (!sources.palette.empty())
+        {
+            const auto palette =
+                add_generated(draft, pinned, assets::asset_type::palette, sources.palette);
+            generated.palette = palette.id;
+            roots.push_back(palette);
+        }
+
+        selected = assets::catalog::compile(std::move(draft));
+    }
+
     streaming::catalog_streamer storage{jobs, selected, pinned};
 
     auto draft = selected.document();
@@ -199,9 +251,28 @@ void cook(const arguments& args)
     }
 
     const auto catalog = assets::catalog::compile(std::move(draft));
-    asset_bundles::validate_inputs(catalog, args.roots, inputs);
+    asset_bundles::validate_inputs(catalog, roots, inputs);
     const auto xml = assets::write_xml(catalog);
     files.push_back({cooked_catalog_name, std::as_bytes(std::span{xml})});
     publish(args.output, files);
+    return generated;
+}
+} // namespace
+
+/// @brief Cook the saved catalog roots selected by the content tool.
+void cook(const arguments& args)
+{
+    (void)cook_generation(args, {});
+}
+
+/// @brief Include the editor's captured startup graph and palette in the cooked closure.
+cooked_project cook_project(const arguments& args, const project_sources& sources)
+{
+    if (!sources.flow.empty() && !args.roots.empty())
+    {
+        throw std::invalid_argument("Select one packaged Flow");
+    }
+
+    return cook_generation(args, sources);
 }
 } // namespace atlas::content_tools

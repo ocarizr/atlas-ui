@@ -3,13 +3,17 @@
 #include "accessibility_window.hpp"
 #include "graphics_handler.hpp"
 #include "input_adapter.hpp"
+#include "package_launch.hpp"
 #include "project_assets.hpp"
+#include "project_flow_view.hpp"
 #include "project_view.hpp"
 #include "ui_demo.hpp"
 #include <algorithm>
 #include <atlas/application/bundle_settings.hpp>
 #include <atlas/application/runtime_literal.hpp>
 #include <atlas/memory/memory_resource.hpp>
+#include <atlas/ui_content/palette.hpp>
+#include <fstream>
 #include <string_view>
 #include <thread>
 
@@ -26,8 +30,10 @@ struct renderer_options
     std::filesystem::path project;  ///< Explicit external descriptor path.
     std::filesystem::path manifest; ///< Explicit packaged asset manifest.
     std::optional<assets::namespace_id>
-        encrypted_project;    ///< Trusted namespace for encrypted launch.
-    std::string_view startup; ///< Startup UI identity for a generic executable.
+        encrypted_project;                ///< Trusted namespace for encrypted launch.
+    std::string_view startup;             ///< Startup UI identity for a generic executable.
+    std::optional<assets::asset_id> flow; ///< Startup graph identity.
+    std::filesystem::path profile;        ///< Explicit trace output for instrumented builds.
 };
 
 /// @brief A named startup option takes one nonempty argument.
@@ -81,6 +87,15 @@ renderer_options parse_renderer_options(int argc, char** argv, std::string_view 
         {
             options.startup = option_value(index, argc, argv, !options.startup.empty());
         }
+        else if (argument == "--startup-flow")
+        {
+            options.flow =
+                assets::parse_id(option_value(index, argc, argv, options.flow.has_value()));
+        }
+        else if (argument == "--profile-output" && diagnostics::instrumentation_enabled)
+        {
+            options.profile = option_value(index, argc, argv, !options.profile.empty());
+        }
         else
         {
             throw std::invalid_argument(
@@ -98,10 +113,15 @@ renderer_options parse_renderer_options(int argc, char** argv, std::string_view 
         throw std::invalid_argument(ATLAS_RUNTIME_LITERAL("--encrypted-project requires --bundle"));
     }
 
-    if (!options.help && !options.manifest.empty() && options.startup.empty())
+    if (options.flow && (!options.startup.empty() || options.manifest.empty()))
+    {
+        throw std::invalid_argument(ATLAS_RUNTIME_LITERAL("--startup-flow selects a bundled Flow"));
+    }
+
+    if (!options.help && !options.manifest.empty() && options.startup.empty() && !options.flow)
     {
         throw std::invalid_argument(
-            ATLAS_RUNTIME_LITERAL("--bundle requires a startup UI; use --startup-ui"));
+            ATLAS_RUNTIME_LITERAL("--bundle requires --startup-flow or --startup-ui"));
     }
 
     return options;
@@ -185,7 +205,7 @@ void run_frames(window::window& target, render_host::render_loop& loop, bool smo
             semantics.publish();
             focus_owner = semantics.focus_owner();
             accessible.notify();
-            if (loop.try_submit({next_id, state, std::move(packet)}))
+            if (packet && loop.try_submit({next_id, state, std::move(packet)}))
             {
                 ++next_id;
             }
@@ -241,19 +261,122 @@ void print_graphics_help(diagnostics::logger& log)
         diagnostics::log_level::info, "application",
         ATLAS_RUNTIME_LITERAL("Options: --project <atlas.project.yaml> or --bundle <manifest>, "
                               "--encrypted-project <namespace>, "
-                              "--startup-ui <asset ID>, "
+                              "--startup-flow <asset ID> or --startup-ui <asset ID>, "
                               "--warp, --smoke-test, --graphics-smoke-test"));
+}
+
+/// @brief Keep the render coordinator alive for one main-thread UI owner.
+void present_runtime_view(const renderer_options& launch, jobs::job_system& workers,
+                          const std::shared_ptr<std::pmr::memory_resource>& memory,
+                          const diagnostics::services& sinks, auto& ui, std::string title,
+                          bool require_image)
+{
+    const auto smoke = launch.smoke;
+    window::window target{{std::move(title), 960, 540, !smoke}};
+    const auto lease = target.share_presentation();
+    presentation_feedback presented;
+    render_host::render_loop loop{[&]
+                                  {
+                                      return std::make_unique<graphics_handler>(
+                                          workers, lease, smoke || launch.warp, memory, sinks,
+                                          presented, require_image);
+                                  },
+                                  {},
+                                  sinks};
+    run_frames(target, loop, smoke, presented, sinks, ui);
+}
+
+/// @brief Presentation metadata supplied by a package or defaulted by the launcher.
+struct packaged_view
+{
+    std::string title = ATLAS_RUNTIME_LITERAL("Atlas Project"); ///< Window caption.
+    std::optional<assets::asset_id> palette;                    ///< Optional bundled palette.
+};
+
+/// @brief Respect explicit launch arguments and discover packages beside the executable.
+packaged_view resolve_package_launch(renderer_options& launch,
+                                     const std::filesystem::path& directory)
+{
+    const auto file = directory / package_launch_file;
+    if (!launch.project.empty() || !launch.manifest.empty() || !launch.startup.empty() ||
+        !std::filesystem::exists(file))
+    {
+        return {};
+    }
+
+    const auto metadata = read_package_launch(file);
+    launch.flow = metadata.flow;
+    launch.manifest = directory / "content" / "manifest.atlas";
+    if (metadata.encrypted)
+    {
+        launch.encrypted_project = metadata.flow.space;
+    }
+
+    return {metadata.name, metadata.palette};
+}
+
+/// @brief Present the Flow with its selected project palette before releasing the mount.
+void render_packaged_flow(assets::asset_id flow, const packaged_view& package,
+                          ui_content::construction context, const jobs::job_dispatcher& dispatcher,
+                          const auto& present)
+{
+    if (package.palette)
+    {
+        auto colors =
+            ui_content::load_palette({*package.palette, assets::asset_type::palette}, context);
+        context.palette =
+            std::make_shared<ui::palette_context>(std::move(colors.value), context.diagnostics);
+    }
+
+    project_flow_view ui{{flow, assets::asset_type::flow}, context, dispatcher};
+    present(ui, package.title, false);
+}
+
+/// @brief Flush the optional trace once the renderer and project streamer have drained.
+void write_profile(const std::filesystem::path& path, const diagnostics::services& sinks)
+{
+    if (!sinks.profile)
+    {
+        return;
+    }
+
+    std::ofstream output{path};
+    sinks.profile->write_chrome_trace(output);
+    output.close();
+    if (!output)
+    {
+        throw std::runtime_error("Cannot write runtime profiling trace");
+    }
+}
+
+/// @brief Present the built-in renderer demonstration when no startup asset was selected.
+void render_demo(application_kind kind, const std::filesystem::path& directory,
+                 jobs::job_system& workers,
+                 const std::shared_ptr<std::pmr::memory_resource>& memory,
+                 const diagnostics::services& sinks, const auto& present)
+{
+    const auto content_root = directory / "content";
+    streaming::asset_streamer streamer{
+        workers,
+        {{"renderer.checker", streaming::loose_file_asset{content_root / "checker.bmp"}}},
+        {},
+        memory,
+        sinks};
+    ui_images::image_cache images{
+        streamer, renderer_content::make_image_decoder(), {}, memory, sinks};
+    const auto image = images.request({"renderer.checker", 0, ATLAS_DEMO_IMAGE_SIZE});
+    ui_demo ui{workers.dispatcher(), memory, sinks, images, image};
+    present(ui,
+            kind == application_kind::game ? ATLAS_RUNTIME_LITERAL("Atlas Game")
+                                           : ATLAS_RUNTIME_LITERAL("Atlas Editor"),
+            true);
+    streamer.shutdown();
 }
 } // namespace
 
 /// @brief Compose the single application pool and window before starting the dedicated GPU owner.
 int run_renderer_host(application_kind kind, int argc, char** argv, std::string_view startup_ui)
 {
-    if (startup_ui.empty() && argc == 2 && std::string_view{argv[1]} == "--smoke-test")
-    {
-        return run_application(kind, argc, argv);
-    }
-
     auto log = std::make_shared<diagnostics::logger>();
     renderer_options launch;
     try
@@ -274,8 +397,24 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
 
     try
     {
-        const bool smoke = launch.smoke;
         const auto memory = memory::make_resource();
+        const auto directory = game_directory(argv[0]);
+        const auto package = resolve_package_launch(launch, directory);
+
+        if (!launch.flow && startup_ui.empty() && argc == 2 &&
+            std::string_view{argv[1]} == "--smoke-test")
+        {
+            return run_application(kind, argc, argv);
+        }
+
+        diagnostics::services sinks;
+#ifndef ATLAS_SHIPPING_RUNTIME
+        sinks.log = log;
+        if (!launch.profile.empty())
+        {
+            sinks.profile = std::make_shared<diagnostics::profiler>();
+        }
+#endif
         jobs::job_system_options options;
         options.worker_count = std::clamp(std::thread::hardware_concurrency(), 1U, 4U);
         options.scratch.upstream = memory.get();
@@ -285,23 +424,22 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
             launch.project = ATLAS_RUNTIME_LITERAL("atlas.project.yaml");
         }
 
-        const auto project = mount_runtime_project(launch, workers, memory, {log, {}});
+        const auto project = mount_runtime_project(launch, workers, memory, sinks);
         const auto present = [&](auto& ui, std::string title, bool require_image)
         {
-            window::window target{{std::move(title), 960, 540, !smoke}};
-            const auto lease = target.share_presentation();
-            presentation_feedback presented;
-            render_host::render_loop loop{[&]
-                                          {
-                                              return std::make_unique<graphics_handler>(
-                                                  workers, lease, smoke || launch.warp, memory,
-                                                  diagnostics::services{log, {}}, presented,
-                                                  require_image);
-                                          },
-                                          {},
-                                          {log, {}}};
-            run_frames(target, loop, smoke, presented, {log, {}}, ui);
+            present_runtime_view(launch, workers, memory, sinks, ui, std::move(title),
+                                 require_image);
         };
+        if (launch.flow)
+        {
+            render_packaged_flow(*launch.flow, package,
+                                 {.storage = *project, .memory = memory, .diagnostics = sinks},
+                                 workers.dispatcher(), present);
+            project->shutdown();
+            write_profile(launch.profile, sinks);
+            return 0;
+        }
+
         if (!launch.startup.empty())
         {
             {
@@ -309,7 +447,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
                                 *project,
                                 workers.dispatcher(),
                                 memory,
-                                {log, {}}};
+                                sinks};
                 present(ui, ATLAS_RUNTIME_LITERAL("Atlas Project"), false);
             }
 
@@ -317,22 +455,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
             return 0;
         }
 
-        const auto content_root = std::filesystem::absolute(argv[0]).parent_path() / "content";
-        streaming::asset_streamer streamer{
-            workers,
-            {{"renderer.checker", streaming::loose_file_asset{content_root / "checker.bmp"}}},
-            {},
-            memory,
-            {log, {}}};
-        ui_images::image_cache images{
-            streamer, renderer_content::make_image_decoder(), {}, memory, {log, {}}};
-        const auto image = images.request({"renderer.checker", 0, ATLAS_DEMO_IMAGE_SIZE});
-        ui_demo ui{workers.dispatcher(), memory, {log, {}}, images, image};
-        present(ui,
-                kind == application_kind::game ? ATLAS_RUNTIME_LITERAL("Atlas Game")
-                                               : ATLAS_RUNTIME_LITERAL("Atlas Editor"),
-                true);
-        streamer.shutdown();
+        render_demo(kind, directory, workers, memory, sinks, present);
         if (project)
         {
             project->shutdown();

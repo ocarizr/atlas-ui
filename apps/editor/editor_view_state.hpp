@@ -36,6 +36,20 @@ struct project_prompt_state
     bool shift = false, control = false;        ///< Held editor text modifiers.
 };
 
+/// @brief Editable fields and asynchronous export state for one settings prompt.
+struct project_settings_state
+{
+    project_settings_data data; ///< Loaded settings and stable graph choices.
+    std::array<input::text_entry, 5> fields{
+        input::text_entry{1020}, input::text_entry{128}, input::text_entry{131072},
+        input::text_entry{131072}, input::text_entry{131072}}; ///< Name, version and paths.
+    std::future<std::filesystem::path> pending;                ///< Worker owns its immutable input.
+    std::array<std::string, 5> captions; ///< Owned display text for the panel plan.
+    std::string message;                 ///< Action result.
+    std::size_t row = 0;                 ///< First visible row on short viewports.
+    bool shift = false, control = false; ///< Held text modifiers.
+};
+
 /// @brief Keep authored values, persistent file and render handoff on their proper owners.
 class editor_view::impl
 {
@@ -73,6 +87,7 @@ class editor_view::impl
         std::span<const control_action> commands); ///< Retire input before owner mutation.
     void execute(const control_action& action);    ///< Run only outside Atlas event callbacks.
     void rebuild(ui::layout_rect viewport, float scale); ///< Publish complete chrome candidate.
+    void prepare_snapshot(ui::layout_rect bounds, float density); ///< Refresh assets and chrome.
     void publish(panel_plan& plan, ui::layout_rect bounds,
                  float scale); ///< Replace chrome atomically.
     void compose_flow(panel_plan& plan,
@@ -94,6 +109,18 @@ class editor_view::impl
     void execute_project_ribbon_command(std::string_view target);
     void project_prompt_command(std::string_view target); ///< Open, browse, confirm or cancel.
     void compose_project_prompt(panel_plan& plan, ui::layout_rect bounds); ///< Shared chrome form.
+    void project_settings_command(std::string_view target); ///< Change the modal settings draft.
+    void compose_project_settings(panel_plan& plan, ui::layout_rect bounds); ///< Themed settings.
+    bool poll_project_settings(); ///< Collect the finished export on the editor owner.
+    input::text_entry* project_settings_field(std::string_view target); ///< Find a text control.
+    input::text_entry* focused_project_field(); ///< Resolve the active modal's text focus.
+
+    /// @brief Report whether a project form currently owns workspace input.
+    [[nodiscard]] bool project_modal() const noexcept
+    {
+        return project_prompt.has_value() || project_settings.has_value();
+    }
+
     bool
     route_project_prompt(std::span<const input::event> events,
                          std::vector<input::event>& forwarded); ///< Isolate modal keyboard input.
@@ -187,6 +214,7 @@ class editor_view::impl
     std::optional<workspace_preferences>
         workspace_shell{};                              ///< Active prototype layout, if enabled.
     std::optional<project_prompt_state> project_prompt; ///< Present only during project creation.
+    std::optional<project_settings_state> project_settings; ///< Open modal draft.
     editor_clipboard clipboard; ///< Shared native or test clipboard transport.
     project_actions projects;   ///< Actions available for the current project context.
     std::function<void(std::string_view)> persist_workspace{}; ///< Host atomic preference writer.

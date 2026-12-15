@@ -35,6 +35,7 @@ CMakeLists.txt text eol=lf
 *.bat text eol=crlf
 *.png binary
 *.bmp binary
+*.ico binary
 *.jpg binary
 *.pdf binary
 *.bin binary
