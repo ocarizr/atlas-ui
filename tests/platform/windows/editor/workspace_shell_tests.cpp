@@ -4,6 +4,101 @@
 
 namespace atlas::editor::tests
 {
+TEST_F(workspace_shell_test, ProjectSettingsReloadsSavedValuesAndRestoresRibbonFocus)
+{
+    project_package_settings saved;
+    saved.launch.name = "Atlas Sample";
+    saved.launch.version = "0.1";
+    project_actions actions;
+    actions.settings.load = [&]
+    {
+        return project_settings_data{saved, {{{}, "Current Flow Manager graph"}}};
+    };
+    actions.settings.save = [&](const auto& value)
+    {
+        saved = value;
+    };
+    view->bind_project_actions(std::move(actions));
+    frame();
+    invoke("Project");
+    invoke("Project Settings");
+    EXPECT_TRUE(node("Project name").focused);
+    key(input::key::tab);
+    EXPECT_TRUE(node("Version").focused);
+    key(input::key::end);
+    key(input::key::backspace);
+    const std::array text{input::event{.kind = input::event_kind::text_input, .control = U'2'}};
+    frame(text);
+    key(input::key::enter);
+    EXPECT_EQ(saved.launch.version, "0.2");
+    key(input::key::escape);
+    EXPECT_TRUE(node("Project Settings").focused);
+    invoke("Project Settings");
+    EXPECT_EQ(node("Version").description, "0.2");
+}
+
+TEST_F(workspace_shell_test, ProjectSettingsKeepsActionsVisibleOnShortThemedViewports)
+{
+    project_actions actions;
+    actions.settings.load = []
+    {
+        return project_settings_data{};
+    };
+    actions.settings.save = [](const auto&)
+    {
+    };
+    actions.settings.encryption = []
+    {
+    };
+    view->bind_project_actions(std::move(actions));
+    frame();
+    invoke("Project");
+    invoke("Project Settings");
+    view->theme().configure({"light", {}});
+    state.height = 370;
+    frame();
+    EXPECT_TRUE(node("Close").enabled);
+    EXPECT_THROW((void)node("Bundle Encryption..."), std::runtime_error);
+    for (unsigned row = 0; row < 7 && node("Down").enabled; ++row)
+    {
+        invoke("Down");
+    }
+    EXPECT_TRUE(node("Bundle Encryption...").enabled);
+    EXPECT_TRUE(node("Close").enabled);
+}
+
+TEST_F(workspace_shell_test, ProjectSettingsCollectsExportAndReturnsFocus)
+{
+    std::promise<std::filesystem::path> completed;
+    bool saved = false;
+    project_actions actions;
+    actions.settings.load = []
+    {
+        return project_settings_data{};
+    };
+    actions.settings.save = [&](const auto&)
+    {
+        saved = true;
+    };
+    actions.settings.export_game = [&](const auto&)
+    {
+        EXPECT_TRUE(saved);
+        return completed.get_future();
+    };
+    view->bind_project_actions(std::move(actions));
+    frame();
+    invoke("Project");
+    invoke("Project Settings");
+    invoke("Package Project");
+    EXPECT_FALSE(node("Close").enabled);
+    EXPECT_FALSE(node("Package Project").enabled);
+    completed.set_value("Example");
+    frame();
+    EXPECT_TRUE(node("Package Project").focused);
+    EXPECT_TRUE(node("Close").enabled);
+    EXPECT_EQ(node("Package created in Example").kind, accessibility::role::text);
+}
+
 /// @brief Project operations remain distinct from the open document controls.
 TEST_F(workspace_shell_test, ProjectTabSeparatesProjectCommandsFromFileActions)
 {
@@ -30,10 +125,11 @@ TEST_F(workspace_shell_test, ProjectTabSeparatesProjectCommandsFromFileActions)
                                 {
                                     calls.emplace_back("save");
                                 },
-                                [&]
-                                {
-                                    calls.emplace_back("settings");
-                                }});
+                                {.load = [&]
+                                 {
+                                     calls.emplace_back("settings");
+                                     return project_settings_data{};
+                                 }}});
     frame();
     invoke("New Project");
     EXPECT_FALSE(node("Create Project").enabled);

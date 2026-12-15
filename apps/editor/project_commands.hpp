@@ -2,7 +2,6 @@
 #pragma once
 #include "asset_files.hpp"
 #include <atlas/application/project_descriptor.hpp>
-#include <atlas/ui/palette.hpp>
 
 namespace atlas::editor
 {
@@ -32,10 +31,4 @@ void open_project_window(const std::filesystem::path& descriptor, bool warp);
 /// @brief Configure bundle encryption and provision project-scoped credentials.
 void edit_project_bundle_settings(const application::project_descriptor& project,
                                   assets::namespace_id space);
-/// @brief Open the project settings window using saved, cataloged Flow graphs.
-void edit_project_settings(const application::project_descriptor& project,
-                           const assets::catalog_document& catalog,
-                           const std::function<void()>& save_sources,
-                           const std::function<std::string()>& compile_flow,
-                           const ui::palette& palette);
 } // namespace atlas::editor

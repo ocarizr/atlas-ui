@@ -6,7 +6,7 @@ set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_c
 set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp
     apps/editor/editor_workspace_docks.cpp apps/editor/editor_workspace_commands.cpp
     apps/editor/editor_workspace_layouts.cpp apps/editor/project_prompt.cpp apps/editor/editor_text_field.cpp apps/editor/designer_authoring.cpp
-    apps/editor/designer_inspector.cpp apps/editor/designer_widget_library.cpp)
+    apps/editor/designer_inspector.cpp apps/editor/designer_widget_library.cpp apps/editor/project_settings.cpp)
 
 function(atlas_add_application target source output label argument)
     if(NOT label IN_LIST atlas_requested_components)
@@ -91,7 +91,6 @@ function(atlas_add_application target source output label argument)
                 libs/platform/windows/editor/asset_dialog.cpp libs/platform/windows/editor/project_commands.cpp
                 libs/platform/windows/editor/project_location.cpp
                 libs/platform/windows/editor/bundle_settings_dialog.cpp
-                libs/platform/windows/editor/project_settings_dialog.cpp
                 libs/platform/windows/editor/project_package.cpp
                 libs/platform/windows/editor/project_package_icon.cpp
                 apps/common/package_launch.cpp
@@ -99,7 +98,7 @@ function(atlas_add_application target source output label argument)
                 libs/platform/windows/editor/bundle_settings.rc)
             target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}")
             target_link_libraries(${target} PRIVATE atlas::asset_bundles bcrypt comdlg32 shell32 ole32)
-            target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+            target_compile_definitions(${target} PRIVATE ATLAS_NATIVE_PROJECT_PACKAGING WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
         else()
             target_sources(${target} PRIVATE apps/editor/unavailable_file.cpp apps/editor/unavailable_assets.cpp)
         endif()

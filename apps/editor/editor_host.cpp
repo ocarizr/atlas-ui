@@ -500,34 +500,71 @@ void run(const launch_options& options, const application::project_descriptor* p
         };
     }
 
+#ifdef ATLAS_NATIVE_PROJECT_PACKAGING
     if (project && repository)
     {
-        projects.settings = [&, save_sources = projects.save]
+        projects.settings.load = [&]
         {
-            const std::function<std::string()> compile_flow =
-                flow ? std::function<
-                           std::string()>{[&]
-                                          {
-                                              const auto candidate = flow->edit().compile();
-                                              if (!candidate.conditions().empty())
-                                              {
-                                                  throw std::invalid_argument(
-                                                      "Packaging callable Flow conditions requires "
-                                                      "a runtime callable registry");
-                                              }
+            project_settings_data settings{load_project_package_settings(*project), {}};
+            if (flow)
+            {
+                settings.flows.emplace_back(assets::asset_id{}, "Current Flow Manager graph");
+            }
 
-                                              return candidate.xml();
-                                          }}
-                     : std::function<std::string()>{};
             const auto catalog = repository->snapshot();
+            for (const auto& record : catalog.document().records)
+            {
+                if (record.reference.type == assets::asset_type::flow)
+                {
+                    settings.flows.emplace_back(record.reference.id, record.source.path);
+                }
+            }
+
+            if (settings.flows.size() == 1)
+            {
+                settings.values.launch.flow = settings.flows.front().first;
+            }
+
+            return settings;
+        };
+        projects.settings.save = [&](const auto& settings)
+        {
+            save_project_package_settings(*project, settings);
+        };
+        projects.settings.encryption = [&]
+        {
+            edit_project_bundle_settings(*project, repository->snapshot().document().space);
+        };
+        projects.settings.export_game = [&, save_sources = projects.save](auto settings)
+        {
+            save_sources();
+            project_package_sources sources;
+            if (flow && !settings.launch.flow.local)
+            {
+                const auto candidate = flow->edit().compile();
+                if (!candidate.conditions().empty())
+                {
+                    throw std::invalid_argument(
+                        "Packaging callable Flow conditions requires a runtime callable registry");
+                }
+
+                sources.flow = candidate.xml();
+            }
+
             const auto palette =
                 workspace.active_id()
                     ? workspace.active().palette_context()->snapshot()
                     : restore_project_palette(*repository, asset_root, workers, sinks);
-            edit_project_settings(*project, catalog.document(), save_sources, compile_flow,
-                                  *palette);
+            sources.palette = ui_content::write_palette_xml(*palette);
+            return std::async(
+                std::launch::async,
+                [project = *project, settings = std::move(settings), sources = std::move(sources)]
+                {
+                    return export_project_package(project, settings, sources);
+                });
         };
     }
+#endif
 
     view.bind_project_actions(std::move(projects));
     open_workspace_preferences(view, options, workers, sinks);

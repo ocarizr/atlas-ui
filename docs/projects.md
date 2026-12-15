@@ -141,7 +141,8 @@ editor's packaging workflow to distribute a standalone build.
 Open **Project → Project Settings** in the Ribbon. Enter the game name, version
 and output parent folder. Choose a build profile and the matching runtime kit.
 Leave the icon field empty to use the Atlas icon, or select a Windows ICO.
-**Save** keeps these choices in `project_package.yaml`. This sidecar can hold
+**Save** keeps these choices in `project_package.yaml` next to `atlas.project.yaml`
+in the project root. Project Settings reloads it on every open. This sidecar can hold
 machine-specific paths, so keep it local if collaborators use different locations.
 
 **Startup Flow** defaults to the graph open in Flow Manager. It can also select

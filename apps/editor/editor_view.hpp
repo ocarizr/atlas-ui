@@ -4,23 +4,42 @@
 #include "document_workspace.hpp"
 #include "editor_clipboard.hpp"
 #include "editor_theme.hpp"
+#include "project_package.hpp"
 #include <atlas/editor_flow/persistence.hpp>
 #include <atlas/ui/accessibility_frame.hpp>
 #include <atlas/ui_text/paint.hpp>
+#include <future>
 
 namespace atlas::editor
 {
 class tool_registry;    ///< Optional editor and project contributions.
 class asset_repository; ///< Optional writable editor content origin.
 
+/// @brief Values and Flow choices captured when the project settings prompt opens.
+struct project_settings_data
+{
+    project_package_settings values; ///< Last saved project configuration.
+    std::vector<std::pair<assets::asset_id, std::string>> flows; ///< Available startup graphs.
+};
+
+/// @brief Project-owned persistence and export operations for the modal form.
+struct project_settings_actions
+{
+    std::function<project_settings_data()> load;               ///< Reload on each open.
+    std::function<void(const project_package_settings&)> save; ///< Commit to the project.
+    std::function<std::future<std::filesystem::path>(project_package_settings)>
+        export_game;                  ///< Capture authored sources and start the offline worker.
+    std::function<void()> encryption; ///< Open project credential and policy controls.
+};
+
 /// @brief Project operations provided by the editor host for the Project ribbon.
 struct project_actions
 {
     std::function<void(const std::filesystem::path&)>
-        create;                       ///< Choose and scaffold a new project folder.
-    std::function<void()> open;       ///< Open an existing project descriptor.
-    std::function<void()> save;       ///< Persist dirty sources owned by the current project.
-    std::function<void()> settings{}; ///< Open settings for the current project.
+        create;                          ///< Choose and scaffold a new project folder.
+    std::function<void()> open;          ///< Open an existing project descriptor.
+    std::function<void()> save;          ///< Persist dirty sources owned by the current project.
+    project_settings_actions settings{}; ///< Settings for the current project.
 };
 
 /// @brief A retained render packet contains only portable CPU values.

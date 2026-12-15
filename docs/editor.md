@@ -22,7 +22,7 @@ Use **File** to create, open, reopen, close, or recover a widget document. The s
 - **Save Project** writes dirty UI documents across the project's open tabs and an edited flow.
   Catalog edits already persist as they are applied. If a write fails, correct the error and retry.
   The document strip's Save command still saves the selected owner.
-- **Project Settings** opens a separate window for build profiles, output folders, icons, bundle encryption, and game packaging. [Package a Windows game](projects.md#package-a-windows-game)
+- **Project Settings** opens a modal in the active editor theme for build profiles, output folders, icons, bundle encryption, and game packaging. It reloads the project's saved settings each time it opens. [Package a Windows game](projects.md#package-a-windows-game)
 
 Run `git submodule update --init` in a generated project when you want the pinned engine sources.
 The project descriptor and VS Code workspace use relative paths. See [External projects](projects.md).

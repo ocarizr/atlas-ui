@@ -179,8 +179,9 @@ void editor_view::impl::restore_workspace_selection(bool document_changed)
 /// @brief Each action's encoded owner is checked again before touching its history.
 bool editor_view::impl::execute_workspace_shell(const control_action& action)
 {
-    if (project_prompt &&
-        (action.kind != control_kind::workspace_shell || !action.target.starts_with("prompt-")))
+    if (project_modal() &&
+        (action.kind != control_kind::workspace_shell ||
+         (!action.target.starts_with("prompt-") && !action.target.starts_with("settings-"))))
     {
         return true;
     }
@@ -271,9 +272,13 @@ void editor_view::impl::execute_project_ribbon_command(std::string_view target)
         return;
     }
 
-    const auto& command = target == "project-open"       ? projects.open
-                          : target == "project-settings" ? projects.settings
-                                                         : projects.save;
+    if (target == "project-settings" || target.starts_with("settings-"))
+    {
+        project_settings_command(target);
+        return;
+    }
+
+    const auto& command = target == "project-open" ? projects.open : projects.save;
     if (!command)
     {
         throw std::logic_error("Project command is unavailable");
@@ -304,7 +309,8 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
     }
 
     if (target == "project-new" || target == "project-open" || target == "project-save" ||
-        target == "project-settings" || target.starts_with("prompt-"))
+        target == "project-settings" || target.starts_with("prompt-") ||
+        target.starts_with("settings-"))
     {
         execute_project_ribbon_command(target);
         return;

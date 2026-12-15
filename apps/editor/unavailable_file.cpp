@@ -79,11 +79,9 @@ void save_document(const std::filesystem::path&, const ui_content::document&,
     throw std::runtime_error("Editor document storage is unavailable in this build");
 }
 
-/// @brief Report unavailable native project settings.
-void edit_project_settings(const application::project_descriptor&, const assets::catalog_document&,
-                           const std::function<void()>&, const std::function<std::string()>&,
-                           const ui::palette&)
+/// @brief Native icon browsing is unavailable.
+std::optional<std::filesystem::path> choose_project_icon()
 {
-    throw std::runtime_error("Project settings require Windows integration");
+    return {};
 }
 } // namespace atlas::editor
