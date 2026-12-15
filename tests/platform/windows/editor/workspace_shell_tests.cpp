@@ -129,11 +129,15 @@ TEST_F(workspace_shell_test, ProjectTabSeparatesProjectCommandsFromFileActions)
                                 {
                                     calls.emplace_back("save");
                                 },
-                                {.load = [&]
+                                {.load =
+                                     [&]
                                  {
                                      calls.emplace_back("settings");
                                      return project_settings_data{};
-                                 }}});
+                                 },
+                                 .save = {},
+                                 .export_game = {},
+                                 .encryption = {}}});
     frame();
     invoke("New Project");
     EXPECT_FALSE(node("Create Project").enabled);

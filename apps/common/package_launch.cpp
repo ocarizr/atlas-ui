@@ -8,21 +8,22 @@ namespace atlas::application
 {
 namespace
 {
-constexpr std::size_t limit = 8192; ///< Bound the launch bootstrap before parsing YAML.
+constexpr std::streamsize limit = 8192; ///< Bound the launch bootstrap before parsing YAML.
 }
 
 /// @brief Validate the bounded launch manifest before mounting runtime content.
 package_launch read_package_launch(const std::filesystem::path& path)
 {
     std::ifstream input{path, std::ios::binary};
-    std::string bytes(limit + 1, '\0');
-    input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (input.bad() || input.gcount() <= 0 || input.gcount() > limit)
+    std::string bytes(static_cast<std::size_t>(limit + 1), '\0');
+    input.read(bytes.data(), limit + 1);
+    const auto count = input.gcount();
+    if (input.bad() || count <= 0 || count > limit)
     {
         throw std::invalid_argument("Cannot read package launch metadata");
     }
 
-    bytes.resize(static_cast<std::size_t>(input.gcount()));
+    bytes.resize(static_cast<std::size_t>(count));
     const auto documents = YAML::LoadAll(bytes);
     if (documents.size() != 1 || !documents.front().IsMap() ||
         (documents.front().size() != 5 && documents.front().size() != 6))

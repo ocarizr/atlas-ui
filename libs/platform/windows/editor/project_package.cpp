@@ -261,7 +261,8 @@ std::filesystem::path export_project_package(const application::project_descript
     }
 
     const auto cooked = stage.root / "cooked";
-    content_tools::arguments cook_args{.input = descriptor, .output = cooked, .roots = {}};
+    content_tools::arguments cook_args{
+        .input = descriptor, .output = cooked, .roots = {}, .encryption_project = {}};
     if (sources.flow.empty())
     {
         cook_args.roots.push_back({launch.flow, assets::asset_type::flow});
