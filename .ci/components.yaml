@@ -434,7 +434,7 @@ components:
     - apps/common/project_assets.*
     - apps/common/package_launch.*
     - apps/game/application.ico
-    - tools/cook/cook.cpp
+    - tools/cook/**
     - tools/package/package.cpp
     - tools/content/commands.hpp
     - tools/content/generation.*

@@ -8,6 +8,39 @@ set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/ed
     apps/editor/editor_workspace_layouts.cpp apps/editor/project_prompt.cpp apps/editor/editor_text_field.cpp apps/editor/designer_authoring.cpp
     apps/editor/designer_inspector.cpp apps/editor/designer_widget_library.cpp apps/editor/project_settings.cpp)
 
+# Cache keys change when the preparation implementation or pinned dependencies change.
+if(tools IN_LIST atlas_requested_components OR
+        (editor IN_LIST atlas_requested_components AND ATLAS_BUILD_WINDOWS_INTEGRATION))
+    file(GLOB_RECURSE atlas_cook_sources CONFIGURE_DEPENDS
+        RELATIVE "${PROJECT_SOURCE_DIR}"
+        "${PROJECT_SOURCE_DIR}/libs/asset_catalog/*"
+        "${PROJECT_SOURCE_DIR}/libs/mvvm/*"
+        "${PROJECT_SOURCE_DIR}/libs/mvvm_content/*"
+        "${PROJECT_SOURCE_DIR}/libs/scripting/*"
+        "${PROJECT_SOURCE_DIR}/libs/ui/*"
+        "${PROJECT_SOURCE_DIR}/libs/ui_content/*"
+        "${PROJECT_SOURCE_DIR}/libs/ui_mvvm/*"
+        "${PROJECT_SOURCE_DIR}/libs/ui_scripting/*"
+        "${PROJECT_SOURCE_DIR}/tools/cook/*")
+    list(APPEND atlas_cook_sources tools/content/generation.cpp tools/content/generation.hpp
+        vcpkg.json vcpkg-configuration.json)
+    set(atlas_cook_build_inputs "${PROJECT_VERSION}/${CMAKE_CXX_COMPILER_ID}/${CMAKE_CXX_COMPILER_VERSION}")
+    foreach(path IN LISTS atlas_cook_sources)
+        set(source "${PROJECT_SOURCE_DIR}/${path}")
+        file(SHA256 "${source}" digest)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+        string(APPEND atlas_cook_build_inputs "\n${path}=${digest}")
+    endforeach()
+    string(SHA256 atlas_cook_build_key "${atlas_cook_build_inputs}")
+    set_source_files_properties(tools/cook/incremental.cpp PROPERTIES
+        COMPILE_DEFINITIONS "ATLAS_COOK_BUILD_KEY=\"${atlas_cook_build_key}-$<CONFIG>\"")
+endif()
+
+function(atlas_enable_incremental_cook target)
+    target_sources(${target} PRIVATE tools/cook/incremental.cpp)
+    target_link_libraries(${target} PRIVATE OpenSSL::Crypto)
+endfunction()
+
 function(atlas_add_application target source output label argument)
     if(NOT label IN_LIST atlas_requested_components)
         return()
@@ -98,6 +131,7 @@ function(atlas_add_application target source output label argument)
                 libs/platform/windows/editor/bundle_settings.rc)
             target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}")
             target_link_libraries(${target} PRIVATE atlas::asset_bundles bcrypt comdlg32 shell32 ole32)
+            atlas_enable_incremental_cook(${target})
             target_compile_definitions(${target} PRIVATE ATLAS_NATIVE_PROJECT_PACKAGING WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
         else()
             target_sources(${target} PRIVATE apps/editor/unavailable_file.cpp apps/editor/unavailable_assets.cpp)
@@ -170,6 +204,7 @@ if(tools IN_LIST atlas_requested_components)
     target_sources(atlas_cook PRIVATE tools/cook/cook.cpp apps/common/project_assets.cpp)
     target_include_directories(atlas_cook PRIVATE "${PROJECT_SOURCE_DIR}/apps/common")
     target_link_libraries(atlas_cook PRIVATE atlas::streaming atlas::ui_content atlas::mvvm_content)
+    atlas_enable_incremental_cook(atlas_cook)
     target_sources(atlas_package PRIVATE tools/package/package.cpp)
     target_link_libraries(atlas_package PRIVATE atlas::streaming)
 endif()
@@ -246,6 +281,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         target_compile_definitions(atlas_editor_tests PRIVATE
             ATLAS_PACKAGE_TEST_ICON="${PROJECT_SOURCE_DIR}/apps/game/application.ico")
         target_link_libraries(atlas_editor_tests PRIVATE atlas::asset_bundles)
+        atlas_enable_incremental_cook(atlas_editor_tests)
         target_sources(atlas_editor_tests PRIVATE apps/editor/theme_panel.cpp apps/editor/palette_panel.cpp
             apps/editor/palette_panel_commands.cpp apps/editor/panel_theme.cpp
             apps/editor/editor_theme_view.cpp apps/editor/color_inspector.cpp tests/platform/windows/editor/theme_tests.cpp)
