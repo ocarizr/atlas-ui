@@ -85,28 +85,44 @@ struct staging
     }
 };
 
+/// @brief Kit members use native Windows names. Reject links before copying or descending.
+void require_plain_kit_entry(const fs::path& path)
+{
+    const auto attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+    {
+        throw std::invalid_argument("Runtime kit contains a missing file or filesystem link.");
+    }
+}
+
 void copy_runtime(const fs::path& kit, const fs::path& game, const fs::path& executable)
 {
     const auto bin = application::authorize_project_path(kit, kit / "bin");
     const auto binary = application::authorize_project_path(kit, bin / "atlas_game.exe");
+    require_plain_kit_entry(bin);
+    require_plain_kit_entry(binary);
     fs::copy_file(binary, executable);
     for (const auto& entry : fs::directory_iterator(bin))
     {
         const auto source = entry.path();
         if (_wcsicmp(source.extension().c_str(), L".dll") == 0)
         {
-            fs::copy_file(application::authorize_project_path(kit, source),
-                          game / source.filename());
+            require_plain_kit_entry(source);
+            fs::copy_file(source, game / source.filename());
         }
     }
 
-    fs::copy_file(application::authorize_project_path(kit, kit / "LICENSE"), game / "LICENSE");
+    const auto license = kit / "LICENSE";
+    require_plain_kit_entry(license);
+    fs::copy_file(license, game / "LICENSE");
     const auto licenses = application::authorize_project_path(kit, kit / "licenses");
     if (fs::exists(licenses))
     {
+        require_plain_kit_entry(licenses);
         for (const auto& entry : fs::recursive_directory_iterator(licenses))
         {
-            const auto source = application::authorize_project_path(kit, entry.path());
+            const auto& source = entry.path();
+            require_plain_kit_entry(source);
             const auto target = game / source.lexically_relative(kit);
             if (entry.is_regular_file())
             {
@@ -185,9 +201,12 @@ std::filesystem::path export_project_package(const application::project_descript
 
     const auto kit = fs::canonical(settings.runtime);
     const auto marker = content_tools::read_file(kit, "atlas.runtime", 100);
-    if (content_tools::as_text(marker) != "atlas-runtime-v1\n" + settings.profile + "\n")
+    const auto marker_text = content_tools::as_text(marker);
+    if (marker_text != "atlas-runtime-v1\n" + settings.profile + "\n" &&
+        marker_text != "atlas-runtime-v1\r\n" + settings.profile + "\r\n")
     {
-        throw std::invalid_argument("Runtime kit does not match the selected build profile");
+        throw std::invalid_argument("Choose a runtime kit built for the " + settings.profile +
+                                    " profile.");
     }
 
     const auto descriptor = project.root() / "atlas.project.yaml";

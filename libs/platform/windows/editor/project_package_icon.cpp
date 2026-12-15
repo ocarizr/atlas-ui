@@ -1,14 +1,43 @@
 /** @file @brief Update the application icon before a distribution becomes visible. */
 #include "project_package_icon.hpp"
-#include "tools/content/generation.hpp"
 #include <Windows.h>
 #include <algorithm>
+#include <cstddef>
+#include <fstream>
+#include <span>
 #include <system_error>
+#include <vector>
 
 namespace atlas::editor
 {
 namespace
 {
+/// @brief Read the explicitly selected icon with native filename syntax and a fixed byte ceiling.
+std::vector<std::byte> read_icon(const std::filesystem::path& icon)
+{
+    constexpr std::streamoff limit = 16 * 1024 * 1024;
+    if (!std::filesystem::is_regular_file(icon))
+    {
+        throw std::invalid_argument("Select a Windows ICO file.");
+    }
+
+    std::ifstream input{icon, std::ios::binary | std::ios::ate};
+    const std::streamoff extent = input.tellg();
+    if (extent < 0 || extent > limit || !input.seekg(0))
+    {
+        throw std::invalid_argument("Select a readable ICO file no larger than 16 MB.");
+    }
+
+    std::vector<std::byte> bytes(static_cast<std::size_t>(extent));
+    if ((!bytes.empty() && !input.read(reinterpret_cast<char*>(bytes.data()), extent)) ||
+        input.peek() != std::ifstream::traits_type::eof() || input.bad())
+    {
+        throw std::runtime_error("Cannot read the selected icon.");
+    }
+
+    return bytes;
+}
+
 template <typename Integer> Integer number(std::span<const std::byte> bytes, std::size_t offset)
 {
     std::uint32_t value = 0;
@@ -29,9 +58,7 @@ template <typename Integer> Integer number(std::span<const std::byte> bytes, std
 
 void set_package_icon(const std::filesystem::path& executable, const std::filesystem::path& icon)
 {
-    const auto source = std::filesystem::canonical(icon);
-    auto bytes =
-        content_tools::read_file(source.parent_path(), source.filename(), 16 * 1024 * 1024);
+    auto bytes = read_icon(icon);
     constexpr std::size_t header_size = 6;
     constexpr std::size_t entry_size = 16;
     constexpr std::size_t group_entry_size = 14;

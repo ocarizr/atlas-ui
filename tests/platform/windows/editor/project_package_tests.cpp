@@ -18,8 +18,10 @@ TEST(project_package, replaces_the_icon_in_an_executable_copy)
     ASSERT_LT(length, path.size());
     path.resize(length);
     const auto executable = workspace.path().parent_path() / "Example.exe";
+    const auto icon = executable.parent_path() / "Harbor Logo.ico";
     std::filesystem::copy_file(path, executable);
-    set_package_icon(executable, ATLAS_PACKAGE_TEST_ICON);
+    std::filesystem::copy_file(ATLAS_PACKAGE_TEST_ICON, icon);
+    set_package_icon(executable, icon);
     const auto module = LoadLibraryExW(executable.c_str(), nullptr,
                                        LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     ASSERT_NE(module, nullptr);
@@ -50,9 +52,9 @@ TEST(project_package, cooks_the_editor_graph_and_preserves_existing_distribution
                          "' importer='raw' importer-version='1' settings-version='1'/>"
                          "</asset-catalog>";
     write_editor_source(root / "atlas.catalog.xml", catalog);
-    write_editor_source(kit / "atlas.runtime", "atlas-runtime-v1\ndebug\n");
+    write_editor_source(kit / "atlas.runtime", "atlas-runtime-v1\r\ndebug\r\n");
     write_editor_source(kit / "bin" / "atlas_game.exe", "runtime fixture");
-    write_editor_source(kit / "bin" / "dependency.dll", "dependency fixture");
+    write_editor_source(kit / "bin" / "lua-c++.dll", "dependency fixture");
     write_editor_source(kit / "LICENSE", "license fixture");
     const auto project = application::load_project_descriptor(descriptor);
     auto settings = load_project_package_settings(project);
@@ -77,7 +79,7 @@ TEST(project_package, cooks_the_editor_graph_and_preserves_existing_distribution
     const auto output = export_project_package(project, settings, sources);
     EXPECT_EQ(output.filename(), "Example-1.2-debug");
     EXPECT_TRUE(std::filesystem::is_regular_file(output / "Example.exe"));
-    EXPECT_TRUE(std::filesystem::is_regular_file(output / "dependency.dll"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(output / "lua-c++.dll"));
     EXPECT_TRUE(std::filesystem::is_regular_file(output / "content" / "manifest.atlas"));
     const auto launch = application::read_package_launch(output / application::package_launch_file);
     EXPECT_EQ(launch.name, "Example");
