@@ -6,7 +6,8 @@ set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_c
 set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp
     apps/editor/editor_workspace_docks.cpp apps/editor/editor_workspace_commands.cpp
     apps/editor/editor_workspace_layouts.cpp apps/editor/project_prompt.cpp apps/editor/editor_text_field.cpp apps/editor/designer_authoring.cpp
-    apps/editor/designer_inspector.cpp apps/editor/designer_widget_library.cpp apps/editor/project_settings.cpp)
+    apps/editor/designer_inspector.cpp apps/editor/designer_widget_library.cpp
+    apps/editor/project_settings.cpp apps/editor/project_build_tools.cpp)
 
 # Cache keys change when the preparation implementation or pinned dependencies change.
 if(tools IN_LIST atlas_requested_components OR
@@ -125,6 +126,7 @@ function(atlas_add_application target source output label argument)
                 libs/platform/windows/editor/project_location.cpp
                 libs/platform/windows/editor/bundle_settings_dialog.cpp
                 libs/platform/windows/editor/project_package.cpp
+                libs/platform/windows/editor/project_cook.cpp
                 libs/platform/windows/editor/project_package_icon.cpp
                 apps/common/package_launch.cpp
                 tools/cook/cook.cpp tools/package/package.cpp tools/content/generation.cpp
@@ -275,7 +277,8 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/project_palette_tests.cpp
             tests/platform/windows/editor/palette_panel_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/project_package_tests.cpp
-            libs/platform/windows/editor/project_package.cpp libs/platform/windows/editor/project_package_icon.cpp
+            libs/platform/windows/editor/project_package.cpp libs/platform/windows/editor/project_cook.cpp
+            libs/platform/windows/editor/project_package_icon.cpp
             apps/common/package_launch.cpp tools/cook/cook.cpp tools/package/package.cpp tools/content/generation.cpp)
         target_include_directories(atlas_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}")
         target_compile_definitions(atlas_editor_tests PRIVATE

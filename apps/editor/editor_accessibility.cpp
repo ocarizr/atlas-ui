@@ -60,7 +60,7 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     const auto mode = preferences ? preferences->active : workspace_mode::designer;
     const bool designer = mode == workspace_mode::designer;
     std::vector<input::event> layout_events;
-    const bool settings_changed = impl_->poll_project_settings();
+    const bool project_build_changed = impl_->poll_project_build();
     const bool prompting = impl_->project_modal();
     const bool prompt_changed = prompting && impl_->route_project_prompt(events, layout_events);
     const bool layout_editing = !prompting && impl_->route_layout_input(events, layout_events);
@@ -108,7 +108,7 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     const auto checkpoint = frame ? frame->checkpoint() : 0;
     const bool changed = (!events.empty() || frame) && impl_->dispatch(events, frame);
     if (changed || preview_changed || editing || searching || layout_editing || prompt_changed ||
-        designer_changed || settings_changed)
+        designer_changed || project_build_changed)
     {
         if (frame)
         {

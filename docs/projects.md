@@ -151,8 +151,17 @@ screen bindings determine what opens. Complete those bindings before packaging.
 Callable conditions authored for editor preview require a runtime callable
 registry and are rejected when exporting the current graph.
 
-Choose **Package Project** to save the current sources, cook the Flow, its
-dependencies and the selected project palette, and publish
+Under **Project → Build Tools** in the Ribbon, choose **Cook Project** to save
+the current sources and prepare the startup Flow, its dependencies, and the
+project palette. The editor reports the cooked directory under the project's
+cache path (`.atlas/cache/cooks` by default). **Incremental Cook** starts
+enabled and reuses the most recent compatible cook. Turn it off to prepare
+every selected asset again. Both modes leave a generation that a later cook can
+reuse. The cache retains published generations and can be cleared with the
+editor closed.
+
+Choose **Package Project** in the same Ribbon group to save the current sources,
+prepare the current content using the **Incremental Cook** setting, and publish
 `<name>-<version>-<profile>` in the output folder.
 The folder includes the renamed executable, runtime DLLs, licenses, and the
 Zstandard bundle. An existing folder is preserved. Move the entire folder

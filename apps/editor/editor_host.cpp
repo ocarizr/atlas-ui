@@ -351,9 +351,8 @@ struct project_action_context
 };
 
 #ifdef ATLAS_NATIVE_PROJECT_PACKAGING
-/// @brief Expose durable project settings and snapshot sources before starting offline work.
-project_settings_actions make_package_actions(const project_action_context& context,
-                                              const std::function<void()>& save_sources)
+/// @brief Expose durable project configuration to the Settings form.
+project_settings_actions make_project_settings_actions(const project_action_context& context)
 {
     project_settings_actions settings_actions;
     settings_actions.load = [context]
@@ -389,36 +388,67 @@ project_settings_actions make_package_actions(const project_action_context& cont
         edit_project_bundle_settings(*context.project,
                                      context.repository->snapshot().document().space);
     };
-    settings_actions.export_game = [context, save_sources](auto settings)
-    {
-        save_sources();
-        project_package_sources sources;
-        if (context.flow && !settings.launch.flow.local)
-        {
-            const auto candidate = context.flow->edit().compile();
-            if (!candidate.conditions().empty())
-            {
-                throw std::invalid_argument(
-                    "Packaging callable Flow conditions requires a runtime callable registry");
-            }
+    return settings_actions;
+}
 
-            sources.flow = candidate.xml();
+/// @brief Capture the current graph and palette on their authoring owner.
+project_package_sources capture_project_build(const project_action_context& context,
+                                              assets::asset_id flow)
+{
+    project_package_sources sources;
+    if (context.flow && !flow.local)
+    {
+        const auto candidate = context.flow->edit().compile();
+        if (!candidate.conditions().empty())
+        {
+            throw std::invalid_argument(
+                "Building callable Flow conditions requires a runtime callable registry");
         }
 
-        const auto palette = context.workspace.active_id()
-                                 ? context.workspace.active().palette_context()->snapshot()
-                                 : restore_project_palette(*context.repository, context.asset_root,
-                                                           context.workers, context.sinks);
-        sources.palette = ui_content::write_palette_xml(*palette);
+        sources.flow = candidate.xml();
+    }
+
+    const auto palette = context.workspace.active_id()
+                             ? context.workspace.active().palette_context()->snapshot()
+                             : restore_project_palette(*context.repository, context.asset_root,
+                                                       context.workers, context.sinks);
+    sources.palette = ui_content::write_palette_xml(*palette);
+    return sources;
+}
+
+/// @brief Bind the two Ribbon tools to the same snapshot and async worker boundary.
+void bind_project_build_tools(project_actions& projects, const project_action_context& context)
+{
+    const auto build =
+        [context, save = projects.save, load = projects.settings.load](auto operation)
+    {
+        save();
+        auto settings = load().values;
+        auto sources = capture_project_build(context, settings.launch.flow);
         return std::async(
             std::launch::async,
             [project = std::make_shared<const application::project_descriptor>(*context.project),
-             settings = std::move(settings), sources = std::move(sources)]
+             settings = std::move(settings), sources = std::move(sources), operation]
             {
-                return export_project_package(*project, settings, sources);
+                return operation(*project, settings, sources);
             });
     };
-    return settings_actions;
+    projects.cook = [build](bool incremental)
+    {
+        return build(
+            [incremental](const auto& project, const auto& settings, const auto& sources)
+            {
+                return cook_project_content(project, settings, sources, incremental);
+            });
+    };
+    projects.package = [build](bool incremental)
+    {
+        return build(
+            [incremental](const auto& project, const auto& settings, const auto& sources)
+            {
+                return export_project_package(project, settings, sources, incremental);
+            });
+    };
 }
 #endif
 
@@ -462,7 +492,8 @@ project_actions make_project_actions(const project_action_context& context)
 #ifdef ATLAS_NATIVE_PROJECT_PACKAGING
     if (context.project && context.repository)
     {
-        projects.settings = make_package_actions(context, projects.save);
+        projects.settings = make_project_settings_actions(context);
+        bind_project_build_tools(projects, context);
     }
 #endif
 
