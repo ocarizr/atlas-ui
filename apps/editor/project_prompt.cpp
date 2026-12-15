@@ -129,6 +129,29 @@ void editor_view::impl::project_prompt_command(std::string_view target)
     restored_focus = control_action{command, "project-new"};
 }
 
+/// @brief Resolve the focused field from the modal that owns the input tree.
+input::text_entry* editor_view::impl::focused_project_field()
+{
+    const auto focus = chrome->focused_action();
+    if (!focus)
+    {
+        return nullptr;
+    }
+
+    if (project_settings)
+    {
+        return project_settings_field(focus->target);
+    }
+
+    if (project_prompt && focus->target == "prompt-name")
+    {
+        return &project_prompt->name;
+    }
+
+    return project_prompt && focus->target == "prompt-location" ? &project_prompt->location
+                                                                : nullptr;
+}
+
 /// @brief Send tab and pointer events through the same focus tree as the workspace ribbon.
 bool editor_view::impl::route_project_prompt(std::span<const input::event> events,
                                              std::vector<input::event>& forwarded)
@@ -138,7 +161,6 @@ bool editor_view::impl::route_project_prompt(std::span<const input::event> event
         return false;
     }
 
-    const auto focus = chrome->focused_action();
     auto* settings = project_settings ? &*project_settings : nullptr;
     if (settings && settings->pending.valid())
     {
@@ -148,14 +170,8 @@ bool editor_view::impl::route_project_prompt(std::span<const input::event> event
     auto& message = settings ? settings->message : project_prompt->message;
     auto& shift = settings ? settings->shift : project_prompt->shift;
     auto& control = settings ? settings->control : project_prompt->control;
-    input::text_entry* field = nullptr;
-    if (focus)
-    {
-        field = settings                             ? project_settings_field(focus->target)
-                : focus->target == "prompt-name"     ? &project_prompt->name
-                : focus->target == "prompt-location" ? &project_prompt->location
-                                                     : nullptr;
-    }
+    auto* field = focused_project_field();
+
     bool edited = false;
     for (const auto& event : events)
     {
@@ -204,16 +220,9 @@ bool editor_view::impl::route_project_prompt(std::span<const input::event> event
 
         if (down && (key == input::key::escape || (key == input::key::enter && field)))
         {
-            if (settings)
-            {
-                project_settings_command(key == input::key::escape ? "settings-close"
-                                                                   : "settings-save");
-            }
-            else
-            {
-                project_prompt_command(key == input::key::escape ? "prompt-cancel"
-                                                                 : "prompt-create");
-            }
+            const bool cancel = key == input::key::escape;
+            execute_project_ribbon_command(settings ? (cancel ? "settings-close" : "settings-save")
+                                                    : (cancel ? "prompt-cancel" : "prompt-create"));
             forwarded.clear();
             return true;
         }

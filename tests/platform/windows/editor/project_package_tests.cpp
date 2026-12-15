@@ -9,6 +9,7 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Verify a selected icon with spaces in its name reaches the executable resources.
 TEST(project_package, replaces_the_icon_in_an_executable_copy)
 {
     streaming::tests::temporary_assets workspace;
@@ -21,7 +22,7 @@ TEST(project_package, replaces_the_icon_in_an_executable_copy)
     const auto icon = executable.parent_path() / "Harbor Logo.ico";
     std::filesystem::copy_file(path, executable);
     std::filesystem::copy_file(ATLAS_PACKAGE_TEST_ICON, icon);
-    set_package_icon(executable, icon);
+    set_package_icon({.executable = executable, .icon = icon});
     const auto module = LoadLibraryExW(executable.c_str(), nullptr,
                                        LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     ASSERT_NE(module, nullptr);
@@ -31,6 +32,7 @@ TEST(project_package, replaces_the_icon_in_an_executable_copy)
     EXPECT_NE(FindResourceW(image.get(), MAKEINTRESOURCEW(200), MAKEINTRESOURCEW(3)), nullptr);
 }
 
+/// @brief Exercise a real kit naming convention and preserve an existing package on retry.
 TEST(project_package, cooks_the_editor_graph_and_preserves_existing_distributions)
 {
     streaming::tests::temporary_assets workspace;
@@ -75,7 +77,8 @@ TEST(project_package, cooks_the_editor_graph_and_preserves_existing_distribution
     EXPECT_THROW(
         (void)export_project_package(project, settings, {.flow = "<invalid/>", .palette = {}}),
         std::invalid_argument);
-    EXPECT_TRUE(std::filesystem::is_empty(settings.destination));
+    EXPECT_EQ(std::filesystem::directory_iterator{settings.destination},
+              std::filesystem::directory_iterator{});
     const auto output = export_project_package(project, settings, sources);
     EXPECT_EQ(output.filename(), "Example-1.2-debug");
     EXPECT_TRUE(std::filesystem::is_regular_file(output / "Example.exe"));

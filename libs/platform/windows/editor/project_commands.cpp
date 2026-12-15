@@ -168,6 +168,7 @@ std::optional<std::filesystem::path> choose_widget_document(const std::filesyste
                          directory);
 }
 
+/// @brief Choose an existing Windows icon from the system file picker.
 std::optional<std::filesystem::path> choose_project_icon()
 {
     return select_source({.title = L"Choose executable icon", .filter = L"Windows icon\0*.ico\0"},

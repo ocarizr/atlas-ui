@@ -9,25 +9,32 @@ namespace atlas::editor
 {
 namespace
 {
+/// @brief Route settings controls through the workspace shell.
 constexpr auto command = control_kind::workspace_shell;
+/// @brief Resolve opaque controls using the active theme.
 constexpr ui::rgba opaque{0, 0, 0, 1};
+/// @brief Map editable control targets to their draft fields.
 constexpr std::array<std::string_view, 5> fields{"settings-name", "settings-version",
                                                  "settings-destination", "settings-runtime",
                                                  "settings-icon"};
+/// @brief Use runtime kit profile names in display order.
 constexpr std::array<std::string_view, 3> profiles{"debug", "test", "shipping"};
 
+/// @brief Preserve native paths as UTF-8 in the themed form.
 std::string caption(const std::filesystem::path& path)
 {
     const auto text = path.u8string();
     return {text.begin(), text.end()};
 }
 
+/// @brief Convert the draft's UTF-8 path without using the Windows code page.
 std::filesystem::path path_field(const input::text_entry& entry)
 {
     const auto value = entry.value();
     return std::filesystem::path{std::u8string(value.begin(), value.end())};
 }
 
+/// @brief Capture authored fields while retaining the selected profile and Flow.
 project_package_settings read_settings(const project_settings_state& state)
 {
     auto value = state.data.values;
@@ -38,14 +45,115 @@ project_package_settings read_settings(const project_settings_state& state)
     value.icon = path_field(state.fields[4]);
     return value;
 }
+
+/// @brief Panel geometry shared by the visible settings rows.
+struct settings_rows
+{
+    float left;          ///< Left edge of the settings labels.
+    float top;           ///< Top edge of the header.
+    float width;         ///< Available label and control width.
+    float scale;         ///< Vertical scale for short viewports.
+    std::size_t visible; ///< Number of rows on this page.
+};
+
+/// @brief Draw the current page of setting rows with the common form controls.
+void append_settings_rows(settings_rows content, project_settings_state& state,
+                          const std::optional<control_action>& focus, panel_plan& plan,
+                          bool encryption_available, const auto& label, const auto& button)
+{
+    const auto [left, y, width, step, visible] = content;
+    constexpr float stride = 40;
+    constexpr std::array names{
+        "Project name",       "Version",     "Build profile",   "Startup Flow",
+        "Destination folder", "Runtime kit", "Executable icon", "Encryption"};
+    constexpr std::array field_index{0U, 1U, 0U, 0U, 2U, 3U, 4U, 0U};
+    for (std::size_t i = state.row; i < state.row + visible; ++i)
+    {
+        const auto top = y + (40 + stride * static_cast<float>(i - state.row)) * step;
+        auto value = ui::layout_rect{left + width * 0.29F, top, width * 0.71F, 29 * step};
+        label({left, top, width * 0.28F, value.height}, names[i]);
+        if (i == 2)
+        {
+            constexpr std::array titles{"Debug", "Test", "Shipping"};
+            for (std::size_t p = 0; p < profiles.size(); ++p)
+            {
+                const float segment = value.width / 3;
+                button(
+                    {value.x + segment * static_cast<float>(p), top, segment * 0.97F, value.height},
+                    titles[p], "settings-profile-" + std::string{profiles[p]},
+                    state.data.values.profile == profiles[p] ? "accent" : "control");
+            }
+        }
+        else if (i == 3)
+        {
+            const auto& flows = state.data.flows;
+            const auto selected =
+                std::ranges::find_if(flows,
+                                     [&](const auto& entry)
+                                     {
+                                         return entry.first == state.data.values.launch.flow;
+                                     });
+            auto text = selected == flows.end() ? "Select a startup Flow" : selected->second;
+            if (flows.size() > 1)
+            {
+                button(value, std::move(text), "settings-flow");
+            }
+            else
+            {
+                label(value, std::move(text));
+            }
+        }
+        else if (i == 7)
+        {
+            button(value, "Bundle Encryption...", "settings-encryption", "control",
+                   bool(encryption_available));
+        }
+        else
+        {
+            plan.controls.back().role = accessibility::role::group;
+            const auto field = field_index[i];
+            const auto target = std::string{fields[field]};
+            const auto& entry = state.fields[field];
+            auto browse_button = ui::layout_rect{};
+            if (i >= 4)
+            {
+                const auto browse = value.width * 0.24F;
+                browse_button = {value.x + value.width - browse, top, browse, value.height};
+                value.width *= 0.74F;
+            }
+
+            const auto shown = focus && focus->target == target ? editor_field_caption(entry)
+                                                                : std::string{entry.value()};
+            state.captions[field] = path_excerpt(
+                shown, static_cast<std::size_t>(std::max(8.F, (value.width - 12.F) / 8.F)));
+            plan.controls.push_back({.bounds = value,
+                                     .color = opaque,
+                                     .label = names[i],
+                                     .action = {command, target},
+                                     .help = std::string{entry.value()},
+                                     .enabled = !state.pending.valid(),
+                                     .display_label = state.captions[field]});
+            if (i >= 4)
+            {
+                button(browse_button, "Browse...",
+                       "settings-browse-" + target.substr(std::string_view{"settings-"}.size()));
+                plan.controls.back().help = names[i];
+            }
+        }
+    }
+}
 } // namespace
 
+/// @brief Resolve text controls to the current modal draft.
 input::text_entry* editor_view::impl::project_settings_field(std::string_view target)
 {
     const auto found = std::ranges::find(fields, target);
-    return found == fields.end() ? nullptr : &project_settings->fields[found - fields.begin()];
+    return !project_settings || found == fields.end()
+               ? nullptr
+               : &project_settings->fields[found - fields.begin()];
 }
 
+/// @brief Apply one modal intent and keep its draft available after recoverable errors.
 void editor_view::impl::project_settings_command(std::string_view target)
 {
     if (target == "project-settings")
@@ -90,6 +198,7 @@ void editor_view::impl::project_settings_command(std::string_view target)
             {
                 text.begin(caption(*path));
             }
+
             restored_focus = control_action{command, field};
         }
         else if (target.starts_with(profile))
@@ -138,6 +247,7 @@ void editor_view::impl::project_settings_command(std::string_view target)
     }
 }
 
+/// @brief Collect a completed export and restore focus on the editor thread.
 bool editor_view::impl::poll_project_settings()
 {
     if (!project_settings || !project_settings->pending.valid() ||
@@ -160,6 +270,7 @@ bool editor_view::impl::poll_project_settings()
     return true;
 }
 
+/// @brief Arrange themed controls and keep the action footer visible on short viewports.
 void editor_view::impl::compose_project_settings(panel_plan& plan, ui::layout_rect area)
 {
     for (auto& item : plan.controls)
@@ -215,84 +326,8 @@ void editor_view::impl::compose_project_settings(panel_plan& plan, ui::layout_re
     const auto focus = restored_focus ? restored_focus
                        : chrome       ? chrome->focused_action()
                                       : std::nullopt;
-    constexpr std::array names{
-        "Project name",       "Version",     "Build profile",   "Startup Flow",
-        "Destination folder", "Runtime kit", "Executable icon", "Encryption"};
-    constexpr std::array field_index{0U, 1U, 0U, 0U, 2U, 3U, 4U, 0U};
-    for (std::size_t i = state.row; i < state.row + visible; ++i)
-    {
-        const auto top = y + (40 + stride * static_cast<float>(i - state.row)) * step;
-        auto value = ui::layout_rect{left + width * 0.29F, top, width * 0.71F, 29 * step};
-        label({left, top, width * 0.28F, value.height}, names[i]);
-        if (i == 2)
-        {
-            constexpr std::array titles{"Debug", "Test", "Shipping"};
-            for (std::size_t p = 0; p < profiles.size(); ++p)
-            {
-                const float segment = value.width / 3;
-                button(
-                    {value.x + segment * static_cast<float>(p), top, segment * 0.97F, value.height},
-                    titles[p], "settings-profile-" + std::string{profiles[p]},
-                    state.data.values.profile == profiles[p] ? "accent" : "control");
-            }
-        }
-        else if (i == 3)
-        {
-            const auto& flows = state.data.flows;
-            const auto selected =
-                std::ranges::find_if(flows,
-                                     [&](const auto& entry)
-                                     {
-                                         return entry.first == state.data.values.launch.flow;
-                                     });
-            auto text = selected == flows.end() ? "Select a startup Flow" : selected->second;
-            if (flows.size() > 1)
-            {
-                button(value, std::move(text), "settings-flow");
-            }
-            else
-            {
-                label(value, std::move(text));
-            }
-        }
-        else if (i == 7)
-        {
-            button(value, "Bundle Encryption...", "settings-encryption", "control",
-                   bool(projects.settings.encryption));
-        }
-        else
-        {
-            plan.controls.back().role = accessibility::role::group;
-            const auto field = field_index[i];
-            const auto target = std::string{fields[field]};
-            const auto& entry = state.fields[field];
-            auto browse_button = ui::layout_rect{};
-            if (i >= 4)
-            {
-                const auto browse = value.width * 0.24F;
-                browse_button = {value.x + value.width - browse, top, browse, value.height};
-                value.width *= 0.74F;
-            }
-
-            const auto shown = focus && focus->target == target ? editor_field_caption(entry)
-                                                                : std::string{entry.value()};
-            state.captions[field] = path_excerpt(
-                shown, static_cast<std::size_t>(std::max(8.F, (value.width - 12.F) / 8.F)));
-            plan.controls.push_back({.bounds = value,
-                                     .color = opaque,
-                                     .label = names[i],
-                                     .action = {command, target},
-                                     .help = std::string{entry.value()},
-                                     .enabled = editable,
-                                     .display_label = state.captions[field]});
-            if (i >= 4)
-            {
-                button(browse_button, "Browse...",
-                       "settings-browse-" + target.substr(std::string_view{"settings-"}.size()));
-                plan.controls.back().help = names[i];
-            }
-        }
-    }
+    append_settings_rows({left, y, width, step, visible}, state, focus, plan,
+                         bool(projects.settings.encryption), label, button);
 
     label({left, y + h - 65 * step, width, 30 * step}, state.message);
     const float footer = y + h - 32 * step;

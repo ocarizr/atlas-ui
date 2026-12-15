@@ -58,6 +58,7 @@ int CALLBACK initial_folder(HWND window, UINT message, LPARAM, LPARAM directory)
 
 } // namespace
 
+/// @brief Check whether a project name can be used as one Windows filename component.
 bool valid_project_name(const std::filesystem::path& name)
 {
     return valid_name(name.native());

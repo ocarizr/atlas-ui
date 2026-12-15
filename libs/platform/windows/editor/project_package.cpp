@@ -18,12 +18,14 @@ namespace
 namespace fs = std::filesystem;
 constexpr auto settings_file = "project_package.yaml"; ///< Public authoring settings.
 
+/// @brief Store paths with portable separators and UTF-8 characters.
 std::string utf8(const fs::path& path)
 {
     const auto bytes = path.generic_u8string();
     return {bytes.begin(), bytes.end()};
 }
 
+/// @brief Resolve relative settings against the active project directory.
 fs::path path_from(const YAML::Node& node, const fs::path& root)
 {
     const auto bytes = node.as<std::string>();
@@ -31,12 +33,14 @@ fs::path path_from(const YAML::Node& node, const fs::path& root)
     return path.empty() || path.is_absolute() ? path : root / path;
 }
 
+/// @brief Store project-local paths relative to the descriptor for relocation.
 std::string stored_path(const fs::path& path, const fs::path& root)
 {
     const auto relative = path.lexically_relative(root);
     return utf8(!relative.empty() && *relative.begin() != ".." ? relative : path);
 }
 
+/// @brief Reject invalid names, versions, profiles and unresolved paths before writing.
 void validate(const project_package_settings& settings)
 {
     const auto& name = settings.launch.name;
@@ -78,6 +82,7 @@ struct staging
 {
     fs::path root; ///< Private sibling of the final output.
 
+    /// @brief Clean up the reserved staging directory on success or failure.
     ~staging()
     {
         std::error_code ignored;
@@ -95,8 +100,18 @@ void require_plain_kit_entry(const fs::path& path)
     }
 }
 
-void copy_runtime(const fs::path& kit, const fs::path& game, const fs::path& executable)
+/// @brief Bind the installed kit to the staged executable's destination.
+struct runtime_copy
 {
+    const fs::path& kit;        ///< Canonical source kit directory.
+    const fs::path& executable; ///< Destination executable in the private stage.
+};
+
+/// @brief Copy the executable, native DLLs and licenses before publishing the package.
+void copy_runtime(const runtime_copy& paths)
+{
+    const auto& [kit, executable] = paths;
+    const auto game = executable.parent_path();
     const auto bin = application::authorize_project_path(kit, kit / "bin");
     const auto binary = application::authorize_project_path(kit, bin / "atlas_game.exe");
     require_plain_kit_entry(bin);
@@ -104,7 +119,7 @@ void copy_runtime(const fs::path& kit, const fs::path& game, const fs::path& exe
     fs::copy_file(binary, executable);
     for (const auto& entry : fs::directory_iterator(bin))
     {
-        const auto source = entry.path();
+        const auto& source = entry.path();
         if (_wcsicmp(source.extension().c_str(), L".dll") == 0)
         {
             require_plain_kit_entry(source);
@@ -134,6 +149,7 @@ void copy_runtime(const fs::path& kit, const fs::path& game, const fs::path& exe
 }
 } // namespace
 
+/// @brief Load settings beside the descriptor and supply defaults for older projects.
 project_package_settings
 load_project_package_settings(const application::project_descriptor& project)
 {
@@ -148,7 +164,8 @@ load_project_package_settings(const application::project_descriptor& project)
         return settings;
     }
 
-    const auto bytes = content_tools::read_file(project.root(), settings_file, 32 * 1024);
+    const auto bytes =
+        content_tools::read_file(project.root(), settings_file, std::size_t{32} * 1024);
     const auto node = YAML::Load(std::string{content_tools::as_text(bytes)});
     if (node["format"].as<unsigned>() != 1)
     {
@@ -169,6 +186,7 @@ load_project_package_settings(const application::project_descriptor& project)
     return settings;
 }
 
+/// @brief Persist validated choices through the editor's atomic source writer.
 void save_project_package_settings(const application::project_descriptor& project,
                                    const project_package_settings& settings)
 {
@@ -188,6 +206,7 @@ void save_project_package_settings(const application::project_descriptor& projec
         output.c_str());
 }
 
+/// @brief Build into a private staging directory and publish only a complete distribution.
 std::filesystem::path export_project_package(const application::project_descriptor& project,
                                              const project_package_settings& settings,
                                              const project_package_sources& sources)
@@ -235,10 +254,10 @@ std::filesystem::path export_project_package(const application::project_descript
     fs::create_directory(game);
     auto executable = game / name;
     executable += L".exe";
-    copy_runtime(kit, game, executable);
+    copy_runtime({.kit = kit, .executable = executable});
     if (!settings.icon.empty())
     {
-        set_package_icon(executable, settings.icon);
+        set_package_icon({.executable = executable, .icon = settings.icon});
     }
 
     const auto cooked = stage.root / "cooked";

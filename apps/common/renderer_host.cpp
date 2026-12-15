@@ -264,6 +264,114 @@ void print_graphics_help(diagnostics::logger& log)
                               "--startup-flow <asset ID> or --startup-ui <asset ID>, "
                               "--warp, --smoke-test, --graphics-smoke-test"));
 }
+
+/// @brief Keep the render coordinator alive for one main-thread UI owner.
+void present_runtime_view(const renderer_options& launch, jobs::job_system& workers,
+                          const std::shared_ptr<std::pmr::memory_resource>& memory,
+                          const diagnostics::services& sinks, auto& ui, std::string title,
+                          bool require_image)
+{
+    const auto smoke = launch.smoke;
+    window::window target{{std::move(title), 960, 540, !smoke}};
+    const auto lease = target.share_presentation();
+    presentation_feedback presented;
+    render_host::render_loop loop{[&]
+                                  {
+                                      return std::make_unique<graphics_handler>(
+                                          workers, lease, smoke || launch.warp, memory, sinks,
+                                          presented, require_image);
+                                  },
+                                  {},
+                                  sinks};
+    run_frames(target, loop, smoke, presented, sinks, ui);
+}
+
+/// @brief Presentation metadata supplied by a package or defaulted by the launcher.
+struct packaged_view
+{
+    std::string title = ATLAS_RUNTIME_LITERAL("Atlas Project"); ///< Window caption.
+    std::optional<assets::asset_id> palette;                    ///< Optional bundled palette.
+};
+
+/// @brief Respect explicit launch arguments and discover packages beside the executable.
+packaged_view resolve_package_launch(renderer_options& launch,
+                                     const std::filesystem::path& directory)
+{
+    const auto file = directory / package_launch_file;
+    if (!launch.project.empty() || !launch.manifest.empty() || !launch.startup.empty() ||
+        !std::filesystem::exists(file))
+    {
+        return {};
+    }
+
+    const auto metadata = read_package_launch(file);
+    launch.flow = metadata.flow;
+    launch.manifest = directory / "content" / "manifest.atlas";
+    if (metadata.encrypted)
+    {
+        launch.encrypted_project = metadata.flow.space;
+    }
+
+    return {metadata.name, metadata.palette};
+}
+
+/// @brief Present the Flow with its selected project palette before releasing the mount.
+void render_packaged_flow(assets::asset_id flow, const packaged_view& package,
+                          ui_content::construction context, const jobs::job_dispatcher& dispatcher,
+                          const auto& present)
+{
+    if (package.palette)
+    {
+        auto colors =
+            ui_content::load_palette({*package.palette, assets::asset_type::palette}, context);
+        context.palette =
+            std::make_shared<ui::palette_context>(std::move(colors.value), context.diagnostics);
+    }
+
+    project_flow_view ui{{flow, assets::asset_type::flow}, context, dispatcher};
+    present(ui, package.title, false);
+}
+
+/// @brief Flush the optional trace once the renderer and project streamer have drained.
+void write_profile(const std::filesystem::path& path, const diagnostics::services& sinks)
+{
+    if (!sinks.profile)
+    {
+        return;
+    }
+
+    std::ofstream output{path};
+    sinks.profile->write_chrome_trace(output);
+    output.close();
+    if (!output)
+    {
+        throw std::runtime_error("Cannot write runtime profiling trace");
+    }
+}
+
+/// @brief Present the built-in renderer demonstration when no startup asset was selected.
+void render_demo(application_kind kind, const std::filesystem::path& directory,
+                 jobs::job_system& workers,
+                 const std::shared_ptr<std::pmr::memory_resource>& memory,
+                 const diagnostics::services& sinks, const auto& present)
+{
+    const auto content_root = directory / "content";
+    streaming::asset_streamer streamer{
+        workers,
+        {{"renderer.checker", streaming::loose_file_asset{content_root / "checker.bmp"}}},
+        {},
+        memory,
+        sinks};
+    ui_images::image_cache images{
+        streamer, renderer_content::make_image_decoder(), {}, memory, sinks};
+    const auto image = images.request({"renderer.checker", 0, ATLAS_DEMO_IMAGE_SIZE});
+    ui_demo ui{workers.dispatcher(), memory, sinks, images, image};
+    present(ui,
+            kind == application_kind::game ? ATLAS_RUNTIME_LITERAL("Atlas Game")
+                                           : ATLAS_RUNTIME_LITERAL("Atlas Editor"),
+            true);
+    streamer.shutdown();
+}
 } // namespace
 
 /// @brief Compose the single application pool and window before starting the dedicated GPU owner.
@@ -289,25 +397,9 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
 
     try
     {
-        const bool smoke = launch.smoke;
         const auto memory = memory::make_resource();
         const auto directory = game_directory(argv[0]);
-        const auto launch_file = directory / package_launch_file;
-        std::string title = ATLAS_RUNTIME_LITERAL("Atlas Project");
-        std::optional<assets::asset_id> palette;
-        if (launch.project.empty() && launch.manifest.empty() && launch.startup.empty() &&
-            std::filesystem::exists(launch_file))
-        {
-            const auto metadata = read_package_launch(launch_file);
-            launch.flow = metadata.flow;
-            launch.manifest = directory / "content" / "manifest.atlas";
-            title = metadata.name;
-            palette = metadata.palette;
-            if (metadata.encrypted)
-            {
-                launch.encrypted_project = metadata.flow.space;
-            }
-        }
+        const auto package = resolve_package_launch(launch, directory);
 
         if (!launch.flow && startup_ui.empty() && argc == 2 &&
             std::string_view{argv[1]} == "--smoke-test")
@@ -335,51 +427,19 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
         const auto project = mount_runtime_project(launch, workers, memory, sinks);
         const auto present = [&](auto& ui, std::string title, bool require_image)
         {
-            window::window target{{std::move(title), 960, 540, !smoke}};
-            const auto lease = target.share_presentation();
-            presentation_feedback presented;
-            render_host::render_loop loop{[&]
-                                          {
-                                              return std::make_unique<graphics_handler>(
-                                                  workers, lease, smoke || launch.warp, memory,
-                                                  sinks, presented, require_image);
-                                          },
-                                          {},
-                                          sinks};
-            run_frames(target, loop, smoke, presented, sinks, ui);
+            present_runtime_view(launch, workers, memory, sinks, ui, std::move(title),
+                                 require_image);
         };
         if (launch.flow)
         {
-            {
-                ui_content::construction context{
-                    .storage = *project, .memory = memory, .diagnostics = sinks};
-                if (palette)
-                {
-                    auto colors =
-                        ui_content::load_palette({*palette, assets::asset_type::palette}, context);
-                    context.palette =
-                        std::make_shared<ui::palette_context>(std::move(colors.value), sinks);
-                }
-
-                project_flow_view ui{
-                    {*launch.flow, assets::asset_type::flow}, context, workers.dispatcher()};
-                present(ui, title, false);
-            }
-
+            render_packaged_flow(*launch.flow, package,
+                                 {.storage = *project, .memory = memory, .diagnostics = sinks},
+                                 workers.dispatcher(), present);
             project->shutdown();
-            if (sinks.profile)
-            {
-                std::ofstream output{launch.profile};
-                sinks.profile->write_chrome_trace(output);
-                output.close();
-                if (!output)
-                {
-                    throw std::runtime_error("Cannot write runtime profiling trace");
-                }
-            }
-
+            write_profile(launch.profile, sinks);
             return 0;
         }
+
         if (!launch.startup.empty())
         {
             {
@@ -395,22 +455,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
             return 0;
         }
 
-        const auto content_root = directory / "content";
-        streaming::asset_streamer streamer{
-            workers,
-            {{"renderer.checker", streaming::loose_file_asset{content_root / "checker.bmp"}}},
-            {},
-            memory,
-            sinks};
-        ui_images::image_cache images{
-            streamer, renderer_content::make_image_decoder(), {}, memory, sinks};
-        const auto image = images.request({"renderer.checker", 0, ATLAS_DEMO_IMAGE_SIZE});
-        ui_demo ui{workers.dispatcher(), memory, sinks, images, image};
-        present(ui,
-                kind == application_kind::game ? ATLAS_RUNTIME_LITERAL("Atlas Game")
-                                               : ATLAS_RUNTIME_LITERAL("Atlas Editor"),
-                true);
-        streamer.shutdown();
+        render_demo(kind, directory, workers, memory, sinks, present);
         if (project)
         {
             project->shutdown();

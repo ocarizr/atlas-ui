@@ -87,6 +87,7 @@ class editor_view::impl
         std::span<const control_action> commands); ///< Retire input before owner mutation.
     void execute(const control_action& action);    ///< Run only outside Atlas event callbacks.
     void rebuild(ui::layout_rect viewport, float scale); ///< Publish complete chrome candidate.
+    void prepare_snapshot(ui::layout_rect bounds, float density); ///< Refresh assets and chrome.
     void publish(panel_plan& plan, ui::layout_rect bounds,
                  float scale); ///< Replace chrome atomically.
     void compose_flow(panel_plan& plan,
@@ -112,7 +113,9 @@ class editor_view::impl
     void compose_project_settings(panel_plan& plan, ui::layout_rect bounds); ///< Themed settings.
     bool poll_project_settings(); ///< Collect the finished export on the editor owner.
     input::text_entry* project_settings_field(std::string_view target); ///< Find a text control.
+    input::text_entry* focused_project_field(); ///< Resolve the active modal's text focus.
 
+    /// @brief Report whether a project form currently owns workspace input.
     [[nodiscard]] bool project_modal() const noexcept
     {
         return project_prompt.has_value() || project_settings.has_value();

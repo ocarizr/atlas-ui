@@ -13,6 +13,7 @@ namespace atlas::application
 class project_flow_view
 {
   public:
+    /// @brief Construct the viewport and schedule the graph's initial presentation.
     project_flow_view(assets::asset_ref root, const ui_content::construction& context,
                       const jobs::job_dispatcher& dispatcher)
         : flow_(ui_content::build_prepared_flow(ui_content::load_prepared_flow(root, context),

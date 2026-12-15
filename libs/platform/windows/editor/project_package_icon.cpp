@@ -15,7 +15,7 @@ namespace
 /// @brief Read the explicitly selected icon with native filename syntax and a fixed byte ceiling.
 std::vector<std::byte> read_icon(const std::filesystem::path& icon)
 {
-    constexpr std::streamoff limit = 16 * 1024 * 1024;
+    constexpr auto limit = std::streamoff{16} * 1024 * 1024;
     if (!std::filesystem::is_regular_file(icon))
     {
         throw std::invalid_argument("Select a Windows ICO file.");
@@ -28,7 +28,8 @@ std::vector<std::byte> read_icon(const std::filesystem::path& icon)
         throw std::invalid_argument("Select a readable ICO file no larger than 16 MB.");
     }
 
-    std::vector<std::byte> bytes(static_cast<std::size_t>(extent));
+    std::vector<std::byte> bytes;
+    bytes.resize(static_cast<std::size_t>(extent));
     if ((!bytes.empty() && !input.read(reinterpret_cast<char*>(bytes.data()), extent)) ||
         input.peek() != std::ifstream::traits_type::eof() || input.bad())
     {
@@ -38,6 +39,7 @@ std::vector<std::byte> read_icon(const std::filesystem::path& icon)
     return bytes;
 }
 
+/// @brief Decode a little-endian ICO field after the caller checks its extent.
 template <typename Integer> Integer number(std::span<const std::byte> bytes, std::size_t offset)
 {
     std::uint32_t value = 0;
@@ -49,6 +51,7 @@ template <typename Integer> Integer number(std::span<const std::byte> bytes, std
     return static_cast<Integer>(value);
 }
 
+/// @brief Report the native resource API failure before another call changes it.
 [[noreturn]] void resource_error()
 {
     throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
@@ -56,9 +59,10 @@ template <typename Integer> Integer number(std::span<const std::byte> bytes, std
 }
 } // namespace
 
-void set_package_icon(const std::filesystem::path& executable, const std::filesystem::path& icon)
+/// @brief Update the staged executable's icon group and its image resources together.
+void set_package_icon(const package_icon_files& files)
 {
-    auto bytes = read_icon(icon);
+    auto bytes = read_icon(files.icon);
     constexpr std::size_t header_size = 6;
     constexpr std::size_t entry_size = 16;
     constexpr std::size_t group_entry_size = 14;
@@ -76,7 +80,7 @@ void set_package_icon(const std::filesystem::path& executable, const std::filesy
         throw std::invalid_argument("Invalid ICO image table");
     }
 
-    const auto update = BeginUpdateResourceW(executable.c_str(), FALSE);
+    const auto update = BeginUpdateResourceW(files.executable.c_str(), FALSE);
     if (!update)
     {
         resource_error();
@@ -98,8 +102,8 @@ void set_package_icon(const std::filesystem::path& executable, const std::filesy
             }
 
             const auto id = static_cast<WORD>(200 + index);
-            auto destination = group.begin() + header_size + index * group_entry_size;
-            std::ranges::copy_n(bytes.begin() + entry, 12, destination);
+            auto* destination = group.data() + header_size + index * group_entry_size;
+            std::ranges::copy_n(bytes.data() + entry, 12, destination);
             destination[12] = static_cast<std::byte>(id & 255);
             destination[13] = static_cast<std::byte>(id >> 8);
             if (!UpdateResourceW(update, MAKEINTRESOURCEW(3), MAKEINTRESOURCEW(id), language,

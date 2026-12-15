@@ -259,11 +259,13 @@ cooked_project cook_generation(const arguments& args, const project_sources& sou
 }
 } // namespace
 
+/// @brief Cook the saved catalog roots selected by the content tool.
 void cook(const arguments& args)
 {
     (void)cook_generation(args, {});
 }
 
+/// @brief Include the editor's captured startup graph and palette in the cooked closure.
 cooked_project cook_project(const arguments& args, const project_sources& sources)
 {
     if (!sources.flow.empty() && !args.roots.empty())

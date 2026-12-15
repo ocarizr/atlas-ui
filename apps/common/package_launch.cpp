@@ -11,6 +11,7 @@ namespace
 constexpr std::size_t limit = 8192; ///< Bound the launch bootstrap before parsing YAML.
 }
 
+/// @brief Validate the bounded launch manifest before mounting runtime content.
 package_launch read_package_launch(const std::filesystem::path& path)
 {
     std::ifstream input{path, std::ios::binary};
@@ -56,6 +57,7 @@ package_launch read_package_launch(const std::filesystem::path& path)
     return launch;
 }
 
+/// @brief Emit only the public metadata needed to start the distributed game.
 std::string write_package_launch(const package_launch& launch)
 {
     YAML::Emitter output;
@@ -73,6 +75,7 @@ std::string write_package_launch(const package_launch& launch)
 }
 
 #ifndef ATLAS_NATIVE_GAME_PATH
+/// @brief Resolve the executable directory when native Windows services are unavailable.
 std::filesystem::path game_directory(const char* executable)
 {
     return std::filesystem::absolute(executable).parent_path();

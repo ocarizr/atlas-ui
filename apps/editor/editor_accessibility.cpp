@@ -23,6 +23,22 @@ void editor_view::accessibility_coordinates(ui::accessibility_view coordinates)
     impl_->accessibility_coordinates = coordinates;
 }
 
+/// @brief Prepare the view and theme before opening the accessibility frame.
+void editor_view::impl::prepare_snapshot(ui::layout_rect bounds, float scale)
+{
+    if (assets && assets->poll(workspace, jobs, sinks))
+    {
+        chrome.reset();
+    }
+
+    if (!chrome || bounds != viewport || scale != density)
+    {
+        rebuild(bounds, scale);
+    }
+
+    refresh_theme();
+}
+
 /// @brief Update layout for window changes, then route input and publish any resulting changes.
 std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_state& state,
                                                           std::span<const input::event> events)
@@ -30,18 +46,9 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     const auto density = std::clamp(state.dpi_scale, 0.5f, 8.f);
     const ui::layout_rect bounds{0, 0, static_cast<float>(state.width) / density,
                                  static_cast<float>(state.height) / density};
-    if (impl_->assets && impl_->assets->poll(impl_->workspace, impl_->jobs, impl_->sinks))
-    {
-        impl_->chrome.reset();
-    }
-
-    if (!impl_->chrome || bounds != impl_->viewport || density != impl_->density)
-    {
-        impl_->rebuild(bounds, density);
-    }
+    impl_->prepare_snapshot(bounds, density);
 
     std::optional<ui::accessibility_frame> accessibility;
-    impl_->refresh_theme();
     if (impl_->accessibility_channel)
     {
         accessibility.emplace(*impl_->accessibility_channel, impl_->accessibility_coordinates,

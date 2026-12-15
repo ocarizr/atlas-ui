@@ -4,6 +4,7 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Verify saved values and Ribbon focus across a complete modal round trip.
 TEST_F(workspace_shell_test, ProjectSettingsReloadsSavedValuesAndRestoresRibbonFocus)
 {
     project_package_settings saved;
@@ -37,6 +38,7 @@ TEST_F(workspace_shell_test, ProjectSettingsReloadsSavedValuesAndRestoresRibbonF
     EXPECT_EQ(node("Version").description, "0.2");
 }
 
+/// @brief Keep the footer available while scrolling a short themed form.
 TEST_F(workspace_shell_test, ProjectSettingsKeepsActionsVisibleOnShortThemedViewports)
 {
     project_actions actions;
@@ -63,10 +65,12 @@ TEST_F(workspace_shell_test, ProjectSettingsKeepsActionsVisibleOnShortThemedView
     {
         invoke("Down");
     }
+
     EXPECT_TRUE(node("Bundle Encryption...").enabled);
     EXPECT_TRUE(node("Close").enabled);
 }
 
+/// @brief Collect export completion without leaving the modal blocked.
 TEST_F(workspace_shell_test, ProjectSettingsCollectsExportAndReturnsFocus)
 {
     std::promise<std::filesystem::path> completed;

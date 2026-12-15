@@ -5,6 +5,7 @@
 
 namespace atlas::application
 {
+/// @brief Locate the executable independently of argument encoding and the working directory.
 std::filesystem::path game_directory(const char*)
 {
     std::wstring path(32768, L'\0');
