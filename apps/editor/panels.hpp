@@ -99,7 +99,8 @@ struct panel_plan
     ui::layout_rect inspector{};                ///< Dedicated authoring inspector bounds.
     std::vector<ui::layout_rect> stone_frames;  ///< Workspace panel and ribbon perimeters.
     std::vector<control> controls;              ///< Insertion order, back to front.
-    ui::layout_rect preview;                ///< Clip and viewport for the isolated runtime tree.
+    ui::layout_rect preview; ///< Clip and viewport for the isolated runtime tree.
+    std::optional<ui::layout_extent> fitted_preview{}; ///< Read-only canvas fitted into its dock.
     ui::element_handle preview_selection{}; ///< Selected authored element in the Designer.
     ui::paint_snapshot shell;               ///< Authored editor background, panels and controls.
     std::optional<ui::paint_snapshot> tool; ///< Active authored contribution in the center.

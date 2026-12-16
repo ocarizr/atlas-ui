@@ -21,6 +21,9 @@ class view_model_panel
                 bool compact = false);
     /// @brief Compose behavior settings independently of the element selection.
     void append_widget_settings(panel_plan& plan, ui::layout_rect area, document_session& widget);
+    /// @brief Keep widget wiring visible alongside the ViewModels design preview.
+    void append_reference_summary(panel_plan& plan, ui::layout_rect area,
+                                  const document_session& widget) const;
     void begin_panel_frame(); ///< Clear actions from the previous workspace composition.
     /// @brief Run a command from the current panel composition.
     void execute(std::string_view command, std::uint64_t document_owner);
@@ -32,6 +35,17 @@ class view_model_panel
     bool settings = false; ///< Inspect the widget document independently of the selected element.
 
   private:
+    /// @brief Show script asset and model-context choices for the widget.
+    void append_widget_script(panel_plan& plan, ui::layout_rect area, document_session& widget,
+                              const ui_content::model_context& context,
+                              std::span<const asset_row> scripts);
+    /// @brief Edit a pending Event route on the widget owner.
+    void append_widget_route_draft(panel_plan& plan, ui::layout_rect area, document_session& widget,
+                                   const ui_content::model_context& context);
+    /// @brief Display the selected authored route with separate context, Event and handler rows.
+    void append_widget_routes(panel_plan& plan, ui::layout_rect area, document_session& widget,
+                              std::span<const asset_row> scripts);
+
     /// @brief One independent source document and its persisted identity.
     struct draft
     {
@@ -69,16 +83,34 @@ class view_model_panel
                  operation activate, bool enabled = true);
     /// @brief Compose one field with a bounded text edit.
     void field(panel_plan& plan, ui::layout_rect row, std::string label, std::string value,
-               std::string id, edit apply);
+               const std::string& id, edit apply);
     /// @brief Render declarations or references for the active schema.
-    void declarations(panel_plan& plan, ui::layout_rect table, ui::layout_rect inspector,
-                      const document_session& widget);
+    void declarations(panel_plan& plan, ui::layout_rect table, const document_session& widget,
+                      ui::layout_rect inspector);
+    /// @brief Show references to the active definition in the current widget and catalog.
+    void append_model_references(panel_plan& plan, ui::layout_rect table,
+                                 const document_session& widget, std::size_t available);
+    /// @brief Show select, add, remove and pagination controls for one declaration type.
+    template <class Entry>
+    void append_declaration_rows(panel_plan& plan, ui::layout_rect table, std::size_t available,
+                                 const std::vector<Entry>& entries);
     /// @brief Edit initial records and their typed item definitions.
     void collection_fields(panel_plan& plan, ui::layout_rect inspector);
+    /// @brief Author initial keyed records in the active collection.
+    void collection_records(panel_plan& plan, ui::layout_rect bounds);
     /// @brief Edit the selected Action or Event signature.
     void signal_fields(panel_plan& plan, ui::layout_rect inspector);
     /// @brief Edit a model or collection scalar Field.
     void scalar_fields(panel_plan& plan, ui::layout_rect inspector, bool collection = false);
+    /// @brief List catalog sources and active drafts in the outline.
+    void append_sources(panel_plan& plan, ui::layout_rect area);
+    /// @brief Compose the history actions for the active source.
+    void append_document_commands(panel_plan& plan, ui::layout_rect area, document_session& widget);
+    /// @brief Add explicit checkpoint and recovery commands.
+    void append_recovery_commands(panel_plan& plan, ui::layout_rect area);
+    /// @brief Compose source settings and return the space left for declaration fields.
+    ui::layout_rect append_source_properties(panel_plan& plan, ui::layout_rect area,
+                                             document_session& widget, bool compact);
     /// @brief Persist the current draft through the native asset boundary.
     void save(document_session& widget);
     /// @brief Resolve the checkpoint for this source revision.
@@ -131,6 +163,15 @@ class view_model_panel
     std::size_t route_event_ = 0;
     /// @brief Currently displayed authored route.
     std::size_t route_page_ = 0;
+    /// @brief Separate script choices and route drafting from the authored routes list.
+    enum class widget_page : std::uint8_t
+    {
+        routes, ///< Inspect current subscriptions.
+        script, ///< Choose the catalog Lua source and its context.
+        add     ///< Draft one Event route.
+    };
+
+    widget_page widget_page_ = widget_page::routes; ///< Active Widget settings view.
     /// @brief Pending Lua function name.
     std::string route_handler_;
     /// @brief Committed Unicode field input.

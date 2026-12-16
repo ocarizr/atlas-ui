@@ -80,6 +80,9 @@ Open **ViewModels** to create or open a project definition. The source list keep
 independent drafts. Use the declaration table to select a Field, Action, Event,
 or Collection, then edit its details in the Inspector. Actions and Events have
 ordered typed parameters. Collections have item Fields and initial keyed records.
+The workspace shows the current widget's references and a fitted design preview
+alongside the schema when the window has room. In UI Designer, **Attach ViewModel**
+opens the same drafts in the bottom dock and keeps the current widget selected.
 Use **Checkpoint** and **Recover draft** to store or restore a draft associated
 with the source revision. **Save ViewModel** publishes a catalog revision.
 

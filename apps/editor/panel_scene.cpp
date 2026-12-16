@@ -286,6 +286,35 @@ void panel_scene::create_controls(const panel_plan& plan, ui::element_handle roo
     }
 }
 
+/// @brief Fit the authored canvas into a read-only dock while retaining its layout dimensions.
+void append_fitted_preview(editor_frame& frame, const panel_plan& plan, ui::element_tree& tree,
+                           ui::layout_engine& layout, ui::paint_engine& paint)
+{
+    const auto canvas = *plan.fitted_preview;
+    const auto target = plan.preview;
+    const auto scale = std::min({1.F, target.width / canvas.width, target.height / canvas.height});
+    const auto x = target.x + (target.width - canvas.width * scale) / 2.F;
+    const auto y = target.y + (target.height - canvas.height * scale) / 2.F;
+    const auto geometry = layout.update(tree, {0, 0, canvas.width, canvas.height});
+    const auto packet = paint.calculate(tree.snapshot(), geometry);
+    const auto transform = [x, y, scale](ui::layout_rect value)
+    {
+        return ui::layout_rect{x + value.x * scale, y + value.y * scale, value.width * scale,
+                               value.height * scale};
+    };
+    for (auto quad : packet.quads())
+    {
+        quad.bounds = transform(quad.bounds);
+        quad.clip = ui::intersect_clip(transform(quad.clip), target);
+        for (auto& vertex : quad.vertices)
+        {
+            vertex.position = {x + vertex.position.x * scale, y + vertex.position.y * scale};
+        }
+
+        frame.quads.push_back(quad);
+    }
+}
+
 /// @brief Build independent layout snapshots for authoring chrome and its preview.
 panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
                          ui::layout_rect viewport, float scale, ui::layout_engine& layout,
@@ -332,6 +361,10 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
         tool_visible_ = true;
         result->quads.insert(result->quads.end(), plan.tool->quads().begin(),
                              plan.tool->quads().end());
+    }
+    else if (plan.fitted_preview)
+    {
+        append_fitted_preview(*result, plan, preview, layout, paint);
     }
     else
     {

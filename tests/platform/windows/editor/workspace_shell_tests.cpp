@@ -528,6 +528,39 @@ TEST_F(workspace_shell_test, ViewModelsWorkspaceSavesAttachesAndKeepsWidgetSelec
     view.reset();
 }
 
+/// @brief The default window leaves room to edit the docked schema with its widget visible.
+TEST_F(workspace_shell_test, ViewModelsKeepsPreviewAndDockAuthoringAtTheDefaultWindowSize)
+{
+    streaming::tests::temporary_assets directory;
+    const auto root = directory.path().parent_path();
+    auto repository = open_asset_repository(root, jobs, {});
+    state.width = 960;
+    state.height = 540;
+    view->bind_assets(*repository, root);
+    frame();
+    invoke("Workspace");
+    invoke("ViewModels");
+    EXPECT_FALSE(node("Design Preview").offscreen);
+    const auto scene = view->snapshot(state, {});
+    const auto preview = documents.active().preview().snapshot().session();
+    EXPECT_TRUE(std::ranges::any_of(scene->quads,
+                                    [preview](const auto& quad)
+                                    {
+                                        return quad.target.session == preview &&
+                                               quad.clip.y > 400.F && quad.clip.height > 0.F;
+                                    }));
+    invoke("UI Designer");
+    invoke("Bind");
+    invoke("Attach ViewModel");
+    invoke("New ViewModel");
+    invoke("Add declaration");
+    EXPECT_TRUE(node("Default | false").enabled);
+    EXPECT_FALSE(node("Default | false").offscreen);
+    EXPECT_EQ(documents.active_id(), second);
+    EXPECT_EQ(documents.active().selected(), "root");
+    view.reset();
+}
+
 /// @brief A workspace round trip restores a logical focus target after the chrome is rebuilt.
 TEST_F(workspace_shell_test, RestoresWorkspaceFocusAcrossAWorkspaceRoundTrip)
 {

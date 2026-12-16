@@ -206,7 +206,10 @@ void editor_view::impl::publish(panel_plan& plan, ui::layout_rect bounds, float 
 
     if (!plan.flow_preview && !plan.tool)
     {
-        session().measure_preview(layout.update(session().preview(), plan.preview));
+        const auto preview = plan.fitted_preview ? ui::layout_rect{0, 0, plan.fitted_preview->width,
+                                                                   plan.fitted_preview->height}
+                                                 : plan.preview;
+        session().measure_preview(layout.update(session().preview(), preview));
     }
 
     const auto old_owner = chrome ? chrome->input().session_id() : 0;

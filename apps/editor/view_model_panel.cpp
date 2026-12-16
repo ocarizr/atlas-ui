@@ -84,15 +84,15 @@ void view_model_panel::command(panel_plan& plan, ui::layout_rect row, std::strin
 
 /// @brief Create a bounded text entry for a typed field.
 void view_model_panel::field(panel_plan& plan, ui::layout_rect row, std::string label,
-                             std::string value, std::string id, edit apply)
+                             std::string value, const std::string& id, edit apply)
 {
     label += " | " + (editing_ == id ? std::string{text_.value()} : value);
     command(plan, row, std::move(label), id,
-            [this, id, value = std::move(value), apply = std::move(apply)]
+            [this, field_id = std::string{id}, value = std::move(value), apply = std::move(apply)]
             {
                 text_.begin(value);
                 text_.select_all();
-                editing_ = id;
+                editing_ = field_id;
                 apply_ = apply;
             });
 }
@@ -309,24 +309,10 @@ bool view_model_panel::input(std::span<const input::event> events)
     return true;
 }
 
-/// @brief Compose source, declaration and Inspector columns using the shared workspace chrome.
-void view_model_panel::append(panel_plan& plan, ui::layout_rect area, document_session& widget,
-                              bool compact)
+/// @brief List independent drafts and unopened catalog sources without duplicate entries.
+void view_model_panel::append_sources(panel_plan& plan, ui::layout_rect area)
 {
-    command_owner_ = widget.identity();
-    if (area.width < 450.F || area.height < 84.F)
-    {
-        return;
-    }
-
-    plan.controls.push_back({area, surface, {}});
-    plan.stone_frames.push_back(area);
-    const auto width = (area.width - 24.F) / 4.F;
-    const auto top = area.y + 5.F;
-    const auto outline = area.x + 5.F;
-    const auto table = outline + width + 5.F;
-    const auto inspector = table + width * 2.F + 5.F;
-    command(plan, {outline, top, width, 23}, "New ViewModel", "new",
+    command(plan, {area.x, area.y, area.width, 23}, "New ViewModel", "new",
             [this]
             {
                 if (drafts_.size() == 16)
@@ -340,9 +326,15 @@ void view_model_panel::append(panel_plan& plan, ui::layout_rect area, document_s
                 reset_selection();
             });
 
-    auto y = top + 26.F;
+    auto y = area.y + 26.F;
     const auto capacity = static_cast<std::size_t>(std::max(1.F, (area.height - 84.F) / 26.F));
-    const auto sources = repository_.browse(model_type);
+    auto sources = repository_.browse(model_type);
+    std::erase_if(sources,
+                  [&](const auto& source)
+                  {
+                      return std::ranges::find(drafts_, source.record.reference,
+                                               &draft::reference) != drafts_.end();
+                  });
     const auto count = drafts_.size() + sources.size();
     const auto pages = std::max(std::size_t{1}, (count + capacity - 1) / capacity);
     source_page_ %= pages;
@@ -352,7 +344,7 @@ void view_model_panel::append(panel_plan& plan, ui::layout_rect area, document_s
         if (index < drafts_.size())
         {
             const auto& draft = drafts_[index];
-            command(plan, {outline, y, width, 23},
+            command(plan, {area.x, y, area.width, 23},
                     draft.document.definition().name + (draft.document.dirty() ? " *" : ""),
                     "draft:" + std::to_string(index),
                     [this, index]
@@ -360,12 +352,17 @@ void view_model_panel::append(panel_plan& plan, ui::layout_rect area, document_s
                         active_ = index;
                         reset_selection();
                     });
+            plan.controls.back().selected = active_ == index;
+            if (active_ == index)
+            {
+                plan.controls.back().color_key = "accent";
+            }
         }
         else
         {
             const auto& source = sources[index - drafts_.size()];
             command(
-                plan, {outline, y, width, 23}, source.record.source.path,
+                plan, {area.x, y, area.width, 23}, source.record.source.path,
                 "open:" + assets::format_id(source.record.reference.id),
                 [this, reference = source.record.reference]
                 {
@@ -379,12 +376,154 @@ void view_model_panel::append(panel_plan& plan, ui::layout_rect area, document_s
 
     if (pages > 1)
     {
-        command(plan, {outline, y, width, 23}, "More sources", "more-sources",
+        command(plan, {area.x, y, area.width, 23}, "More sources", "more-sources",
                 [this]
                 {
                     ++source_page_;
                 });
     }
+}
+
+/// @brief Route Save and history commands to the active ViewModel source.
+void view_model_panel::append_document_commands(panel_plan& plan, ui::layout_rect area,
+                                                document_session& widget)
+{
+    const auto& draft = drafts_.at(active_);
+    widget_references_ = draft.reference && widget.references_asset(*draft.reference);
+    const auto third = (area.width - 8.F) / 3.F;
+    command(
+        plan, {area.x, area.y, third, 23}, "Save ViewModel", "save",
+        [this, &widget]
+        {
+            save(widget);
+        },
+        draft.document.dirty());
+    command(
+        plan, {area.x + third + 4.F, area.y, third, 23}, "Undo", "undo",
+        [this]
+        {
+            (void)drafts_[active_].document.undo();
+            reset_selection();
+        },
+        draft.document.can_undo());
+    command(
+        plan, {area.x + (third + 4.F) * 2.F, area.y, third, 23}, "Redo", "redo",
+        [this]
+        {
+            (void)drafts_[active_].document.redo();
+            reset_selection();
+        },
+        draft.document.can_redo());
+}
+
+/// @brief Store or restore the checkpoint for the currently saved source generation.
+void view_model_panel::append_recovery_commands(panel_plan& plan, ui::layout_rect area)
+{
+    const auto half = area.width / 2.F - 2.F;
+    command(plan, {area.x, area.y, half, 23}, "Checkpoint", "checkpoint",
+            [this]
+            {
+                write_editor_source(recovery_path(), mvvm_content::write_xml(definition()));
+                status_ = "ViewModel recovery checkpoint saved";
+            });
+    command(plan, {area.x + half + 4.F, area.y, half, 23}, "Recover draft", "recover",
+            [this]
+            {
+                const auto path = recovery_path();
+                if (!document_exists(path))
+                {
+                    throw std::invalid_argument("No recovery checkpoint for this source revision");
+                }
+
+                auto recovered = mvvm_content::parse_xml(read_editor_source(path, jobs_, sinks_));
+                drafts_.at(active_).document.replace(std::move(recovered));
+                reset_selection();
+                status_ = "ViewModel recovery draft restored";
+            });
+}
+
+/// @brief Offer source metadata, recovery and context attachment above declaration properties.
+ui::layout_rect view_model_panel::append_source_properties(panel_plan& plan, ui::layout_rect area,
+                                                           document_session& widget, bool compact)
+{
+    const auto& draft = drafts_.at(active_);
+    if (!compact)
+    {
+        field(plan, {area.x, area.y + 26.F, area.width, 23}, "Model", definition().name,
+              "model-name",
+              [this](auto value)
+              {
+                  change(
+                      [&](auto& source)
+                      {
+                          source.name = value;
+                      });
+              });
+    }
+
+    auto offset = compact ? 26.F : 52.F;
+    if (!draft.reference)
+    {
+        field(plan, {area.x, area.y + offset, area.width, 23}, "Destination", draft.destination,
+              "destination",
+              [this](auto value)
+              {
+                  drafts_[active_].destination = value;
+              });
+        offset += 26.F;
+    }
+
+    if (!compact && area.height >= 260.F)
+    {
+        append_recovery_commands(plan, {area.x, area.y + offset, area.width, 23.F});
+        offset += 26.F;
+    }
+
+    if (area.height >= 164.F && draft.reference)
+    {
+        field(plan, {area.x, area.y + offset, area.width, 23}, "Context",
+              context_.empty() ? definition().name : context_, "context-name",
+              [this](auto value)
+              {
+                  context_ = value;
+              });
+        offset += 26.F;
+        command(
+            plan, {area.x, area.y + offset, area.width, 23}, "Attach to current widget", "attach",
+            [this, &widget, reference = *draft.reference]
+            {
+                const auto& name = context_.empty() ? definition().name : context_;
+                (void)widget.attach_model({name, reference}, mount_());
+                status_ = "ViewModel attached as " + name;
+            },
+            !draft.document.dirty());
+        offset += 26.F;
+    }
+
+    return {area.x, area.y + offset, area.width, area.height - offset - 30.F};
+}
+
+/// @brief Compose source, declaration and Inspector columns using the shared workspace chrome.
+void view_model_panel::append(panel_plan& plan, ui::layout_rect area, document_session& widget,
+                              bool compact)
+{
+    command_owner_ = widget.identity();
+    if (area.width < 450.F || area.height < 84.F)
+    {
+        return;
+    }
+
+    plan.controls.push_back({area, surface, {}});
+    plan.stone_frames.push_back(area);
+    const auto usable = area.width - 24.F;
+    const auto left_width = usable * 0.20F;
+    const auto table_width = usable * 0.50F;
+    const auto width = usable - left_width - table_width;
+    const auto top = area.y + 5.F;
+    const auto outline = area.x + 5.F;
+    const auto table = outline + left_width + 5.F;
+    const auto inspector = table + table_width + 5.F;
+    append_sources(plan, {outline, top, left_width, area.height});
 
     if (compact)
     {
@@ -414,112 +553,18 @@ void view_model_panel::append(panel_plan& plan, ui::layout_rect area, document_s
         return;
     }
 
-    const auto& draft = drafts_.at(active_);
-    widget_references_ = draft.reference && widget.references_asset(*draft.reference);
-    const auto third = (width * 2.F - 8.F) / 3.F;
-    command(
-        plan, {table, top, third, 23}, "Save ViewModel", "save",
-        [this, &widget]
-        {
-            save(widget);
-        },
-        draft.document.dirty());
-    command(
-        plan, {table + third + 4.F, top, third, 23}, "Undo", "undo",
-        [this]
-        {
-            (void)drafts_[active_].document.undo();
-            reset_selection();
-        },
-        draft.document.can_undo());
-    command(
-        plan, {table + (third + 4.F) * 2.F, top, third, 23}, "Redo", "redo",
-        [this]
-        {
-            (void)drafts_[active_].document.redo();
-            reset_selection();
-        },
-        draft.document.can_redo());
-    if (area.height >= 112.F && (compact || !settings))
-    {
-        field(plan, {inspector, top + 26.F, width, 23}, "Model", definition().name, "model-name",
-              [this](auto value)
-              {
-                  change(
-                      [&](auto& source)
-                      {
-                          source.name = value;
-                      });
-              });
-        field(plan, {inspector, top + 52.F, width, 23}, "Destination", draft.destination,
-              "destination",
-              [this](auto value)
-              {
-                  drafts_[active_].destination = value;
-              });
-        auto offset = 78.F;
-        if (!compact && area.height >= 260.F)
-        {
-            const auto half = width / 2.F - 2.F;
-            command(plan, {inspector, top + offset, half, 23}, "Checkpoint", "checkpoint",
-                    [this]
-                    {
-                        write_editor_source(recovery_path(), mvvm_content::write_xml(definition()));
-                        status_ = "ViewModel recovery checkpoint saved";
-                    });
-            command(plan, {inspector + half + 4.F, top + offset, half, 23}, "Recover draft",
-                    "recover",
-                    [this]
-                    {
-                        const auto path = recovery_path();
-                        if (!document_exists(path))
-                        {
-                            throw std::invalid_argument(
-                                "No recovery checkpoint for this source revision");
-                        }
-
-                        auto recovered =
-                            mvvm_content::parse_xml(read_editor_source(path, jobs_, sinks_));
-                        drafts_.at(active_).document.replace(std::move(recovered));
-                        reset_selection();
-                        status_ = "ViewModel recovery draft restored";
-                    });
-            offset += 26.F;
-        }
-
-        if (area.height >= 164.F && draft.reference)
-        {
-            field(plan, {inspector, top + offset, width, 23}, "Context",
-                  context_.empty() ? definition().name : context_, "context-name",
-                  [this](auto value)
-                  {
-                      context_ = value;
-                  });
-            offset += 26.F;
-            command(
-                plan, {inspector, top + offset, width, 23}, "Attach to current widget", "attach",
-                [this, &widget, reference = *draft.reference]
-                {
-                    const auto& name = context_.empty() ? definition().name : context_;
-                    (void)widget.attach_model({name, reference}, mount_());
-                    status_ = "ViewModel attached as " + name;
-                },
-                !draft.document.dirty());
-            offset += 26.F;
-        }
-
-        declarations(plan, {table, top + 26.F, width * 2.F, area.height - 56.F},
-                     {inspector, top + offset, width, area.height - offset - 30.F}, widget);
-    }
-    else
-    {
-        declarations(plan, {table, top + 26.F, width * 2.F, area.height - 56.F}, {}, widget);
-    }
+    append_document_commands(plan, {table, top, table_width, 23.F}, widget);
+    const ui::layout_rect declarations_area{table, top + 26.F, table_width, area.height - 56.F};
+    const auto properties =
+        area.height >= 112.F && (compact || !settings)
+            ? append_source_properties(plan, {inspector, top, width, area.height}, widget, compact)
+            : ui::layout_rect{};
+    declarations(plan, declarations_area, widget, properties);
 
     if (!status_.empty())
     {
         plan.controls.push_back(
-            {{table, area.y + area.height - 25.F, width * 3.F, 23}, surface, status_});
+            {{table, area.y + area.height - 25.F, table_width + width, 23}, surface, status_});
     }
 }
 } // namespace atlas::editor

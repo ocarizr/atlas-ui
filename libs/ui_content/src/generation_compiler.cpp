@@ -155,9 +155,10 @@ generation_compiler::compile(const element& host, const generation_definition& g
     const auto alias = std::ranges::find(source_.entry_templates, generation.entry_template,
                                          &entry_template_reference::name);
     auto output = compile_source(host, alias->source);
-    if (output->value.item_context)
+    const auto& item_context = output->value.item_context;
+    if (item_context)
     {
-        for (const auto& field : output->value.item_context->fields)
+        for (const auto& field : item_context->fields)
         {
             if (schema.item_type(schema.item_field(collection, field.name)) != field.type)
             {

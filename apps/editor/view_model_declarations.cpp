@@ -48,6 +48,53 @@ ui::layout_rect row(ui::layout_rect bounds, std::size_t index)
 }
 } // namespace
 
+/// @brief Summarize persisted widget bindings next to the live preview without switching tabs.
+void view_model_panel::append_reference_summary(panel_plan& plan, ui::layout_rect area,
+                                                const document_session& widget) const
+{
+    constexpr std::array<float, 4> surface{0.075F, 0.105F, 0.15F,
+                                           1.F}; ///< Reference panel surface.
+    plan.stone_frames.push_back(area);
+    plan.controls.push_back({area, surface, {}});
+    auto y = area.y + 4.F;
+    const auto emit = [&](std::string caption)
+    {
+        if (y + 22.F <= area.y + area.height)
+        {
+            plan.controls.push_back(
+                {{area.x + 6.F, y, area.width - 12.F, 22.F}, clear, std::move(caption)});
+            y += 24.F;
+        }
+    };
+    emit("Widget references");
+    plan.controls.back().heading = true;
+    plan.controls.back().role = accessibility::role::text;
+    const auto& source = widget.document();
+    for (const auto& element : source.elements)
+    {
+        for (const auto& route : element.properties)
+        {
+            const auto name = element.name.empty() ? element.id : element.name;
+            const auto property = ui::property_name(route.binding.target);
+            emit(name + "." + std::string{property} + " ← " + route.model + "." +
+                 route.binding.source);
+        }
+    }
+
+    if (source.script)
+    {
+        for (const auto& route : source.script->events)
+        {
+            emit(route.model + "." + route.event + " → " + route.handler);
+        }
+    }
+
+    if (y == area.y + 28.F)
+    {
+        emit("No property bindings or Event routes");
+    }
+}
+
 /// @brief Add one uniquely named declaration to the active namespace.
 void view_model_panel::add_declaration()
 {
@@ -106,9 +153,162 @@ void view_model_panel::remove_declaration()
     reset_selection();
 }
 
+/// @brief Show this schema's property and Event connections and its catalog dependents.
+void view_model_panel::append_model_references(panel_plan& plan, ui::layout_rect table,
+                                               const document_session& widget,
+                                               std::size_t available)
+{
+    const auto& source = definition();
+    const auto ref = drafts_[active_].reference;
+    if (!ref)
+    {
+        plan.controls.push_back({row(table, 1), clear, "Save the definition to attach it"});
+        return;
+    }
+
+    std::size_t index = 1;
+    for (const auto& context : widget.document().models)
+    {
+        if (context.source != *ref)
+        {
+            continue;
+        }
+
+        for (const auto& node : widget.document().elements)
+        {
+            for (const auto& binding : node.properties)
+            {
+                if (binding.model == context.name && index <= available)
+                {
+                    plan.controls.push_back(
+                        {row(table, index++), clear,
+                         node.id + "." + std::string{ui::property_name(binding.binding.target)} +
+                             " receives " + context.name + "." + binding.binding.source});
+                }
+            }
+        }
+
+        if (const auto& behavior = widget.document().script)
+        {
+            for (const auto& route : behavior->events)
+            {
+                if (route.model == context.name && index <= available)
+                {
+                    const auto event = std::ranges::find(source.events, route.event,
+                                                         &mvvm::signal_definition::name);
+                    const std::string state =
+                        event == source.events.end() ? " | Missing Event" : "";
+                    plan.controls.push_back(
+                        {row(table, index++), clear,
+                         context.name + "." + route.event + " → " + route.handler + state});
+                }
+            }
+        }
+    }
+
+    for (const auto& dependent : repository_.dependents(*ref))
+    {
+        if (index <= available)
+        {
+            plan.controls.push_back({row(table, index++), clear, assets::format_id(dependent.id)});
+        }
+    }
+
+    if (index == 1)
+    {
+        plan.controls.push_back(
+            {row(table, 1), clear, "No bindings or Event routes in the active widget"});
+    }
+}
+
+/// @brief Render one bounded page and retain the selected declaration in its Inspector.
+template <class Entry>
+void view_model_panel::append_declaration_rows(panel_plan& plan, ui::layout_rect table,
+                                               std::size_t available,
+                                               const std::vector<Entry>& entries)
+{
+    command(plan, {table.x, table.y + 26.F, table.width / 2.F - 2.F, 23}, "Add declaration", "add",
+            [this]
+            {
+                add_declaration();
+            });
+    command(
+        plan, {table.x + table.width / 2.F + 2.F, table.y + 26.F, table.width / 2.F - 2.F, 23},
+        "Remove declaration", "remove",
+        [this]
+        {
+            remove_declaration();
+        },
+        !entries.empty());
+    if (entries.empty())
+    {
+        return;
+    }
+
+    constexpr bool scalar = std::is_same_v<Entry, mvvm::field_definition>;
+    const auto name_width = table.width * 0.38F;
+    const auto type_width = table.width * 0.25F;
+    const auto first_row = scalar ? std::size_t{3} : std::size_t{2};
+    const auto append_columns = [&](float y, std::string type, std::string value)
+    {
+        plan.controls.push_back(
+            {{table.x + name_width, y, type_width, 23}, clear, std::move(type)});
+        plan.controls.push_back(
+            {{table.x + name_width + type_width, y, table.width - name_width - type_width, 23},
+             clear,
+             std::move(value)});
+    };
+    if constexpr (scalar)
+    {
+        const auto headings = row(table, 2);
+        plan.controls.push_back({{table.x, headings.y, name_width, 23}, clear, "Name"});
+        append_columns(headings.y, "Type", "Default");
+    }
+
+    row_ = std::min(row_, entries.size() - 1);
+    const auto page_capacity = available + 1 > first_row ? available + 1 - first_row : 1;
+    const auto first = row_ / page_capacity * page_capacity;
+    for (auto index = first; index < std::min(entries.size(), first + page_capacity); ++index)
+    {
+        auto bounds = row(table, index - first + first_row);
+        if constexpr (scalar)
+        {
+            bounds.width = name_width - 4.F;
+        }
+
+        const auto& entry = entries[index];
+        command(plan, bounds, entry.name, "row:" + std::to_string(index),
+                [this, index]
+                {
+                    reset_selection();
+                    row_ = index;
+                });
+        plan.controls.back().selected = row_ == index;
+        if (row_ == index)
+        {
+            plan.controls.back().color_key = "accent";
+        }
+
+        if constexpr (scalar)
+        {
+            append_columns(bounds.y, types[entry.initial.index()], flow_value(entry.initial));
+        }
+    }
+
+    if (entries.size() > page_capacity)
+    {
+        command(plan, row(table, page_capacity + first_row), "Next declarations", "page",
+                [this, next = first + page_capacity, size = entries.size()]
+                {
+                    reset_selection();
+                    row_ = next < size ? next : 0;
+                });
+    }
+}
+
 /// @brief Arrange the current declaration table and its Inspector.
 void view_model_panel::declarations(panel_plan& plan, ui::layout_rect table,
-                                    ui::layout_rect inspector, const document_session& widget)
+                                    const document_session& widget, ui::layout_rect inspector)
 {
     const auto width = (table.width - 16.F) / static_cast<float>(tabs.size());
     for (std::size_t index = 0; index < tabs.size(); ++index)
@@ -121,6 +321,10 @@ void view_model_panel::declarations(panel_plan& plan, ui::layout_rect table,
                     reset_selection();
                 });
         plan.controls.back().selected = static_cast<std::size_t>(tab_) == index;
+        if (plan.controls.back().selected)
+        {
+            plan.controls.back().color_key = "accent";
+        }
     }
 
     const auto available = static_cast<std::size_t>(std::max(0.F, table.height / 26.F - 2.F));
@@ -132,132 +336,14 @@ void view_model_panel::declarations(panel_plan& plan, ui::layout_rect table,
     const auto& source = definition();
     if (tab_ == tab::references)
     {
-        const auto ref = drafts_[active_].reference;
-        if (!ref)
-        {
-            plan.controls.push_back({row(table, 1), clear, "Save the definition to attach it"});
-            return;
-        }
-
-        std::size_t index = 1;
-        for (const auto& context : widget.document().models)
-        {
-            if (context.source != *ref)
-            {
-                continue;
-            }
-
-            for (const auto& node : widget.document().elements)
-            {
-                for (const auto& binding : node.properties)
-                {
-                    if (binding.model == context.name && index <= available)
-                    {
-                        plan.controls.push_back(
-                            {row(table, index++), clear,
-                             node.id + "." +
-                                 std::string{ui::property_name(binding.binding.target)} +
-                                 " receives " + context.name + "." + binding.binding.source});
-                    }
-                }
-            }
-
-            if (const auto& behavior = widget.document().script)
-            {
-                for (const auto& route : behavior->events)
-                {
-                    if (route.model == context.name && index <= available)
-                    {
-                        const auto event = std::ranges::find(source.events, route.event,
-                                                             &mvvm::signal_definition::name);
-                        const std::string state =
-                            event == source.events.end() ? " | Missing Event" : "";
-                        plan.controls.push_back(
-                            {row(table, index++), clear,
-                             context.name + "." + route.event + " → " + route.handler + state});
-                    }
-                }
-            }
-        }
-
-        for (const auto& dependent : repository_.dependents(*ref))
-        {
-            if (index <= available)
-            {
-                plan.controls.push_back(
-                    {row(table, index++), clear, assets::format_id(dependent.id)});
-            }
-        }
-
-        if (index == 1)
-        {
-            plan.controls.push_back(
-                {row(table, 1), clear, "No bindings or Event routes in the active widget"});
-        }
-
+        append_model_references(plan, table, widget, available);
         return;
     }
 
-    const auto append = [&](const auto& entries, auto caption)
-    {
-        command(plan, {table.x, table.y + 26.F, table.width / 2.F - 2.F, 23}, "Add declaration",
-                "add",
-                [this]
-                {
-                    add_declaration();
-                });
-        command(
-            plan, {table.x + table.width / 2.F + 2.F, table.y + 26.F, table.width / 2.F - 2.F, 23},
-            "Remove declaration", "remove",
-            [this]
-            {
-                remove_declaration();
-            },
-            !entries.empty());
-        if (entries.empty())
-        {
-            return;
-        }
-
-        row_ = std::min(row_, entries.size() - 1);
-        const auto page_capacity = std::max(std::size_t{1}, available - 1);
-        const auto first = row_ / page_capacity * page_capacity;
-        for (auto index = first; index < std::min(entries.size(), first + page_capacity); ++index)
-        {
-            command(plan, row(table, index - first + 2), caption(entries[index]),
-                    "row:" + std::to_string(index),
-                    [this, index]
-                    {
-                        reset_selection();
-                        row_ = index;
-                    });
-            plan.controls.back().selected = row_ == index;
-        }
-
-        if (entries.size() > page_capacity)
-        {
-            command(plan, row(table, page_capacity + 2), "Next declarations", "page",
-                    [this, next = first + page_capacity, size = entries.size()]
-                    {
-                        reset_selection();
-                        row_ = next < size ? next : 0;
-                    });
-        }
-    };
-
-    const auto name = [](const auto& entry)
-    {
-        return entry.name;
-    };
     switch (tab_)
     {
         case tab::fields:
-            append(source.fields,
-                   [](const auto& field)
-                   {
-                       return field.name + " | " + types[field.initial.index()] + " | " +
-                              flow_value(field.initial);
-                   });
+            append_declaration_rows(plan, table, available, source.fields);
             if (!source.fields.empty())
             {
                 scalar_fields(plan, inspector);
@@ -267,7 +353,7 @@ void view_model_panel::declarations(panel_plan& plan, ui::layout_rect table,
         case tab::events:
         {
             const auto& signals = tab_ == tab::actions ? source.actions : source.events;
-            append(signals, name);
+            append_declaration_rows(plan, table, available, signals);
             if (!signals.empty())
             {
                 signal_fields(plan, inspector);
@@ -276,7 +362,7 @@ void view_model_panel::declarations(panel_plan& plan, ui::layout_rect table,
             break;
         }
         case tab::collections:
-            append(source.collections, name);
+            append_declaration_rows(plan, table, available, source.collections);
             if (!source.collections.empty())
             {
                 collection_fields(plan, inspector);

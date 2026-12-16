@@ -173,12 +173,25 @@ void view_model_panel::collection_fields(panel_plan& plan, ui::layout_rect bound
                 editing_.clear();
             });
     scalar_fields(plan, {bounds.x, bounds.y + 78.F, bounds.width, bounds.height - 78.F}, true);
-    if (bounds.height < 234.F)
+    const auto records =
+        ui::layout_rect{bounds.x, bounds.y + 156.F, bounds.width, bounds.height - 156.F};
+    collection_records(plan, records);
+}
+
+/// @brief Edit the complete ordered values of the selected initial keyed record.
+void view_model_panel::collection_records(panel_plan& plan, ui::layout_rect bounds)
+{
+    const auto collection = [this](auto& source) -> auto&
+    {
+        return source.collections.at(row_);
+    };
+    const auto& selected = collection(definition());
+    if (bounds.height < 78.F)
     {
         return;
     }
 
-    command(plan, line(bounds, 6), "Append initial record", "add-record",
+    command(plan, line(bounds, 0), "Append initial record", "add-record",
             [this, collection]
             {
                 change(
@@ -208,13 +221,13 @@ void view_model_panel::collection_fields(panel_plan& plan, ui::layout_rect bound
 
     record_ = std::min(record_, selected.items.size() - 1);
     const auto& item = selected.items[record_];
-    command(plan, line(bounds, 7), "Record " + std::to_string(item.key) + " | Next", "next-record",
+    command(plan, line(bounds, 1), "Record " + std::to_string(item.key) + " | Next", "next-record",
             [this, collection]
             {
                 record_ = (record_ + 1) % collection(definition()).items.size();
                 editing_.clear();
             });
-    field(plan, line(bounds, 8), "Record value", flow_value(item.fields[member_]), "item-value",
+    field(plan, line(bounds, 2), "Record value", flow_value(item.fields[member_]), "item-value",
           [this, collection](auto text)
           {
               change(
@@ -224,9 +237,9 @@ void view_model_panel::collection_fields(panel_plan& plan, ui::layout_rect bound
                       value = parse_flow_value(value, text);
                   });
           });
-    if (bounds.height >= 260.F)
+    if (bounds.height >= 104.F)
     {
-        command(plan, line(bounds, 9), "Remove initial record", "remove-record",
+        command(plan, line(bounds, 3), "Remove initial record", "remove-record",
                 [this, collection]
                 {
                     change(

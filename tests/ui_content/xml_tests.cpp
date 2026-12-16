@@ -67,6 +67,12 @@ TEST(ui_document_xml, RoundTripsWidgetBehaviorIndependentlyOfVisualRoot)
     EXPECT_NE(saved.find("id=\"new_root\""), std::string::npos);
     EXPECT_EQ(saved.find("old_root"), std::string::npos);
     const auto model = source.models.front().source;
+    if (!source.script)
+    {
+        FAIL() << "Missing widget behavior in the version 6 document";
+        return;
+    }
+
     const auto script = source.script->script.source;
     const assets::asset_ref view{{model.id.space, 3}, assets::asset_type::ui};
     const auto prepared =

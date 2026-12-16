@@ -17,7 +17,7 @@ void retain(auto& stack, auto&& value)
         stack.erase(stack.begin());
     }
 
-    stack.push_back(std::move(value));
+    stack.push_back(std::forward<decltype(value)>(value));
 }
 } // namespace
 
@@ -73,8 +73,10 @@ void view_model_document::replace(mvvm::definition source)
 }
 
 /// @brief Move a complete revision between preallocated history stacks.
-bool view_model_document::restore(std::vector<revision>& from, std::vector<revision>& to)
+bool view_model_document::restore(bool forward)
 {
+    auto& from = forward ? redo_ : undo_;
+    auto& to = forward ? undo_ : redo_;
     if (from.empty())
     {
         return false;
@@ -89,13 +91,13 @@ bool view_model_document::restore(std::vector<revision>& from, std::vector<revis
 /// @brief Restore the most recent prior revision.
 bool view_model_document::undo()
 {
-    return restore(undo_, redo_);
+    return restore(false);
 }
 
 /// @brief Reapply the most recent undone revision.
 bool view_model_document::redo()
 {
-    return restore(redo_, undo_);
+    return restore(true);
 }
 
 /// @brief Mark the current revision after persistence succeeds.

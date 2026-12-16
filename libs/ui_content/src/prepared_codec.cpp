@@ -341,22 +341,14 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
         serialize_widget_behaviors(payload, copy);
     }
 
-    return mvvm_content::detail::seal_prepared(payload, magic,
-                                               behavior        ? std::uint16_t{16}
-                                               : placements    ? std::uint16_t{15}
-                                               : virtualized   ? std::uint16_t{14}
-                                               : generation    ? std::uint16_t{13}
-                                               : collections   ? std::uint16_t{12}
-                                               : palettes      ? std::uint16_t{11}
-                                               : drag          ? std::uint16_t{10}
-                                               : accessibility ? std::uint16_t{9}
-                                               : navigation    ? std::uint16_t{8}
-                                               : grids         ? std::uint16_t{7}
-                                               : scrollbars    ? std::uint16_t{6}
-                                               : scroll        ? std::uint16_t{5}
-                                               : events        ? std::uint16_t{4}
-                                               : presentation  ? std::uint16_t{3}
-                                                               : wire_version);
+    // The extensions were introduced in this order, starting with wire version 3.
+    const std::array extensions{presentation, events,        scroll,     scrollbars, grids,
+                                navigation,   accessibility, drag,       palettes,   collections,
+                                generation,   virtualized,   placements, behavior};
+    const auto latest = std::ranges::find(extensions.rbegin(), extensions.rend(), true);
+    const auto version =
+        static_cast<std::uint16_t>(wire_version + (latest.base() - extensions.begin()));
+    return mvvm_content::detail::seal_prepared(payload, magic, version);
 }
 
 /// @brief Reject incorrect extent, version and checksum before decoding typed records.

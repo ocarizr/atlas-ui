@@ -37,7 +37,7 @@ class view_model_document
     };
 
     /// @brief Restore a revision without changing its saved identity.
-    bool restore(std::vector<revision>& from, std::vector<revision>& to);
+    bool restore(bool forward);
     /// @brief Active validated schema.
     revision current_;
     /// @brief Bounded revision stacks in edit order.

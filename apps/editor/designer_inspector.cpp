@@ -431,7 +431,7 @@ void designer_authoring::append_inspector(panel_plan& plan, ui::layout_rect boun
     y += 25;
     if (binding_property_)
     {
-        append_binding_picker(plan, {x, y, width, bounds.y + bounds.height - y - 78.F}, session);
+        append_binding_picker(plan, {x, y, width, bounds.y + bounds.height - y - 8.F}, session);
         return;
     }
 
@@ -450,6 +450,19 @@ void designer_authoring::append_inspector(panel_plan& plan, ui::layout_rect boun
     }
 
     y += 52;
+    append_fields(plan, {x, y, width, bounds.y + bounds.height - y}, session,
+                  bounds.height >= 310.F ? resolved : std::nullopt);
+}
+
+/// @brief Arrange typed property rows and their adjacent binding actions.
+void designer_authoring::append_fields(panel_plan& plan, ui::layout_rect bounds,
+                                       const document_session& session,
+                                       std::optional<ui::layout_geometry> resolved)
+{
+    const auto x = bounds.x;
+    const auto width = bounds.width;
+    auto y = bounds.y;
+    const auto& node = selected_element(session);
     auto fields = common_fields(session, section_, selected_ids_);
     if (section_ == "Parent slot" && !node.parent.empty())
     {
@@ -465,7 +478,7 @@ void designer_authoring::append_inspector(panel_plan& plan, ui::layout_rect boun
         y += 25;
     }
 
-    if (section_ == "Layout" && resolved && selected_ids_.empty() && bounds.height >= 310)
+    if (section_ == "Layout" && resolved && selected_ids_.empty())
     {
         const auto [left, top, w, h] = resolved->bounds;
         plan.controls.emplace_back(
@@ -529,26 +542,34 @@ void designer_authoring::append_inspector(panel_plan& plan, ui::layout_rect boun
     {
         if (section_ == "Layout" && !node.widget)
         {
-            const auto* route = bound(node, ui::property::visible);
-            if (route)
-            {
-                auto& literal = button(plan, {x, y, width - 56.F, 23},
-                                       node.requested.visible ? "Visible" : "Hidden", "literal");
-                literal.enabled = false;
-            }
-            else
-            {
-                plan.controls.emplace_back(ui::layout_rect{x, y, width - 56.F, 23}, background,
-                                           node.requested.visible ? "Visible" : "Hidden",
-                                           control_action{control_kind::toggle_visible, {}});
-            }
-
-            button(plan, {x + width - 52.F, y, 52.F, 23}, route ? "Bound" : "Bind", "bind:Visible");
+            append_visibility(plan, {x, y, width, 23.F}, node);
             return;
         }
 
         inspector_actions(plan, {x, y, width, 23}, node, section_);
     }
+}
+
+/// @brief Keep visibility's authored literal beside the bound state.
+void designer_authoring::append_visibility(panel_plan& plan, ui::layout_rect row,
+                                           const ui_content::element& node)
+{
+    const auto* route = bound(node, ui::property::visible);
+    if (route)
+    {
+        auto& literal = button(plan, {row.x, row.y, row.width - 56.F, 23},
+                               node.requested.visible ? "Visible" : "Hidden", "literal");
+        literal.enabled = false;
+    }
+    else
+    {
+        plan.controls.emplace_back(ui::layout_rect{row.x, row.y, row.width - 56.F, 23}, background,
+                                   node.requested.visible ? "Visible" : "Hidden",
+                                   control_action{control_kind::toggle_visible, {}});
+    }
+
+    button(plan, {row.x + row.width - 52.F, row.y, 52.F, 23}, route ? "Bound" : "Bind",
+           "bind:Visible");
 }
 
 /// @brief Bind a draft to the current primary selection and revision.

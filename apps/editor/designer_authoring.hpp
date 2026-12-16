@@ -40,6 +40,13 @@ class designer_authoring
     void observe(const document_session& session);
     /// @brief Cancel transient interactions on workspace exit.
     void leave();
+
+    /// @brief Reserve the Inspector for binding controls while choosing a source.
+    [[nodiscard]] bool has_binding_picker() const noexcept
+    {
+        return binding_property_.has_value();
+    }
+
     void bind_clipboard(editor_clipboard clipboard); ///< Replace the draft clipboard transport.
 
   private:
@@ -55,6 +62,11 @@ class designer_authoring
     /// @brief Show the selected property binding and compatible sources.
     void append_binding_picker(panel_plan& plan, ui::layout_rect bounds,
                                const document_session& session);
+    /// @brief Compose editable properties for the active Inspector group.
+    void append_fields(panel_plan& plan, ui::layout_rect bounds, const document_session& session,
+                       std::optional<ui::layout_geometry> resolved);
+    /// @brief Compose visibility and its binding action in one property row.
+    void append_visibility(panel_plan& plan, ui::layout_rect row, const ui_content::element& node);
     /// @brief Handle an explicit binding edit or source selection.
     bool binding_command(std::string_view target, document_session& session, std::string& status);
     /// @brief Return the scalar adapter for an Inspector field.
