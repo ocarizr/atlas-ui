@@ -15,7 +15,7 @@ namespace atlas::scripting
 /// reject.
 using result_validator = std::function<void(std::span<const mvvm::value>)>;
 
-/// @brief Compile text without running it and read leading @atlas-handler declarations.
+/// @brief Compile Lua without running it and read leading `---@atlas-handler` declarations.
 [[nodiscard]] std::vector<std::string> declared_event_handlers(std::string_view source);
 
 namespace detail
