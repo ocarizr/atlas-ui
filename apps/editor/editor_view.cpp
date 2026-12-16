@@ -206,7 +206,10 @@ void editor_view::impl::publish(panel_plan& plan, ui::layout_rect bounds, float 
 
     if (!plan.flow_preview && !plan.tool)
     {
-        session().measure_preview(layout.update(session().preview(), plan.preview));
+        const auto preview = plan.fitted_preview ? ui::layout_rect{0, 0, plan.fitted_preview->width,
+                                                                   plan.fitted_preview->height}
+                                                 : plan.preview;
+        session().measure_preview(layout.update(session().preview(), preview));
     }
 
     const auto old_owner = chrome ? chrome->input().session_id() : 0;
@@ -271,6 +274,8 @@ void editor_view::bind_assets(asset_repository& repository, std::filesystem::pat
                 }
             }),
         impl_->sinks);
+    impl_->view_models = std::make_unique<view_model_panel>(repository, impl_->jobs, impl_->sinks,
+                                                            impl_->flow_mount);
     impl_->assets = std::make_unique<asset_panel>(repository, std::move(root));
     impl_->chrome.reset();
 }

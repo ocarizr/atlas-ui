@@ -27,7 +27,7 @@ void session::impl::detach()
     listener_changes.clear();
     for (const auto& watch : watches)
     {
-        model->unsubscribe(watch.token);
+        watch.source->unsubscribe(watch.token);
     }
 
     watches.clear();

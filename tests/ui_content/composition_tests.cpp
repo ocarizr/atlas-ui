@@ -81,6 +81,50 @@ TEST_F(composition_fixture, ScalarPreparedModelsRetainVersionTwoCompatibility)
     EXPECT_EQ(view->model("hud").integer(view->model("hud").description().field("xp")), 7);
 }
 
+/// @brief Text follows its model in prepared runtime content and preserves the authored caption.
+TEST_F(composition_fixture, PreparedTextBindingPublishesUpdatesAndKeepsTheLiteral)
+{
+    auto cooked = prepare_view(ui_asset, {*storage});
+    auto& model = cooked.models.front();
+    if (!model.value)
+    {
+        FAIL() << "Missing prepared model schema";
+        return;
+    }
+
+    auto definition = model.value->describe();
+    definition.fields.push_back({"caption", std::string{"Initial"}});
+    model.value = mvvm::compile(definition);
+    auto& root = cooked.view.elements.front();
+    root.caption = "Authored";
+    root.properties.push_back({"hud", {"caption", ui::property::text}});
+    const auto bytes = encode_prepared(cooked);
+    EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 17U);
+    const auto prepared = decode_prepared(bytes);
+    EXPECT_EQ(write_xml(prepared.view), write_xml(cooked.view));
+    const auto live = build_prepared(prepared, {*storage});
+    auto& tree = live->tree();
+    const auto target = live->find(root.id);
+    EXPECT_EQ(tree.text(target), "Authored");
+
+    live->begin_models(2);
+    tree.commands().begin_frame(2);
+    live->synchronize();
+    tree.apply(tree.commands().seal());
+    EXPECT_EQ(tree.text(target), "Initial");
+
+    auto& instance_model = live->model("hud");
+    const auto slot = instance_model.description().field("caption");
+    live->begin_models(3);
+    tree.commands().begin_frame(3);
+    instance_model.set(slot, std::string{});
+    live->synchronize();
+    tree.apply(tree.commands().seal());
+    EXPECT_TRUE(tree.text(target).empty());
+    EXPECT_EQ(prepared.view.elements.front().caption, "Authored");
+    EXPECT_THROW(live->write_back(root.id, ui::property::text, {}), std::invalid_argument);
+}
+
 /// @brief Corruption and unsupported envelopes never reach the runtime constructor.
 TEST_F(composition_fixture, PreparedBytesRejectCorruptionAndUnsupportedVersion)
 {
@@ -161,6 +205,34 @@ TEST_F(composition_fixture, StreamedAndGeneratedModelsHaveEquivalentWiring)
     exercise(*interpreted, jobs);
     exercise(*prepared, jobs);
     exercise(*cooked, jobs);
+}
+
+/// @brief The whole-widget script receives its local Event without an input handler on the root.
+TEST_F(composition_fixture, WidgetBehaviorRoutesAreLocalToEachComposedInstance)
+{
+    auto source = load(ui_asset, {*storage});
+    for (auto& element : source.elements)
+    {
+        element.script.reset();
+    }
+
+    source.script = widget_behavior{{script_asset, "hud"}, {{"hud", "closed", "tick"}}};
+    auto first = instance::build(source, {*storage});
+    auto sibling = instance::build(source, {*storage});
+    first->begin_models(2);
+    sibling->begin_models(2);
+    auto& emitter = first->model("hud");
+    emitter.emit(emitter.description().event("closed"));
+    emitter.flush();
+    EXPECT_EQ(emitter.integer(emitter.description().field("xp")), 8);
+    auto& other = sibling->model("hud");
+    EXPECT_EQ(other.integer(other.description().field("xp")), 7);
+
+    source.script->events.front().handler = "unregistered";
+    EXPECT_THROW((void)instance::build(source, {*storage}), std::invalid_argument);
+    ui_content::construction design{*storage};
+    design.activate_widget_behavior = false;
+    EXPECT_NO_THROW((void)instance::build(source, design));
 }
 
 /// @brief Removing a live element never redirects its authored ID to another slot.

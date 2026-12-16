@@ -76,16 +76,10 @@ read_palette(const asset_repository& repository, const std::filesystem::path& ro
 }
 
 /// @brief A new source locator preserves every prior revision's bytes for catalog undo/redo.
-assets::asset_ref save_palette(asset_repository& repository, std::string_view name,
-                               const ui::palette& value, std::optional<assets::asset_ref> reference)
+assets::asset_ref save_revision(asset_repository& repository, assets::source_locator locator,
+                                assets::asset_type type, std::string_view xml,
+                                std::optional<assets::asset_ref> reference)
 {
-    const auto xml = ui_content::write_palette_xml(value);
-    if (xml.size() > ui_content::max_palette_bytes || !ui::valid_palette_key(name))
-    {
-        throw std::invalid_argument("Invalid or oversized authored palette");
-    }
-
-    assets::source_locator locator{"palette", std::string{name} + ".xml"};
     if (reference)
     {
         const auto info = repository.snapshot().resolve(*reference);
@@ -101,10 +95,21 @@ assets::asset_ref save_palette(asset_repository& repository, std::string_view na
     }
 
     const auto bytes = std::make_shared<const streaming::asset_bytes>(xml.begin(), xml.end());
-    return repository.write_authored(locator, assets::asset_type::palette,
-                                     {bytes, {}, asset_source_hash(*bytes)}, reference);
+    return repository.write_authored(locator, type, {bytes, {}, asset_source_hash(*bytes)},
+                                     reference);
 }
 } // namespace
+
+/// @brief Publish ViewModel XML with the shared revision-safe asset writer.
+assets::asset_ref save_view_model_asset(asset_repository& repository, std::string_view destination,
+                                        std::string_view xml,
+                                        std::optional<assets::asset_ref> previous)
+{
+    const auto type = assets::asset_type::view_model;
+    return save_revision(repository,
+                         {std::string{assets::format_type(type)}, std::string{destination}}, type,
+                         xml, previous);
+}
 
 /// @brief Errors at restart are visible diagnostics; no invalid snapshot is installed.
 std::shared_ptr<const ui::palette> restore_project_palette(const asset_repository& repository,
@@ -153,7 +158,14 @@ palette_authoring_services make_project_palette_services(asset_repository& repos
             },
             [&repository](std::string_view name, const auto& value, auto reference)
             {
-                return save_palette(repository, name, value, reference);
+                const auto xml = ui_content::write_palette_xml(value);
+                if (xml.size() > ui_content::max_palette_bytes || !ui::valid_palette_key(name))
+                {
+                    throw std::invalid_argument("Invalid or oversized authored palette");
+                }
+
+                return save_revision(repository, {"palette", std::string{name} + ".xml"},
+                                     assets::asset_type::palette, xml, reference);
             },
             [&repository, canonical = canonical, activate](auto reference, auto value)
             {

@@ -13,7 +13,7 @@ ui::property_value convert_property(const mvvm::value& value, ui::property prope
 /// @brief Entry-local model reverse writes obey ordinary binding type/domain rules.
 mvvm::value convert_value(ui::property_value value, mvvm::value_type type, ui::property property)
 {
-    return to_model(value, type, property);
+    return to_model(std::move(value), type, property);
 }
 
 /// @brief Compile schema identity and validate absent values even for initially full sources.
@@ -49,7 +49,8 @@ void item_binding::write_back(mvvm::view_model& model, mvvm::item_handle item,
     const auto source = model.capture(field_.collection);
     (void)source.read(item, field_);
     const std::array edits{mvvm::collection_edit::set(
-        item, field_, to_model(value, model.description().item_type(field_), property_))};
+        item, field_,
+        to_model(std::move(value), model.description().item_type(field_), property_))};
     model.submit(field_.collection, edits);
 }
 } // namespace atlas::ui_mvvm

@@ -73,6 +73,11 @@ void configure_element(ui::element_tree& tree, ui::element_handle target, const 
 {
     metadata(tree, target, source);
     initial_properties(tree.commands(), target, source.requested);
+    if (!source.caption.empty())
+    {
+        tree.commands().set(target, ui::property::text,
+                            std::make_shared<const std::string>(source.caption), 1);
+    }
 }
 
 /// @brief The private tree can be discarded on any validation error.

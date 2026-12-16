@@ -40,6 +40,13 @@ class designer_authoring
     void observe(const document_session& session);
     /// @brief Cancel transient interactions on workspace exit.
     void leave();
+
+    /// @brief Reserve the Inspector for binding controls while choosing a source.
+    [[nodiscard]] bool has_binding_picker() const noexcept
+    {
+        return binding_property_.has_value();
+    }
+
     void bind_clipboard(editor_clipboard clipboard); ///< Replace the draft clipboard transport.
 
   private:
@@ -50,8 +57,25 @@ class designer_authoring
                             std::string& status); ///< Handle library browsing and asset placement.
     /// @brief Publish a complete draft against its captured revision.
     void commit_field(document_session& session, std::string& status);
+    /// @brief Apply typed input to the preview without publishing a document edit.
+    void commit_preview_value(document_session& session, std::string& status);
     /// @brief Capture a field’s display value for editing.
     void begin_field(const document_session& session, std::string_view field);
+    /// @brief Show the selected property binding and compatible sources.
+    void append_binding_picker(panel_plan& plan, ui::layout_rect bounds,
+                               const document_session& session);
+    /// @brief Compose editable properties for the active Inspector group.
+    void append_fields(panel_plan& plan, ui::layout_rect bounds, const document_session& session,
+                       std::optional<ui::layout_geometry> resolved);
+    /// @brief Compose visibility and its binding action in one property row.
+    void append_visibility(panel_plan& plan, ui::layout_rect row, const ui_content::element& node);
+    /// @brief Handle an explicit binding edit or source selection.
+    bool binding_command(std::string_view target, document_session& session, std::string& status);
+    /// @brief Return the scalar adapter for an Inspector field.
+    [[nodiscard]] static std::optional<ui::property> bindable(std::string_view field_name);
+    /// @brief Find the authored source for a scalar target.
+    [[nodiscard]] static const ui_content::property_binding* bound(const ui_content::element& node,
+                                                                   ui::property property);
     /// @brief Reveal the selected element’s ancestry.
     void expand_selection(const document_session& session);
     void append_widget_library(
@@ -85,6 +109,10 @@ class designer_authoring
     std::string section_ = "Layout";
     /// @brief First field shown in a long group.
     std::size_t inspector_offset_ = 0;
+    std::optional<ui::property> binding_property_; ///< Property whose source is being selected.
+    bool binding_preview_ = false;                 ///< Temporary value view for the bound Field.
+    std::string binding_context_;                  ///< Chosen model context in the picker.
+    std::size_t binding_page_ = 0;                 ///< Page of eligible contexts or Fields.
     /// @brief Bounded single-line field or filter draft.
     input::text_entry draft_{256};
     /// @brief Active field identity or search command.

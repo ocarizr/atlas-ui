@@ -1,4 +1,5 @@
 /** @file @brief Shared interpreter instances and independent application-domain lifetimes. */
+#include <array>
 #include <atlas/scripting/domain.hpp>
 #include <gtest/gtest.h>
 
@@ -48,5 +49,54 @@ TEST(script_domain, ApplicationDomainOutlivesPresentation)
     EXPECT_EQ(std::get<std::int64_t>(ui.call(reopened, "tick").at(0)), 1);
     EXPECT_NE(reopened.sequence, menu.sequence);
     EXPECT_THROW(application.call(reopened, "tick"), std::invalid_argument);
+}
+
+/// @brief Authored routes deliver typed arguments once and follow instance enable/reload lifetime.
+TEST(script_domain, AuthoredEventRoutesRetireAndRebuildWithTheBehavior)
+{
+    auto model = std::make_shared<mvvm::view_model>(mvvm::compile(
+        {"hud",
+         {},
+         {},
+         {{"changed",
+           {{"shown", mvvm::value_type::boolean}, {"label", mvvm::value_type::text}}}}}));
+    domain ui;
+    ui.bind_context("hud", model);
+    ui.register_source({"widget", 1, "@widget.lua", R"lua(
+        local count, label = 0, ''
+        return {
+            changed = function(shown, text) if shown then count, label = count + 1, text end end,
+            read = function() return count, label end
+        }
+    )lua"});
+    auto active = ui.create({"widget", "hud", {{"hud", "changed", "changed"}}});
+    const auto sibling = ui.create({"widget", "hud"});
+    model->begin_frame(1);
+    ui.begin_frame(1);
+    const auto event = model->description().event("changed");
+    const std::array<mvvm::value, 2> args{true, std::string{"ready"}};
+    model->emit(event, args);
+    model->flush();
+    EXPECT_EQ(ui.call(active, "read"),
+              (std::vector<mvvm::value>{std::int64_t{1}, std::string{"ready"}}));
+    EXPECT_EQ(std::get<std::int64_t>(ui.call(sibling, "read").front()), 0);
+    ui.set_enabled(active, false);
+    model->emit(event, args);
+    model->flush();
+    ui.set_enabled(active, true);
+    EXPECT_EQ(std::get<std::int64_t>(ui.call(active, "read").front()), 1);
+    const auto old = active;
+    active = ui.reload(active);
+    EXPECT_THROW(ui.call(old, "read"), std::invalid_argument);
+    model->emit(event, args);
+    model->flush();
+    EXPECT_EQ(std::get<std::int64_t>(ui.call(active, "read").front()), 1);
+    ui.register_source({"widget", 2, "@widget.lua", "return {}"});
+    EXPECT_THROW(ui.reload(active), std::invalid_argument);
+    model->emit(event, args);
+    model->flush();
+    EXPECT_EQ(std::get<std::int64_t>(ui.call(active, "read").front()), 2);
+    ui.remove(active);
+    EXPECT_NO_THROW(model->flush());
 }
 } // namespace atlas::scripting::tests

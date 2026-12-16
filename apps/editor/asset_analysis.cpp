@@ -13,6 +13,11 @@ std::vector<assets::asset_ref> asset_references(const ui_content::document& sour
 {
     std::vector<assets::asset_ref> refs;
     refs.reserve(source.models.size() + source.elements.size() * 3);
+    if (source.script)
+    {
+        refs.push_back(source.script->script.source);
+    }
+
     for (const auto& model : source.models)
     {
         refs.push_back(model.source);

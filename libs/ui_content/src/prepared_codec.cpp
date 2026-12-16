@@ -21,6 +21,17 @@ constexpr mvvm_content::detail::signature magic{std::byte{'A'}, std::byte{'U'}, 
                                                 std::byte{'P'}};
 constexpr std::uint16_t wire_version = 2; ///< Add the embedded ViewModel definition table.
 
+/// @brief Include text bindings on both the root and its prepared widget dependencies.
+bool has_text_bindings(const prepared_view& source)
+{
+    return detail::has_text_bindings(source.view) ||
+           std::ranges::any_of(source.widgets,
+                               [](const auto& widget)
+                               {
+                                   return detail::has_text_bindings(widget.value);
+                               });
+}
+
 /// @brief Collection-bearing models select the v12 table and preceding extension fields.
 bool has_collection_models(const prepared_view& source)
 {
@@ -180,6 +191,32 @@ template <class Archive> void serialize_widgets(Archive& format, prepared_view& 
                     });
 }
 
+/// @brief Version 16 appends behavior data for the view and each embedded widget in table order.
+template <class Archive> void serialize_widget_behaviors(Archive& format, prepared_view& source)
+{
+    const auto serialize_behavior = [&](document& view)
+    {
+        format.optional(view.script,
+                        [](auto& archive, widget_behavior& content)
+                        {
+                            detail::reference(archive, content.script.source);
+                            archive.field(content.script.model);
+                            archive.sequence(content.events, 64,
+                                             [](auto& item, widget_event_route& route)
+                                             {
+                                                 item.field(route.model);
+                                                 item.field(route.event);
+                                                 item.field(route.handler);
+                                             });
+                        });
+    };
+    serialize_behavior(source.view);
+    for (auto& widget : source.widgets)
+    {
+        serialize_behavior(widget.value);
+    }
+}
+
 /// @brief Preserve the legacy wire feature ladder independently from newer content extensions.
 std::uint16_t base_encoding_version(const document& source)
 {
@@ -234,8 +271,16 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
     const bool scroll = base >= 5;
     const bool scrollbars = base >= 6;
     const bool grids = base >= 7;
-    const bool placements = detail::has_widget_instances(source.view);
-    const bool generation = detail::has_generation(source.view) || !source.widgets.empty();
+    const bool text = has_text_bindings(source);
+    const bool behavior = text || source.view.script ||
+                          std::ranges::any_of(source.widgets,
+                                              [](const auto& widget)
+                                              {
+                                                  return widget.value.script.has_value();
+                                              });
+    const bool placements = behavior || detail::has_widget_instances(source.view);
+    const bool generation =
+        behavior || detail::has_generation(source.view) || !source.widgets.empty();
     const bool virtualized = detail::has_virtual_generation(source.view);
     const bool collections = generation || has_collection_models(source);
     const bool palettes =
@@ -303,21 +348,19 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
         detail::prepared_widget_instances(payload, copy.view);
     }
 
-    return mvvm_content::detail::seal_prepared(payload, magic,
-                                               placements      ? std::uint16_t{15}
-                                               : virtualized   ? std::uint16_t{14}
-                                               : generation    ? std::uint16_t{13}
-                                               : collections   ? std::uint16_t{12}
-                                               : palettes      ? std::uint16_t{11}
-                                               : drag          ? std::uint16_t{10}
-                                               : accessibility ? std::uint16_t{9}
-                                               : navigation    ? std::uint16_t{8}
-                                               : grids         ? std::uint16_t{7}
-                                               : scrollbars    ? std::uint16_t{6}
-                                               : scroll        ? std::uint16_t{5}
-                                               : events        ? std::uint16_t{4}
-                                               : presentation  ? std::uint16_t{3}
-                                                               : wire_version);
+    if (behavior)
+    {
+        serialize_widget_behaviors(payload, copy);
+    }
+
+    // The extensions were introduced in this order, starting with wire version 3.
+    const std::array extensions{presentation, events,        scroll,     scrollbars, grids,
+                                navigation,   accessibility, drag,       palettes,   collections,
+                                generation,   virtualized,   placements, behavior,   text};
+    const auto latest = std::ranges::find(extensions.rbegin(), extensions.rend(), true);
+    const auto version =
+        static_cast<std::uint16_t>(wire_version + (latest.base() - extensions.begin()));
+    return mvvm_content::detail::seal_prepared(payload, magic, version);
 }
 
 /// @brief Reject incorrect extent, version and checksum before decoding typed records.
@@ -326,7 +369,8 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
     const auto version = detail::prepared_version(bytes);
     if (version != wire_version && version != 3 && version != 4 && version != 5 && version != 6 &&
         version != 7 && version != 8 && version != 9 && version != 10 && version != 11 &&
-        version != 12 && version != 13 && version != 14 && version != 15)
+        version != 12 && version != 13 && version != 14 && version != 15 && version != 16 &&
+        version != 17)
     {
         throw std::invalid_argument("Unsupported prepared UI version");
     }
@@ -354,6 +398,16 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
     if (version >= 15)
     {
         detail::prepared_widget_instances(archive, result.view);
+    }
+
+    if (version >= 16)
+    {
+        serialize_widget_behaviors(archive, result);
+    }
+
+    if (version < 17 && has_text_bindings(result))
+    {
+        throw std::invalid_argument("Text bindings require prepared UI version 17");
     }
 
     if (version < 5 && std::ranges::any_of(

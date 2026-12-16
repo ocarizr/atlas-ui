@@ -28,6 +28,32 @@ TEST_F(generation_content_fixture, DirectWidgetPlacementsUseSeparateScopesAndCoo
     EXPECT_THROW((void)view->find("icon"), std::out_of_range);
 }
 
+/// @brief A direct widget placement activates its behavior without a collection record.
+TEST_F(generation_content_fixture, DirectWidgetPlacementsRouteThroughIndependentLocalModels)
+{
+    auto widget = load(standalone_widget, {*storage});
+    widget.models.push_back({"local", model_asset});
+    widget.script = widget_behavior{{script_asset, "local"}, {{"local", "changed", "tick"}}};
+    const auto schema =
+        mvvm::compile({"inventory", {{"counter", std::int64_t{0}}}, {}, {{"changed"}}});
+    const std::array models{prepared_model_schema{model_asset, 1, &schema}};
+    const std::array widgets{prepared_widget{standalone_widget, 1, &widget}};
+    construction options{*storage};
+    options.model_schemas = models;
+    options.widgets = widgets;
+    auto view = instance::build(load(standalone_view, {*storage}), options);
+    EXPECT_EQ(view->scripts().inspect().instances, 2U);
+    const auto first = view->generated().entries(view->generation_host("first")).front();
+    const auto second = view->generated().entries(view->generation_host("second")).front();
+    auto& left = view->model(first, "local");
+    auto& right = view->model(second, "local");
+    view->begin_models(2);
+    left.emit(left.description().event("changed"));
+    left.flush();
+    EXPECT_EQ(left.integer(left.description().field("counter")), 1);
+    EXPECT_EQ(right.integer(right.description().field("counter")), 0);
+}
+
 /// @brief Layout measurement realizes a bounded window identically through prepared/native data.
 TEST_F(generation_content_fixture, VirtualViewportMeasurementPublishesVisibleWidgetInstances)
 {

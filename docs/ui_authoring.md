@@ -76,6 +76,42 @@ asset to an explicit kind requires an intentional catalog/source/reference
 update with the same persistent asset ID; loading does not perform that
 migration automatically.
 
+## Widget behavior
+
+UI XML version 6 permits one `<widget-behavior>` declaration as a child of the
+document. It references a Lua asset and identifies the model context exposed
+through the script's `model` API. Each `<event-route>` names its emitting model
+context, a declared Event, and one function in that widget instance's Lua handler
+table. Event arguments retain their declared types and order.
+
+```xml
+<ui version="6" kind="ui">
+  <model name="hud" asset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001"/>
+  <widget-behavior model="hud" asset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000002">
+    <event-route model="hud" event="changed" handler="on_changed"/>
+  </widget-behavior>
+  <element id="root"/>
+</ui>
+```
+
+The document owns the script across root replacement. Each materialized widget
+gets its own Lua registration and local contexts. Removing a widget retires its
+registrations. A script subscription matching the document route does not install
+a second listener. Source versions 1–5 retain their original element-owned
+`behavior` semantics. Migration to widget ownership is explicit because a legacy
+element script can depend on element input handlers. The prepared representation
+uses `AUIP` version 16 and includes widget behavior in its dependency closure.
+
+## Caption bindings
+
+UI XML version 7 adds `<bind model="hud" field="label" property="text"/>`.
+The target is the element's Caption and requires a text Field. The binding
+is one-way and preserves the authored `text` attribute, which is restored if
+the route is removed. The runtime publishes the resolved UTF-8 through the
+element tree and its snapshots for host text presentation. The prepared
+representation uses `AUIP` version 17 when the root or a prepared widget
+dependency binds text. Earlier versions retain their existing wire encodings.
+
 ## Identity and validation
 
 Each document has one root. Declare parents before children. Declaration

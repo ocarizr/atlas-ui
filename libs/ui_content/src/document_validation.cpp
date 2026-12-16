@@ -7,6 +7,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace atlas::ui_content::detail
 {
@@ -101,7 +102,10 @@ void validate_bindings(const element& node, const model_names& models)
     for (const auto& binding : node.properties)
     {
         if (!models.contains(binding.model) || binding.binding.source.empty() ||
-            binding.binding.target > ui::property::visible ||
+            (binding.binding.target > ui::property::visible &&
+             binding.binding.target != ui::property::text) ||
+            (binding.binding.target == ui::property::text &&
+             binding.binding.mode != ui_mvvm::binding_mode::one_way) ||
             binding.binding.mode > ui_mvvm::binding_mode::two_way ||
             !targets.insert(binding.binding.target).second)
         {
@@ -261,6 +265,28 @@ void validate(const document& source)
         if (!valid_name(model.name) || !models.insert(model.name).second)
         {
             throw std::invalid_argument("Invalid or duplicate UI model context: " + model.name);
+        }
+    }
+
+    if (source.script)
+    {
+        require_type(source.script->script.source, assets::asset_type::script);
+        if (!models.contains(source.script->script.model) || source.script->events.size() > 64)
+        {
+            throw std::invalid_argument("Invalid widget behavior context or Event route count");
+        }
+
+        std::set<std::tuple<std::string_view, std::string_view, std::string_view>> routes;
+        for (const auto& route : source.script->events)
+        {
+            mvvm::validate_text(route.event, 128);
+            mvvm::validate_text(route.handler, 128);
+            if (!models.contains(route.model) || route.event.empty() || route.handler.empty() ||
+                !routes.emplace(route.model, route.event, route.handler).second)
+            {
+                throw std::invalid_argument("Invalid or duplicate widget Event route: " +
+                                            route.event);
+            }
         }
     }
 

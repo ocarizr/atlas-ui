@@ -106,6 +106,11 @@ template <class Lookup> dependency_set collect(const prepared_view& source, cons
 
     for (const auto* view : documents)
     {
+        if (view->script)
+        {
+            closure.insert(view->script->script.source);
+        }
+
         for (const auto& model : view->models)
         {
             closure.insert(model.source);

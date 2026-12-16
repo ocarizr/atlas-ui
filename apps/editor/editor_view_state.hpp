@@ -10,6 +10,7 @@
 #include "panel_scene.hpp"
 #include "theme_panel.hpp"
 #include "tool_panel.hpp"
+#include "view_model_panel.hpp"
 #include "workspace_shell.hpp"
 #include <map>
 
@@ -105,10 +106,24 @@ class editor_view::impl
     float compose_workspace_identity(panel_plan& plan, float width, const std::string& owner,
                                      const char* workspace_name, bool viewing_flow);
     panel_plan compose_workspace_shell(ui::layout_rect bounds); ///< Opt-in ribbon and docks.
+    /// @brief Compose the workspace footer with the current owner or command status.
+    void compose_workspace_status(panel_plan& plan, ui::layout_rect bounds, float y,
+                                  const std::string& owner, const char* workspace_name);
+    /// @brief Arrange schema authoring, widget references and the fitted preview.
+    void compose_view_model_workspace(panel_plan& plan, ui::layout_rect area);
+    /// @brief Calculate transient dock geometry for the current tool and window.
+    void arrange_workspace_docks(ui::layout_rect area);
+    /// @brief Route schema commands independently of widget editing commands.
+    bool execute_view_model_action(const control_action& action);
+    /// @brief Route generic element and pagination commands to the editor session.
+    void execute_element_action(const control_action& action);
     /// @brief Append the document strip and return the top of the authoring surface.
     float compose_document_tabs(panel_plan& plan, ui::layout_rect strip, const std::string& owner,
                                 bool viewing_flow);
     void compose_designer(panel_plan& plan); ///< Contextual Designer and Accessibility docks.
+    /// @brief Publish the authored dock panels and their shared geometry.
+    void compose_designer_docks(panel_plan& plan, panel_plan& panels, bool accessibility,
+                                bool inspector_has_header);
     bool
     execute_workspace_shell(const control_action& action);     ///< Validate and route shell intent.
     void execute_ribbon_command(const control_action& action); ///< Change ribbon or dock state.
@@ -164,7 +179,8 @@ class editor_view::impl
     accessibility_inspector workspace_accessibility_fields; ///< Dedicated workspace draft.
     theme_panel theme_fields; ///< Chrome preferences, independent from the selected UI document.
     std::unique_ptr<palette_panel>
-        project_palettes; ///< Project-owned assets and preview selection.
+        project_palettes;                          ///< Project-owned assets and preview selection.
+    std::unique_ptr<view_model_panel> view_models; ///< Reused workspace and dock draft owner.
     std::shared_ptr<accessibility::channel>
         accessibility_channel;                          ///< Active window endpoint, not native UI.
     ui::accessibility_view accessibility_coordinates{}; ///< Captured client-to-screen transform.

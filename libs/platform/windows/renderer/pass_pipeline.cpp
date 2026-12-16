@@ -1,6 +1,8 @@
 /** @file @brief Fixed-ABI colored/textured graphics pipelines and explicit blend/depth state. */
 #include "native_passes.hpp"
 #include "native_resources.hpp"
+#include <cstddef>
+#include <type_traits>
 
 namespace atlas::renderer::detail
 {
@@ -108,14 +110,15 @@ std::shared_ptr<gpu_pipeline> create_pass_pipeline(native_device& context,
     output->textured = pixel_shader.textured;
     output->pixel_parameters = description.pixel_parameters;
     output->root = root_signature(context, description);
-    const D3D12_INPUT_ELEMENT_DESC elements[]{{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,
-                                               D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-                                              {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12,
-                                               D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-                                              {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 28,
-                                               D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
-    static_assert(sizeof(vertex) == 36 && offsetof(vertex, color) == 12 &&
-                  offsetof(vertex, uv) == 28);
+    static_assert(std::is_standard_layout_v<vertex> && sizeof(vertex) == 36);
+    const D3D12_INPUT_ELEMENT_DESC elements[]{
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,
+         static_cast<UINT>(offsetof(vertex, position)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+         0},
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, static_cast<UINT>(offsetof(vertex, color)),
+         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, static_cast<UINT>(offsetof(vertex, uv)),
+         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
     pipeline.pRootSignature = output->root.Get();
     pipeline.VS = {vertex_shader.code->GetBufferPointer(), vertex_shader.code->GetBufferSize()};

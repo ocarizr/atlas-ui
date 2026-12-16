@@ -45,10 +45,9 @@ bool register_reference(Entries& entries, assets::asset_ref reference, std::stri
 } // namespace
 
 /// @brief A retained catalog snapshot provides source bytes throughout preview and history edits.
-std::unique_ptr<ui_content::instance>
-document_session::make_preview(const ui_content::document& source,
-                               const std::shared_ptr<streaming::catalog_streamer>& mount,
-                               std::shared_ptr<ui::palette_context> palette)
+std::unique_ptr<ui_content::instance> document_session::make_preview(
+    const ui_content::document& source, const std::shared_ptr<streaming::catalog_streamer>& mount,
+    std::shared_ptr<ui::palette_context> palette, std::span<const preview_override> overrides)
 {
     const diagnostics::operation_scope scope{options_.diagnostics,
                                              {"editor.preview.build", "editor"}};
@@ -75,10 +74,31 @@ document_session::make_preview(const ui_content::document& source,
                                              options_.widgets,
                                              options_.generation,
                                              options_.dispatch_entry_event,
-                                             options_.immutable_collections};
+                                             options_.immutable_collections,
+                                             false};
     try
     {
-        return ui_content::instance::build(widget_preview(source), effective);
+        auto preview = ui_content::instance::build(widget_preview(source), effective);
+        if (!overrides.empty() || std::ranges::any_of(source.elements,
+                                                      [](const auto& node)
+                                                      {
+                                                          return !node.properties.empty();
+                                                      }))
+        {
+            preview->begin_models(2);
+            auto& tree = preview->tree();
+            tree.commands().begin_frame(2);
+            for (const auto& override : overrides)
+            {
+                auto& model = preview->model(override.context);
+                model.set(model.description().field(override.field), override.value);
+            }
+
+            preview->synchronize();
+            tree.apply(tree.commands().seal());
+        }
+
+        return preview;
     }
     catch (const std::out_of_range&)
     {

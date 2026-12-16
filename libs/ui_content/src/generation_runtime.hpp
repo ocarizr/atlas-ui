@@ -72,6 +72,7 @@ struct compiled_entry : std::enable_shared_from_this<compiled_entry>
     std::function<void(const entry_ticket&, const event_action&)>
         dispatch_entry;                   ///< Scoped owner bridge.
     std::size_t host = 0;                 ///< Source host identity assigned before factories run.
+    bool standalone = false;              ///< Direct widget placement with no collection item.
     void create(entry_context& context);  ///< Construct fresh nested elements and local models.
     void refresh(entry_context& context); ///< Read immutable item/local values into the draft.
 };

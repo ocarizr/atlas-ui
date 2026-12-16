@@ -94,23 +94,36 @@ class composite_handler final : public ui::input_handler
     bool pressed = false; ///< Click requires a matching press and in-bounds release.
 };
 
-/// @brief Each unique Lua source is acquired once per candidate and registered by persistent ID.
-scripting::instance_handle make_behavior(const behavior& spec, scripting::domain& domain,
-                                         std::set<assets::asset_id>& registered,
-                                         const construction& options)
+} // namespace
+
+/// @brief Acquire a behavior source once per candidate domain.
+void register_behavior_source(assets::asset_ref source, scripting::domain& domain,
+                              std::set<assets::asset_id>& registered, const construction& options)
 {
-    const auto name = assets::format_id(spec.source.id);
-    if (registered.insert(spec.source.id).second)
+    const auto name = assets::format_id(source.id);
+    if (registered.insert(source.id).second)
     {
-        const auto info = options.storage.describe(spec.source);
+        const auto info = options.storage.describe(source);
         const scripting::session_limits limits;
         auto text = acquire(info, limits.max_source_bytes, options);
         domain.register_source({name, info.revision, "@" + name + ".lua", std::move(text)});
     }
-
-    return domain.create({name, spec.model});
 }
-} // namespace
+
+/// @brief Create a behavior from widget-local context names.
+scripting::instance_handle
+make_widget_behavior(const widget_behavior& behavior, scripting::domain& domain,
+                     const std::function<std::string(std::string_view)>& context_name)
+{
+    scripting::behavior_spec spec{assets::format_id(behavior.script.source.id),
+                                  context_name(behavior.script.model)};
+    for (const auto& route : behavior.events)
+    {
+        spec.events.push_back({context_name(route.model), route.event, route.handler});
+    }
+
+    return domain.create(std::move(spec));
+}
 
 /// @brief Precompiled entry routes retain local models and share the UI's single Lua domain.
 std::shared_ptr<ui::input_handler> make_entry_handler(
@@ -144,9 +157,13 @@ std::shared_ptr<ui::input_handler> make_handler(const element& node, const model
                                                 const construction& options,
                                                 std::span<const event_action> events)
 {
-    const auto script =
-        node.script ? std::optional{make_behavior(*node.script, *domain, registered, options)}
-                    : std::nullopt;
+    std::optional<scripting::instance_handle> script;
+    if (node.script)
+    {
+        register_behavior_source(node.script->source, *domain, registered, options);
+        script = domain->create({assets::format_id(node.script->source.id), node.script->model});
+    }
+
     auto handler = std::static_pointer_cast<composite_handler>(make_entry_handler(
         node, models, domain, script, events, options.dispatch_event, options.diagnostics));
     for (const auto& route : options.navigation)

@@ -313,9 +313,90 @@ float editor_view::impl::compose_workspace_identity(panel_plan& plan, float widt
     return identity.end();
 }
 
+/// @brief Share a status row with the standalone and docked workspace layouts.
+void editor_view::impl::compose_workspace_status(panel_plan& plan, ui::layout_rect bounds, float y,
+                                                 const std::string& owner,
+                                                 const char* workspace_name)
+{
+    if (bounds.height >= y + 29)
+    {
+        ribbon_row footer{plan, {.y = bounds.height - 26, .width = bounds.width}};
+        const auto width = std::max(1.F, bounds.width - 16);
+        if (status.empty())
+        {
+            footer.add(width, owner + "  |  " + workspace_name);
+        }
+        else
+        {
+            footer.add(width, status, control_kind::none, {}, true, false, {},
+                       accessibility::role::text);
+        }
+    }
+}
+
+/// @brief Compose the three authoring panes above references and the fitted widget preview.
+void editor_view::impl::compose_view_model_workspace(panel_plan& plan, ui::layout_rect area)
+{
+    if (area.height >= 350.F && area.width >= 600.F)
+    {
+        const auto footer_height = std::min(area.height * 0.26F, 180.F);
+        auto schema = area;
+        schema.height -= footer_height + 4.F;
+        view_models->append(plan, schema, session());
+        const auto preview_width = area.width * 0.40F;
+        const auto split = area.x + area.width - preview_width;
+        const auto top = schema.y + schema.height + 4.F;
+        const ui::layout_rect preview{split, top, preview_width, footer_height};
+        background(plan, preview);
+        plan.stone_frames.push_back(preview);
+        plan.controls.push_back(
+            {{split + 6.F, top + 4.F, preview_width - 12.F, 22.F}, clear, "Design Preview"});
+        plan.controls.back().heading = true;
+        plan.controls.back().role = accessibility::role::text;
+        plan.preview = {split + 6.F, top + 28.F, preview_width - 12.F, footer_height - 34.F};
+        const auto& root = session().document().elements.front().requested;
+        plan.fitted_preview =
+            ui::layout_extent{root.width_fixed && root.width > 0.F ? root.width : 360.F,
+                              root.height_fixed && root.height > 0.F ? root.height : 240.F};
+        const ui::layout_rect references{area.x, top, split - area.x - 4.F, footer_height};
+        view_models->append_reference_summary(plan, references, session());
+    }
+    else
+    {
+        plan.tool = ui::paint_snapshot{};
+        view_models->append(plan, area, session());
+    }
+}
+
+/// @brief Make room for the docked schema without modifying the saved workspace layout.
+void editor_view::impl::arrange_workspace_docks(ui::layout_rect area)
+{
+    const auto& state = active_workspace_preferences();
+    auto docks = state.docks[static_cast<std::size_t>(state.active)];
+    if (state.active == workspace_mode::designer && view_models && view_models->docked)
+    {
+        for (auto dock : {workspace_dock::animations, workspace_dock::library})
+        {
+            if (!docks.collapsed(dock))
+            {
+                docks.toggle(dock);
+            }
+        }
+
+        docks.fractions[2] = std::max(docks.fractions[2], std::min(0.60F, 210.F / area.height));
+    }
+
+    workspace_geometry = arrange_workspace(area, docks);
+}
+
 /// @brief Reuse document and tool owners while changing their on-screen composition.
 panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
 {
+    if (view_models)
+    {
+        view_models->begin_panel_frame();
+    }
+
     const auto& state = active_workspace_preferences();
     const auto index = static_cast<std::size_t>(state.active);
     shell_visible = false;
@@ -368,7 +449,7 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     y = compose_document_tabs(plan, {.y = y, .width = bounds.width}, owner, viewing_flow);
     const ui::layout_rect area{8, y, std::max(1.F, bounds.width - 16),
                                std::max(1.F, bounds.height - y - 30)};
-    workspace_geometry = arrange_workspace(area, state.docks[index]);
+    arrange_workspace_docks(area);
     if (viewing_flow)
     {
         plan.preview = area;
@@ -379,11 +460,15 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     {
         compose_designer(plan);
     }
+    else if (state.active == workspace_mode::view_models && view_models)
+    {
+        compose_view_model_workspace(plan, area);
+    }
     else
     {
         plan.tool = ui::paint_snapshot{};
         const auto help = state.active == workspace_mode::view_models
-                              ? "ViewModel schema authoring is tracked by #211."
+                              ? "Open a writable project catalog to author ViewModels."
                           : state.active == workspace_mode::localization
                               ? "Translation authoring is tracked by #213."
                               : "Open a Flow document to edit the graph.";
@@ -393,21 +478,7 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
         }
     }
 
-    if (bounds.height >= y + 29)
-    {
-        ribbon_row footer{plan, {.y = bounds.height - 26, .width = bounds.width}};
-        const auto width = std::max(1.F, bounds.width - 16);
-        if (status.empty())
-        {
-            footer.add(width, owner + "  |  " + workspace_name);
-        }
-        else
-        {
-            footer.add(width, status, control_kind::none, {}, true, false, {},
-                       accessibility::role::text);
-        }
-    }
-
+    compose_workspace_status(plan, bounds, y, owner, workspace_name);
     return plan;
 }
 } // namespace atlas::editor

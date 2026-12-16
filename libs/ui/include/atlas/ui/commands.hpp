@@ -11,6 +11,7 @@
 #include <memory_resource>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <variant>
 
@@ -79,6 +80,7 @@ enum class property : std::uint8_t
     material_union,      ///< Mix toward the SDF union.
     scroll_x,            ///< Finite requested horizontal scroll offset; requires a scroll owner.
     scroll_y,            ///< Finite requested vertical scroll offset; requires a scroll owner.
+    text,                ///< Immutable UTF-8 caption for host text presentation.
 };
 
 /// @brief Validate a finite numeric value for the given scalar property.
@@ -87,7 +89,8 @@ enum class property : std::uint8_t
 [[nodiscard]] std::string_view property_name(property field) noexcept;
 
 using property_value =
-    std::variant<float, bool, std::monostate>; ///< Monostate restores automatic width/height.
+    std::variant<float, bool, std::monostate,
+                 std::shared_ptr<const std::string>>; ///< Monostate restores automatic size.
 
 /// @brief One admitted absolute write; ordering follows serial production, never worker arrival.
 struct property_write

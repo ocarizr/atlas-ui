@@ -220,6 +220,8 @@ void designer_authoring::observe(const document_session& session)
 
     if (seen_selection_ != session.selected())
     {
+        binding_property_.reset();
+        binding_context_.clear();
         multi_select_ = false;
         selected_ids_.clear();
         expand_selection(session);
@@ -231,6 +233,7 @@ void designer_authoring::observe(const document_session& session)
 void designer_authoring::leave()
 {
     editing_.clear();
+    binding_property_.reset();
     moving_.clear();
     wrap_ = false;
     multi_select_ = false;
@@ -325,24 +328,24 @@ void designer_authoring::append_library(panel_plan& plan, ui::layout_rect bounds
 void designer_authoring::append_hierarchy(panel_plan& plan, ui::layout_rect bounds,
                                           const document_session& session)
 {
-    if (bounds.width < 132 || bounds.height < 84)
+    if (bounds.width < 132 || bounds.height < 110)
     {
         return;
     }
 
-    auto& search = command(plan, {bounds.x + 8, bounds.y + 28, bounds.width - 16, 24},
+    auto& search = command(plan, {bounds.x + 8, bounds.y + 54, bounds.width - 16, 24},
                            "Search hierarchy", "search");
     search.label += editing_ == "search" ? " | " + editor_field_caption(draft_)
                     : search_.empty()    ? ""
                                          : " | " + search_;
     const auto visible = hierarchy_rows(session.document(), collapsed_, search_);
 
-    rows_ = static_cast<std::size_t>(std::max(1.F, (bounds.height - 80) / 26));
+    rows_ = static_cast<std::size_t>(std::max(1.F, (bounds.height - 106) / 26));
     offset_ = std::min(offset_, visible.size() - std::min(rows_, visible.size()));
     for (std::size_t i = offset_; i < std::min(visible.size(), offset_ + rows_); ++i)
     {
         const auto [node, depth, has_children] = visible[i];
-        const auto y = bounds.y + 54 + static_cast<float>(i - offset_) * 26;
+        const auto y = bounds.y + 80 + static_cast<float>(i - offset_) * 26;
         const auto x = bounds.x + 8 + static_cast<float>(std::min(depth, std::size_t{5})) * 8;
         const auto width = bounds.x + bounds.width - 8 - x;
         if (has_children)
@@ -451,7 +454,8 @@ bool designer_authoring::execute(const control_action& action, document_session&
 void designer_authoring::execute_command(std::string_view target, document_session& session,
                                          std::string& status)
 {
-    if (execute_library_command(target, session, status))
+    if (binding_command(target, session, status) ||
+        execute_library_command(target, session, status))
     {
         return;
     }

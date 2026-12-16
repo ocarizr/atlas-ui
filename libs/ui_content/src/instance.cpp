@@ -164,6 +164,6 @@ void instance::write_back(std::string_view id, ui::property property, ui::proper
         throw std::invalid_argument("No authored UI binding for requested property");
     }
 
-    found->second.session->write_back(found->second.token, value);
+    found->second.session->write_back(found->second.token, std::move(value));
 }
 } // namespace atlas::ui_content

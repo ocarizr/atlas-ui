@@ -15,17 +15,34 @@ namespace
 /// @brief Generated Lua names cannot collide with the authored ASCII identifier namespace.
 void bind_script_contexts(local_entry& state)
 {
-    for (const auto& node : state.compiled->value.elements)
+    const auto bind = [&](const std::string& local)
     {
-        if (!node.script || state.script_contexts.contains(node.script->model))
+        if (state.script_contexts.contains(local))
         {
-            continue;
+            return;
         }
 
         const auto name = "@entry/" + std::to_string(state.ticket.session) + "/" +
-                          std::to_string(state.ticket.generation) + "/" + node.script->model;
-        state.script_contexts.emplace(node.script->model, name);
-        state.compiled->control->domain->bind_context(name, state.models.at(node.script->model));
+                          std::to_string(state.ticket.generation) + "/" + local;
+        state.script_contexts.emplace(local, name);
+        state.compiled->control->domain->bind_context(name, state.models.at(local));
+    };
+
+    if (const auto& behavior = state.compiled->value.script)
+    {
+        bind(behavior->script.model);
+        for (const auto& route : behavior->events)
+        {
+            bind(route.model);
+        }
+    }
+
+    for (const auto& node : state.compiled->value.elements)
+    {
+        if (node.script)
+        {
+            bind(node.script->model);
+        }
     }
 }
 
@@ -33,13 +50,28 @@ void bind_script_contexts(local_entry& state)
 void bind_entry_nodes(entry_context& context, const std::shared_ptr<local_entry>& state,
                       const elements& ids)
 {
-    if (!context.item())
+    const auto& compiled = *state->compiled;
+    const bool has_item = context.item().has_value();
+    if (!has_item && !(compiled.standalone && compiled.value.script))
     {
         return;
     }
 
-    const auto& compiled = *state->compiled;
     bind_script_contexts(*state);
+    if (compiled.value.script)
+    {
+        (void)make_widget_behavior(*compiled.value.script, *compiled.control->domain,
+                                   [&](auto name)
+                                   {
+                                       return state->script_contexts.find(name)->second;
+                                   });
+    }
+
+    if (!has_item)
+    {
+        return;
+    }
+
     for (const auto& node : compiled.value.elements)
     {
         std::optional<scripting::instance_handle> script;

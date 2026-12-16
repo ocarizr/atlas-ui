@@ -82,6 +82,8 @@ struct construction
         dispatch_entry_event{}; ///< Scoped owner bridge.
     std::span<const immutable_collection_source>
         immutable_collections{}; ///< Read-only source captures.
+    bool activate_widget_behavior =
+        true; ///< Design preview can inspect models without running Lua.
 };
 
 /// @brief Acquire an authored UI document through a typed catalog mount.

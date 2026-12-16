@@ -217,8 +217,8 @@ void binding_session::write_back(binding_handle token, ui::property_value value)
         throw std::invalid_argument("UI MVVM binding is not a live two-way binding");
     }
 
-    impl_->model->set(
-        record->field,
-        to_model(value, impl_->model->description().type(record->field), record->property));
+    impl_->model->set(record->field,
+                      to_model(std::move(value), impl_->model->description().type(record->field),
+                               record->property));
 }
 } // namespace atlas::ui_mvvm

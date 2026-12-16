@@ -369,7 +369,20 @@ void element_tree::apply(const command_batch& batch)
 
     for (const auto& write : batch.writes())
     {
-        impl_->apply_scalar(write);
+        if (write.field == property::text)
+        {
+            auto& caption = impl_->at(write.target.index).text;
+            const auto& text = std::get<std::shared_ptr<const std::string>>(write.value);
+            if (caption ? *caption != *text : !text->empty())
+            {
+                caption = text;
+                impl_->subtree(write.target.index, false);
+            }
+        }
+        else
+        {
+            impl_->apply_scalar(write);
+        }
     }
 
     impl_->frame = batch.frame();

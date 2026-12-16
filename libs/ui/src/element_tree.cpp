@@ -170,6 +170,14 @@ requested_properties element_tree::requested(element_handle target) const
     return impl_->at(impl_->require(target)).requested;
 }
 
+/// @brief Observe only committed text on the owner thread.
+std::string_view element_tree::text(element_handle target) const
+{
+    impl_->check();
+    const auto& caption = impl_->at(impl_->require(target)).text;
+    return caption ? std::string_view{*caption} : std::string_view{};
+}
+
 /// @brief Invalidation accumulates until explicit acknowledgment.
 invalidation element_tree::dirty(element_handle target) const
 {

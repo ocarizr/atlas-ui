@@ -9,7 +9,8 @@ namespace atlas::scripting
 /// @brief Compile a typed observer with a weak VM owner and retained handler name.
 std::uint64_t
 session::impl::watch(std::variant<mvvm::field_handle, mvvm::action_handle, mvvm::event_handle> slot,
-                     std::string_view handler, std::uint64_t reserved_token)
+                     std::string_view handler, std::uint64_t reserved_token,
+                     std::shared_ptr<mvvm::view_model> source, bool authored)
 {
     check();
     if (!vm || stats.failed || watches.size() == 1024 ||
@@ -23,6 +24,26 @@ session::impl::watch(std::variant<mvvm::field_handle, mvvm::action_handle, mvvm:
     if (!vm->has(handler))
     {
         throw std::invalid_argument("script observer handler is missing");
+    }
+
+    if (!source)
+    {
+        source = model;
+    }
+
+    const auto* event = std::get_if<mvvm::event_handle>(&slot);
+    if (reserved_token && event &&
+        std::ranges::any_of(watches,
+                            [&](const auto& existing)
+                            {
+                                return existing.authored && existing.source == source &&
+                                       existing.event && existing.event->schema == event->schema &&
+                                       existing.event->index == event->index &&
+                                       existing.handler == handler;
+                            }))
+    {
+        // The Lua token owns no registration when the document already delivers this route.
+        return reserved_token;
     }
 
     /// @brief Weak observer prevents the model from extending interpreter lifetime.
@@ -44,15 +65,17 @@ session::impl::watch(std::variant<mvvm::field_handle, mvvm::action_handle, mvvm:
     auto observer = std::make_shared<listener>();
     observer->owner = shared_from_this();
     observer->handler = handler;
+    auto name = std::string{handler};
     watches.reserve(watches.size() + 1);
     const auto token = std::visit(
         [&](auto handle)
         {
-            return model->subscribe(handle, observer);
+            return source->subscribe(handle, observer);
         },
         slot);
     const auto identity = reserved_token ? reserved_token : ++sequence;
-    watches.push_back({identity, token});
+    watches.push_back({identity, token, std::move(source),
+                       event ? std::optional{*event} : std::nullopt, std::move(name), authored});
     return identity;
 }
 
@@ -86,7 +109,7 @@ void session::unwatch(std::uint64_t token)
                                     });
     if (found != impl_->watches.end())
     {
-        impl_->model->unsubscribe(found->token);
+        found->source->unsubscribe(found->token);
         impl_->watches.erase(found);
     }
 }

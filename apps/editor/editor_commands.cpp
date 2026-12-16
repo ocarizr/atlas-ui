@@ -84,6 +84,99 @@ bool editor_view::impl::execute_document(control_kind kind)
     return true;
 }
 
+/// @brief Route ViewModel commands to the active panel and reveal its Designer dock when needed.
+bool editor_view::impl::execute_view_model_action(const control_action& action)
+{
+    if (!workspace_shell || !view_models || action.kind != control_kind::view_model)
+    {
+        return false;
+    }
+
+    if (action.target == "dock-open" || action.target.starts_with("definition:"))
+    {
+        auto next = active_workspace_preferences();
+        auto& docks = next.docks[static_cast<std::size_t>(next.active)];
+        for (auto dock : {workspace_dock::bottom, workspace_dock::content})
+        {
+            if (docks.collapsed(dock))
+            {
+                docks.toggle(dock);
+            }
+        }
+
+        change_workspace(std::move(next));
+        if (action.target.starts_with("definition:"))
+        {
+            view_models->open({assets::parse_id(std::string_view{action.target}.substr(11)),
+                               assets::asset_type::view_model});
+        }
+
+        view_models->docked = true;
+    }
+    else if (action.target == "widget-settings")
+    {
+        view_models->settings = !view_models->settings;
+    }
+    else
+    {
+        view_models->execute(action.target, session().identity());
+    }
+
+    return true;
+}
+
+/// @brief Apply compatibility controls after the specialized owners have had a chance to handle
+/// them.
+void editor_view::impl::execute_element_action(const control_action& action)
+{
+    switch (action.kind)
+    {
+        case control_kind::select:
+            session().select(action.target);
+            break;
+        case control_kind::add_child:
+            if (session().apply(edit_kind::add_child))
+            {
+                page = (session().document().elements.size() - 1) / hierarchy_page_size;
+            }
+            break;
+        case control_kind::remove:
+            (void)session().apply(edit_kind::remove);
+            break;
+        case control_kind::narrower:
+            (void)session().apply(edit_kind::narrower);
+            break;
+        case control_kind::wider:
+            (void)session().apply(edit_kind::wider);
+            break;
+        case control_kind::toggle_visible:
+            (void)session().apply(edit_kind::toggle_visible);
+            break;
+        case control_kind::undo:
+            (void)session().undo();
+            break;
+        case control_kind::redo:
+            (void)session().redo();
+            break;
+        case control_kind::previous:
+            if (page != 0)
+            {
+                --page;
+            }
+            break;
+        case control_kind::next:
+            ++page;
+            break;
+        case control_kind::cycle_tool:
+            cycle_tool();
+            break;
+        case control_kind::none:
+            break;
+        default:
+            throw std::invalid_argument("Unknown editor command");
+    }
+}
+
 /// @brief Dispatch editor operations and preserve active state when persistence or editing fails.
 void editor_view::impl::execute(const control_action& action)
 {
@@ -94,6 +187,16 @@ void editor_view::impl::execute(const control_action& action)
         if (workspace_shell && execute_workspace_shell(action))
         {
             return;
+        }
+
+        if (execute_view_model_action(action))
+        {
+            return;
+        }
+
+        if (view_models && action.kind == control_kind::select)
+        {
+            view_models->settings = false;
         }
 
         if (workspace_shell && workspace_shell->active == workspace_mode::designer &&
@@ -122,52 +225,7 @@ void editor_view::impl::execute(const control_action& action)
             return;
         }
 
-        switch (action.kind)
-        {
-            case control_kind::select:
-                session().select(action.target);
-                break;
-            case control_kind::add_child:
-                if (session().apply(edit_kind::add_child))
-                {
-                    page = (session().document().elements.size() - 1) / hierarchy_page_size;
-                }
-                break;
-            case control_kind::remove:
-                (void)session().apply(edit_kind::remove);
-                break;
-            case control_kind::narrower:
-                (void)session().apply(edit_kind::narrower);
-                break;
-            case control_kind::wider:
-                (void)session().apply(edit_kind::wider);
-                break;
-            case control_kind::toggle_visible:
-                (void)session().apply(edit_kind::toggle_visible);
-                break;
-            case control_kind::undo:
-                (void)session().undo();
-                break;
-            case control_kind::redo:
-                (void)session().redo();
-                break;
-            case control_kind::previous:
-                if (page != 0)
-                {
-                    --page;
-                }
-                break;
-            case control_kind::next:
-                ++page;
-                break;
-            case control_kind::cycle_tool:
-                cycle_tool();
-                break;
-            case control_kind::none:
-                break;
-            default:
-                throw std::invalid_argument("Unknown editor command");
-        }
+        execute_element_action(action);
     }
     catch (const std::exception& error)
     {

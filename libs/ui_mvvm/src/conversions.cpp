@@ -42,6 +42,18 @@ ui::property_value to_ui(const mvvm::view_model& model, mvvm::field_handle field
 ui::property_value to_ui(const mvvm::value& value, ui::property property)
 {
     const auto type = mvvm::type_of(value);
+    if (property == ui::property::text)
+    {
+        if (type != mvvm::value_type::text)
+        {
+            throw std::invalid_argument("UI text requires an MVVM text Field");
+        }
+
+        const auto& text = std::get<std::string>(value);
+        mvvm::validate_text(text, 4096);
+        return std::make_shared<const std::string>(text);
+    }
+
     if (property == ui::property::visible)
     {
         if (type != mvvm::value_type::boolean)
@@ -89,6 +101,11 @@ ui::property_value to_ui(const mvvm::value& value, ui::property property)
 /// @brief Reverse binding has no implicit boolean/string conversions or automatic-size sentinel.
 mvvm::value to_model(ui::property_value value, mvvm::value_type type, ui::property property)
 {
+    if (property == ui::property::text)
+    {
+        throw std::invalid_argument("UI captions do not support write-back");
+    }
+
     if (property == ui::property::visible)
     {
         if (type != mvvm::value_type::boolean || !std::holds_alternative<bool>(value))

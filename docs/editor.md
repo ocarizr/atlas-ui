@@ -70,10 +70,49 @@ Interactive launches use the ribbon by default. Use `--classic-shell` for the pr
   panes, so there are no dock tabs to track.
 - **Tab** and **Shift+Tab** move focus through available commands. **Enter** and
   **Space** activate the focused command. Play, Pause, Step and Stop show their
-  PIE dependency (#91). Open widget script and Open in VS Code remain disabled
-  pending widget-owned Lua routes (#211) and project workspace launching (#105).
-  The animation timeline (#102), ViewModel schema editing (#211), and translation
+  PIE dependency (#91). Source editing and project workspace launching are
+  tracked by #210 and #105. The animation timeline (#102) and translation
   editing (#213) have their own deliveries.
+
+### ViewModel authoring
+
+Open **ViewModels** to create or open a project definition. The source list keeps
+independent drafts. Use the declaration table to select a Field, Action, Event,
+or Collection, then edit its details in the Inspector. Actions and Events have
+ordered typed parameters. Collections have item Fields and initial keyed records.
+The workspace shows the current widget's references and a fitted design preview
+alongside the schema when the window has room. In UI Designer, **Attach ViewModel**
+opens the same drafts in the bottom dock and keeps the current widget selected.
+Use **Checkpoint** and **Recover draft** to store or restore a draft associated
+with the source revision. **Save ViewModel** publishes a catalog revision.
+
+Enter a **Context** name and choose **Attach to current widget** to use a saved
+definition. In the UI Designer, choose **Bind** by Width, Height, Opacity,
+Visible, or Caption. Caption accepts a text Field and shows the resolved text in
+Design Preview. Select a context and a compatible Field. These display
+properties use one-way bindings. The picker exposes the source and the resolved value.
+**Remove binding** restores the authored value. Binding changes use the widget's
+history, and schema edits use the ViewModel's history. A referenced definition
+can save compatible Field defaults and additions. Incompatible changes remain
+in the schema draft for an explicit migration of its consumers.
+
+Select the resolved value in the binding picker to open **Preview only**.
+Use **Edit test value** to try a value of the Field's type, or **Reset to schema
+default** to clear it. Test values affect every binding to that Field in the
+current Design Preview. They leave the widget, ViewModel, and undo histories
+untouched. Rebuilding the preview for an authored change starts from schema
+defaults.
+
+Choose **Widget settings** in the hierarchy to select a catalog Lua script for
+the current document. A route identifies a local context, an Event and a Lua
+handler. The editor lists the ordered Event arguments and validates the route's
+source against the schema. Declare each handler exposed for routing with a
+`---@atlas-handler on_changed` comment in the saved Lua file's leading comments.
+The editor compiles the source without running it, checks the declared names,
+and flags unresolved routes. The runtime checks the actual function in the
+returned table. Open a nested widget's source to edit its routes.
+See [widget behavior persistence](ui_authoring.md#widget-behavior) for the source
+and prepared content formats.
 
 ### Typed UI authoring
 

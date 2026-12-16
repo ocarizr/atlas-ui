@@ -47,8 +47,15 @@ void property_fields(fields& xml, property_binding& data)
         throw std::invalid_argument("Missing UI binding property");
     }
 
-    xml.choice("property", data.binding.target,
-               std::array{"width", "height", "opacity", "visible"});
+    auto target = data.binding.target == ui::property::text
+                      ? std::uint8_t{4}
+                      : static_cast<std::uint8_t>(data.binding.target);
+    xml.choice("property", target, std::array{"width", "height", "opacity", "visible", "text"});
+    if (xml.reading())
+    {
+        data.binding.target = target == 4 ? ui::property::text : static_cast<ui::property>(target);
+    }
+
     xml.choice("mode", data.binding.mode, std::array{"one-way", "two-way"});
 }
 

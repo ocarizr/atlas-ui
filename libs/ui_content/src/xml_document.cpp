@@ -111,6 +111,50 @@ void model_fields(detail::fields& xml, model_context& model)
     xml.reference("asset", model.source, assets::asset_type::view_model);
 }
 
+/// @brief Use the same strict fields in both directions for the widget-level behavior contract.
+void widget_behavior_fields(pugi::xml_node node, widget_behavior& value, bool reading)
+{
+    detail::fields fields{node, reading};
+    fields.reference("asset", value.script.source, assets::asset_type::script);
+    fields.value("model", value.script.model, true);
+    fields.finish();
+    const auto serialize_route = [reading](pugi::xml_node element, widget_event_route& route)
+    {
+        detail::fields xml{element, reading};
+        xml.value("model", route.model, true);
+        xml.value("event", route.event, true);
+        xml.value("handler", route.handler, true);
+        xml.finish();
+        detail::expect_empty(element);
+    };
+
+    if (reading)
+    {
+        for (const auto child : node.children())
+        {
+            if (child.type() == pugi::node_comment)
+            {
+                continue;
+            }
+
+            if (child.type() != pugi::node_element ||
+                std::string_view{child.name()} != "event-route" || value.events.size() == 64)
+            {
+                throw std::invalid_argument("Invalid widget Event route or limit exceeded");
+            }
+
+            serialize_route(child, value.events.emplace_back());
+        }
+    }
+    else
+    {
+        for (auto& route : value.events)
+        {
+            serialize_route(node.append_child("event-route"), route);
+        }
+    }
+}
+
 /// @brief Enforce the version and per-document limits while converting the source.
 document read_document(pugi::xml_node root)
 {
@@ -155,6 +199,11 @@ document read_document(pugi::xml_node root)
                 detail::read_element(node, result.elements.emplace_back(),
                                      result.item_context ? &*result.item_context : nullptr);
             }
+            else if (node.type() == pugi::node_element && name == "widget-behavior" &&
+                     !result.script && std::string_view{root.attribute("version").value()} >= "6")
+            {
+                widget_behavior_fields(node, result.script.emplace(), true);
+            }
             else
             {
                 throw std::invalid_argument("Unexpected UI declaration or document limit exceeded");
@@ -168,19 +217,24 @@ document read_document(pugi::xml_node root)
     }
 
     const std::string_view version = root.attribute("version").value();
-    if (detail::has_generation(result) && version != "3" && version != "4" && version != "5")
+    if (detail::has_generation(result) && version < "3")
     {
         throw std::invalid_argument("generation descriptors require UI XML version 3");
     }
 
-    if (detail::has_virtual_generation(result) && version != "4" && version != "5")
+    if (detail::has_virtual_generation(result) && version < "4")
     {
         throw std::invalid_argument("virtual generation requires UI XML version 4");
     }
 
-    if (detail::has_widget_instances(result) && version != "5")
+    if (detail::has_widget_instances(result) && version < "5")
     {
         throw std::invalid_argument("widget instance placements require UI XML version 5");
+    }
+
+    if (version < "7" && detail::has_text_bindings(result))
+    {
+        throw std::invalid_argument("text bindings require UI XML version 7");
     }
 
     detail::validate(result);
@@ -257,9 +311,12 @@ std::string write_xml(const document& source, const diagnostics::services& sinks
     auto root = xml.append_child("ui");
     detail::write_presentation(root, source.presentation);
     const bool widgets = detail::has_widget_instances(source);
-    if (widgets || detail::has_generation(source))
+    const bool text = detail::has_text_bindings(source);
+    if (text || source.script || widgets || detail::has_generation(source))
     {
-        root.attribute("version").set_value(widgets                                  ? "5"
+        root.attribute("version").set_value(text                                     ? "7"
+                                            : source.script                          ? "6"
+                                            : widgets                                ? "5"
                                             : detail::has_virtual_generation(source) ? "4"
                                                                                      : "3");
         if (!root.attribute("kind"))
@@ -280,6 +337,12 @@ std::string write_xml(const document& source, const diagnostics::services& sinks
     {
         detail::fields fields{root.append_child("model"), false};
         model_fields(fields, model);
+    }
+
+    if (source.script)
+    {
+        auto behavior = *source.script;
+        widget_behavior_fields(root.append_child("widget-behavior"), behavior, false);
     }
 
     for (const auto& element : source.elements)

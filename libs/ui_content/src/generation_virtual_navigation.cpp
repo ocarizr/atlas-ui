@@ -86,7 +86,8 @@ class virtual_generation_handler final : public ui::input_handler
             state_->descendant.clear();
         }
 
-        if (!state_->source || !state_->available)
+        const auto& source = state_->source;
+        if (!source || !state_->available)
         {
             return {};
         }
@@ -113,7 +114,7 @@ class virtual_generation_handler final : public ui::input_handler
             }
 
             state_->pending_index = index;
-            state_->pending = state_->source->item(index);
+            state_->pending = source->item(index);
             return {.stop = true};
         }
 

@@ -101,6 +101,32 @@ class document_session
     /// @brief Apply the same field edit to several elements in one revision.
     bool edit_elements(std::span<const std::string> ids,
                        const std::function<void(ui_content::element&)>& edit);
+    /// @brief Attach a catalog definition to a named document-local context in one edit.
+    bool attach_model(ui_content::model_context context,
+                      std::shared_ptr<streaming::catalog_streamer> mount = {});
+    /// @brief List fields whose defaults fit the runtime property's type and range.
+    [[nodiscard]] std::vector<std::string> compatible_fields(std::string_view context,
+                                                             ui::property property) const;
+    /// @brief Replace a selected element's one-way route while keeping the authored literal.
+    bool set_property_binding(ui::property property, std::string_view context,
+                              std::string_view field);
+    /// @brief Retire the selected element's route and restore its authored literal.
+    bool remove_property_binding(ui::property property);
+    /// @brief Format the selected route's typed preview value or its precise resolution error.
+    [[nodiscard]] std::string
+    property_binding_value(const ui_content::property_binding& route) const;
+    /// @brief Return the local context's declared Events and ordered parameter types.
+    [[nodiscard]] std::vector<mvvm::signal_definition> model_events(std::string_view context) const;
+    /// @brief Read the active design-preview value without editing the schema or widget.
+    [[nodiscard]] mvvm::value preview_value(const ui_content::property_binding& route) const;
+    /// @brief Validate and replace a value in the private preview only.
+    void set_preview_value(std::string_view context, std::string_view field,
+                           const mvvm::value& value);
+    /// @brief Return a preview Field to its saved schema default.
+    void reset_preview_value(std::string_view context, std::string_view field);
+    /// @brief Save a widget-owned behavior draft without executing its Lua source.
+    void set_widget_behavior(std::optional<ui_content::widget_behavior> behavior,
+                             std::shared_ptr<streaming::catalog_streamer> mount = {});
     /// @brief Resolve a stable ID in the current isolated preview.
     [[nodiscard]] ui::element_handle preview_element(std::string_view id) const;
     std::string
@@ -145,6 +171,14 @@ class document_session
   private:
     friend class document_workspace; ///< Workspace-wide palette changes preflight every document.
 
+    /// @brief Scoped values carried from one isolated design preview to its replacement.
+    struct preview_override
+    {
+        std::string_view context; ///< Borrowed widget context name.
+        std::string_view field;   ///< Borrowed schema Field name.
+        mvvm::value value;        ///< Owned test value.
+    };
+
     /// @brief A history entry owns authored values independently from the runtime state.
     struct revision
     {
@@ -157,12 +191,14 @@ class document_session
     [[nodiscard]] std::unique_ptr<ui_content::instance>
     make_preview(const ui_content::document& source,
                  const std::shared_ptr<streaming::catalog_streamer>& mount = {},
-                 std::shared_ptr<ui::palette_context> palette = {});
+                 std::shared_ptr<ui::palette_context> palette = {},
+                 std::span<const preview_override> overrides = {});
     [[nodiscard]] std::uint64_t allocate_revision(); ///< Allocate a fresh persistence identity.
     /// @brief Allocate a new element ID within the current session.
     std::string allocate_element_id(const ui_content::document& source);
     /// @brief Build the preview before replacing the current revision.
-    void publish_edit(ui_content::document source, std::string selected);
+    void publish_edit(ui_content::document source, std::string selected,
+                      std::shared_ptr<streaming::catalog_streamer> mount = {});
     /// @brief Publish a validated authored candidate and report rejected values.
     bool publish_hierarchy(ui_content::document source, std::string selected);
     const std::uint64_t identity_;     ///< Stable owner identity independent of local revisions.

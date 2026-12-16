@@ -48,7 +48,7 @@ ui::tree_limits tree_limits(const document& source, const construction& options)
     ui::tree_limits limits;
     limits.max_elements = static_cast<std::uint32_t>(element_capacity(source, options));
     limits.commands.max_commands =
-        std::min(std::max(limits.commands.max_commands, std::size_t{limits.max_elements} * 4),
+        std::min(std::max(limits.commands.max_commands, std::size_t{limits.max_elements} * 5),
                  std::size_t{65536});
     return limits;
 }
@@ -149,6 +149,17 @@ void instance::impl::bind_elements(const document& source, const construction& o
     }
 
     std::set<assets::asset_id> registered;
+    if (options.activate_widget_behavior && source.script)
+    {
+        detail::register_behavior_source(source.script->script.source, *domain, registered,
+                                         options);
+        (void)detail::make_widget_behavior(*source.script, *domain,
+                                           [](auto name)
+                                           {
+                                               return std::string{name};
+                                           });
+    }
+
     detail::material_sources materials{options};
     std::size_t event_count = 0;
     for (const auto& node : source.elements)
