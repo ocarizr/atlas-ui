@@ -17,11 +17,20 @@ struct source_asset
     std::string text;           ///< Owned text bytes supplied by the storage boundary.
 };
 
+/// @brief Route one typed Event to a named handler on the owning behavior instance.
+struct event_route
+{
+    std::string context; ///< Registered model context that emits the Event.
+    std::string event;   ///< Schema Event name.
+    std::string handler; ///< Function in the loaded behavior's handler table.
+};
+
 /// @brief Bind a behavior revision to one named model context without a per-model native class.
 struct behavior_spec
 {
-    std::string source;  ///< Catalog identity of the behavior entry source.
-    std::string context; ///< Registered ViewModel name.
+    std::string source;                ///< Catalog identity of the behavior entry source.
+    std::string context;               ///< Registered ViewModel name.
+    std::vector<event_route> events{}; ///< Ordered authored routes retained across lifecycle edits.
 };
 
 /// @brief Nonreused domain/registration identity and generation checked before Lua access.
@@ -160,6 +169,8 @@ class domain
     domain_statistics inspect() const;       ///< Observe aggregate interpreter usage.
     void shutdown(); ///< Idempotently cancel instances; independent domains remain active.
   private:
+    /// @brief Install or validate the authored subscriptions for a private behavior generation.
+    void install_event_routes(session& behavior, const behavior_spec& spec, bool active);
     class impl; ///< Catalog, instance ordering and the shared physical interpreter.
     std::unique_ptr<impl> impl_; ///< No dependency on UI, renderer, storage or scheduler.
 };

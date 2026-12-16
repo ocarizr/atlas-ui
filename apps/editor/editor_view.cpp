@@ -271,6 +271,8 @@ void editor_view::bind_assets(asset_repository& repository, std::filesystem::pat
                 }
             }),
         impl_->sinks);
+    impl_->view_models = std::make_unique<view_model_panel>(repository, impl_->jobs, impl_->sinks,
+                                                            impl_->flow_mount);
     impl_->assets = std::make_unique<asset_panel>(repository, std::move(root));
     impl_->chrome.reset();
 }

@@ -4,6 +4,13 @@
 
 namespace atlas::editor
 {
+/// @brief Report unavailable native persistence on the portable application target.
+assets::asset_ref save_view_model_asset(asset_repository&, std::string_view, std::string_view,
+                                        std::optional<assets::asset_ref>)
+{
+    throw std::logic_error("ViewModel source persistence requires a native asset store");
+}
+
 /// @brief Project selection requires native window integration.
 std::filesystem::path default_project_location()
 {

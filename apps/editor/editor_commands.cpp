@@ -96,6 +96,46 @@ void editor_view::impl::execute(const control_action& action)
             return;
         }
 
+        if (workspace_shell && view_models && action.kind == control_kind::view_model)
+        {
+            if (action.target == "dock-open" || action.target.starts_with("definition:"))
+            {
+                auto next = active_workspace_preferences();
+                auto& docks = next.docks[static_cast<std::size_t>(next.active)];
+                for (auto dock : {workspace_dock::bottom, workspace_dock::content})
+                {
+                    if (docks.collapsed(dock))
+                    {
+                        docks.toggle(dock);
+                    }
+                }
+
+                change_workspace(std::move(next));
+                if (action.target.starts_with("definition:"))
+                {
+                    view_models->open({assets::parse_id(std::string_view{action.target}.substr(11)),
+                                       assets::asset_type::view_model});
+                }
+
+                view_models->docked = true;
+            }
+            else if (action.target == "widget-settings")
+            {
+                view_models->settings = !view_models->settings;
+            }
+            else
+            {
+                view_models->execute(action.target, session().identity());
+            }
+
+            return;
+        }
+
+        if (view_models && action.kind == control_kind::select)
+        {
+            view_models->settings = false;
+        }
+
         if (workspace_shell && workspace_shell->active == workspace_mode::designer &&
             designer.execute(action, session(), status))
         {

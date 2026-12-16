@@ -5,6 +5,11 @@
 
 namespace atlas::editor
 {
+/// @brief Publish canonical ViewModel XML as a new source or revision of a catalog asset.
+[[nodiscard]] assets::asset_ref save_view_model_asset(asset_repository& repository,
+                                                      std::string_view destination,
+                                                      std::string_view xml,
+                                                      std::optional<assets::asset_ref> previous);
 /// @brief Open or initialize a writable editor-owned typed content origin.
 [[nodiscard]] std::unique_ptr<asset_repository>
 open_asset_repository(const std::filesystem::path& root, jobs::job_system& jobs,

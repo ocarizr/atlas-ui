@@ -111,8 +111,15 @@ void editor_view::impl::compose_designer(panel_plan& plan)
         designer.append_hierarchy(panels, regions.hierarchy, session());
         const auto resolved = layout.update(session().preview(), panels.preview);
         plan.preview_selection = session().preview_element(session().selected());
-        designer.append_inspector(panels, regions.inspector, session(),
-                                  resolved.find(plan.preview_selection));
+        if (view_models && view_models->settings)
+        {
+            view_models->append_widget_settings(panels, regions.inspector, session());
+        }
+        else
+        {
+            designer.append_inspector(panels, regions.inspector, session(),
+                                      resolved.find(plan.preview_selection));
+        }
     }
 
     panels.palette = plan.palette;
@@ -123,7 +130,7 @@ void editor_view::impl::compose_designer(panel_plan& plan)
         {
             workspace_accessibility_fields.append(panels, session(), true);
         }
-        else
+        else if (!view_models || !view_models->settings)
         {
             compose_inspectors(panels);
             if (project_palettes && !generation_fields.visible && !accessibility_fields.visible &&
@@ -147,6 +154,17 @@ void editor_view::impl::compose_designer(panel_plan& plan)
 
     dock_header(plan, regions.library, "Element Library");
     dock_header(plan, regions.hierarchy, "Hierarchy");
+    if (!accessibility && view_models && regions.hierarchy.width >= 132.F &&
+        regions.hierarchy.height >= 110.F)
+    {
+        plan.controls.push_back({.bounds = {regions.hierarchy.x + 8.F, regions.hierarchy.y + 28.F,
+                                            regions.hierarchy.width - 16.F, 24.F},
+                                 .color = surface,
+                                 .label = "Widget settings",
+                                 .action = {control_kind::view_model, "widget-settings"},
+                                 .selected = view_models->settings});
+    }
+
     dock_header(plan, regions.preview, accessibility ? "Accessibility preview" : "Design Preview");
     dock_header(plan, regions.inspector, inspector_has_header ? "" : "Inspector");
     dock_header(plan, regions.content, "Content Browser");
@@ -159,7 +177,11 @@ void editor_view::impl::compose_designer(panel_plan& plan)
     }
 
     dock_detail(plan, regions.animations, 29, "Timeline authoring is unavailable");
-    if (assets)
+    if (view_models && view_models->docked && !accessibility)
+    {
+        view_models->append(plan, regions.content, session(), true);
+    }
+    else if (assets)
     {
         assets->append_dock(plan, regions.content);
     }

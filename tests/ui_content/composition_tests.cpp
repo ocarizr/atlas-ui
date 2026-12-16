@@ -163,6 +163,34 @@ TEST_F(composition_fixture, StreamedAndGeneratedModelsHaveEquivalentWiring)
     exercise(*cooked, jobs);
 }
 
+/// @brief The whole-widget script receives its local Event without an input handler on the root.
+TEST_F(composition_fixture, WidgetBehaviorRoutesAreLocalToEachComposedInstance)
+{
+    auto source = load(ui_asset, {*storage});
+    for (auto& element : source.elements)
+    {
+        element.script.reset();
+    }
+
+    source.script = widget_behavior{{script_asset, "hud"}, {{"hud", "closed", "tick"}}};
+    auto first = instance::build(source, {*storage});
+    auto sibling = instance::build(source, {*storage});
+    first->begin_models(2);
+    sibling->begin_models(2);
+    auto& emitter = first->model("hud");
+    emitter.emit(emitter.description().event("closed"));
+    emitter.flush();
+    EXPECT_EQ(emitter.integer(emitter.description().field("xp")), 8);
+    auto& other = sibling->model("hud");
+    EXPECT_EQ(other.integer(other.description().field("xp")), 7);
+
+    source.script->events.front().handler = "unregistered";
+    EXPECT_THROW((void)instance::build(source, {*storage}), std::invalid_argument);
+    ui_content::construction design{*storage};
+    design.activate_widget_behavior = false;
+    EXPECT_NO_THROW((void)instance::build(source, design));
+}
+
 /// @brief Removing a live element never redirects its authored ID to another slot.
 TEST_F(composition_fixture, RemovedElementDoesNotResolveAfterReplacement)
 {

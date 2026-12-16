@@ -236,6 +236,11 @@ class session::impl : public std::enable_shared_from_this<session::impl>
     {
         std::uint64_t id;         ///< Lifetime session watch token.
         mvvm::subscription token; ///< Model subscription to release before VM teardown.
+        std::shared_ptr<mvvm::view_model> source; ///< Exact emitter, possibly another context.
+        std::optional<mvvm::event_handle> event;  ///< Authored route deduplication identity.
+        /// @brief Handler identity used to recognize matching Lua subscriptions.
+        std::string handler;
+        bool authored; ///< Authored routes cannot be retired using script-owned tokens.
     };
 
     std::vector<watch_entry> watches;                      ///< At most 1024 retained registrations.
@@ -256,8 +261,9 @@ class session::impl : public std::enable_shared_from_this<session::impl>
                                   const result_validator& validate = {});
     std::uint64_t
     watch(std::variant<mvvm::field_handle, mvvm::action_handle, mvvm::event_handle> slot,
-          std::string_view handler,
-          std::uint64_t reserved_token = 0); ///< Resolve and retain a weak VM observer.
-    void synchronize_listeners();            ///< Commit a bounded batch outside every model flush.
+          std::string_view handler, std::uint64_t reserved_token = 0,
+          std::shared_ptr<mvvm::view_model> source = {},
+          bool authored = false); ///< Resolve and retain a weak VM observer.
+    void synchronize_listeners(); ///< Commit a bounded batch outside every model flush.
 };
 } // namespace atlas::scripting

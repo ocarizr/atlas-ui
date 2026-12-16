@@ -37,7 +37,7 @@ void session::impl::synchronize_listeners()
                                       });
             if (found != watches.end())
             {
-                model->unsubscribe(found->token);
+                found->source->unsubscribe(found->token);
                 watches.erase(found);
             }
         }
@@ -59,9 +59,9 @@ void session::impl::synchronize_listeners()
                                   {
                                       return item.id == change.token;
                                   });
-        if (found != watches.end())
+        if (found != watches.end() && !found->authored)
         {
-            model->unsubscribe(found->token);
+            found->source->unsubscribe(found->token);
             watches.erase(found);
         }
     }

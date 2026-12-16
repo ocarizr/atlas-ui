@@ -1,5 +1,6 @@
 /** @file @brief Workspace ribbon input, document ownership and dock walkthroughs. */
 #include "../../../streaming/temporary_assets.hpp"
+#include "asset_files.hpp"
 #include "workspace_shell_test.hpp"
 
 namespace atlas::editor::tests
@@ -490,6 +491,41 @@ TEST_F(workspace_shell_test, WorkspaceRibbonPreservesIndependentDrafts)
     invoke("second.xml");
     EXPECT_EQ(documents.active_id(), second);
     EXPECT_FALSE(documents.active().can_undo());
+}
+
+/// @brief Save and attach a typed definition through the same controls used by the editor.
+TEST_F(workspace_shell_test, ViewModelsWorkspaceSavesAttachesAndKeepsWidgetSelection)
+{
+    streaming::tests::temporary_assets directory;
+    const auto root = directory.path().parent_path();
+    auto repository = open_asset_repository(root, jobs, {});
+    view->bind_assets(*repository, root);
+    documents.active().select("element_0");
+    frame();
+    invoke("Workspace");
+    invoke("ViewModels");
+    invoke("New ViewModel");
+    invoke("Add declaration");
+    edit_field("Name | field_1", U"shown");
+    invoke("Save ViewModel");
+    ASSERT_EQ(repository->browse(assets::asset_type::view_model).size(), 1U);
+    EXPECT_FALSE(documents.active().dirty());
+    invoke("Attach to current widget");
+    ASSERT_EQ(documents.active().document().models.size(), 1U);
+    EXPECT_EQ(documents.active().document().models.front().name, "view_model");
+    EXPECT_EQ(documents.active().selected(), "element_0");
+    EXPECT_EQ(documents.active().compatible_fields("view_model", ui::property::visible),
+              (std::vector<std::string>{"shown"}));
+    const auto revision = documents.active().revision_id();
+    edit_field("Default | false", U"true");
+    invoke("Save ViewModel");
+    EXPECT_EQ(repository->browse(assets::asset_type::view_model).front().record.revision, 2U);
+    EXPECT_EQ(documents.active().revision_id(), revision);
+    edit_field("Name | shown", U"renamed");
+    invoke("Save ViewModel");
+    EXPECT_EQ(repository->browse(assets::asset_type::view_model).front().record.revision, 2U);
+    EXPECT_TRUE(node("Save ViewModel").enabled);
+    view.reset();
 }
 
 /// @brief A workspace round trip restores a logical focus target after the chrome is rebuilt.

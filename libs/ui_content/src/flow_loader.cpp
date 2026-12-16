@@ -243,6 +243,11 @@ class stream_load final : public flow_load
             }
         }
 
+        if (authored.script)
+        {
+            enqueue(authored.script->script.source);
+        }
+
         for (const auto& element : authored.elements)
         {
             if (element.script)

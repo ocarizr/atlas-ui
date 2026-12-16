@@ -2,10 +2,49 @@
 #include "domain_state.hpp"
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <stdexcept>
 
 namespace atlas::scripting
 {
+/// @brief Resolve each authored Event and validate its handler before activating the generation.
+void domain::install_event_routes(session& behavior, const behavior_spec& spec, bool active)
+{
+    if (spec.events.size() > 64)
+    {
+        throw std::invalid_argument("Too many authored behavior Event routes");
+    }
+
+    std::set<std::tuple<const mvvm::view_model*, std::uint32_t, std::string_view>> seen;
+    for (const auto& route : spec.events)
+    {
+        try
+        {
+            const auto& model = impl_->contexts.at(route.context);
+            const auto slot = model->description().event(route.event);
+            if (!seen.emplace(model.get(), slot.index, route.handler).second)
+            {
+                throw std::invalid_argument("Duplicate authored Event route");
+            }
+
+            if (active)
+            {
+                (void)behavior.impl_->watch(slot, route.handler, 0, model, true);
+            }
+            else if (!behavior.impl_->vm->has(route.handler))
+            {
+                throw std::invalid_argument("Declared handler is missing");
+            }
+        }
+        catch (const std::logic_error& error)
+        {
+            throw std::invalid_argument("Behavior " + spec.source + " route " + route.context +
+                                        "." + route.event + " -> " + route.handler + ": " +
+                                        error.what());
+        }
+    }
+}
+
 /// @brief Append a logical context while sharing the domain's single physical interpreter.
 instance_handle domain::create(behavior_spec spec)
 {
@@ -31,6 +70,7 @@ instance_handle domain::create(behavior_spec spec)
     behavior->impl_->script_owner = {impl_->identity, impl_->sequence + 1, 0};
     behavior->impl_->bindings = impl_->snapshot();
     behavior->load(source->second->text, source->second->source_name);
+    install_event_routes(*behavior, spec, true);
     if (impl_->frame)
     {
         behavior->begin_frame(impl_->frame);
@@ -61,6 +101,7 @@ instance_handle domain::reload(instance_handle instance)
     candidate->impl_->bindings = impl_->snapshot();
     candidate->impl_->sequence = entry.behavior->impl_->sequence;
     candidate->load(source->text, source->source_name);
+    install_event_routes(*candidate, entry.spec, entry.enabled);
     if (impl_->frame && entry.enabled)
     {
         candidate->begin_frame(impl_->frame);
@@ -117,6 +158,17 @@ void domain::set_enabled(instance_handle instance, bool enabled)
         if (impl_->frame && entry.behavior->inspect().frame < impl_->frame)
         {
             entry.behavior->begin_frame(impl_->frame);
+        }
+
+        try
+        {
+            install_event_routes(*entry.behavior, entry.spec, true);
+        }
+        catch (...)
+        {
+            entry.behavior->impl_->detach();
+            entry.behavior->impl_->mail->close();
+            throw;
         }
     }
 

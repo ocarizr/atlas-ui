@@ -5,6 +5,13 @@
 
 namespace atlas::ui_content::detail
 {
+/// @brief Register the exact mounted Lua source once in a candidate domain.
+void register_behavior_source(assets::asset_ref source, scripting::domain& domain,
+                              std::set<assets::asset_id>& registered, const construction& options);
+/// @brief Initialize a widget-owned registration using only contexts local to that instance.
+[[nodiscard]] scripting::instance_handle
+make_widget_behavior(const widget_behavior& behavior, scripting::domain& domain,
+                     const std::function<std::string(std::string_view)>& context_name);
 /// @brief Build one per-element registration while retaining declaration order.
 [[nodiscard]] std::shared_ptr<ui::input_handler>
 make_handler(const element& node, const model_map& models,

@@ -2,6 +2,7 @@
  * reads. */
 #include "generation_compiler.hpp"
 #include "document_validation.hpp"
+#include "routes.hpp"
 #include "storage.hpp"
 #include <atlas/mvvm_content/document.hpp>
 
@@ -37,6 +38,11 @@ generation_compiler::generation_compiler(const document& source, const construct
         }
     }
 
+    if (options.activate_widget_behavior && source.script)
+    {
+        registered_.insert(source.script->script.source.id);
+    }
+
     for (const auto& context : source.models)
     {
         schemas_.emplace(context.source, models.at(context.name)->description());
@@ -55,6 +61,11 @@ generation_compiler::generation_compiler(const document& source, const construct
 
         auto value = found == prepared.end() ? load(reference, options) : *found->second.value;
         validate(value);
+        if (!options.activate_widget_behavior)
+        {
+            value.script.reset();
+        }
+
         validate_presentation(value.presentation, assets::asset_type::widget);
         if (value.focus_input)
         {
@@ -183,6 +194,7 @@ std::shared_ptr<compiled_entry> generation_compiler::compile_placement(const ele
         throw std::invalid_argument("widget requires a collection item: " + host.id);
     }
 
+    output->standalone = true;
     prepare(*output, output->value);
     return output;
 }
@@ -271,15 +283,15 @@ void generation_compiler::prepare(compiled_entry& output, const document& source
         {
             const auto stamp = options_.storage.stamp(node.script->source);
             dependencies.emplace(node.script->source, stamp);
-            if (registered_.insert(node.script->source.id).second)
-            {
-                const auto name = assets::format_id(node.script->source.id);
-                control_->domain->register_source(
-                    {name, stamp.revision, "@" + name + ".lua",
-                     acquire(options_.storage.describe(node.script->source),
-                             scripting::session_limits{}.max_source_bytes, options_)});
-            }
+            register_behavior_source(node.script->source, *control_->domain, registered_, options_);
         }
+    }
+
+    if (const auto& behavior = output.value.script)
+    {
+        const auto reference = behavior->script.source;
+        dependencies.emplace(reference, options_.storage.stamp(reference));
+        register_behavior_source(reference, *control_->domain, registered_, options_);
     }
 }
 } // namespace atlas::ui_content::detail

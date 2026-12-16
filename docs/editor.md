@@ -70,10 +70,35 @@ Interactive launches use the ribbon by default. Use `--classic-shell` for the pr
   panes, so there are no dock tabs to track.
 - **Tab** and **Shift+Tab** move focus through available commands. **Enter** and
   **Space** activate the focused command. Play, Pause, Step and Stop show their
-  PIE dependency (#91). Open widget script and Open in VS Code remain disabled
-  pending widget-owned Lua routes (#211) and project workspace launching (#105).
-  The animation timeline (#102), ViewModel schema editing (#211), and translation
+  PIE dependency (#91). Source editing and project workspace launching are
+  tracked by #210 and #105. The animation timeline (#102) and translation
   editing (#213) have their own deliveries.
+
+### ViewModel authoring
+
+Open **ViewModels** to create or open a project definition. The source list keeps
+independent drafts. Use the declaration table to select a Field, Action, Event,
+or Collection, then edit its details in the Inspector. Actions and Events have
+ordered typed parameters. Collections have item Fields and initial keyed records.
+Use **Checkpoint** and **Recover draft** to store or restore a draft associated
+with the source revision. **Save ViewModel** publishes a catalog revision.
+
+Enter a **Context** name and choose **Attach to current widget** to use a saved
+definition. In the UI Designer, choose **Bind** by Width, Height, Opacity, or
+Visible. Select a context and a compatible Field. New bindings are one-way for
+these display properties. The picker exposes the source and the resolved value.
+**Remove binding** restores the authored value. Binding changes use the widget's
+history, and schema edits use the ViewModel's history. A referenced definition
+can save compatible Field defaults and additions. Incompatible changes remain
+in the schema draft for an explicit migration of its consumers.
+
+Choose **Widget settings** in the hierarchy to select a catalog Lua script for
+the current document. A route identifies a local context, an Event and a Lua
+handler. The editor lists the ordered Event arguments and validates the route's
+source against the schema. The runtime validates the named function when it
+loads the widget behavior. Open a nested widget's source to edit its routes.
+See [widget behavior persistence](ui_authoring.md#widget-behavior) for the source
+and prepared content formats.
 
 ### Typed UI authoring
 

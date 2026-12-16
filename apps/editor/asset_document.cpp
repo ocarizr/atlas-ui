@@ -75,10 +75,25 @@ document_session::make_preview(const ui_content::document& source,
                                              options_.widgets,
                                              options_.generation,
                                              options_.dispatch_entry_event,
-                                             options_.immutable_collections};
+                                             options_.immutable_collections,
+                                             false};
     try
     {
-        return ui_content::instance::build(widget_preview(source), effective);
+        auto preview = ui_content::instance::build(widget_preview(source), effective);
+        if (std::ranges::any_of(source.elements,
+                                [](const auto& node)
+                                {
+                                    return !node.properties.empty();
+                                }))
+        {
+            preview->begin_models(2);
+            auto& tree = preview->tree();
+            tree.commands().begin_frame(2);
+            preview->synchronize();
+            tree.apply(tree.commands().seal());
+        }
+
+        return preview;
     }
     catch (const std::out_of_range&)
     {

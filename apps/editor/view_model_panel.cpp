@@ -1,0 +1,525 @@
+/** @file @brief Catalog-backed ViewModel drafts, source navigation and editor controls. */
+#include "view_model_panel.hpp"
+#include "asset_files.hpp"
+#include "document_file.hpp"
+#include <algorithm>
+#include <atlas/mvvm_content/document.hpp>
+#include <atlas/ui_mvvm/item_binding.hpp>
+
+namespace atlas::editor
+{
+namespace
+{
+/// @brief Catalog type of every schema source.
+constexpr auto model_type = assets::asset_type::view_model;
+/// @brief Opaque workspace background.
+constexpr std::array<float, 4> surface{0.075F, 0.105F, 0.15F, 1.F};
+/// @brief Interactive row background.
+constexpr std::array<float, 4> button{0.14F, 0.21F, 0.30F, 1.F};
+
+/// @brief Preserve every previously admitted property range for a default-only revision.
+bool admits(const mvvm::value& value, ui::property property)
+{
+    try
+    {
+        (void)ui_mvvm::convert_property(value, property);
+        return true;
+    }
+    catch (const std::invalid_argument&)
+    {
+        return false;
+    }
+}
+
+/// @brief Consumers identify fields by name and type. Default updates keep their valid ranges.
+bool preserves_field_contracts(const mvvm::definition& before, const mvvm::definition& after)
+{
+    for (const auto& field : before.fields)
+    {
+        const auto next =
+            std::ranges::find(after.fields, field.name, &mvvm::field_definition::name);
+        if (next == after.fields.end() || next->initial.index() != field.initial.index())
+        {
+            return false;
+        }
+
+        for (auto property : {ui::property::width, ui::property::height, ui::property::opacity,
+                              ui::property::visible})
+        {
+            if (admits(field.initial, property) && !admits(next->initial, property))
+            {
+                return false;
+            }
+        }
+    }
+
+    // Signal signatures and collection contracts require an explicit consumer migration.
+    auto protocols_before = before;
+    auto protocols_after = after;
+    protocols_before.fields.clear();
+    protocols_after.fields.clear();
+    return mvvm_content::write_xml(protocols_before) == mvvm_content::write_xml(protocols_after);
+}
+} // namespace
+
+/// @brief Retain the project's storage and mount services.
+view_model_panel::view_model_panel(
+    asset_repository& repository, jobs::job_system& jobs, diagnostics::services sinks,
+    std::function<std::shared_ptr<streaming::catalog_streamer>()> mount)
+    : repository_{repository}, jobs_{jobs}, sinks_{std::move(sinks)}, mount_{std::move(mount)}
+{
+}
+
+/// @brief Pair a rendered command with its owner action.
+void view_model_panel::command(panel_plan& plan, ui::layout_rect row, std::string label,
+                               std::string id, operation activate, bool enabled)
+{
+    commands_.emplace(id, std::move(activate));
+    plan.controls.push_back({.bounds = row,
+                             .color = button,
+                             .label = std::move(label),
+                             .action = {control_kind::view_model, std::move(id)},
+                             .enabled = enabled});
+}
+
+/// @brief Create a bounded text entry for a typed field.
+void view_model_panel::field(panel_plan& plan, ui::layout_rect row, std::string label,
+                             std::string value, std::string id, edit apply)
+{
+    label += " | " + (editing_ == id ? std::string{text_.value()} : value);
+    command(plan, row, std::move(label), id,
+            [this, id, value = std::move(value), apply = std::move(apply)]
+            {
+                text_.begin(value);
+                text_.select_all();
+                editing_ = id;
+                apply_ = apply;
+            });
+}
+
+/// @brief Reset schema-specific selection when changing documents.
+void view_model_panel::reset_selection()
+{
+    row_ = member_ = record_ = 0;
+    context_.clear();
+    editing_.clear();
+    apply_ = {};
+}
+
+/// @brief Open a streamed source or focus its existing draft.
+void view_model_panel::open(assets::asset_ref reference)
+{
+    const auto found = std::ranges::find(drafts_, reference, &draft::reference);
+    if (found != drafts_.end())
+    {
+        active_ = static_cast<std::size_t>(found - drafts_.begin());
+    }
+    else
+    {
+        if (drafts_.size() == 16)
+        {
+            throw std::length_error("ViewModel document capacity reached");
+        }
+
+        const auto rows = repository_.browse(model_type);
+        const auto asset =
+            std::ranges::find_if(rows,
+                                 [reference](const auto& row)
+                                 {
+                                     return row.record.reference == reference && !row.missing;
+                                 });
+        if (asset == rows.end())
+        {
+            throw std::invalid_argument("ViewModel source is unavailable");
+        }
+
+        const auto bytes =
+            read_editor_source(repository_.locate(asset->record.source), jobs_, sinks_);
+        drafts_.push_back({view_model_document{mvvm_content::parse_xml(bytes), true},
+                           asset->record.source.path, reference, asset->record.revision});
+        active_ = drafts_.size() - 1;
+    }
+
+    reset_selection();
+}
+
+/// @brief Borrow the active schema for composition.
+const mvvm::definition& view_model_panel::definition() const
+{
+    return drafts_.at(active_).document.definition();
+}
+
+/// @brief Mutate a private source and publish it after validation.
+void view_model_panel::change(const std::function<void(mvvm::definition&)>& update)
+{
+    auto next = definition();
+    update(next);
+    drafts_.at(active_).document.replace(std::move(next));
+}
+
+/// @brief Resolve a revision-specific checkpoint in the schema root.
+std::filesystem::path view_model_panel::recovery_path() const
+{
+    const auto& draft = drafts_.at(active_);
+    auto destination = draft.destination;
+    if (draft.reference)
+    {
+        auto id = assets::format_id(draft.reference->id);
+        std::ranges::replace(id, ':', '_');
+        destination = id + "_" + std::to_string(draft.saved_revision);
+    }
+
+    return repository_.locate(
+        {std::string{assets::format_type(model_type)}, destination + ".atlas-recovery.xml"});
+}
+
+/// @brief Persist a schema after validating revision and consumer constraints.
+void view_model_panel::save(document_session& widget)
+{
+    auto& active = drafts_.at(active_);
+    if (!active.document.dirty())
+    {
+        return;
+    }
+
+    if (!std::string_view{active.destination}.ends_with(".xml"))
+    {
+        throw std::invalid_argument("Enter a project-relative .xml destination");
+    }
+
+    if (active.reference)
+    {
+        const auto sources = repository_.snapshot().document().records;
+        const auto previous =
+            std::ranges::find(sources, *active.reference, &assets::asset_record::reference);
+        if (previous == sources.end() || previous->revision != active.saved_revision)
+        {
+            throw std::invalid_argument(
+                "The saved ViewModel revision changed while this draft was open");
+        }
+
+        if (widget_references_ || !repository_.dependents(*active.reference).empty())
+        {
+            const auto path = repository_.locate(previous->source);
+            const auto prior = mvvm_content::parse_xml(read_editor_source(path, jobs_, sinks_));
+            if (!preserves_field_contracts(prior, definition()))
+            {
+                throw std::invalid_argument(
+                    "Schema migration required. Review References. The draft remains unsaved.");
+            }
+        }
+    }
+
+    active.reference = save_view_model_asset(
+        repository_, active.destination, mvvm_content::write_xml(definition()), active.reference);
+    active.document.mark_saved();
+    active.saved_revision = repository_.snapshot().resolve(*active.reference).revision;
+    status_ = "ViewModel saved";
+    if (widget_references_)
+    {
+        try
+        {
+            widget.refresh_assets(mount_());
+        }
+        catch (const std::exception& error)
+        {
+            status_ += std::string{" | Preview refresh failed: "} + error.what();
+        }
+    }
+}
+
+/// @brief Dispatch commands outside the input tree callbacks.
+void view_model_panel::execute(std::string_view name, std::uint64_t document_owner)
+{
+    try
+    {
+        status_.clear();
+        if (const auto found = commands_.find(name);
+            command_owner_ == document_owner && found != commands_.end())
+        {
+            found->second();
+        }
+    }
+    catch (const std::exception& error)
+    {
+        status_ = error.what();
+    }
+}
+
+/// @brief Discard commands from the previous chrome composition.
+void view_model_panel::begin_panel_frame()
+{
+    commands_.clear();
+    command_owner_ = 0;
+}
+
+/// @brief Consume committed Unicode and explicit draft submission.
+bool view_model_panel::input(std::span<const input::event> events)
+{
+    if (editing_.empty() || events.empty())
+    {
+        return false;
+    }
+
+    for (const auto& event : events)
+    {
+        if (editing_.empty())
+        {
+            break;
+        }
+
+        if (event.kind == input::event_kind::text_input)
+        {
+            (void)text_.append(static_cast<char32_t>(event.control));
+        }
+        else if (event.kind == input::event_kind::focus_lost ||
+                 event.kind == input::event_kind::source_reset)
+        {
+            editing_.clear();
+        }
+        else if (event.device.kind == input::device_kind::keyboard &&
+                 event.kind == input::event_kind::control_changed && event.value.x != 0)
+        {
+            switch (event.control)
+            {
+                case 8:
+                    text_.backspace();
+                    break;
+                case 27:
+                    editing_.clear();
+                    break;
+                case 13:
+                    try
+                    {
+                        apply_(text_.value());
+                        editing_.clear();
+                        status_.clear();
+                    }
+                    catch (const std::exception& error)
+                    {
+                        status_ = error.what();
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    return true;
+}
+
+/// @brief Compose source, declaration and Inspector columns using the shared workspace chrome.
+void view_model_panel::append(panel_plan& plan, ui::layout_rect area, document_session& widget,
+                              bool compact)
+{
+    command_owner_ = widget.identity();
+    if (area.width < 450.F || area.height < 84.F)
+    {
+        return;
+    }
+
+    plan.controls.push_back({area, surface, {}});
+    plan.stone_frames.push_back(area);
+    const auto width = (area.width - 24.F) / 4.F;
+    const auto top = area.y + 5.F;
+    const auto outline = area.x + 5.F;
+    const auto table = outline + width + 5.F;
+    const auto inspector = table + width * 2.F + 5.F;
+    command(plan, {outline, top, width, 23}, "New ViewModel", "new",
+            [this]
+            {
+                if (drafts_.size() == 16)
+                {
+                    throw std::length_error("ViewModel document capacity reached");
+                }
+
+                drafts_.push_back({view_model_document{{"view_model"}}, "view_model.xml", {}});
+                active_ = drafts_.size() - 1;
+                tab_ = tab::fields;
+                reset_selection();
+            });
+
+    auto y = top + 26.F;
+    const auto capacity = static_cast<std::size_t>(std::max(1.F, (area.height - 84.F) / 26.F));
+    const auto sources = repository_.browse(model_type);
+    const auto count = drafts_.size() + sources.size();
+    const auto pages = std::max(std::size_t{1}, (count + capacity - 1) / capacity);
+    source_page_ %= pages;
+    for (auto index = source_page_ * capacity;
+         index < std::min(count, (source_page_ + 1) * capacity); ++index)
+    {
+        if (index < drafts_.size())
+        {
+            const auto& draft = drafts_[index];
+            command(plan, {outline, y, width, 23},
+                    draft.document.definition().name + (draft.document.dirty() ? " *" : ""),
+                    "draft:" + std::to_string(index),
+                    [this, index]
+                    {
+                        active_ = index;
+                        reset_selection();
+                    });
+        }
+        else
+        {
+            const auto& source = sources[index - drafts_.size()];
+            command(
+                plan, {outline, y, width, 23}, source.record.source.path,
+                "open:" + assets::format_id(source.record.reference.id),
+                [this, reference = source.record.reference]
+                {
+                    open(reference);
+                },
+                !source.missing);
+        }
+
+        y += 26.F;
+    }
+
+    if (pages > 1)
+    {
+        command(plan, {outline, y, width, 23}, "More sources", "more-sources",
+                [this]
+                {
+                    ++source_page_;
+                });
+    }
+
+    if (compact)
+    {
+        command(plan, {inspector, top, width, 23}, "Content Browser", "dock-close",
+                [this]
+                {
+                    docked = false;
+                    editing_.clear();
+                });
+    }
+    else
+    {
+        plan.controls.push_back({.bounds = {inspector, top, width, 23},
+                                 .color = button,
+                                 .label = "Widget settings",
+                                 .action = {control_kind::view_model, "widget-settings"},
+                                 .selected = settings});
+        if (settings)
+        {
+            append_widget_settings(plan, {inspector - 8.F, top, width + 16.F, area.height - 5.F},
+                                   widget);
+        }
+    }
+
+    if (drafts_.empty())
+    {
+        return;
+    }
+
+    const auto& draft = drafts_.at(active_);
+    widget_references_ = draft.reference && widget.references_asset(*draft.reference);
+    const auto third = (width * 2.F - 8.F) / 3.F;
+    command(
+        plan, {table, top, third, 23}, "Save ViewModel", "save",
+        [this, &widget]
+        {
+            save(widget);
+        },
+        draft.document.dirty());
+    command(
+        plan, {table + third + 4.F, top, third, 23}, "Undo", "undo",
+        [this]
+        {
+            (void)drafts_[active_].document.undo();
+            reset_selection();
+        },
+        draft.document.can_undo());
+    command(
+        plan, {table + (third + 4.F) * 2.F, top, third, 23}, "Redo", "redo",
+        [this]
+        {
+            (void)drafts_[active_].document.redo();
+            reset_selection();
+        },
+        draft.document.can_redo());
+    if (area.height >= 112.F && (compact || !settings))
+    {
+        field(plan, {inspector, top + 26.F, width, 23}, "Model", definition().name, "model-name",
+              [this](auto value)
+              {
+                  change(
+                      [&](auto& source)
+                      {
+                          source.name = value;
+                      });
+              });
+        field(plan, {inspector, top + 52.F, width, 23}, "Destination", draft.destination,
+              "destination",
+              [this](auto value)
+              {
+                  drafts_[active_].destination = value;
+              });
+        auto offset = 78.F;
+        if (!compact && area.height >= 260.F)
+        {
+            const auto half = width / 2.F - 2.F;
+            command(plan, {inspector, top + offset, half, 23}, "Checkpoint", "checkpoint",
+                    [this]
+                    {
+                        write_editor_source(recovery_path(), mvvm_content::write_xml(definition()));
+                        status_ = "ViewModel recovery checkpoint saved";
+                    });
+            command(plan, {inspector + half + 4.F, top + offset, half, 23}, "Recover draft",
+                    "recover",
+                    [this]
+                    {
+                        const auto path = recovery_path();
+                        if (!document_exists(path))
+                        {
+                            throw std::invalid_argument(
+                                "No recovery checkpoint for this source revision");
+                        }
+
+                        auto recovered =
+                            mvvm_content::parse_xml(read_editor_source(path, jobs_, sinks_));
+                        drafts_.at(active_).document.replace(std::move(recovered));
+                        reset_selection();
+                        status_ = "ViewModel recovery draft restored";
+                    });
+            offset += 26.F;
+        }
+
+        if (area.height >= 164.F && draft.reference)
+        {
+            field(plan, {inspector, top + offset, width, 23}, "Context",
+                  context_.empty() ? definition().name : context_, "context-name",
+                  [this](auto value)
+                  {
+                      context_ = value;
+                  });
+            offset += 26.F;
+            command(
+                plan, {inspector, top + offset, width, 23}, "Attach to current widget", "attach",
+                [this, &widget, reference = *draft.reference]
+                {
+                    const auto& name = context_.empty() ? definition().name : context_;
+                    (void)widget.attach_model({name, reference}, mount_());
+                    status_ = "ViewModel attached as " + name;
+                },
+                !draft.document.dirty());
+            offset += 26.F;
+        }
+
+        declarations(plan, {table, top + 26.F, width * 2.F, area.height - 56.F},
+                     {inspector, top + offset, width, area.height - offset - 30.F}, widget);
+    }
+    else
+    {
+        declarations(plan, {table, top + 26.F, width * 2.F, area.height - 56.F}, {}, widget);
+    }
+
+    if (!status_.empty())
+    {
+        plan.controls.push_back(
+            {{table, area.y + area.height - 25.F, width * 3.F, 23}, surface, status_});
+    }
+}
+} // namespace atlas::editor

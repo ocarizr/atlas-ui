@@ -52,6 +52,16 @@ class designer_authoring
     void commit_field(document_session& session, std::string& status);
     /// @brief Capture a field’s display value for editing.
     void begin_field(const document_session& session, std::string_view field);
+    /// @brief Show the selected property binding and compatible sources.
+    void append_binding_picker(panel_plan& plan, ui::layout_rect bounds,
+                               const document_session& session);
+    /// @brief Handle an explicit binding edit or source selection.
+    bool binding_command(std::string_view target, document_session& session, std::string& status);
+    /// @brief Return the scalar adapter for an Inspector field.
+    [[nodiscard]] static std::optional<ui::property> bindable(std::string_view field_name);
+    /// @brief Find the authored source for a scalar target.
+    [[nodiscard]] static const ui_content::property_binding* bound(const ui_content::element& node,
+                                                                   ui::property property);
     /// @brief Reveal the selected element’s ancestry.
     void expand_selection(const document_session& session);
     void append_widget_library(
@@ -85,6 +95,9 @@ class designer_authoring
     std::string section_ = "Layout";
     /// @brief First field shown in a long group.
     std::size_t inspector_offset_ = 0;
+    std::optional<ui::property> binding_property_; ///< Property whose source is being selected.
+    std::string binding_context_;                  ///< Chosen model context in the picker.
+    std::size_t binding_page_ = 0;                 ///< Page of eligible contexts or Fields.
     /// @brief Bounded single-line field or filter draft.
     input::text_entry draft_{256};
     /// @brief Active field identity or search command.

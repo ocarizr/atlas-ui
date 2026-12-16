@@ -316,6 +316,11 @@ float editor_view::impl::compose_workspace_identity(panel_plan& plan, float widt
 /// @brief Reuse document and tool owners while changing their on-screen composition.
 panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
 {
+    if (view_models)
+    {
+        view_models->begin_panel_frame();
+    }
+
     const auto& state = active_workspace_preferences();
     const auto index = static_cast<std::size_t>(state.active);
     shell_visible = false;
@@ -379,11 +384,16 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     {
         compose_designer(plan);
     }
+    else if (state.active == workspace_mode::view_models && view_models)
+    {
+        plan.tool = ui::paint_snapshot{};
+        view_models->append(plan, area, session());
+    }
     else
     {
         plan.tool = ui::paint_snapshot{};
         const auto help = state.active == workspace_mode::view_models
-                              ? "ViewModel schema authoring is tracked by #211."
+                              ? "Open a writable project catalog to author ViewModels."
                           : state.active == workspace_mode::localization
                               ? "Translation authoring is tracked by #213."
                               : "Open a Flow document to edit the graph.";

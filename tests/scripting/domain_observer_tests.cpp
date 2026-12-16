@@ -64,4 +64,38 @@ TEST(script_domain_observers, DisableCancelsListenersAndOutstandingWork)
     EXPECT_NO_THROW(model->flush());
     EXPECT_THROW(ui.call(instance, "enable"), std::logic_error);
 }
+
+/// @brief A script-created listener cannot duplicate or retire its own authored route.
+TEST(script_domain_observers, AuthoredEventRouteDeduplicatesScriptSubscription)
+{
+    auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"hud", {}, {}, {{"changed"}}}));
+    domain ui;
+    ui.bind_context("hud", model);
+    ui.register_source({"widget", 1, "@widget.lua", R"lua(
+        local count, token = 0, nil
+        return {
+            subscribe = function() token = model.subscribe(model.event('changed'), 'changed') end,
+            unsubscribe = function() model.unsubscribe(token) end,
+            changed = function() count = count + 1 end,
+            read = function() return count end
+        }
+    )lua"});
+    EXPECT_THROW(ui.create({"widget", "hud", {{"hud", "changed", "missing"}}}),
+                 std::invalid_argument);
+    EXPECT_EQ(ui.inspect().instances, 0U);
+    const auto widget = ui.create({"widget", "hud", {{"hud", "changed", "changed"}}});
+    model->begin_frame(1);
+    ui.begin_frame(1);
+    ui.call(widget, "subscribe");
+    ui.synchronize();
+    const auto changed = model->description().event("changed");
+    model->emit(changed);
+    model->flush();
+    EXPECT_EQ(std::get<std::int64_t>(ui.call(widget, "read").front()), 1);
+    ui.call(widget, "unsubscribe");
+    ui.synchronize();
+    model->emit(changed);
+    model->flush();
+    EXPECT_EQ(std::get<std::int64_t>(ui.call(widget, "read").front()), 2);
+}
 } // namespace atlas::scripting::tests

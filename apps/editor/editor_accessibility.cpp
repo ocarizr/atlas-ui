@@ -80,7 +80,11 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
 
     const bool editing =
         !isolated &&
-        ((designer && ((impl_->project_palettes && impl_->project_palettes->input(events)) ||
+        ((impl_->view_models &&
+          (mode == workspace_mode::view_models ||
+           (designer && (impl_->view_models->docked || impl_->view_models->settings))) &&
+          impl_->view_models->input(events)) ||
+         (designer && ((impl_->project_palettes && impl_->project_palettes->input(events)) ||
                        impl_->theme_fields.input(events) ||
                        impl_->accessibility_fields.input(events, impl_->session()))) ||
          (mode == workspace_mode::accessibility &&

@@ -6,7 +6,9 @@ set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_c
 set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp
     apps/editor/editor_workspace_docks.cpp apps/editor/editor_workspace_commands.cpp
     apps/editor/editor_workspace_layouts.cpp apps/editor/project_prompt.cpp apps/editor/editor_text_field.cpp apps/editor/designer_authoring.cpp
-    apps/editor/designer_inspector.cpp apps/editor/designer_widget_library.cpp
+    apps/editor/designer_inspector.cpp apps/editor/designer_bindings.cpp apps/editor/designer_widget_library.cpp
+    apps/editor/view_model_panel.cpp apps/editor/view_model_declarations.cpp
+    apps/editor/view_model_protocols.cpp apps/editor/widget_settings.cpp
     apps/editor/project_settings.cpp apps/editor/project_build_tools.cpp)
 
 # Cache keys change when the preparation implementation or pinned dependencies change.
@@ -89,7 +91,8 @@ function(atlas_add_application target source output label argument)
             apps/editor/project_palette_context.cpp apps/editor/palette_authoring.cpp
             apps/editor/tool_palette.cpp apps/editor/palette_panel.cpp apps/editor/palette_panel_commands.cpp
             apps/editor/theme_panel.cpp apps/editor/theme_storage.cpp apps/editor/panel_theme.cpp
-            apps/editor/editor_theme_view.cpp apps/editor/document_generation.cpp apps/editor/generation_inspector.cpp apps/editor/document_colors.cpp apps/editor/color_inspector.cpp)
+            apps/editor/editor_theme_view.cpp apps/editor/document_generation.cpp apps/editor/generation_inspector.cpp apps/editor/document_colors.cpp apps/editor/color_inspector.cpp
+            apps/editor/view_model_document.cpp apps/editor/document_bindings.cpp)
         target_link_libraries(${target} PRIVATE yaml-cpp::yaml-cpp re2::re2)
         target_sources(${target} PRIVATE ${atlas_flow_panel_sources} apps/editor/flow_project.cpp apps/editor/flow_file.cpp apps/editor/document_session.cpp apps/editor/document_accessibility.cpp apps/editor/document_drag.cpp apps/editor/document_workspace.cpp
             apps/editor/document_recovery.cpp apps/editor/editor_host.cpp apps/editor/project_editor.cpp
@@ -236,6 +239,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
     add_executable(atlas_editor_tests "${PROJECT_SOURCE_DIR}/tests/editor/session_tests.cpp"
         tests/editor/graphics_smoke_watchdog_tests.cpp
         apps/editor/editor_theme.cpp apps/editor/theme_yaml.cpp apps/editor/document_generation.cpp apps/editor/generation_inspector.cpp apps/editor/document_colors.cpp apps/editor/authored_asset.cpp tests/editor/theme_tests.cpp tests/editor/generation_tests.cpp
+        apps/editor/view_model_document.cpp apps/editor/document_bindings.cpp
         "${PROJECT_SOURCE_DIR}/apps/editor/document_session.cpp"
         "${PROJECT_SOURCE_DIR}/apps/editor/document_accessibility.cpp"
         "${PROJECT_SOURCE_DIR}/tests/editor/accessibility_document_tests.cpp"

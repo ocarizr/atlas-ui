@@ -110,7 +110,12 @@ void domain::release_context(std::string_view name)
     std::erase_if(impl_->entries,
                   [name](auto& entry)
                   {
-                      if (entry.spec.context != name)
+                      if (entry.spec.context != name &&
+                          std::ranges::none_of(entry.spec.events,
+                                               [name](const auto& route)
+                                               {
+                                                   return route.context == name;
+                                               }))
                       {
                           return false;
                       }

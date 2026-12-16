@@ -1,8 +1,8 @@
 # Editor behavior authoring and Play In Editor UX study
 
-Status: required design extension to the [editor UX study](editor_ux_study.md),
-not an implemented editor contract. No live Atlas session or usability test was run
-for this extension.
+Status: required design extension to the [editor UX study](editor_ux_study.md).
+The [editor guide](editor.md#viewmodel-authoring) describes the implemented controls.
+No live Atlas session or usability test was run for this design study.
 
 ![ViewModel schema editing and whole-widget Lua Event routing reference](images/editor_ux/viewmodels_light.png)
 
@@ -18,6 +18,17 @@ instances. UI documents declare named model contexts and property bindings.
 [Lua domains](scripting_domains.md#scoped-mvvm-listeners) already support instance-scoped
 subscriptions to Fields, Actions and Events and dispatch to named Lua handlers.
 These runtime capabilities do not supply the proposed visual authoring workflow.
+
+The current editor uses a split-pane panel and a compact Content Browser dock
+view of the same drafts. The Inspector supports the existing scalar binding
+adapters for Width, Height, Opacity and Visible. Those controls have display-only
+input paths, so they create one-way bindings. The text adapter and preview-only
+value editing remain future work. Incompatible referenced schema edits remain
+recoverable drafts pending consumer migration. The References view reports
+current-widget connections and catalog dependents. Widget settings show the
+declared Event signature and pending Lua handler name. Handler existence is
+checked when runtime initializes the behavior. Dedicated PIE emission and
+delivery inspection remains part of the runtime inspection work in #91.
 
 The [Flow preview](editor_flow.md#isolated-runtime-preview) already validates and runs
 an isolated snapshot. It reads saved UI assets from its retained catalog; unsaved UI

@@ -10,6 +10,7 @@
 #include "panel_scene.hpp"
 #include "theme_panel.hpp"
 #include "tool_panel.hpp"
+#include "view_model_panel.hpp"
 #include "workspace_shell.hpp"
 #include <map>
 
@@ -164,7 +165,8 @@ class editor_view::impl
     accessibility_inspector workspace_accessibility_fields; ///< Dedicated workspace draft.
     theme_panel theme_fields; ///< Chrome preferences, independent from the selected UI document.
     std::unique_ptr<palette_panel>
-        project_palettes; ///< Project-owned assets and preview selection.
+        project_palettes;                          ///< Project-owned assets and preview selection.
+    std::unique_ptr<view_model_panel> view_models; ///< Reused workspace and dock draft owner.
     std::shared_ptr<accessibility::channel>
         accessibility_channel;                          ///< Active window endpoint, not native UI.
     ui::accessibility_view accessibility_coordinates{}; ///< Captured client-to-screen transform.

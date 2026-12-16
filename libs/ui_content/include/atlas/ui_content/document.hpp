@@ -59,6 +59,21 @@ struct behavior
     std::string model;        ///< Document-local context exposed to the script.
 };
 
+/// @brief Model Event delivered to the Lua instance owned by the current widget document.
+struct widget_event_route
+{
+    std::string model;   ///< Local context that publishes the Event.
+    std::string event;   ///< Declared Event on the context's schema.
+    std::string handler; ///< Named function in the widget behavior's handler table.
+};
+
+/// @brief Behavior metadata independent of every element ID, including the visual root.
+struct widget_behavior
+{
+    behavior script;                          ///< Script asset and its primary model context.
+    std::vector<widget_event_route> events{}; ///< Ordered typed Event subscriptions.
+};
+
 /// @brief Authored edge relation resolved from a sibling ID during construction.
 struct sibling_boundary
 {
@@ -173,6 +188,7 @@ struct document
     std::optional<navigation_input> focus_input{}; ///< Device-independent navigation opt-in.
     std::vector<entry_template_reference> entry_templates{}; ///< Reusable widget aliases.
     std::optional<item_context_definition> item_context{};   ///< Widget item schema, if required.
+    std::optional<widget_behavior> script{}; ///< Behavior of the complete current widget instance.
 };
 
 /// @brief Borrowed XML payload and diagnostic identity.

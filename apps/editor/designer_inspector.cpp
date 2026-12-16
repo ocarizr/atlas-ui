@@ -429,6 +429,12 @@ void designer_authoring::append_inspector(panel_plan& plan, ui::layout_rect boun
         (node.name.empty() ? node.id : node.name) + " [" +
             (node.widget ? "Widget" : element_type_names.at(node.panel.index())) + "]");
     y += 25;
+    if (binding_property_)
+    {
+        append_binding_picker(plan, {x, y, width, bounds.y + bounds.height - y - 78.F}, session);
+        return;
+    }
+
     for (std::size_t i = 0; i < sections.size(); ++i)
     {
         constexpr std::array short_names{"Name", "Slot", "Layout", "Transform", "Paint", "Input"};
@@ -482,8 +488,25 @@ void designer_authoring::append_inspector(panel_plan& plan, ui::layout_rect boun
         const auto value = editing_ == field.name ? editor_field_caption(draft_)
                            : field.mixed          ? "Mixed"
                                                   : field.value;
-        auto& item = button(plan, {x, y, width, 23}, label + value, "field:" + field.name);
-        item.help = "Enter to commit. Escape to cancel.";
+        const auto property = bindable(field.name);
+        const auto* route = property ? bound(node, *property) : nullptr;
+        const bool offer = property && selected_ids_.empty() && !node.widget;
+        auto& item = button(plan, {x, y, offer ? width - 56.F : width, 23}, label + value,
+                            "field:" + field.name);
+        item.enabled = !route;
+        item.help = route ? "Authored literal retained while the property is bound"
+                          : "Enter to commit. Escape to cancel.";
+        if (!property && field.name == "Caption")
+        {
+            item.help += " Caption binding requires a text property adapter.";
+        }
+
+        if (offer)
+        {
+            button(plan, {x + width - 52.F, y, 52.F, 23}, route ? "Bound" : "Bind",
+                   "bind:" + field.name);
+        }
+
         y += 25;
     }
 
@@ -504,6 +527,26 @@ void designer_authoring::append_inspector(panel_plan& plan, ui::layout_rect boun
 
     if (selected_ids_.empty())
     {
+        if (section_ == "Layout" && !node.widget)
+        {
+            const auto* route = bound(node, ui::property::visible);
+            if (route)
+            {
+                auto& literal = button(plan, {x, y, width - 56.F, 23},
+                                       node.requested.visible ? "Visible" : "Hidden", "literal");
+                literal.enabled = false;
+            }
+            else
+            {
+                plan.controls.emplace_back(ui::layout_rect{x, y, width - 56.F, 23}, background,
+                                           node.requested.visible ? "Visible" : "Hidden",
+                                           control_action{control_kind::toggle_visible, {}});
+            }
+
+            button(plan, {x + width - 52.F, y, 52.F, 23}, route ? "Bound" : "Bind", "bind:Visible");
+            return;
+        }
+
         inspector_actions(plan, {x, y, width, 23}, node, section_);
     }
 }
@@ -511,6 +554,12 @@ void designer_authoring::append_inspector(panel_plan& plan, ui::layout_rect boun
 /// @brief Bind a draft to the current primary selection and revision.
 void designer_authoring::begin_field(const document_session& session, std::string_view name)
 {
+    if (const auto property = bindable(name);
+        property && bound(selected_element(session), *property))
+    {
+        return;
+    }
+
     const auto fields = common_fields(session, section_, selected_ids_);
     if (const auto found = std::ranges::find(fields, name, &field::name); found != fields.end())
     {

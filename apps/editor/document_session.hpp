@@ -101,6 +101,25 @@ class document_session
     /// @brief Apply the same field edit to several elements in one revision.
     bool edit_elements(std::span<const std::string> ids,
                        const std::function<void(ui_content::element&)>& edit);
+    /// @brief Attach a catalog definition to a named document-local context in one edit.
+    bool attach_model(ui_content::model_context context,
+                      std::shared_ptr<streaming::catalog_streamer> mount = {});
+    /// @brief List fields whose defaults fit the runtime property's type and range.
+    [[nodiscard]] std::vector<std::string> compatible_fields(std::string_view context,
+                                                             ui::property property) const;
+    /// @brief Replace a selected element's one-way route while keeping the authored literal.
+    bool set_property_binding(ui::property property, std::string_view context,
+                              std::string_view field);
+    /// @brief Retire the selected element's route and restore its authored literal.
+    bool remove_property_binding(ui::property property);
+    /// @brief Format the selected route's typed preview value or its precise resolution error.
+    [[nodiscard]] std::string
+    property_binding_value(const ui_content::property_binding& route) const;
+    /// @brief Return the local context's declared Events and ordered parameter types.
+    [[nodiscard]] std::vector<mvvm::signal_definition> model_events(std::string_view context) const;
+    /// @brief Save a widget-owned behavior draft without executing its Lua source.
+    void set_widget_behavior(std::optional<ui_content::widget_behavior> behavior,
+                             std::shared_ptr<streaming::catalog_streamer> mount = {});
     /// @brief Resolve a stable ID in the current isolated preview.
     [[nodiscard]] ui::element_handle preview_element(std::string_view id) const;
     std::string
@@ -162,7 +181,8 @@ class document_session
     /// @brief Allocate a new element ID within the current session.
     std::string allocate_element_id(const ui_content::document& source);
     /// @brief Build the preview before replacing the current revision.
-    void publish_edit(ui_content::document source, std::string selected);
+    void publish_edit(ui_content::document source, std::string selected,
+                      std::shared_ptr<streaming::catalog_streamer> mount = {});
     /// @brief Publish a validated authored candidate and report rejected values.
     bool publish_hierarchy(ui_content::document source, std::string selected);
     const std::uint64_t identity_;     ///< Stable owner identity independent of local revisions.
