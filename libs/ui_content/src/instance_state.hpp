@@ -97,6 +97,10 @@ class instance::impl
     player& require_player(animation_handle handle); ///< Reject foreign and retired handles.
     void advance_players(animation_time elapsed);    ///< Advance concurrent clocks on the owner.
     void advance_player(player& active, animation_time elapsed); ///< Advance one player.
+    /// @brief Traverse intervals after the startup and reduced-motion policies are applied.
+    void advance_traversals(player& active, animation_time remaining);
+    /// @brief Queue authored markers at the current entry endpoint.
+    void queue_entry_markers(const player& active);
     void queue_event(animation_event event); ///< Bounded owner notification queue.
     void publish_players();                  ///< Compose complete samples before command admission.
     void advance_states(animation_time elapsed); ///< Advance transitions after clips succeed.

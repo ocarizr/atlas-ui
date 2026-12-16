@@ -267,15 +267,6 @@ void element_tree::impl::apply_scalar(const property_write& write)
         return;
     }
 
-    if (paint_color_slot(write.field))
-    {
-        auto& paint = registry.get<paint_style>(slots[write.target.index].entity);
-        const auto channel =
-            static_cast<unsigned>(write.field) - static_cast<unsigned>(property::paint_red);
-        target_node.dirty.paint |= assign(paint.color[channel], std::get<float>(write.value));
-        return;
-    }
-
     auto& value = target_node.requested;
     bool changed = false;
     bool layout = false;
@@ -392,6 +383,14 @@ void element_tree::apply(const command_batch& batch)
                 caption = text;
                 impl_->subtree(write.target.index, false);
             }
+        }
+        else if (paint_color_slot(write.field))
+        {
+            auto& paint = impl_->registry.get<paint_style>(impl_->slots[write.target.index].entity);
+            const auto channel =
+                static_cast<unsigned>(write.field) - static_cast<unsigned>(property::paint_red);
+            impl_->at(write.target.index).dirty.paint |=
+                assign(paint.color[channel], std::get<float>(write.value));
         }
         else
         {

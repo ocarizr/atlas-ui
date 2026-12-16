@@ -44,6 +44,47 @@ void animation_panel::seek_pointer(document_session& session, float x)
     pose(session, owner, view);
 }
 
+/// @brief Scroll the owning list or capture a ruler gesture until release.
+bool animation_panel::route_pointer(const input::event& event, ui::layout_point point,
+                                    document_session& session, bool has_clip)
+{
+    const auto wheel = event.value.y;
+    const bool over_list = contains(list_, point);
+    if (event.kind == input::event_kind::pointer_scroll && std::isfinite(wheel) && wheel != 0 &&
+        (over_list || (has_clip && contains(tracks_, point))))
+    {
+        auto& owner = state(session);
+        auto& view = owner.views[owner.clip];
+        auto& offset = over_list                       ? owner.clip_scroll
+                       : view.page == detail::channels ? view.channel
+                                                       : view.scroll;
+        const auto steps = static_cast<std::size_t>(std::clamp(std::abs(wheel), 1.F, 32.F));
+        offset = wheel > 0 ? offset + steps : offset - std::min(offset, steps);
+        return true;
+    }
+
+    const bool primary = event.device.kind == input::device_kind::pointer &&
+                         event.kind == input::event_kind::control_changed &&
+                         event.control == input::pointer_control::primary;
+    if (primary && event.value.x > 0 && contains(ruler_, point) && has_clip)
+    {
+        scrubbing_ = event.device;
+    }
+
+    if (scrubbing_ == event.device && (primary || event.kind == input::event_kind::pointer_motion))
+    {
+        seek_pointer(session, point.x);
+        if (primary && event.value.x == 0)
+        {
+            scrubbing_.reset();
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
 /// @brief Route pointer capture, wheel scrolling and field edits before the Designer.
 bool animation_panel::input(std::span<const input::event> events,
                             std::vector<input::event>& forwarded, document_session& session,
@@ -75,34 +116,8 @@ bool animation_panel::input(std::span<const input::event> events,
 
         try
         {
-            if (event.kind == input::event_kind::pointer_scroll &&
-                (contains(tracks_, point) || contains(list_, point)))
+            if (route_pointer(event, point, session, !owner.clip.empty()))
             {
-                const bool list = contains(list_, point);
-                const auto action =
-                    event.value.y > 0 ? (list ? "list-down" : "down") : (list ? "list-up" : "up");
-                execute(action, session);
-                changed = true;
-                continue;
-            }
-
-            const bool primary = event.device.kind == input::device_kind::pointer &&
-                                 event.kind == input::event_kind::control_changed &&
-                                 event.control == input::pointer_control::primary;
-            if (primary && event.value.x > 0 && contains(ruler_, point) && !owner.clip.empty())
-            {
-                scrubbing_ = event.device;
-            }
-
-            if (scrubbing_ == event.device &&
-                (primary || event.kind == input::event_kind::pointer_motion))
-            {
-                seek_pointer(session, point.x);
-                if (primary && event.value.x == 0)
-                {
-                    scrubbing_.reset();
-                }
-
                 changed = true;
                 continue;
             }

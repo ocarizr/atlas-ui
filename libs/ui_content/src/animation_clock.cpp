@@ -129,28 +129,9 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
     }
 
     auto remaining = scaled(elapsed, options.rate_percent, active.remainder);
-    const auto emit = [&](const animation_marker& marker)
-    {
-        queue_event({active.handle, animation_event_kind::marker, marker.id, marker.name,
-                     marker.target, active.entry});
-    };
-    const auto entry_events = [&]
-    {
-        auto marker =
-            std::ranges::lower_bound(active.markers, clip.position, {}, &animation_marker::time);
-        while (marker != active.markers.end() && marker->time == clip.position)
-        {
-            if (!marker->name.empty())
-            {
-                emit(*marker);
-            }
-
-            ++marker;
-        }
-    };
     if (active.started && active.entry_markers)
     {
-        entry_events();
+        queue_entry_markers(active);
         active.entry_markers = false;
     }
 
@@ -177,6 +158,36 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
         }
     }
 
+    advance_traversals(active, remaining);
+}
+
+/// @brief Emit authored markers at a fresh entry endpoint in declaration order.
+void instance::impl::queue_entry_markers(const player& active)
+{
+    const auto position = active.clip.position;
+    auto marker = std::ranges::lower_bound(active.markers, position, {}, &animation_marker::time);
+    while (marker != active.markers.end() && marker->time == position)
+    {
+        if (!marker->name.empty())
+        {
+            queue_event({active.handle, animation_event_kind::marker, marker->id, marker->name,
+                         marker->target, active.entry});
+        }
+
+        ++marker;
+    }
+}
+
+/// @brief Walk half-open playback intervals and handle their terminal edges.
+void instance::impl::advance_traversals(player& active, animation_time remaining)
+{
+    auto& options = active.options;
+    auto& clip = active.clip;
+    const auto emit = [&](const animation_marker& marker)
+    {
+        queue_event({active.handle, animation_event_kind::marker, marker.id, marker.name,
+                     marker.target, active.entry});
+    };
     for (std::size_t crossings = 0; remaining > animation_time::zero(); ++crossings)
     {
         if (crossings == detail::max_animation_events)
@@ -220,7 +231,7 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
         else
         {
             clip.position = options.backwards ? active.end : options.start;
-            entry_events();
+            queue_entry_markers(active);
         }
     }
 }

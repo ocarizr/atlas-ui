@@ -91,12 +91,14 @@ std::vector<ui::property> document_session::animation_channels(std::string_view 
         try
         {
             (void)preview_->animation_value(id, field);
-            result.push_back(field);
         }
         catch (const std::logic_error&)
         {
             // A missing preview dependency or binding ownership makes the channel unavailable.
+            continue;
         }
+
+        result.push_back(field);
     }
 
     return result;

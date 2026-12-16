@@ -165,29 +165,17 @@ bool animation_panel::tick(document_session& session, bool visible)
     return true;
 }
 
-/// @brief Apply transport, list and detail commands to the current owner.
-void animation_panel::execute(std::string_view action, document_session& session)
+/// @brief Route clip-list commands before resolving the active clip.
+bool animation_panel::execute_clip_list(std::string_view action, document_session& session,
+                                        document_view& owner)
 {
-    auto& owner = state(session);
-    field_.clear();
-    error_.clear();
-    if (action == "clear-message")
-    {
-        if (const auto view = owner.views.find(owner.clip); view != owner.views.end())
-        {
-            view->second.last_event.clear();
-        }
-
-        return;
-    }
-
     const auto& source = session.document();
     if (action.starts_with("clip/"))
     {
         const auto selected = find_clip(source, action.substr(5));
         if (selected == source.animations.end())
         {
-            return;
+            return true;
         }
 
         owner.views[owner.clip].playing = false;
@@ -200,20 +188,20 @@ void animation_panel::execute(std::string_view action, document_session& session
             pose(session, owner, view);
         }
 
-        return;
+        return true;
     }
 
     if (action == "list-up" || action == "list-down")
     {
         owner.clip_scroll += action == "list-down" ? 1 : 0;
         owner.clip_scroll -= action == "list-up" && owner.clip_scroll ? 1 : 0;
-        return;
+        return true;
     }
 
-    auto selected = find_clip(source, owner.clip);
+    const auto selected = find_clip(source, owner.clip);
     if (action == "new" || (action == "duplicate" && selected != source.animations.end()))
     {
-        authored_animation clip{"", "", {.duration = 1s}};
+        authored_animation clip{"", "", {1s, {}}};
         if (action == "duplicate")
         {
             clip.clip = selected->clip;
@@ -238,9 +226,35 @@ void animation_panel::execute(std::string_view action, document_session& session
         owner.clip = clip.id;
         owner.views.erase(owner.clip);
         owner.clip_scroll = session.document().animations.size() - 1;
+        return true;
+    }
+
+    return false;
+}
+
+/// @brief Apply transport, list and detail commands to the current owner.
+void animation_panel::execute(std::string_view action, document_session& session)
+{
+    auto& owner = state(session);
+    field_.clear();
+    error_.clear();
+    if (action == "clear-message")
+    {
+        if (const auto view = owner.views.find(owner.clip); view != owner.views.end())
+        {
+            view->second.last_event.clear();
+        }
+
         return;
     }
 
+    if (execute_clip_list(action, session, owner))
+    {
+        return;
+    }
+
+    const auto& source = session.document();
+    const auto selected = find_clip(source, owner.clip);
     if (selected == source.animations.end())
     {
         return;

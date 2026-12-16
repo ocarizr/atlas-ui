@@ -2,6 +2,7 @@
 #include "animation_panel.hpp"
 #include <algorithm>
 #include <atlas/ui/material.hpp>
+#include <format>
 
 namespace atlas::editor
 {
@@ -29,13 +30,50 @@ void button(panel_plan& plan, ui::layout_rect bounds, std::string title, std::st
                              .color = button_color,
                              .label = std::move(title),
                              .action = {control_kind::animation, std::move(action)},
+                             .color_key = selected ? "accent" : "control",
                              .selected = selected});
 }
 
 /// @brief Draw passive geometry without accepting input.
-void line(panel_plan& plan, ui::layout_rect bounds, std::array<float, 4> color)
+void line(panel_plan& plan, ui::layout_rect bounds, std::array<float, 4> color,
+          std::string_view role)
 {
-    plan.controls.push_back({.bounds = bounds, .color = color, .label = {}});
+    plan.controls.push_back({.bounds = bounds, .color = color, .label = {}, .color_key = role});
+}
+
+/// @brief Draw readable time divisions above the track keys.
+void time_divisions(panel_plan& plan, ui::layout_rect ruler, animation_time duration)
+{
+    line(plan, ruler, track_color, "control");
+    for (unsigned tick = 0; tick <= 10; ++tick)
+    {
+        const auto fraction = static_cast<float>(tick) / 10.F;
+        const auto x = ruler.x + (ruler.width - 1.F) * fraction;
+        const bool major = tick % 5 == 0;
+        line(plan, {x, ruler.y + 17.F, 1.F, major ? 4.F : 2.F}, line_color, "muted_text");
+        if (major && ruler.width >= 115.F)
+        {
+            constexpr float label_width = 37.F;
+            const auto seconds = std::chrono::duration<double>(duration).count() * fraction;
+            plan.controls.push_back({.bounds = {ruler.x + (ruler.width - label_width) * fraction,
+                                                ruler.y, label_width, row_height},
+                                     .color = {0, 0, 0, 0},
+                                     .label = std::format("{:.3g}s", seconds),
+                                     .role = accessibility::role::text});
+        }
+    }
+}
+
+/// @brief Dedicate room to clip creation while scroll buttons retain accessible names.
+void clip_list_header(panel_plan& plan, ui::layout_rect list, float y)
+{
+    constexpr float step = 21.F;
+    const auto x = list.x + list.width - 2.F * step;
+    button(plan, {list.x, y, x - list.x - gap, row_height - gap}, "+ Clip", "new");
+    button(plan, {x, y, step - gap, row_height - gap}, "Scroll clips up", "list-up");
+    plan.controls.back().display_label = "^";
+    button(plan, {x + step, y, step - gap, row_height - gap}, "Scroll clips down", "list-down");
+    plan.controls.back().display_label = "v";
 }
 
 /// @brief Map a clip time to the normalized ruler coordinate.
@@ -92,7 +130,7 @@ void animation_panel::reflect_channels(document_session& session)
     reflected_.clear();
     reflection_error_.clear();
     reflected_source_ = source;
-    if (source)
+    if (material && source)
     {
         reflected_kind_ = material->kind;
         try
@@ -127,10 +165,9 @@ void animation_panel::append(panel_plan& plan, ui::layout_rect dock, document_se
            owner.maximized ? "Restore" : "Maximize", "maximize");
     const auto y = dock.y + 29.F;
     const auto height = dock.height - 33.F;
-    const auto left = std::clamp(dock.width * 0.26F, 80.F, 180.F);
+    const auto left = std::clamp(dock.width * 0.24F, 99.F, 180.F);
     list_ = {dock.x + 4.F, y + row_height, left - 4.F, height - row_height};
-    toolbar(plan, {list_.x, y, list_.width, row_height - gap},
-            {{"+ Clip", "new"}, {"^", "list-up"}, {"v", "list-down"}});
+    clip_list_header(plan, list_, y);
     const auto count = rows(list_.height);
     const auto maximum_offset = clips.size() > count ? clips.size() - count : 0;
     owner.clip_scroll = std::min(owner.clip_scroll, maximum_offset);
@@ -151,14 +188,14 @@ void animation_panel::append(panel_plan& plan, ui::layout_rect dock, document_se
 
     const auto& selected = *std::ranges::find(clips, owner.clip, &authored_animation::id);
     auto& view = owner.views[owner.clip];
-    if (view.channel_id)
+    if (!view.channel_element.empty())
     {
-        const auto& [element, property] = *view.channel_id;
         const auto channel =
             std::ranges::find_if(selected.clip.tracks,
                                  [&](const auto& track)
                                  {
-                                     return track.element == element && track.property == property;
+                                     return track.element == view.channel_element &&
+                                            track.property == view.channel_property;
                                  });
         view.track = static_cast<std::size_t>(channel - selected.clip.tracks.begin());
         if (channel == selected.clip.tracks.end() && view.page == detail::key)
@@ -201,7 +238,7 @@ void animation_panel::append_tracks(panel_plan& plan, ui::layout_rect area,
              {"Tracks +", "channels"},
              {"Event +", "add-event"},
              {"Clip", "clip-settings"}});
-    const auto left = std::clamp(area.width * 0.30F, 68.F, 214.F);
+    const auto left = std::clamp(area.width * 0.41F, 95.F, 214.F);
     const auto y = area.y + row_height;
     ruler_ = {area.x + left, y, area.width - left - 6.F, row_height};
     const auto timeline_width = ruler_.width;
@@ -217,19 +254,14 @@ void animation_panel::append_tracks(panel_plan& plan, ui::layout_rect area,
     button(plan, {ruler_.x - step_width, y, step_width - gap, row_height - gap},
            "Scroll tracks down", "down");
     plan.controls.back().display_label = "v";
-    line(plan, ruler_, track_color);
-    for (unsigned tick = 0; tick <= 10; ++tick)
-    {
-        const auto x = ruler_.x + (timeline_width - 1.F) * static_cast<float>(tick) / 10.F;
-        line(plan, {x, y + 10.F, 1.F, tick % 5 == 0 ? 10.F : 5.F}, line_color);
-    }
+    time_divisions(plan, ruler_, clip.clip.duration);
 
     tracks_ = {area.x, y + row_height, area.width, area.height - 2.F * row_height};
     const auto count = rows(tracks_.height);
     const auto total = clip.clip.tracks.size() + 1;
     const auto max_scroll = total > count ? total - count : 0;
     view.scroll = std::min(view.scroll, max_scroll);
-    line(plan, tracks_, track_color);
+    line(plan, tracks_, track_color, "surface");
     for (std::size_t row = 0; row < count && row + view.scroll < total; ++row)
     {
         const auto index = row + view.scroll;
@@ -241,7 +273,8 @@ void animation_panel::append_tracks(panel_plan& plan, ui::layout_rect area,
                                    std::string{ui::property_name(clip.clip.tracks[index].property)};
         button(plan, {area.x, top, left - gap, row_height - gap}, tag,
                "track/" + std::to_string(index), view.track == index);
-        line(plan, {ruler_.x, top + row_height / 2.F, timeline_width, 1.F}, line_color);
+        line(plan, {ruler_.x, top + row_height / 2.F, timeline_width, 1.F}, line_color,
+             "muted_text");
         const auto marker = [&](animation_time time, std::size_t key)
         {
             const auto x = ruler_.x + position(time, clip.clip.duration) * (timeline_width - 9.F);
@@ -249,6 +282,8 @@ void animation_panel::append_tracks(panel_plan& plan, ui::layout_rect area,
                    "key/" + std::to_string(index) + "/" + std::to_string(key),
                    view.track == index && view.key == key);
             plan.controls.back().display_label = "";
+            plan.controls.back().color_key =
+                events || (view.track == index && view.key == key) ? "accent" : "muted_text";
         };
         const auto append_keys = [&](const auto& keys)
         {
@@ -275,14 +310,15 @@ void animation_panel::append_tracks(panel_plan& plan, ui::layout_rect area,
     }
 
     const auto cursor = ruler_.x + position(view.time, clip.clip.duration) * (timeline_width - 1.F);
-    line(plan, {cursor, y, 1.F, row_height + static_cast<float>(count) * row_height},
-         playhead_color);
+    line(plan, {cursor, y, 2.F, row_height + static_cast<float>(count) * row_height},
+         playhead_color, "accent");
     if (max_scroll > 0 && tracks_.height >= row_height)
     {
         const auto thumb = tracks_.height * static_cast<float>(count) / static_cast<float>(total);
         const auto at = (tracks_.height - thumb) * static_cast<float>(view.scroll) /
                         static_cast<float>(max_scroll);
-        line(plan, {area.x + area.width - 4.F, tracks_.y + at, 3.F, thumb}, line_color);
+        line(plan, {area.x + area.width - 4.F, tracks_.y + at, 3.F, thumb}, line_color,
+             "muted_text");
     }
 }
 
@@ -314,44 +350,7 @@ void animation_panel::append_details(panel_plan& plan, ui::layout_rect area,
 
     if (view.page == detail::channels)
     {
-        tracks_ = area;
-        reflect_channels(session);
-        const auto candidates = session.animation_channels(session.selected());
-        const auto existing = [&](ui::property property)
-        {
-            return std::ranges::any_of(clip.clip.tracks,
-                                       [&](const auto& track)
-                                       {
-                                           return track.element == session.selected() &&
-                                                  track.property == property;
-                                       });
-        };
-        auto choices = candidates;
-        const auto reflected = [&](ui::property property)
-        {
-            return std::ranges::find(reflected_, property, &ui_renderer::material_parameter::slot);
-        };
-        std::erase_if(choices,
-                      [&](ui::property property)
-                      {
-                          return existing(property) ||
-                                 (reflected_source_ && property > ui::property::material_alpha &&
-                                  ui::material_slot(property) &&
-                                  reflected(property) == reflected_.end());
-                      });
-        view.channel =
-            std::min(view.channel, choices.size() > count - 1 ? choices.size() - count + 1 : 0);
-        for (std::size_t index = 0; index < count - 1 && index + view.channel < choices.size();
-             ++index)
-        {
-            const auto property = choices[index + view.channel];
-            const auto parameter = reflected(property);
-            const auto label =
-                parameter == reflected_.end() ? name(property) : "Shader / " + parameter->name;
-            button(plan, row(index + 1), std::string{session.selected()} + " / " + label,
-                   "channel/" + std::to_string(static_cast<unsigned>(property)));
-        }
-
+        append_channel_picker(plan, area, session, clip, view);
         return;
     }
 
@@ -380,14 +379,84 @@ void animation_panel::append_details(panel_plan& plan, ui::layout_rect area,
         return;
     }
 
+    append_key_details(plan, area, clip.clip, view);
+}
+
+/// @brief Filter eligible channels and display reflected names for the active shader.
+void animation_panel::append_channel_picker(panel_plan& plan, ui::layout_rect area,
+                                            document_session& session,
+                                            const authored_animation& clip, clip_view& view)
+{
+    const auto count = rows(area.height);
+    auto row = [&](std::size_t index)
+    {
+        return ui::layout_rect{area.x, area.y + static_cast<float>(index) * row_height, area.width,
+                               row_height - gap};
+    };
+    tracks_ = area;
+    reflect_channels(session);
+    const auto candidates = session.animation_channels(session.selected());
+    const auto existing = [&](ui::property property)
+    {
+        return std::ranges::any_of(clip.clip.tracks,
+                                   [&](const auto& track)
+                                   {
+                                       return track.element == session.selected() &&
+                                              track.property == property;
+                                   });
+    };
+    auto choices = candidates;
+    const auto reflected = [&](ui::property property)
+    {
+        return std::ranges::find(reflected_, property, &ui_renderer::material_parameter::slot);
+    };
+    std::erase_if(choices,
+                  [&](ui::property property)
+                  {
+                      return existing(property) ||
+                             (reflected_source_ && property > ui::property::material_alpha &&
+                              ui::material_slot(property) &&
+                              reflected(property) == reflected_.end());
+                  });
+    view.channel =
+        std::min(view.channel, choices.size() > count - 1 ? choices.size() - count + 1 : 0);
+    for (std::size_t index = 0; index < count - 1 && index + view.channel < choices.size(); ++index)
+    {
+        const auto property = choices[index + view.channel];
+        const auto parameter = reflected(property);
+        const auto label =
+            parameter == reflected_.end() ? name(property) : "Shader / " + parameter->name;
+        button(plan, row(index + 1), std::string{session.selected()} + " / " + label,
+               "channel/" + std::to_string(static_cast<unsigned>(property)));
+    }
+}
+
+/// @brief Compose the selected scalar key or event without changing transcription state.
+void animation_panel::append_key_details(panel_plan& plan, ui::layout_rect area,
+                                         const animation_clip& clip, clip_view& view)
+{
+    const auto count = rows(area.height);
+    auto row = [&](std::size_t index)
+    {
+        return ui::layout_rect{area.x, area.y + static_cast<float>(index) * row_height, area.width,
+                               row_height - gap};
+    };
+    auto field = [&](std::string_view id, std::string label)
+    {
+        if (field_ == id)
+        {
+            label = editor_field_caption(draft_);
+        }
+
+        return std::pair{std::move(label), "field/" + std::string{id}};
+    };
     const bool is_event = view.page == detail::event;
-    if (!is_event && view.track >= clip.clip.tracks.size())
+    if (!is_event && view.track >= clip.tracks.size())
     {
         return;
     }
 
-    const auto total =
-        is_event ? clip.clip.markers.size() : clip.clip.tracks[view.track].keys.size();
+    const auto total = is_event ? clip.markers.size() : clip.tracks[view.track].keys.size();
     view.key = total ? std::min(view.key, total - 1) : 0;
     constexpr std::array curves{"Step", "Linear", "Smoothstep", "Cubic", "Spring"};
     constexpr std::array targets{"Cue", "Script", "Audio cue"};
@@ -395,7 +464,7 @@ void animation_panel::append_details(panel_plan& plan, ui::layout_rect area,
     {
         if (total)
         {
-            const auto& marker = clip.clip.markers[view.key];
+            const auto& marker = clip.markers[view.key];
             toolbar(plan, row(1),
                     {field("event-name", marker.name),
                      {targets[static_cast<unsigned>(marker.target)], "event-kind"},
@@ -408,7 +477,7 @@ void animation_panel::append_details(panel_plan& plan, ui::layout_rect area,
     }
     else
     {
-        const auto& key = clip.clip.tracks[view.track].keys[view.key];
+        const auto& key = clip.tracks[view.track].keys[view.key];
         toolbar(plan, row(1),
                 {field("value", "Value " + std::to_string(key.value)),
                  {curves[static_cast<unsigned>(key.curve)], "curve"},
@@ -434,7 +503,7 @@ void animation_panel::append_details(panel_plan& plan, ui::layout_rect area,
 
     if (!is_event && count >= 5)
     {
-        const auto& key = clip.clip.tracks[view.track].keys[view.key];
+        const auto& key = clip.tracks[view.track].keys[view.key];
         if (key.curve == animation_curve::cubic)
         {
             toolbar(plan, row(4),

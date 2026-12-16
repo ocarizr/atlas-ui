@@ -57,11 +57,12 @@ void animation_panel::execute_key_action(std::string_view action, document_sessi
     {
         view.track = index;
         view.page = index == clip.tracks.size() ? detail::event : detail::key;
-        view.channel_id.reset();
+        view.channel_element.clear();
         if (view.page == detail::key)
         {
             const auto& track = clip.tracks.at(index);
-            view.channel_id.emplace(track.element, track.property);
+            view.channel_element = track.element;
+            view.channel_property = track.property;
         }
     };
     if (action.starts_with("channel/"))
@@ -75,7 +76,8 @@ void animation_panel::execute_key_action(std::string_view action, document_sessi
              {
                  updated.clip.tracks.push_back({target, field, {{view.time, value}}});
              });
-        view.channel_id = std::pair{target, field};
+        view.channel_element = target;
+        view.channel_property = field;
         view.scroll = view.track;
         view.key = 0;
         view.page = detail::timeline;
@@ -114,7 +116,19 @@ void animation_panel::execute_key_action(std::string_view action, document_sessi
             execute("key/" + std::to_string(track) + "/" + std::to_string(index), session);
         }
     }
-    else if (action == "add-key" && has_track)
+    else
+    {
+        edit_keys(action, session, view, clip);
+    }
+}
+
+/// @brief Commit value and event key edits to authored history.
+void animation_panel::edit_keys(std::string_view action, document_session& session, clip_view& view,
+                                const animation_clip& clip)
+{
+    const auto& source = session.document();
+    const bool has_track = view.track < clip.tracks.size();
+    if (action == "add-key" && has_track)
     {
         const auto& track = clip.tracks[view.track];
         const auto value = session.animation_value(track.element, track.property);
@@ -148,7 +162,8 @@ void animation_panel::execute_key_action(std::string_view action, document_sessi
     }
     else if (action == "add-event")
     {
-        select_track(clip.tracks.size());
+        view.track = clip.tracks.size();
+        view.channel_element.clear();
         view.key = static_cast<std::size_t>(
             std::ranges::upper_bound(clip.markers, view.time, {}, &animation_marker::time) -
             clip.markers.begin());

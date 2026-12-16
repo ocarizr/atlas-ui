@@ -302,6 +302,87 @@ std::uint16_t base_encoding_version(const document& source)
            : presentation ? std::uint16_t{3}
                           : wire_version;
 }
+
+/// @brief Check when a view needs the prepared drag extension.
+bool has_drag_routes(const document& source)
+{
+    return std::ranges::any_of(source.elements,
+                               [](const auto& node)
+                               {
+                                   return node.drag_source || node.drop_target ||
+                                          std::ranges::any_of(node.actions,
+                                                              [](const auto& route)
+                                                              {
+                                                                  return route.binding.event >
+                                                                         ui::event_kind::activate;
+                                                              });
+                               });
+}
+
+/// @brief Check when a view needs the prepared accessibility extension.
+bool has_accessibility_routes(const document& source)
+{
+    return std::ranges::any_of(source.elements,
+                               [](const auto& node)
+                               {
+                                   return node.accessible.has_value() || node.decorative ||
+                                          std::ranges::any_of(node.actions,
+                                                              [](const auto& route)
+                                                              {
+                                                                  return route.binding.event ==
+                                                                         ui::event_kind::activate;
+                                                              });
+                               });
+}
+
+/// @brief Reject fields whose wire version predates their owning extension.
+void validate_legacy_extensions(const prepared_view& result, std::uint16_t version)
+{
+    if (version < 17 && has_text_bindings(result))
+    {
+        throw std::invalid_argument("Text bindings require prepared UI version 17");
+    }
+
+    if (version < 5 && std::ranges::any_of(
+                           result.view.elements,
+                           [](const auto& node)
+                           {
+                               return std::holds_alternative<ui::scroll_layout>(node.panel);
+                           }))
+    {
+        throw std::invalid_argument("Scroll panel requires prepared UI version 5");
+    }
+
+    if (version < 9 && std::ranges::any_of(
+                           result.view.elements,
+                           [](const auto& node)
+                           {
+                               return std::ranges::any_of(node.actions,
+                                                          [](const auto& route)
+                                                          {
+                                                              return route.binding.event ==
+                                                                     ui::event_kind::activate;
+                                                          });
+                           }))
+    {
+        throw std::invalid_argument("Semantic activation requires prepared UI version 9");
+    }
+
+    if (version < 10 && std::ranges::any_of(
+                            result.view.elements,
+                            [](const auto& node)
+                            {
+                                return std::ranges::any_of(node.actions,
+                                                           [](const auto& route)
+                                                           {
+                                                               return route.binding.event >
+                                                                      ui::event_kind::activate;
+                                                           });
+                            }))
+    {
+        throw std::invalid_argument("Drag events require prepared UI version 10");
+    }
+}
 } // namespace
 
 /// @brief Write a deterministic envelope around the validated prepared descriptors.
@@ -341,32 +422,8 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
                                                return !node.color_key.empty() ||
                                                       !node.material_color_key.empty();
                                            });
-    const bool drag =
-        palettes ||
-        std::ranges::any_of(source.view.elements,
-                            [](const auto& node)
-                            {
-                                return node.drag_source || node.drop_target ||
-                                       std::ranges::any_of(node.actions,
-                                                           [](const auto& route)
-                                                           {
-                                                               return route.binding.event >
-                                                                      ui::event_kind::activate;
-                                                           });
-                            });
-    const bool accessibility =
-        drag ||
-        std::ranges::any_of(source.view.elements,
-                            [](const auto& node)
-                            {
-                                return node.accessible.has_value() || node.decorative ||
-                                       std::ranges::any_of(node.actions,
-                                                           [](const auto& route)
-                                                           {
-                                                               return route.binding.event ==
-                                                                      ui::event_kind::activate;
-                                                           });
-                            });
+    const bool drag = palettes || has_drag_routes(source.view);
+    const bool accessibility = drag || has_accessibility_routes(source.view);
     const bool navigation =
         accessibility || source.view.focus_input.has_value() ||
         std::ranges::any_of(source.view.elements,
@@ -464,51 +521,7 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
         serialize_animations(archive, result);
     }
 
-    if (version < 17 && has_text_bindings(result))
-    {
-        throw std::invalid_argument("Text bindings require prepared UI version 17");
-    }
-
-    if (version < 5 && std::ranges::any_of(
-                           result.view.elements,
-                           [](const auto& node)
-                           {
-                               return std::holds_alternative<ui::scroll_layout>(node.panel);
-                           }))
-    {
-        throw std::invalid_argument("Scroll panel requires prepared UI version 5");
-    }
-
-    if (version < 9 && std::ranges::any_of(
-                           result.view.elements,
-                           [](const auto& node)
-                           {
-                               return std::ranges::any_of(node.actions,
-                                                          [](const auto& route)
-                                                          {
-                                                              return route.binding.event ==
-                                                                     ui::event_kind::activate;
-                                                          });
-                           }))
-    {
-        throw std::invalid_argument("Semantic activation requires prepared UI version 9");
-    }
-
-    if (version < 10 && std::ranges::any_of(
-                            result.view.elements,
-                            [](const auto& node)
-                            {
-                                return std::ranges::any_of(node.actions,
-                                                           [](const auto& route)
-                                                           {
-                                                               return route.binding.event >
-                                                                      ui::event_kind::activate;
-                                                           });
-                            }))
-    {
-        throw std::invalid_argument("Drag events require prepared UI version 10");
-    }
-
+    validate_legacy_extensions(result, version);
     if (!archive.exhausted())
     {
         throw std::invalid_argument("Trailing prepared UI payload");

@@ -1,5 +1,6 @@
 /** @file @brief Workspace ribbon input, document ownership and dock walkthroughs. */
 #include "../../../streaming/temporary_assets.hpp"
+#include "animation_panel.hpp"
 #include "asset_files.hpp"
 #include "libs/platform/windows/editor/asset_acquisition.hpp"
 #include "workspace_shell_test.hpp"
@@ -7,6 +8,45 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Keep the ruler and key markers distinct from dark and light panel surfaces.
+TEST_F(workspace_shell_test, CompactTimelineUsesThemeRolesForItsPlayheadAndKeys)
+{
+    using namespace std::chrono_literals;
+    auto& session = documents.active();
+    session.edit_animations(
+        [](auto& clips)
+        {
+            clips.push_back(
+                {"fade",
+                 "Fade",
+                 {1s, {{"element_0", ui::property::opacity, {{0ms, 0.F}, {1s, 1.F}}}}}});
+        });
+    animation_panel timeline;
+    panel_plan plan;
+    timeline.append(plan, {0, 0, 462, 100}, session);
+    const auto item = [&](std::string_view action)
+    {
+        return std::ranges::find_if(plan.controls,
+                                    [&](const auto& control)
+                                    {
+                                        return control.action.target == action;
+                                    });
+    };
+    ASSERT_NE(item("new"), plan.controls.end());
+    EXPECT_GE(item("new")->bounds.width, 48.F);
+    ASSERT_NE(item("clip/fade"), plan.controls.end());
+    EXPECT_EQ(item("clip/fade")->color_key, "accent");
+    ASSERT_NE(item("key/0/1"), plan.controls.end());
+    EXPECT_EQ(item("key/0/1")->color_key, "muted_text");
+    EXPECT_TRUE(std::ranges::any_of(plan.controls,
+                                    [](const auto& part)
+                                    {
+                                        return part.action.kind == control_kind::none &&
+                                               part.color_key == "accent" &&
+                                               part.bounds.height > 21.F;
+                                    }));
+}
+
 /// @brief Author and preview keys through the actual workspace controls.
 TEST_F(workspace_shell_test, TimelineAuthorsKeysAndKeepsTheActiveWidgetPlayhead)
 {
@@ -66,17 +106,16 @@ TEST_F(workspace_shell_test, TimelineScrollRevealsTracksBeyondTheVisibleDock)
     invoke("Restore");
     EXPECT_THROW((void)node("Events"), std::runtime_error);
     const auto bounds = node("root / width").bounds;
-    const input::event wheel{.kind = input::event_kind::pointer_scroll,
-                             .device = {2, input::device_kind::pointer},
-                             .control = input::pointer_control::wheel,
-                             .value = {0, 1},
-                             .position = {static_cast<float>(bounds.x + bounds.width / 2),
-                                          static_cast<float>(bounds.y + bounds.height / 2)}};
-    for (std::size_t row = 0; row < properties.size(); ++row)
-    {
-        frame(std::span{&wheel, 1});
-    }
-
+    input::event wheel{.kind = input::event_kind::pointer_scroll,
+                       .device = {2, input::device_kind::pointer},
+                       .control = input::pointer_control::wheel,
+                       .value = {0, 3},
+                       .position = {static_cast<float>(bounds.x + bounds.width / 2),
+                                    static_cast<float>(bounds.y + bounds.height / 2)}};
+    frame(std::span{&wheel, 1});
+    EXPECT_TRUE(node("root / translate-x").enabled);
+    wheel.value.y = static_cast<float>(properties.size());
+    frame(std::span{&wheel, 1});
     EXPECT_TRUE(node("Events").enabled);
     EXPECT_THROW((void)node("root / width"), std::runtime_error);
     EXPECT_FALSE(session.dirty());

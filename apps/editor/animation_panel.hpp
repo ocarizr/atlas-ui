@@ -25,7 +25,7 @@ class animation_panel
 
   private:
     /// @brief The editor currently shown beside the clip list.
-    enum class detail
+    enum class detail : std::uint8_t
     {
         timeline, ///< Ruler and scrollable tracks.
         channels, ///< Add a channel on the selected element.
@@ -39,11 +39,11 @@ class animation_panel
     {
         ui_content::animation_time time{}; ///< Preview clock position.
         std::size_t track = 0;             ///< Selected scalar track or event row.
-        std::optional<std::pair<std::string, ui::property>>
-            channel_id;                 ///< Stable scalar selection.
-        std::size_t key = 0;            ///< Selected key on that row.
-        std::size_t scroll = 0;         ///< First visible track.
-        std::size_t channel = 0;        ///< First visible channel choice.
+        std::string channel_element;       ///< Stable target ID, empty for the event row.
+        ui::property channel_property = ui::property::opacity; ///< Selected scalar on that target.
+        std::size_t key = 0;                                   ///< Selected key on that row.
+        std::size_t scroll = 0;                                ///< First visible track.
+        std::size_t channel = 0;                               ///< First visible channel choice.
         bool posed = false;             ///< Whether the preview holds a sampled pose.
         bool playing = false;           ///< Advance on visible owner ticks.
         bool backwards = false;         ///< Current traversal direction.
@@ -73,11 +73,26 @@ class animation_panel
     void edit_field(std::string_view field, document_session& session); ///< Stage a text draft.
     void commit_field(document_session& session); ///< Apply a single field transaction.
     void execute_key_action(std::string_view action, document_session& session); ///< Edit a row.
+    /// @brief Handle clip list selection, creation and scrolling.
+    bool execute_clip_list(std::string_view action, document_session& session,
+                           document_view& owner);
+    /// @brief Apply scalar and event key mutations.
+    void edit_keys(std::string_view action, document_session& session, clip_view& view,
+                   const ui_content::animation_clip& clip);
     void reflect_channels(document_session& session);      ///< Cache the current material aliases.
     void seek_pointer(document_session& session, float x); ///< Snap a ruler gesture to clip time.
+    /// @brief Apply wheel or ruler input within its observed viewport.
+    bool route_pointer(const input::event& event, ui::layout_point point, document_session& session,
+                       bool has_clip);
     /// @brief Compose the channel picker or the selected clip, scalar key or event editor.
     void append_details(panel_plan& plan, ui::layout_rect area, document_session& session,
                         const ui_content::authored_animation& clip, clip_view& view);
+    /// @brief List available local property channels and reflected shader aliases.
+    void append_channel_picker(panel_plan& plan, ui::layout_rect area, document_session& session,
+                               const ui_content::authored_animation& clip, clip_view& view);
+    /// @brief Lay out editing controls for the selected scalar key or event.
+    void append_key_details(panel_plan& plan, ui::layout_rect area,
+                            const ui_content::animation_clip& clip, clip_view& view);
     /// @brief Arrange visible track rows and group overlapping key markers.
     void append_tracks(panel_plan& plan, ui::layout_rect area,
                        const ui_content::authored_animation& clip, clip_view& view);
