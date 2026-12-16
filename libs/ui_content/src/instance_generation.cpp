@@ -160,7 +160,8 @@ void instance::write_back(const entry_ticket& entry, std::string_view id, ui::pr
                 throw std::invalid_argument("immutable item source is read-only");
             }
 
-            binding.binding->write_back(*state->compiled->source_model, *entry.item, value);
+            binding.binding->write_back(*state->compiled->source_model, *entry.item,
+                                        std::move(value));
             return;
         }
     }
@@ -172,8 +173,8 @@ void instance::write_back(const entry_ticket& entry, std::string_view id, ui::pr
         {
             binding.model->set(
                 binding.field,
-                ui_mvvm::convert_value(value, binding.model->description().type(binding.field),
-                                       property));
+                ui_mvvm::convert_value(std::move(value),
+                                       binding.model->description().type(binding.field), property));
             return;
         }
     }

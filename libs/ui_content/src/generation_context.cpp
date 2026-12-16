@@ -123,7 +123,7 @@ ui::element_handle entry_context::find(std::string_view id) const
 void entry_context::set(ui::element_handle target, ui::property property, ui::property_value value)
 {
     state_.require_local(target);
-    tree().commands().set(target, property, value, 1);
+    tree().commands().set(target, property, std::move(value), 1);
 }
 
 /// @brief Empty cells have no input registrations; present cells retain bounded cleanup leases.
