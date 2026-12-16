@@ -28,8 +28,16 @@ load_project_package_settings(const application::project_descriptor& project);
 /// @brief Validate and persist settings without storing bundle secrets.
 void save_project_package_settings(const application::project_descriptor& project,
                                    const project_package_settings& settings);
+/// @brief Resolve the most recently published cook in the project's cache.
+std::filesystem::path latest_project_cook(const application::project_descriptor& project);
+/// @brief Publish a complete cooked generation without assembling a runtime distribution.
+std::filesystem::path cook_project_content(const application::project_descriptor& project,
+                                           const project_package_settings& settings,
+                                           const project_package_sources& sources,
+                                           bool incremental);
 /// @brief Cook and atomically publish a versioned Windows distribution from saved sources.
 std::filesystem::path export_project_package(const application::project_descriptor& project,
                                              const project_package_settings& settings,
-                                             const project_package_sources& sources = {});
+                                             const project_package_sources& sources = {},
+                                             bool incremental = true);
 } // namespace atlas::editor

@@ -162,14 +162,15 @@ bool editor_view::impl::route_project_prompt(std::span<const input::event> event
     }
 
     auto* settings = project_settings ? &*project_settings : nullptr;
-    if (settings && settings->pending.valid())
+    auto* prompt = project_prompt ? &*project_prompt : nullptr;
+    if (!settings && !prompt)
     {
         return false;
     }
 
-    auto& message = settings ? settings->message : project_prompt->message;
-    auto& shift = settings ? settings->shift : project_prompt->shift;
-    auto& control = settings ? settings->control : project_prompt->control;
+    auto& message = settings ? settings->message : prompt->message;
+    auto& shift = settings ? settings->shift : prompt->shift;
+    auto& control = settings ? settings->control : prompt->control;
     auto* field = focused_project_field();
 
     bool edited = false;

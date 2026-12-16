@@ -278,6 +278,12 @@ void editor_view::impl::execute_project_ribbon_command(std::string_view target)
         return;
     }
 
+    if (target == "project-cook" || target == "project-package" || target == "project-incremental")
+    {
+        project_build_command(target);
+        return;
+    }
+
     const auto& command = target == "project-open" ? projects.open : projects.save;
     if (!command)
     {
@@ -309,7 +315,8 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
     }
 
     if (target == "project-new" || target == "project-open" || target == "project-save" ||
-        target == "project-settings" || target.starts_with("prompt-") ||
+        target == "project-settings" || target == "project-cook" || target == "project-package" ||
+        target == "project-incremental" || target.starts_with("prompt-") ||
         target.starts_with("settings-"))
     {
         execute_project_ribbon_command(target);

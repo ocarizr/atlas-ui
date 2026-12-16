@@ -22,13 +22,11 @@ struct project_settings_data
     std::vector<std::pair<assets::asset_id, std::string>> flows; ///< Available startup graphs.
 };
 
-/// @brief Project-owned persistence and export operations for the modal form.
+/// @brief Project-owned persistence for the modal form.
 struct project_settings_actions
 {
     std::function<project_settings_data()> load;               ///< Reload on each open.
     std::function<void(const project_package_settings&)> save; ///< Commit to the project.
-    std::function<std::future<std::filesystem::path>(project_package_settings)>
-        export_game;                  ///< Capture authored sources and start the offline worker.
     std::function<void()> encryption; ///< Open project credential and policy controls.
 };
 
@@ -40,6 +38,9 @@ struct project_actions
     std::function<void()> open;          ///< Open an existing project descriptor.
     std::function<void()> save;          ///< Persist dirty sources owned by the current project.
     project_settings_actions settings{}; ///< Settings for the current project.
+    std::function<std::future<std::filesystem::path>(bool)> cook{}; ///< Cook saved project content.
+    std::function<std::future<std::filesystem::path>(bool)>
+        package{}; ///< Export a Windows distribution using the selected cook mode.
 };
 
 /// @brief A retained render packet contains only portable CPU values.

@@ -3,7 +3,6 @@
 #include "editor_view_state.hpp"
 #include "project_commands.hpp"
 #include <algorithm>
-#include <chrono>
 
 namespace atlas::editor
 {
@@ -67,7 +66,7 @@ void append_settings_rows(settings_rows content, project_settings_state& state,
         "Project name",       "Version",     "Build profile",   "Startup Flow",
         "Destination folder", "Runtime kit", "Executable icon", "Encryption"};
     constexpr std::array field_index{0U, 1U, 0U, 0U, 2U, 3U, 4U, 0U};
-    for (std::size_t i = state.row; i < state.row + visible; ++i)
+    for (std::size_t i = state.row; i < names.size() && i - state.row < visible; ++i)
     {
         const auto top = y + (40 + stride * static_cast<float>(i - state.row)) * step;
         auto value = ui::layout_rect{left + width * 0.29F, top, width * 0.71F, 29 * step};
@@ -131,7 +130,6 @@ void append_settings_rows(settings_rows content, project_settings_state& state,
                                      .label = names[i],
                                      .action = {command, target},
                                      .help = std::string{entry.value()},
-                                     .enabled = !state.pending.valid(),
                                      .display_label = state.captions[field]});
             if (i >= 4)
             {
@@ -171,7 +169,7 @@ void editor_view::impl::project_settings_command(std::string_view target)
         return;
     }
 
-    if (!project_settings || project_settings->pending.valid())
+    if (!project_settings)
     {
         return;
     }
@@ -225,13 +223,6 @@ void editor_view::impl::project_settings_command(std::string_view target)
             projects.settings.save(read_settings(state));
             state.message = "Project settings saved.";
         }
-        else if (target == "settings-export")
-        {
-            auto values = read_settings(state);
-            projects.settings.save(values);
-            state.pending = projects.settings.export_game(std::move(values));
-            state.message = "Cooking content and assembling the package...";
-        }
         else if (target == "settings-up" && state.row)
         {
             --state.row;
@@ -247,29 +238,6 @@ void editor_view::impl::project_settings_command(std::string_view target)
     }
 }
 
-/// @brief Collect a completed export and restore focus on the editor thread.
-bool editor_view::impl::poll_project_settings()
-{
-    if (!project_settings || !project_settings->pending.valid() ||
-        project_settings->pending.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
-    {
-        return false;
-    }
-
-    try
-    {
-        project_settings->message =
-            "Package created in " + caption(project_settings->pending.get());
-    }
-    catch (const std::exception& error)
-    {
-        project_settings->message = error.what();
-    }
-
-    restored_focus = control_action{command, "settings-export"};
-    return true;
-}
-
 /// @brief Arrange themed controls and keep the action footer visible on short viewports.
 void editor_view::impl::compose_project_settings(panel_plan& plan, ui::layout_rect area)
 {
@@ -279,7 +247,6 @@ void editor_view::impl::compose_project_settings(panel_plan& plan, ui::layout_re
     }
 
     auto& state = *project_settings;
-    const bool editable = !state.pending.valid();
     constexpr float stride = 40;
     constexpr std::size_t rows = 8;
     const float w = std::max(1.F, std::min(680.F, area.width - 24.F));
@@ -312,7 +279,7 @@ void editor_view::impl::compose_project_settings(panel_plan& plan, ui::layout_re
                                  .label = std::move(text),
                                  .action = {command, std::move(target)},
                                  .color_key = color,
-                                 .enabled = editable && enabled});
+                                 .enabled = enabled});
     };
     label({left, y + 8 * step, width * 0.62F, 24 * step}, "Project Settings", true);
     if (visible < rows)
@@ -333,8 +300,6 @@ void editor_view::impl::compose_project_settings(panel_plan& plan, ui::layout_re
     const float footer = y + h - 32 * step;
     button({left, footer, width * 0.18F, 26 * step}, "Save", "settings-save", "control",
            bool(projects.settings.save));
-    button({left + width * 0.20F, footer, width * 0.42F, 26 * step}, "Package Project",
-           "settings-export", "accent", bool(projects.settings.export_game));
     button({left + width * 0.80F, footer, width * 0.20F, 26 * step}, "Close", "settings-close");
 }
 } // namespace atlas::editor

@@ -14,6 +14,8 @@ struct arguments
     std::vector<assets::asset_ref> roots;     ///< Explicit selection for cooking.
     std::filesystem::path encryption_project; ///< Opt in using this project's encryption settings.
     bool compress = false;                    ///< Opt into the Zstandard bundle profile.
+    bool incremental = false;                 ///< Emit a reusable cook index.
+    std::filesystem::path previous{};         ///< Optional prior cooked generation, read only.
 };
 
 /// @brief Build and publish the versioned cooked directory.

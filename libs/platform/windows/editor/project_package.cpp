@@ -209,7 +209,8 @@ void save_project_package_settings(const application::project_descriptor& projec
 /// @brief Build into a private staging directory and publish only a complete distribution.
 std::filesystem::path export_project_package(const application::project_descriptor& project,
                                              const project_package_settings& settings,
-                                             const project_package_sources& sources)
+                                             const project_package_sources& sources,
+                                             bool incremental)
 {
     validate(settings);
     auto launch = settings.launch;
@@ -261,8 +262,12 @@ std::filesystem::path export_project_package(const application::project_descript
     }
 
     const auto cooked = stage.root / "cooked";
-    content_tools::arguments cook_args{
-        .input = descriptor, .output = cooked, .roots = {}, .encryption_project = {}};
+    content_tools::arguments cook_args{.input = descriptor,
+                                       .output = cooked,
+                                       .roots = {},
+                                       .encryption_project = {},
+                                       .previous =
+                                           incremental ? latest_project_cook(project) : fs::path{}};
     if (sources.flow.empty())
     {
         cook_args.roots.push_back({launch.flow, assets::asset_type::flow});

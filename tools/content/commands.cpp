@@ -42,6 +42,14 @@ arguments parse(std::span<char*> options, bool cooking)
             const auto type = assets::parse_type(take(current, options.end()));
             result.roots.push_back({assets::parse_id(take(current, options.end())), type});
         }
+        else if (cooking && key == "--incremental" && !result.incremental)
+        {
+            result.incremental = true;
+        }
+        else if (cooking && key == "--previous" && result.previous.empty())
+        {
+            result.previous = take(current, options.end());
+        }
         else if (!cooking && key == "--encrypt-project" && result.encryption_project.empty())
         {
             result.encryption_project = take(current, options.end());
@@ -79,7 +87,8 @@ arguments parse(std::span<char*> options, bool cooking)
 int run(int argc, char** argv, void (*command)(const arguments&), bool cooking)
 {
     const auto usage = cooking ? "atlas_cook --project <descriptor> --root <type> <id> "
-                                 "[--root <type> <id> ...] --output <directory>"
+                                 "[--root <type> <id> ...] --output <directory> "
+                                 "[--incremental] [--previous <cooked directory>]"
                                : "atlas_package --input <cooked directory> --output <directory> "
                                  "--profile <plain|zstd> [--encrypt-project <descriptor>]";
     if (argc == 2 && std::string_view{argv[1]} == "--help")

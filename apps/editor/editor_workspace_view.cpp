@@ -113,7 +113,8 @@ void background(panel_plan& plan, ui::layout_rect rect, std::string title = {})
 /// @brief Compose workspace-specific ribbon groups above the document strip.
 void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool can_close,
                      bool recovery_pending, bool has_flow, bool sizing_open,
-                     const project_actions& projects, bool has_documents)
+                     const project_actions& projects, const project_build_state& build,
+                     bool has_documents)
 {
     switch (state.ribbon)
     {
@@ -137,7 +138,20 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
             row.add(119, "Save Project", shell_command, "project-save", bool(projects.save), false,
                     "Save project documents and flow", accessibility::role::button, "\U0001F4BE");
             row.add(136, "Project Settings", shell_command, "project-settings",
-                    bool(projects.settings.load), false, "Configure and package the project");
+                    bool(projects.settings.load) && !build.pending.valid(), false,
+                    "Configure the project");
+            row.group("Build Tools", 402);
+            row.add(112, "Cook Project", shell_command, "project-cook",
+                    bool(projects.cook) && !build.pending.valid(), false,
+                    "Prepare content for the project's startup Flow");
+            row.add(143, "Incremental Cook", shell_command, "project-incremental",
+                    bool(projects.cook) && !build.pending.valid(), build.incremental,
+                    "Reuse compatible prepared assets from the previous cook",
+                    accessibility::role::checkbox, {},
+                    build.incremental ? "[x] Incremental Cook" : "[ ] Incremental Cook");
+            row.add(131, "Package Project", shell_command, "project-package",
+                    bool(projects.package) && !build.pending.valid(), false,
+                    "Assemble a Windows distribution using saved project settings");
             row.group("Development", 148);
             row.add(148, "Open in VS Code", control_kind::unavailable, {}, false, false,
                     "Requires a generated project workspace (#105)");
@@ -345,7 +359,7 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
         ribbon_row groups{plan, {.y = y, .width = bounds.width}};
         ribbon_commands(groups, state, workspace && workspace->size() > 1,
                         workspace && workspace->recovery_pending(), flow != nullptr,
-                        dock_sizing_open, projects, workspace != nullptr);
+                        dock_sizing_open, projects, project_build, workspace != nullptr);
         plan.stone_frames.push_back(
             {4, y - 2, std::max(1.F, bounds.width - 8), groups.end() - y + 2});
         y = compose_layout_menu(plan, bounds, groups.end());
@@ -382,8 +396,16 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     if (bounds.height >= y + 29)
     {
         ribbon_row footer{plan, {.y = bounds.height - 26, .width = bounds.width}};
-        footer.add(std::max(1.F, bounds.width - 16),
-                   status.empty() ? owner + "  |  " + workspace_name : status);
+        const auto width = std::max(1.F, bounds.width - 16);
+        if (status.empty())
+        {
+            footer.add(width, owner + "  |  " + workspace_name);
+        }
+        else
+        {
+            footer.add(width, status, control_kind::none, {}, true, false, {},
+                       accessibility::role::text);
+        }
     }
 
     return plan;

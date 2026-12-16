@@ -1,6 +1,7 @@
 /** @file @brief Capture the selected authored snapshot and prepare typed viewport content. */
 #include "../content/commands.hpp"
 #include "../content/generation.hpp"
+#include "incremental.hpp"
 #include "project_assets.hpp"
 #include <algorithm>
 #include <atlas/mvvm_content/document.hpp>
@@ -8,6 +9,7 @@
 #include <atlas/ui_content/material.hpp>
 #include <atlas/ui_content/palette.hpp>
 #include <atlas/ui_content/prepared.hpp>
+#include <iostream>
 #include <set>
 
 namespace atlas::content_tools
@@ -176,6 +178,85 @@ assets::asset_ref add_generated(assets::catalog_document& draft, streaming::stor
     return ref;
 }
 
+/// @brief Prepare a record or skip its compiler after verifying the prior result.
+asset_bundles::buffer cook_record(const assets::asset_record& record,
+                                  const ui_content::construction& context,
+                                  const streaming::storage_mount& captured,
+                                  std::optional<incremental_cook>& incremental,
+                                  std::size_t remaining)
+{
+    if (incremental)
+    {
+        if (auto reused = incremental->reuse(record.reference, remaining))
+        {
+            return std::move(*reused);
+        }
+    }
+
+    const auto key = assets::format_id(record.reference.id);
+    const auto& memory = std::get<streaming::memory_asset>(captured.sources.at(key));
+    auto encoded = prepare(record, context, std::as_bytes(std::span{*memory.bytes}));
+    if (encoded.size() > remaining)
+    {
+        throw std::length_error("Cooked closure exceeds the logical byte budget");
+    }
+
+    if (incremental)
+    {
+        incremental->remember(record.reference, encoded);
+    }
+
+    return encoded;
+}
+
+/// @brief Validate the entire generation and publish the optional reuse index with its payloads.
+void publish_cooked(const arguments& args, const assets::catalog& selected,
+                    std::span<const assets::asset_ref> roots,
+                    const streaming::storage_mount& captured, jobs::job_system& jobs)
+{
+    streaming::catalog_streamer storage{jobs, selected, captured};
+    std::optional<incremental_cook> incremental;
+    if (args.incremental || !args.previous.empty())
+    {
+        incremental.emplace(selected, captured, args.previous);
+    }
+
+    auto draft = selected.document();
+    std::vector<asset_bundles::buffer> bytes;
+    std::vector<asset_bundles::payload> inputs;
+    std::vector<generation_file> files;
+    bytes.reserve(draft.records.size());
+    inputs.reserve(draft.records.size());
+    files.reserve(draft.records.size() + 2);
+    std::size_t remaining = max_payload_bytes;
+    for (auto& record : draft.records)
+    {
+        const auto ref = record.reference;
+        const auto& encoded =
+            bytes.emplace_back(cook_record(record, {storage}, captured, incremental, remaining));
+        remaining -= encoded.size();
+        record.source = {"cooked", payload_name(ref.id)};
+        inputs.push_back({ref, record.revision, encoded, {}, cooked_form(ref.type)});
+        files.push_back({record.source.path, encoded});
+    }
+
+    const auto catalog = assets::catalog::compile(std::move(draft));
+    asset_bundles::validate_inputs(catalog, roots, inputs);
+    const auto xml = assets::write_xml(catalog);
+    files.push_back({cooked_catalog_name, std::as_bytes(std::span{xml})});
+    if (incremental)
+    {
+        files.push_back({cook_index_name, std::as_bytes(std::span{incremental->index_text()})});
+    }
+
+    publish(args.output, files);
+    if (incremental)
+    {
+        std::cout << "Reused " << incremental->hits() << " of " << inputs.size()
+                  << " cooked assets\n";
+    }
+}
+
 /// @brief Translate one coherent project selection into a portable cooked generation.
 cooked_project cook_generation(const arguments& args, const project_sources& sources)
 {
@@ -222,39 +303,7 @@ cooked_project cook_generation(const arguments& args, const project_sources& sou
         selected = assets::catalog::compile(std::move(draft));
     }
 
-    streaming::catalog_streamer storage{jobs, selected, pinned};
-
-    auto draft = selected.document();
-    std::vector<asset_bundles::buffer> bytes;
-    std::vector<asset_bundles::payload> inputs;
-    std::vector<generation_file> files;
-    bytes.reserve(draft.records.size());
-    inputs.reserve(draft.records.size());
-    files.reserve(draft.records.size() + 1);
-    std::size_t remaining = max_payload_bytes;
-    for (auto& record : draft.records)
-    {
-        const auto ref = record.reference;
-        const auto key = assets::format_id(ref.id);
-        const auto& memory = std::get<streaming::memory_asset>(pinned.sources.at(key));
-        const auto& encoded =
-            bytes.emplace_back(prepare(record, {storage}, std::as_bytes(std::span{*memory.bytes})));
-        if (encoded.size() > remaining)
-        {
-            throw std::length_error("Cooked closure exceeds the logical byte budget");
-        }
-
-        remaining -= encoded.size();
-        record.source = {"cooked", payload_name(ref.id)};
-        inputs.push_back({ref, record.revision, encoded, {}, cooked_form(ref.type)});
-        files.push_back({record.source.path, encoded});
-    }
-
-    const auto catalog = assets::catalog::compile(std::move(draft));
-    asset_bundles::validate_inputs(catalog, roots, inputs);
-    const auto xml = assets::write_xml(catalog);
-    files.push_back({cooked_catalog_name, std::as_bytes(std::span{xml})});
-    publish(args.output, files);
+    publish_cooked(args, selected, roots, pinned, jobs);
     return generated;
 }
 } // namespace

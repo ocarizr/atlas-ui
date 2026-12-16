@@ -70,37 +70,71 @@ TEST_F(workspace_shell_test, ProjectSettingsKeepsActionsVisibleOnShortThemedView
     EXPECT_TRUE(node("Close").enabled);
 }
 
-/// @brief Collect export completion without leaving the modal blocked.
-TEST_F(workspace_shell_test, ProjectSettingsCollectsExportAndReturnsFocus)
+/// @brief Launch packaging from the Ribbon while keeping the settings modal for configuration.
+TEST_F(workspace_shell_test, ProjectRibbonPackagesOutsideSettingsAndReportsCompletion)
 {
     std::promise<std::filesystem::path> completed;
-    bool saved = false;
     project_actions actions;
     actions.settings.load = []
     {
         return project_settings_data{};
     };
-    actions.settings.save = [&](const auto&)
+    actions.package = [&](bool incremental)
     {
-        saved = true;
-    };
-    actions.settings.export_game = [&](const auto&)
-    {
-        EXPECT_TRUE(saved);
+        EXPECT_FALSE(incremental);
         return completed.get_future();
+    };
+    actions.cook = [](bool)
+    {
+        return std::future<std::filesystem::path>{};
     };
     view->bind_project_actions(std::move(actions));
     frame();
     invoke("Project");
     invoke("Project Settings");
+    EXPECT_THROW((void)node("Package Project"), std::runtime_error);
+    invoke("Close");
+    invoke("Incremental Cook");
     invoke("Package Project");
-    EXPECT_FALSE(node("Close").enabled);
     EXPECT_FALSE(node("Package Project").enabled);
     completed.set_value("Example");
     frame();
     EXPECT_TRUE(node("Package Project").focused);
-    EXPECT_TRUE(node("Close").enabled);
+    EXPECT_TRUE(node("Package Project").enabled);
     EXPECT_EQ(node("Package created in Example").kind, accessibility::role::text);
+}
+
+/// @brief The Ribbon toggle selects the real cook mode and an active job owns the command.
+TEST_F(workspace_shell_test, ProjectRibbonSelectsIncrementalOrFullCook)
+{
+    std::promise<std::filesystem::path> incremental;
+    std::promise<std::filesystem::path> full;
+    std::vector<bool> modes;
+    project_actions actions;
+    actions.cook = [&](bool reuse)
+    {
+        modes.push_back(reuse);
+        return reuse ? incremental.get_future() : full.get_future();
+    };
+    view->bind_project_actions(std::move(actions));
+    frame();
+    invoke("Project");
+    EXPECT_TRUE(node("Incremental Cook").checked);
+    invoke("Cook Project");
+    EXPECT_FALSE(node("Cook Project").enabled);
+    EXPECT_FALSE(node("Incremental Cook").enabled);
+    incremental.set_value("cache_one");
+    frame();
+    EXPECT_TRUE(node("Cook Project").focused);
+    EXPECT_EQ(node("Cooked content in cache_one").kind, accessibility::role::text);
+    invoke("Incremental Cook");
+    EXPECT_FALSE(node("Incremental Cook").checked);
+    invoke("Cook Project");
+    full.set_exception(std::make_exception_ptr(std::runtime_error("Cook failed")));
+    frame();
+    EXPECT_TRUE(node("Cook Project").enabled);
+    EXPECT_EQ(node("Cook failed").kind, accessibility::role::text);
+    EXPECT_EQ(modes, (std::vector<bool>{true, false}));
 }
 
 /// @brief Project operations remain distinct from the open document controls.
@@ -136,7 +170,6 @@ TEST_F(workspace_shell_test, ProjectTabSeparatesProjectCommandsFromFileActions)
                                      return project_settings_data{};
                                  },
                                  .save = {},
-                                 .export_game = {},
                                  .encryption = {}}});
     frame();
     invoke("New Project");

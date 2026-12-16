@@ -71,6 +71,19 @@ TEST(project_package, cooks_the_editor_graph_and_preserves_existing_distribution
     const auto palette = ui::palette::compile({"test", {{"background", {0, 0, 0, 1}}}});
     const project_package_sources sources{graph, ui_content::write_palette_xml(*palette)};
 
+    const auto first_cook = cook_project_content(project, settings, sources, false);
+    EXPECT_TRUE(std::filesystem::is_regular_file(first_cook / "catalog_v1.xml"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(first_cook / "cook_index_v1.txt"));
+    EXPECT_EQ(latest_project_cook(project), first_cook);
+    const auto next_cook = cook_project_content(project, settings, sources, true);
+    EXPECT_NE(first_cook, next_cook);
+    EXPECT_EQ(latest_project_cook(project), next_cook);
+    EXPECT_THROW(
+        (void)cook_project_content(project, settings, {.flow = "<invalid/>", .palette = {}}, true),
+        std::invalid_argument);
+    EXPECT_EQ(latest_project_cook(project), next_cook);
+    EXPECT_FALSE(std::filesystem::exists(settings.destination));
+
     EXPECT_THROW((void)export_project_package(project, settings, sources), std::invalid_argument);
     EXPECT_FALSE(std::filesystem::exists(settings.destination));
     settings.profile = "debug";

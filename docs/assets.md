@@ -178,19 +178,30 @@ Create the output parent directory before running either command. The tools
 validate all selected content before publishing through a sibling-directory
 rename. An existing output is accepted only if its entire file set and bytes
 match. Use a fresh directory when a dependency, importer, or payload change
-produces a new generation. Revisions embedded in prepared descriptors are
-recomputed from the current snapshot on each cook. Identical inputs produce
-identical packages with the same profile after relocating the authored or cooked directory.
-Each tool admits at most
-192 MiB of logical payloads, and the writer applies its own file and encoded
-size limits.
+produces a new generation. Identical inputs produce identical unencrypted
+packages with the same profile after relocating the authored or cooked
+directory. Each tool admits at most 192 MiB of logical payloads, and the writer
+applies its own file and encoded size limits.
 
-Select `--profile plain` for 1.0 or `--profile zstd` to allow lossless chunk
-compression. Audio and video assets retain their source codecs and use plain
-chunks. Encryption is tracked in [#130](https://github.com/ocarizr/atlas-ui/issues/130).
-Exit status 2 indicates
-invalid arguments or an unsupported profile. Exit status 1 indicates an input,
-validation or publication failure.
+Start an incremental cook by adding `--incremental` to the first invocation.
+For a later cook, pass `--previous cooked_v1 --output cooked_v2` with the same
+project and the desired roots. The cooker captures the selected sources again
+and skips preparation for each verified hit. Reuse keys include source bytes,
+authored revisions, importer and settings versions, transitive required
+dependencies, and the cooker build. Each named product has its own reuse key.
+An absent, incompatible, or damaged cache entry is rebuilt. Use a previous
+generation from a trusted local cook. Its optional `cook_index_v1.txt` is
+published with the intermediate outputs and stays out of runtime packages.
+The command reports the number of reused assets on success.
+
+Select `--profile plain` for uncompressed chunks or `--profile zstd` to allow
+lossless chunk compression. Audio and video assets retain their source codecs.
+Add `--encrypt-project atlas.project.yaml` to either profile to use the
+matching project's encryption policy and externally supplied keys. Encrypted
+builds use fresh salts and are compared by their decoded content. Exit status 2
+indicates invalid arguments or an unsupported profile. Exit status 1 indicates
+an input, validation or publication failure.
+See [bundle encryption settings and external keys](projects.md#bundle-encryption-settings).
 
 The [asset bundle design](asset_bundles.md) defines one read-only manifest
 per package. It maps the same persistent typed IDs to logical chunks in one
