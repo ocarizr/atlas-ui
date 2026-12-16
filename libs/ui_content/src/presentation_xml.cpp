@@ -10,7 +10,7 @@ presentation_options read_presentation(pugi::xml_node root)
     std::string version;
     header.value("version", version, true);
     presentation_options result;
-    if (version.size() == 1 && version >= "2" && version <= "7")
+    if (version.size() == 1 && version >= "2" && version <= "8")
     {
         std::string kind;
         header.value("kind", kind, true);

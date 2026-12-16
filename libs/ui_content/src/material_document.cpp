@@ -22,7 +22,7 @@ void require_type(assets::asset_ref value, assets::asset_type type)
 void validate_template(const material_template& entry)
 {
     ui::validate_material(entry.defaults);
-    if (entry.defaults.shader != 0 ||
+    if (entry.defaults.shader != 0 || entry.defaults.shader_source ||
         (entry.defaults.kind == ui::material_kind::texture) != entry.texture.has_value())
     {
         throw std::invalid_argument("Invalid material template texture or runtime shader binding");

@@ -395,8 +395,38 @@ rejected if it repeats a target property or targets any MVVM-bound
 property. Other competing writes use the existing frame conflict records.
 When the animation is published last, its sample wins that batch.
 
-The playback API accepts C++ clip values. The UI XML schema currently
-stores the elements that tracks address.
+UI XML version 8 stores widget-local clips, and prepared `AUIP` version 18
+preserves the same data for shipped assets. Earlier versions remain valid.
+
+```xml
+<ui version="8" kind="ui">
+  <element id="root"/>
+  <animation id="enter" name="Enter" duration-ns="200000000">
+    <track element="root" property="opacity">
+      <key time-ns="0" value="0" curve="smoothstep"/>
+      <key time-ns="200000000" value="1"/>
+    </track>
+    <event time-ns="100000000" name="entered" target="cue"/>
+  </animation>
+</ui>
+```
+
+The runtime registers those IDs with `start_named_animation`. Optional
+`trigger-model` and `trigger-action` attributes name a local ViewModel Action
+that starts the clip. Track element IDs are local to the owning document.
+Generated and nested-widget descendants use their own authoring IDs.
+`paint-red`, `paint-green`, `paint-blue` and `paint-alpha` animate element
+paint. `material-*` channels animate instance constants sent to the GPU.
+The shader's reflected scalar and float-vector names are aliases for lanes
+in the fixed UI material ABI. XML keeps the portable slot identity.
+Authored tracks require exclusive ownership of their channels, including
+color channels supplied by a palette key.
+
+Use `target="script"` to call a zero-argument handler on the owning document's
+Lua widget behavior. Runtime hosts call `dispatch_animation_events` in the
+active owner frame. For `cue` and `audio`, the host receives the named marker
+through `construction::dispatch_animation_event`. An `audio` marker names a
+cue for the host audio service, which owns clip lookup and playback.
 
 ### Visual motion and layout
 
@@ -464,7 +494,8 @@ layer continues to control the property after retirement.
 Drain `take_animation_events` on the owner. Events are grouped by player
 creation order and then by traversal order. Equal-time keys preserve
 declaration order in both directions. A traversal excludes its starting
-endpoint and includes its destination. Seeks neither enqueue nor replay
+endpoint and includes its destination. Authored markers at the entry
+endpoint also fire on a fresh start or a loop wrap. Seeks neither enqueue nor replay
 markers. A finite clip under reduced motion jumps to its terminal pose
 on advancement and emits completion. Infinite decorative loops freeze.
 Elapsed time and undrained event limits fail atomically so the owner can
@@ -535,15 +566,13 @@ skip XML parsing while using the same type and slot validation.
 
 The host checks `instance::materials_current(active_mount)` after a catalog
 replacement. Material, template, shader and texture stamps participate, including
-the mount generation. Build the replacement composition privately and register
-its custom shader keys on the graphics coordinator before publishing it. For
-each entry in `instance::material_shaders()`, call
-`paint_renderer::register_shader({entry.key, entry.kind, entry.hlsl})`. The host
-copies the source payload if it crosses threads and publishes texture residency
-using the existing texture-binding path. Release superseded shader keys after
-the last packet using them has been submitted. GPU fences retain submitted
-pipelines and texture resources. Host preview and editor authoring controls can
-consume the same descriptor and invalidation APIs.
+the mount generation. A privately prepared composition carries immutable
+stream-resolved shader sources with its paint packets. The graphics coordinator
+compiles new visible keys and retires pipeline handles after the last submitted
+packet using them. GPU fences retain in-flight pipelines and texture resources.
+Texture residency follows the existing texture-binding path. A custom shader
+compile failure logs a diagnostic and uses the built-in material shader for the
+same family. Native hosts can still register standalone shader keys explicitly.
 
 ### Material channels and geometry
 

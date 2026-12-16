@@ -118,6 +118,11 @@ bool element_tree::impl::prepare_writes(std::span<const property_write> writes,
         const auto index = require(write.target);
         auto& target_node = at(index);
         const auto& current = target_node.requested;
+        if (paint_color_slot(write.field) && !registry.all_of<paint_style>(slots[index].entity))
+        {
+            throw std::invalid_argument("UI paint color write requires an existing paint style");
+        }
+
         if (material_slot(write.field))
         {
             const auto* style = registry.try_get<paint_style>(slots[index].entity);
@@ -259,6 +264,15 @@ void element_tree::impl::apply_scalar(const property_write& write)
     {
         apply_material(registry, slots[write.target.index].entity, write, target_node.dirty);
 
+        return;
+    }
+
+    if (paint_color_slot(write.field))
+    {
+        auto& paint = registry.get<paint_style>(slots[write.target.index].entity);
+        const auto channel =
+            static_cast<unsigned>(write.field) - static_cast<unsigned>(property::paint_red);
+        target_node.dirty.paint |= assign(paint.color[channel], std::get<float>(write.value));
         return;
     }
 

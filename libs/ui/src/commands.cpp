@@ -54,6 +54,11 @@ void validate(element_handle target, property field, const property_value& value
 /// @brief Shared numeric domain for commands and track keys.
 bool valid_scalar(property field, float value) noexcept
 {
+    if (paint_color_slot(field))
+    {
+        return value >= 0 && value <= 1;
+    }
+
     if (field == property::scroll_x || field == property::scroll_y)
     {
         return std::isfinite(value);
@@ -85,6 +90,13 @@ bool valid_scalar(property field, float value) noexcept
 /// @brief Index the closed command vocabulary without exposing its storage.
 std::string_view property_name(property field) noexcept
 {
+    if (paint_color_slot(field))
+    {
+        constexpr std::array<std::string_view, 4> names{"paint-red", "paint-green", "paint-blue",
+                                                        "paint-alpha"};
+        return names[static_cast<unsigned>(field) - static_cast<unsigned>(property::paint_red)];
+    }
+
     if (field == property::text)
     {
         return "text";

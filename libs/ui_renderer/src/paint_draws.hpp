@@ -22,6 +22,7 @@ struct custom_pipeline
 {
     ui::material_kind kind;             ///< Parameter schema validated at registration.
     renderer::pipeline_handle pipeline; ///< Immutable shader with the shared UI vertex stage.
+    bool managed = false;               ///< Lifetime follows submitted material packets.
 };
 
 using custom_pipelines = std::pmr::map<std::uint64_t, custom_pipeline>; ///< Owned by the adapter.

@@ -1,4 +1,5 @@
 /** @file @brief Parse and save versioned viewport UI without opening files. */
+#include "animation_document.hpp"
 #include "document_validation.hpp"
 #include "generation_xml.hpp"
 #include "navigation_content.hpp"
@@ -204,6 +205,12 @@ document read_document(pugi::xml_node root)
             {
                 widget_behavior_fields(node, result.script.emplace(), true);
             }
+            else if (node.type() == pugi::node_element && name == "animation" &&
+                     std::string_view{root.attribute("version").value()} == "8" &&
+                     result.animations.size() < detail::max_animation_clips)
+            {
+                detail::animation_xml(node, result.animations.emplace_back(), true);
+            }
             else
             {
                 throw std::invalid_argument("Unexpected UI declaration or document limit exceeded");
@@ -312,9 +319,11 @@ std::string write_xml(const document& source, const diagnostics::services& sinks
     detail::write_presentation(root, source.presentation);
     const bool widgets = detail::has_widget_instances(source);
     const bool text = detail::has_text_bindings(source);
-    if (text || source.script || widgets || detail::has_generation(source))
+    if (!source.animations.empty() || text || source.script || widgets ||
+        detail::has_generation(source))
     {
-        root.attribute("version").set_value(text                                     ? "7"
+        root.attribute("version").set_value(!source.animations.empty()               ? "8"
+                                            : text                                   ? "7"
                                             : source.script                          ? "6"
                                             : widgets                                ? "5"
                                             : detail::has_virtual_generation(source) ? "4"
@@ -348,6 +357,11 @@ std::string write_xml(const document& source, const diagnostics::services& sinks
     for (const auto& element : source.elements)
     {
         detail::write_element(root.append_child("element"), element);
+    }
+
+    for (auto animation : source.animations)
+    {
+        detail::animation_xml(root.append_child("animation"), animation, false);
     }
 
     bounded_writer writer;

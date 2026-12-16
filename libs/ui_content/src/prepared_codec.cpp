@@ -1,5 +1,6 @@
 /** @file @brief Version and integrity envelope for typed UI binary content. */
 #include "accessibility_content.hpp"
+#include "animation_document.hpp"
 #include "document_validation.hpp"
 #include "drag_content.hpp"
 #include "generation_xml.hpp"
@@ -218,6 +219,50 @@ template <class Archive> void serialize_widget_behaviors(Archive& format, prepar
 }
 
 /// @brief Preserve the legacy wire feature ladder independently from newer content extensions.
+template <class Archive> void serialize_animations(Archive& format, prepared_view& source)
+{
+    const auto serialize_document = [&](document& view)
+    {
+        format.sequence(
+            view.animations, detail::max_animation_clips,
+            [](auto& archive, authored_animation& animation)
+            {
+                archive.fields(animation.id, animation.name, animation.trigger_model,
+                               animation.trigger_action);
+                auto duration = animation.clip.duration.count();
+                archive.field(duration);
+                animation.clip.duration = animation_time{duration};
+                archive.sequence(animation.clip.tracks, detail::max_animation_tracks,
+                                 [](auto& tracks, animation_track& track)
+                                 {
+                                     tracks.fields(track.element, track.property);
+                                     tracks.sequence(track.keys, detail::max_animation_keys,
+                                                     [](auto& keys, animation_key& key)
+                                                     {
+                                                         auto time = key.time.count();
+                                                         keys.fields(time, key.value, key.curve,
+                                                                     key.controls[0],
+                                                                     key.controls[1]);
+                                                         key.time = animation_time{time};
+                                                     });
+                                 });
+                archive.sequence(animation.clip.markers, detail::max_animation_markers,
+                                 [](auto& events, animation_marker& event)
+                                 {
+                                     auto time = event.time.count();
+                                     events.fields(time, event.id, event.name, event.target);
+                                     event.time = animation_time{time};
+                                 });
+            });
+    };
+    serialize_document(source.view);
+    for (auto& widget : source.widgets)
+    {
+        serialize_document(widget.value);
+    }
+}
+
+/// @brief Preserve the legacy wire feature ladder independently from newer content extensions.
 std::uint16_t base_encoding_version(const document& source)
 {
     const bool presentation = source.presentation.type != assets::asset_type::ui;
@@ -271,8 +316,14 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
     const bool scroll = base >= 5;
     const bool scrollbars = base >= 6;
     const bool grids = base >= 7;
+    const bool animations = !source.view.animations.empty() ||
+                            std::ranges::any_of(source.widgets,
+                                                [](const auto& widget)
+                                                {
+                                                    return !widget.value.animations.empty();
+                                                });
     const bool text = has_text_bindings(source);
-    const bool behavior = text || source.view.script ||
+    const bool behavior = animations || text || source.view.script ||
                           std::ranges::any_of(source.widgets,
                                               [](const auto& widget)
                                               {
@@ -353,10 +404,16 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
         serialize_widget_behaviors(payload, copy);
     }
 
+    if (animations)
+    {
+        serialize_animations(payload, copy);
+    }
+
     // The extensions were introduced in this order, starting with wire version 3.
-    const std::array extensions{presentation, events,        scroll,     scrollbars, grids,
-                                navigation,   accessibility, drag,       palettes,   collections,
-                                generation,   virtualized,   placements, behavior,   text};
+    const std::array extensions{presentation, events,      scroll,        scrollbars,
+                                grids,        navigation,  accessibility, drag,
+                                palettes,     collections, generation,    virtualized,
+                                placements,   behavior,    text,          animations};
     const auto latest = std::ranges::find(extensions.rbegin(), extensions.rend(), true);
     const auto version =
         static_cast<std::uint16_t>(wire_version + (latest.base() - extensions.begin()));
@@ -367,10 +424,7 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
 prepared_view decode_prepared(std::span<const std::byte> bytes)
 {
     const auto version = detail::prepared_version(bytes);
-    if (version != wire_version && version != 3 && version != 4 && version != 5 && version != 6 &&
-        version != 7 && version != 8 && version != 9 && version != 10 && version != 11 &&
-        version != 12 && version != 13 && version != 14 && version != 15 && version != 16 &&
-        version != 17)
+    if (version < wire_version || version > 18)
     {
         throw std::invalid_argument("Unsupported prepared UI version");
     }
@@ -403,6 +457,11 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
     if (version >= 16)
     {
         serialize_widget_behaviors(archive, result);
+    }
+
+    if (version >= 18)
+    {
+        serialize_animations(archive, result);
     }
 
     if (version < 17 && has_text_bindings(result))

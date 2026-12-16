@@ -56,6 +56,7 @@ enum class control_kind : std::uint8_t
     color_source,     ///< Select a literal or preview-contract semantic tint.
     project_palette,  ///< Author and explicitly select project palette assets.
     view_model,       ///< Independent ViewModel source and context authoring.
+    animation,        ///< Widget-local timeline, clip and keyframe authoring.
     designer,         ///< Authoring actions owned by the UI Designer.
     designer_drop,    ///< Typed hierarchy destination.
     flow              ///< Typed graph/inspector command, applied after Atlas input dispatch.

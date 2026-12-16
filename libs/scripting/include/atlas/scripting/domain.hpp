@@ -31,6 +31,7 @@ struct behavior_spec
     std::string source;                ///< Catalog identity of the behavior entry source.
     std::string context;               ///< Registered ViewModel name.
     std::vector<event_route> events{}; ///< Ordered authored routes retained across lifecycle edits.
+    std::vector<std::string> required_handlers{}; ///< Direct calls admitted on load and reload.
 };
 
 /// @brief Nonreused domain/registration identity and generation checked before Lua access.

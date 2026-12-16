@@ -164,6 +164,28 @@ document owner labels, Inspector controls, and the split Content Browser and Ani
 dock in dark and light themes. Hiding the Inspector in **View** expanded the preview.
 **Restore default layout** restored the Inspector. Formative user validation remains open.
 
+### Animation timeline
+
+In **UI Designer**, use **+ Clip** in the **Animations** dock. **Clip** opens the
+name, duration, duplicate, delete, reverse and bounce controls. To start a
+clip from runtime input, enter a declared ViewModel Action as `model.action`.
+
+Select an element in the Hierarchy or Design Preview, then choose **Tracks +**.
+The picker labels layout, visual, material and reflected shader channels.
+Choose a channel to create its first key. Drag the ruler to scrub in one-percent
+increments. Select a track to record the current value at the playhead or edit
+a key's value, time and outgoing curve. Scroll over the track list to reach
+additional targets, or use **Maximize** to expand the dock. **Event +** creates
+an event at the playhead. The event editor selects a named cue, a widget script
+handler or a host audio cue.
+
+The dock shows only clips declared by the active document. The captured pose
+uses the runtime animation player and **Stop** restores its base. Selection and
+playhead are retained across Designer workspace and document switches.
+Saving, undoing and redoing use the widget's ordinary document history.
+The optional **Event monitor** displays crossed markers during playback.
+Scrubbing and design playback leave application services inactive.
+
 ## Graphics smoke validation
 
 `atlas_editor --graphics-smoke-test` exercises hidden WARP rendering until three

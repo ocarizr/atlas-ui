@@ -1,5 +1,6 @@
 #include "drag_content.hpp"
 /** @file @brief Validate stable IDs, hierarchy, and document-local references. */
+#include "animation_document.hpp"
 #include "document_validation.hpp"
 #include "generation_xml.hpp"
 #include "navigation_content.hpp"
@@ -222,7 +223,8 @@ void add_element(const element& node, locations& seen, const model_names& models
     }
 
     if (node.paint.texture || node.paint.image ||
-        (node.paint.material && node.paint.material->shader) ||
+        (node.paint.material &&
+         (node.paint.material->shader || node.paint.material->shader_source)) ||
         (!node.requested.width_fixed && node.requested.width != 0) ||
         (!node.requested.height_fixed && node.requested.height != 0))
     {
@@ -330,6 +332,7 @@ void validate(const document& source)
     validate_grids(source);
     validate_navigation(source);
     validate_generation(source);
+    validate_animations(source);
 }
 } // namespace atlas::ui_content::detail
 

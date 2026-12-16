@@ -120,6 +120,7 @@ std::shared_ptr<compiled_entry> generation_compiler::compile_source(const elemen
     output->palette = options_.palette;
     output->dispatch = options_.dispatch_event;
     output->dispatch_entry = options_.dispatch_entry_event;
+    output->animate = options_.activate_widget_behavior;
     if (output->value.elements.size() > options_.generation.max_nodes_per_cell)
     {
         throw std::overflow_error("entry template node admission exhausted");

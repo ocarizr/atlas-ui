@@ -31,7 +31,11 @@ void editor_view::impl::prepare_snapshot(ui::layout_rect bounds, float scale)
         chrome.reset();
     }
 
-    if (!chrome || bounds != viewport || scale != density)
+    const bool timeline_visible = workspace_shell &&
+                                  workspace_shell->active == workspace_mode::designer &&
+                                  workspace_geometry.animations.height > 0.F && !project_modal();
+    const bool animation_changed = animations.tick(session(), timeline_visible);
+    if (!chrome || bounds != viewport || scale != density || animation_changed)
     {
         rebuild(bounds, scale);
     }

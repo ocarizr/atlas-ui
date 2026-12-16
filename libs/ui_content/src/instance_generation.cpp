@@ -112,6 +112,7 @@ void instance::synchronize_generated(const std::stop_token& cancellation)
     if (impl_->generated)
     {
         impl_->generated->session.synchronize(cancellation);
+        impl_->retire_detached_animations();
     }
 }
 

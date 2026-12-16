@@ -7,6 +7,81 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Author and preview keys through the actual workspace controls.
+TEST_F(workspace_shell_test, TimelineAuthorsKeysAndKeepsTheActiveWidgetPlayhead)
+{
+    documents.active().select("element_0");
+    frame();
+    invoke("Maximize");
+    invoke("+ Clip");
+    invoke("Tracks +");
+    invoke("element_0 / Layout / width");
+    invoke("element_0 / width");
+    edit_field("Value 120.000000", U"200");
+    invoke("Timeline");
+    invoke("element_0 / width key 1");
+    EXPECT_FLOAT_EQ(documents.active()
+                        .preview()
+                        .requested(documents.active().preview_element("element_0"))
+                        .width,
+                    200.F);
+    EXPECT_FLOAT_EQ(documents.active().document().elements.back().requested.width, 120.F);
+    ASSERT_EQ(documents.active().document().animations.front().clip.tracks.size(), 1u);
+
+    invoke("Workspace");
+    invoke("Accessibility");
+    invoke("UI Designer");
+    invoke("Timeline");
+    EXPECT_TRUE(node("0 ms").enabled);
+    invoke("first.xml *");
+    EXPECT_THROW((void)node("clip_1"), std::runtime_error);
+    EXPECT_TRUE(documents.active().document().animations.empty());
+    invoke("second.xml *");
+    EXPECT_TRUE(node("clip_1").selected);
+}
+
+/// @brief Keep wheel navigation within a dock with more tracks than visible rows.
+TEST_F(workspace_shell_test, TimelineScrollRevealsTracksBeyondTheVisibleDock)
+{
+    using namespace std::chrono_literals;
+    constexpr std::array properties{
+        ui::property::width,         ui::property::height,       ui::property::opacity,
+        ui::property::translate_x,   ui::property::translate_y,  ui::property::rotate,
+        ui::property::scale_x,       ui::property::scale_y,      ui::property::margin_left,
+        ui::property::margin_top,    ui::property::margin_right, ui::property::margin_bottom,
+        ui::property::padding_left,  ui::property::padding_top,  ui::property::padding_right,
+        ui::property::padding_bottom};
+    auto& session = documents.active();
+    session.edit_animations(
+        [&](auto& clips)
+        {
+            auto& clip = clips.emplace_back("scroll", "Scroll", ui_content::animation_clip{1s, {}});
+            for (const auto property : properties)
+            {
+                clip.clip.tracks.push_back({"root", property, {{0ms, 1.F}}});
+            }
+        });
+    session.mark_saved();
+    invoke("Maximize");
+    invoke("Restore");
+    EXPECT_THROW((void)node("Events"), std::runtime_error);
+    const auto bounds = node("root / width").bounds;
+    const input::event wheel{.kind = input::event_kind::pointer_scroll,
+                             .device = {2, input::device_kind::pointer},
+                             .control = input::pointer_control::wheel,
+                             .value = {0, 1},
+                             .position = {static_cast<float>(bounds.x + bounds.width / 2),
+                                          static_cast<float>(bounds.y + bounds.height / 2)}};
+    for (std::size_t row = 0; row < properties.size(); ++row)
+    {
+        frame(std::span{&wheel, 1});
+    }
+
+    EXPECT_TRUE(node("Events").enabled);
+    EXPECT_THROW((void)node("root / width"), std::runtime_error);
+    EXPECT_FALSE(session.dirty());
+}
+
 /// @brief Verify saved values and Ribbon focus across a complete modal round trip.
 TEST_F(workspace_shell_test, ProjectSettingsReloadsSavedValuesAndRestoresRibbonFocus)
 {

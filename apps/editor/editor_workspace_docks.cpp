@@ -181,15 +181,15 @@ void editor_view::impl::compose_designer_docks(panel_plan& plan, panel_plan& pan
         dock_header(plan, regions.content, "Content Browser");
     }
 
-    dock_header(plan, regions.animations, "Animations");
+    dock_header(plan, regions.animations, "Animations | " + path().stem().string());
     if (!accessibility)
     {
         designer.append_library(plan, regions.library, session(),
                                 assets ? assets->catalog_records()
                                        : std::span<const atlas::assets::asset_record>{});
+        animations.append(plan, regions.animations, session());
     }
 
-    dock_detail(plan, regions.animations, 29, "Timeline authoring is unavailable");
     if (models_docked)
     {
         view_models->append(plan, regions.content, session(), true);

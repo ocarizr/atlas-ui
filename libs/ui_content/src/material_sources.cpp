@@ -90,7 +90,8 @@ const material_document& material_sources::load(assets::asset_ref source)
 }
 
 /// @brief Collect bounded source bytes for later native reflection on the render coordinator.
-std::uint64_t material_sources::shader(assets::asset_ref source, ui::material_kind kind)
+const material_sources::shader_binding& material_sources::shader(assets::asset_ref source,
+                                                                 ui::material_kind kind)
 {
     const auto pair = std::pair{source, kind};
     if (const auto found = shader_keys_.find(pair); found != shader_keys_.end())
@@ -115,9 +116,10 @@ std::uint64_t material_sources::shader(assets::asset_ref source, ui::material_ki
 
     shader_bytes_ += hlsl.size();
     const auto key = next_shader_key();
-    shaders.push_back({key, kind, std::move(hlsl)});
-    shader_keys_.emplace(pair, key);
-    return key;
+    shaders.push_back({key, kind, hlsl});
+    return shader_keys_
+        .emplace(pair, shader_binding{key, std::make_shared<const std::string>(std::move(hlsl))})
+        .first->second;
 }
 
 /// @brief Inherit from a single template before publishing an independent per-element copy.
@@ -162,7 +164,9 @@ const resolved_material& material_sources::resolve(assets::asset_ref source)
 
     if (base->shader)
     {
-        result.style.shader = shader(*base->shader, base->defaults.kind);
+        const auto& [key, text] = shader(*base->shader, base->defaults.kind);
+        result.style.shader = key;
+        result.style.shader_source = text;
     }
 
     return instances_.emplace(source, result).first->second;

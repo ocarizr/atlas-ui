@@ -75,6 +75,14 @@ void remove_subtree(ui_content::document& source, std::string_view id)
                   {
                       return removed.contains(node.id);
                   });
+    for (auto& animation : source.animations)
+    {
+        std::erase_if(animation.clip.tracks,
+                      [&](const auto& track)
+                      {
+                          return removed.contains(track.element);
+                      });
+    }
 }
 
 /// @brief Give a generic leaf visible content and predictable initial geometry.

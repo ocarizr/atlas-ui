@@ -26,14 +26,16 @@ class material_sources
   private:
     [[nodiscard]] const material_document& load(assets::asset_ref source); ///< Read once.
     /// @brief Acquire trusted HLSL once per shader and ABI pairing.
-    [[nodiscard]] std::uint64_t shader(assets::asset_ref source, ui::material_kind kind);
+    using shader_binding = std::pair<std::uint64_t, std::shared_ptr<const std::string>>;
+    /// @brief Acquire the source and shared runtime binding for a shader/ABI pair.
+    [[nodiscard]] const shader_binding& shader(assets::asset_ref source, ui::material_kind kind);
     void depend_on(assets::asset_ref source); ///< Track a live typed dependency.
     const construction& options_;             ///< Borrowed owner services during composition only.
     std::map<assets::asset_ref, prepared_material> prepared_; ///< Revision-checked native values.
     std::map<assets::asset_ref, material_document> descriptors_; ///< Parsed document cache.
     std::map<assets::asset_ref, resolved_material> instances_;   ///< Inherited authored defaults.
     /// @brief Reuse one key per shader source and ABI inside the candidate.
-    std::map<std::pair<assets::asset_ref, ui::material_kind>, std::uint64_t> shader_keys_;
+    std::map<std::pair<assets::asset_ref, ui::material_kind>, shader_binding> shader_keys_;
     std::size_t shader_bytes_ = 0; ///< Aggregate budget for retained custom HLSL.
 };
 } // namespace atlas::ui_content::detail

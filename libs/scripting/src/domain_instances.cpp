@@ -10,9 +10,19 @@ namespace atlas::scripting
 /// @brief Resolve each authored Event and validate its handler before activating the generation.
 void domain::install_event_routes(session& behavior, const behavior_spec& spec, bool active)
 {
-    if (spec.events.size() > 64)
+    if (spec.events.size() > 64 || spec.required_handlers.size() > 4096)
     {
-        throw std::invalid_argument("Too many authored behavior Event routes");
+        throw std::invalid_argument("Too many authored behavior routes or handlers");
+    }
+
+    for (const auto& handler : spec.required_handlers)
+    {
+        mvvm::validate_text(handler, 128);
+        if (handler.empty() || !behavior.impl_->vm->has(handler))
+        {
+            throw std::invalid_argument("Behavior " + spec.source + " is missing handler " +
+                                        handler);
+        }
     }
 
     std::set<std::tuple<const mvvm::view_model*, std::uint32_t, std::string_view>> seen;

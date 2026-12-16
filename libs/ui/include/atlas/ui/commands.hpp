@@ -81,7 +81,17 @@ enum class property : std::uint8_t
     scroll_x,            ///< Finite requested horizontal scroll offset; requires a scroll owner.
     scroll_y,            ///< Finite requested vertical scroll offset; requires a scroll owner.
     text,                ///< Immutable UTF-8 caption for host text presentation.
+    paint_red,           ///< Linear red paint component.
+    paint_green,         ///< Linear green paint component.
+    paint_blue,          ///< Linear blue paint component.
+    paint_alpha,         ///< Straight paint alpha.
 };
+
+/// @brief Whether the property addresses the element's paint color.
+[[nodiscard]] constexpr bool paint_color_slot(property field) noexcept
+{
+    return field >= property::paint_red && field <= property::paint_alpha;
+}
 
 /// @brief Validate a finite numeric value for the given scalar property.
 [[nodiscard]] bool valid_scalar(property field, float value) noexcept;

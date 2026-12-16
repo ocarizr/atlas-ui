@@ -1,4 +1,5 @@
 /** @file @brief Owner-driven animation clock, curve evaluation and command publication. */
+#include "animation_document.hpp"
 #include "animation_values.hpp"
 #include "instance_state.hpp"
 #include <algorithm>
@@ -8,39 +9,6 @@
 
 namespace atlas::ui_content
 {
-namespace
-{
-constexpr std::size_t max_tracks = 256;          ///< Upper bound on writes per animation sample.
-constexpr std::size_t max_keys_per_track = 1024; ///< Upper bound on each curve's storage.
-
-/// @brief Reject incomplete, unordered or unsafe data before playback can reach the command queue.
-void validate_track(const animation_track& track, animation_time duration)
-{
-    if (track.property == ui::property::visible || track.property > ui::property::material_union)
-    {
-        throw std::invalid_argument("Animation requires a supported numeric UI property");
-    }
-
-    if (track.keys.empty() || track.keys.size() > max_keys_per_track)
-    {
-        throw std::invalid_argument("Animation track must have 1 to 1024 keys");
-    }
-
-    animation_time previous{-1};
-    for (const auto& key : track.keys)
-    {
-        if (key.time <= previous || key.time > duration ||
-            !ui::valid_scalar(track.property, key.value) ||
-            !detail::valid_curve(key.curve, key.controls))
-        {
-            throw std::invalid_argument("Animation key time, value or curve is invalid");
-        }
-
-        previous = key.time;
-    }
-}
-} // namespace
-
 /// @brief Hold outside the keyed interval and evaluate the outgoing rule within a segment.
 float detail::sample(const std::vector<animation_key>& keys, animation_time position)
 {
@@ -66,13 +34,14 @@ float detail::sample(const std::vector<animation_key>& keys, animation_time posi
 
 /// @brief Resolve a candidate without modifying existing players.
 instance::impl::playback instance::impl::resolve(const instance& view, animation_clip& clip,
-                                                 animation_repeat repeat)
+                                                 animation_repeat repeat,
+                                                 const std::optional<entry_ticket>& entry)
 {
-    if (clip.duration <= animation_time::zero() || clip.tracks.empty() ||
-        clip.tracks.size() > max_tracks || repeat > animation_repeat::loop)
+    if (clip.duration <= animation_time::zero() || (clip.tracks.empty() && clip.markers.empty()) ||
+        clip.tracks.size() > detail::max_animation_tracks || repeat > animation_repeat::loop)
     {
         throw std::invalid_argument(
-            "Animation requires a positive duration, 1 to 256 tracks and a valid repeat mode");
+            "Animation requires a positive duration, keys or markers and a valid repeat mode");
     }
 
     impl::playback candidate{clip.duration, repeat, {}};
@@ -80,14 +49,14 @@ instance::impl::playback instance::impl::resolve(const instance& view, animation
     std::set<std::pair<std::uint32_t, ui::property>> targets;
     for (auto& track : clip.tracks)
     {
-        const auto target = view.find(track.element);
+        const auto target = entry ? view.find(*entry, track.element) : view.find(track.element);
         const auto key = std::pair{target.index, track.property};
         if (state_channels.contains(key))
         {
             throw std::invalid_argument("Animation property is owned by a state group");
         }
 
-        if (properties.contains(key))
+        if (!entry && properties.contains(key))
         {
             diagnostics::write(diagnostics, diagnostics::log_level::warning, "ui.animation",
                                "Animation track targets a property owned by an MVVM binding");
@@ -95,7 +64,16 @@ instance::impl::playback instance::impl::resolve(const instance& view, animation
                 "Animation track targets a property owned by an MVVM binding");
         }
 
-        validate_track(track, clip.duration);
+        detail::validate_animation_track(track, clip.duration);
+        if (ui::paint_color_slot(track.property))
+        {
+            const auto paint = tree.paint(target);
+            if (!paint.fill && !paint.image && !paint.material)
+            {
+                throw std::invalid_argument("Animation paint color requires painted content");
+            }
+        }
+
         if (track.property == ui::property::spacing)
         {
             const auto panel = tree.panel(target);
@@ -138,6 +116,11 @@ instance::impl::playback instance::impl::resolve(const instance& view, animation
 void instance::play_animation(animation_clip clip, animation_repeat repeat)
 {
     (void)impl_->tree.size();
+    if (clip.tracks.empty())
+    {
+        throw std::invalid_argument("Legacy animation requires at least one track");
+    }
+
     if (!impl_->players.empty() || !impl_->animation_states.empty())
     {
         throw std::logic_error("Finish concurrent clips before starting legacy playback");

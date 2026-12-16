@@ -122,6 +122,7 @@ void flow_viewport::impl::finish()
         view.synchronize();
         view.input().late_tick();
         view.input().end_frame();
+        view.dispatch_animation_events();
         view.synchronize();
         view.publish_animation();
         view.tree().apply(view.tree().commands().seal());

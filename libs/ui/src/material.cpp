@@ -103,7 +103,7 @@ float& material_value(material_style& value, property field)
 /// @brief Validate the active program and require default values for its unused slots.
 void validate_material(const material_style& value)
 {
-    if (value.kind > material_kind::shape)
+    if (value.kind > material_kind::shape || (value.shader_source && !value.shader))
     {
         throw std::invalid_argument("Unknown UI material kind");
     }

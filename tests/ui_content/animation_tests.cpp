@@ -3,6 +3,7 @@
 #include "composition_fixture.hpp"
 #include <algorithm>
 #include <atlas/ui/layout_engine.hpp>
+#include <atlas/ui_content/prepared.hpp>
 #include <limits>
 
 namespace atlas::ui_content::tests
@@ -35,6 +36,92 @@ ui::command_batch publish(instance& view, jobs::job_system& jobs, std::uint64_t 
     return batch;
 }
 } // namespace
+
+/// @brief Preserve clip timing, keys and typed markers through both persistence paths.
+TEST_F(composition_fixture, AuthoredAnimationSurvivesSourceAndPreparedRoundTrips)
+{
+    const auto source = parse_xml({R"(<ui version="8" kind="ui">
+        <element id="root"/>
+        <animation id="enter" duration-ns="100000000">
+            <track element="root" property="opacity">
+                <key time-ns="0" value="0"/>
+                <key time-ns="100000000" value="1"/>
+            </track>
+            <event time-ns="0" name="entry"/>
+            <event time-ns="25000000" name="first"/>
+            <event time-ns="25000000" target="audio" name="second"/>
+        </animation>
+    </ui>)"});
+    const auto xml = write_xml(source);
+    ASSERT_EQ(write_xml(parse_xml({xml})), xml);
+    const auto prepared = decode_prepared(encode_prepared(prepared_view{
+        ui_asset, source, {{ui_asset, storage->describe(ui_asset).revision}}, {}, {}}));
+    EXPECT_EQ(write_xml(prepared.view), xml);
+
+    auto runtime = build_prepared(prepared, {*storage});
+    const auto player = runtime->start_named_animation("enter");
+    runtime->seek_animation(player, 10ms);
+    EXPECT_TRUE(runtime->take_animation_events().empty());
+    runtime->advance_animation(40ms);
+    const auto events = runtime->take_animation_events();
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events[0].name, "first");
+    EXPECT_EQ(events[1].name, "second");
+    EXPECT_EQ(events[1].target, animation_event_target::audio);
+    (void)publish(*runtime, jobs, 2);
+    EXPECT_FLOAT_EQ(runtime->tree().requested(runtime->find("root")).opacity, 0.5f);
+
+    std::vector<std::string> delivered;
+    auto playback = build_prepared(prepared, {.storage = *storage,
+                                              .dispatch_animation_event = [&](const auto& event)
+                                              {
+                                                  delivered.push_back(event.name);
+                                              }});
+    (void)playback->start_named_animation("enter");
+    playback->advance_animation(25ms);
+    playback->dispatch_animation_events();
+    EXPECT_EQ(delivered, (std::vector<std::string>{"entry", "first", "second"}));
+}
+
+/// @brief Keep paint color independent of GPU material tint and restore the base.
+TEST_F(composition_fixture, AuthoredPaintColorChangesIndependentlyFromMaterialTint)
+{
+    const auto source = parse_xml({R"(<ui version="8" kind="ui">
+        <element id="root"><paint fill="true"/></element>
+        <animation id="tint" duration-ns="100000000">
+            <track element="root" property="paint-red">
+                <key time-ns="0" value="0"/>
+                <key time-ns="100000000" value="1"/>
+            </track>
+        </animation>
+    </ui>)"});
+    auto runtime = instance::build(source, {*storage});
+    const auto player = runtime->start_named_animation("tint", {.restore = true});
+    const auto target = runtime->find("root");
+    const auto base = runtime->tree().paint(target).color;
+    runtime->seek_animation(player, 25ms);
+    (void)publish(*runtime, jobs, 2);
+    EXPECT_FLOAT_EQ(runtime->tree().paint(target).color[0], 0.25f);
+    EXPECT_FALSE(runtime->tree().material(target));
+    runtime->cancel_animation(player);
+    (void)publish(*runtime, jobs, 3);
+    EXPECT_EQ(runtime->tree().paint(target).color, base);
+}
+
+/// @brief Play an event-only authored clip without manufacturing a visual channel.
+TEST_F(composition_fixture, EventOnlyClipCanPlayWhileEmptyDraftCannot)
+{
+    using namespace std::chrono_literals;
+    auto source = load(ui_asset, {*storage});
+    source.animations = {{"draft", "", {1s, {}}}, {"event", "", {1s, {}, {{250ms, 1, "cue"}}}}};
+    auto runtime = instance::build(source, {*storage});
+    EXPECT_THROW((void)runtime->start_named_animation("draft"), std::out_of_range);
+    (void)runtime->start_named_animation("event");
+    runtime->advance_animation(250ms);
+    const auto events = runtime->take_animation_events();
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events.front().name, "cue");
+}
 
 /// @brief Passive advancement produces no writes and completion is observed exactly once.
 TEST_F(composition_fixture, AnimationAdvancesPassivelyAndPublishesTheTerminalSample)

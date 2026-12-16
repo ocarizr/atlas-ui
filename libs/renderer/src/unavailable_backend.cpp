@@ -5,6 +5,12 @@
 
 namespace atlas::renderer
 {
+/// @brief Report the absence of the selected native compiler in a portable build.
+std::vector<pixel_constant> reflect_pixel_constants(const pipeline_description&)
+{
+    throw std::runtime_error("Pixel constant reflection is unavailable in this build");
+}
+
 /// @brief Reject native pass creation when no graphics implementation is selected.
 std::unique_ptr<detail::pass_backend>
 detail::make_pass_backend(const std::shared_ptr<resource_backend>&, pass_limits)

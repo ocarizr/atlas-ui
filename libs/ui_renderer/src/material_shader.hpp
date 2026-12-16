@@ -1,9 +1,31 @@
 /** @file @brief Built-in pixel material source for the fixed quad and b1 ABI. */
 #pragma once
+#include <atlas/ui/material.hpp>
 #include <string_view>
 
 namespace atlas::ui_renderer::detail
 {
+/// @brief The order is the 32-bit lane index of the public b1 constant layout.
+inline constexpr std::array texture_channels{
+    ui::property::material_u_offset, ui::property::material_v_offset,
+    ui::property::material_u_scale, ui::property::material_v_scale};
+/// @brief Packed signed-distance shader fields in pixel b1 order.
+inline constexpr std::array shape_channels{
+    ui::property::material_radius_tl, ui::property::material_radius_tr,
+    ui::property::material_radius_bl, ui::property::material_radius_br,
+    ui::property::material_bevel,     ui::property::material_scale,
+    ui::property::material_morph,     ui::property::material_outline,
+    ui::property::material_glow,      ui::property::material_reveal,
+    ui::property::material_gradient,  ui::property::material_phase,
+    ui::property::material_union};
+
+/// @brief Select the parameter layout shared by upload and reflection.
+inline std::span<const ui::property> material_channels(ui::material_kind kind)
+{
+    return kind == ui::material_kind::texture ? std::span<const ui::property>{texture_channels}
+                                              : std::span<const ui::property>{shape_channels};
+}
+
 /// @brief Link the fixed vertex signature to a trusted authored pixel function.
 inline constexpr std::string_view authored_pixel_entry = R"(
 struct atlas_material_input {

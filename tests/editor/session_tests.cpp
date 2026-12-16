@@ -22,6 +22,37 @@ class document_test : public testing::Test
     document_session session{new_document(), {storage}};      ///< Isolated editable view.
 };
 
+/// @brief Exercise runtime preview pose, base restoration, history and reload.
+TEST_F(document_test, TimelineScrubPreservesSourceAndUndoRestoresTheClip)
+{
+    using namespace std::chrono_literals;
+    session.edit_animations(
+        [](auto& clips)
+        {
+            clips.push_back({"fade",
+                             "Fade",
+                             {1s, {{"element_0", ui::property::opacity, {{0ms, 0}, {1s, 1}}}}}});
+        });
+    session.mark_saved();
+    const auto xml = ui_content::write_xml(session.document());
+    session.seek_animation_preview("fade", 250ms);
+    EXPECT_FLOAT_EQ(session.preview().requested(session.preview_element("element_0")).opacity,
+                    0.25f);
+    EXPECT_FALSE(session.dirty());
+    EXPECT_EQ(ui_content::write_xml(session.document()), xml);
+
+    session.clear_animation_preview();
+    EXPECT_FLOAT_EQ(session.preview().requested(session.preview_element("element_0")).opacity, 1.f);
+    EXPECT_TRUE(session.undo());
+    EXPECT_TRUE(session.document().animations.empty());
+    EXPECT_TRUE(session.redo());
+    EXPECT_EQ(ui_content::write_xml(session.document()), xml);
+    session.replace(ui_content::parse_xml({xml}), true);
+    session.seek_animation_preview("fade", 500ms);
+    EXPECT_FLOAT_EQ(session.preview().requested(session.preview_element("element_0")).opacity,
+                    0.5f);
+}
+
 /// @brief Edits publish matching runtime values and history restores authored stable selection.
 TEST_F(document_test, UndoRedoAndBranchMaintainSavedState)
 {

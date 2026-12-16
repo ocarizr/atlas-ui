@@ -386,6 +386,17 @@ void editor_view::impl::arrange_workspace_docks(ui::layout_rect area)
         docks.fractions[2] = std::max(docks.fractions[2], std::min(0.60F, 210.F / area.height));
     }
 
+    if (state.active == workspace_mode::designer && animations.maximized(session()) &&
+        !docks.collapsed(workspace_dock::animations) && !docks.collapsed(workspace_dock::bottom))
+    {
+        if (!docks.collapsed(workspace_dock::content))
+        {
+            docks.toggle(workspace_dock::content);
+        }
+
+        docks.fractions[2] = 0.62F;
+    }
+
     workspace_geometry = arrange_workspace(area, docks);
 }
 

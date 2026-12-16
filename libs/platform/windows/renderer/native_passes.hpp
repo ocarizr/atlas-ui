@@ -23,19 +23,23 @@ struct compiled_shader
     com_ptr<IDxcBlob> code;                  ///< DXIL executable bytes.
     bool textured = false;                   ///< Pixel shader reads the validated t0 binding.
     std::uint32_t pixel_parameter_bytes = 0; ///< Reflected size of the optional pixel b1 binding.
+    std::vector<pixel_constant> constants;   ///< Present on an explicit reflection request.
 };
 
 /// @brief Named compiler inputs avoid interchangeable source/entry arguments.
 struct shader_input
 {
-    std::string_view source;       ///< Borrowed HLSL source.
-    std::string_view entry;        ///< Validated entry identifier.
-    bool pixel = false;            ///< Pixel or vertex stage.
-    bool pixel_parameters = false; ///< Pixel b1 opt-in.
+    std::string_view source;        ///< Borrowed HLSL source.
+    std::string_view entry;         ///< Validated entry identifier.
+    bool pixel = false;             ///< Pixel or vertex stage.
+    bool pixel_parameters = false;  ///< Pixel b1 opt-in.
+    bool collect_constants = false; ///< Reflect scalar and vector declarations on request.
 };
 
 compiled_shader
 compile_pass_shader(shader_input input); ///< Compile memory only and validate resource ABI.
+/// @brief Apply the same family contract to reflection and pipeline creation.
+void validate_pixel_resources(const compiled_shader& shader, pixel_resource_policy policy);
 std::shared_ptr<gpu_pipeline> create_pass_pipeline(
     native_device& context,
     const pipeline_description& description); ///< Build native state before publishing identity.
