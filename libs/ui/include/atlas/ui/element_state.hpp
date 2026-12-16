@@ -42,5 +42,6 @@ struct element_record
     panel_layout panel{};           ///< Typed parent policy; defaults to overlay.
     visual_style visual{};          ///< Transform origin does not affect layout measurement.
     paint_style paint{};            ///< Optional background, clip and stacking metadata.
+    std::shared_ptr<const std::string> text{}; ///< Retained caption for host text presentation.
 };
 } // namespace atlas::ui

@@ -48,7 +48,7 @@ ui::tree_limits tree_limits(const document& source, const construction& options)
     ui::tree_limits limits;
     limits.max_elements = static_cast<std::uint32_t>(element_capacity(source, options));
     limits.commands.max_commands =
-        std::min(std::max(limits.commands.max_commands, std::size_t{limits.max_elements} * 4),
+        std::min(std::max(limits.commands.max_commands, std::size_t{limits.max_elements} * 5),
                  std::size_t{65536});
     return limits;
 }

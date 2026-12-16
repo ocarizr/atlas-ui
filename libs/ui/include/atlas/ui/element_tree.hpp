@@ -39,8 +39,9 @@ class element_tree
     element_handle first_child(element_handle target) const;  ///< Empty when no children exist.
     element_handle next_sibling(element_handle target) const; ///< Stable insertion-order traversal.
     requested_properties requested(element_handle target) const; ///< Pending writes are invisible.
-    invalidation dirty(element_handle target) const; ///< Read local accumulated work flags.
-    void acknowledge(element_handle target);         ///< Clear only this live element's work flags.
+    std::string_view text(element_handle target) const; ///< Borrow until the next text write.
+    invalidation dirty(element_handle target) const;    ///< Read local accumulated work flags.
+    void acknowledge(element_handle target); ///< Clear only this live element's work flags.
     command_buffer& commands(); ///< Sole session-bound stream; reference cannot outlive the tree.
     void apply(const command_batch& batch); ///< Ordered, all-or-nothing scalar state publication.
     element_snapshot

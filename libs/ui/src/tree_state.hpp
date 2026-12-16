@@ -23,6 +23,7 @@ class element_tree::impl
         std::optional<layout_geometry> computed; ///< Last published geometry.
         bool computed_valid = false;             ///< Independent from dirty acknowledgment.
         requested_properties requested;          ///< Committed local properties.
+        std::shared_ptr<const std::string> text; ///< Sparse immutable caption.
         layout_point translation{};              ///< Effective visual translation.
         layout_point scale{1, 1};                ///< Effective visual scale.
         float rotation = 0;                      ///< Effective visual rotation.

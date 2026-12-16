@@ -87,19 +87,30 @@ Use **Checkpoint** and **Recover draft** to store or restore a draft associated
 with the source revision. **Save ViewModel** publishes a catalog revision.
 
 Enter a **Context** name and choose **Attach to current widget** to use a saved
-definition. In the UI Designer, choose **Bind** by Width, Height, Opacity, or
-Visible. Select a context and a compatible Field. New bindings are one-way for
-these display properties. The picker exposes the source and the resolved value.
+definition. In the UI Designer, choose **Bind** by Width, Height, Opacity,
+Visible, or Caption. Caption accepts a text Field and shows the resolved text in
+Design Preview. Select a context and a compatible Field. These display
+properties use one-way bindings. The picker exposes the source and the resolved value.
 **Remove binding** restores the authored value. Binding changes use the widget's
 history, and schema edits use the ViewModel's history. A referenced definition
 can save compatible Field defaults and additions. Incompatible changes remain
 in the schema draft for an explicit migration of its consumers.
 
+Select the resolved value in the binding picker to open **Preview only**.
+Use **Edit test value** to try a value of the Field's type, or **Reset to schema
+default** to clear it. Test values affect every binding to that Field in the
+current Design Preview. They leave the widget, ViewModel, and undo histories
+untouched. Rebuilding the preview for an authored change starts from schema
+defaults.
+
 Choose **Widget settings** in the hierarchy to select a catalog Lua script for
 the current document. A route identifies a local context, an Event and a Lua
 handler. The editor lists the ordered Event arguments and validates the route's
-source against the schema. The runtime validates the named function when it
-loads the widget behavior. Open a nested widget's source to edit its routes.
+source against the schema. Declare each handler exposed for routing with a
+`---@atlas-handler on_changed` comment in the saved Lua file's leading comments.
+The editor compiles the source without running it, checks the declared names,
+and flags unresolved routes. The runtime checks the actual function in the
+returned table. Open a nested widget's source to edit its routes.
 See [widget behavior persistence](ui_authoring.md#widget-behavior) for the source
 and prepared content formats.
 

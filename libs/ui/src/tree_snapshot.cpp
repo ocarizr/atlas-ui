@@ -104,10 +104,17 @@ element_snapshot element_tree::snapshot() const
         }
 
         const auto& node = impl_->at(index);
-        data->records.push_back({impl_->handle(index), impl_->handle(node.parent),
-                                 impl_->handle(node.first), impl_->handle(node.next),
-                                 node.requested, node.dirty, node.layout, node.panel,
-                                 impl_->child_visual(index)});
+        data->records.push_back({impl_->handle(index),
+                                 impl_->handle(node.parent),
+                                 impl_->handle(node.first),
+                                 impl_->handle(node.next),
+                                 node.requested,
+                                 node.dirty,
+                                 node.layout,
+                                 node.panel,
+                                 impl_->child_visual(index),
+                                 {},
+                                 node.text});
         if (const auto* value = registry.try_get<paint_style>(impl_->slots[index].entity))
         {
             data->records.back().paint = *value;

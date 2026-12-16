@@ -1,7 +1,9 @@
 /** @file @brief Workspace ribbon input, document ownership and dock walkthroughs. */
 #include "../../../streaming/temporary_assets.hpp"
 #include "asset_files.hpp"
+#include "libs/platform/windows/editor/asset_acquisition.hpp"
 #include "workspace_shell_test.hpp"
+#include <atlas/mvvm_content/document.hpp>
 
 namespace atlas::editor::tests
 {
@@ -558,6 +560,75 @@ TEST_F(workspace_shell_test, ViewModelsKeepsPreviewAndDockAuthoringAtTheDefaultW
     EXPECT_FALSE(node("Default | false").offscreen);
     EXPECT_EQ(documents.active_id(), second);
     EXPECT_EQ(documents.active().selected(), "root");
+    view.reset();
+}
+
+/// @brief Real Designer controls edit preview text and admit only declared Event handlers.
+TEST_F(workspace_shell_test, DesignerTestsTextAndValidatesLuaRoutesWithoutRunningSource)
+{
+    streaming::tests::temporary_assets directory;
+    const auto root = directory.path().parent_path();
+    auto repository = open_asset_repository(root, jobs, {});
+    const auto write = [&](std::string path, assets::asset_type type, std::string_view source)
+    {
+        auto bytes = std::make_shared<const streaming::asset_bytes>(source.begin(), source.end());
+        return repository->write_authored({std::string{assets::format_type(type)}, std::move(path)},
+                                          type, {bytes, {}, asset_source_hash(*bytes)});
+    };
+    const auto model = write(
+        "hud.xml", assets::asset_type::view_model,
+        mvvm_content::write_xml({"hud", {{"label", std::string{"Initial"}}}, {}, {{"changed"}}}));
+    const auto script = write("hud.lua", assets::asset_type::script,
+                              "---@atlas-handler on_changed\n"
+                              "error('Do not run this source while editing')\n"
+                              "return {on_changed = function() end}\n");
+    auto& widget = documents.active();
+    ASSERT_TRUE(
+        widget.attach_model({"hud", model}, mount_editor_assets(*repository, root, jobs, {})));
+    widget.select("element_0");
+    ASSERT_TRUE(widget.edit_element("element_0",
+                                    [](auto& node)
+                                    {
+                                        node.caption = "Authored";
+                                    }));
+    view->bind_assets(*repository, root);
+    frame();
+
+    invoke("Identity");
+    invoke("Bind");
+    invoke("hud");
+    invoke("label");
+    invoke("Bound");
+    invoke("Resolved value | Initial");
+    const auto revision = widget.revision_id();
+    edit_field("Edit test value", U"Test caption");
+    const auto caption_target = widget.preview_element("element_0");
+    EXPECT_EQ(widget.preview().text(caption_target), "Test caption");
+    const auto rendered = view->snapshot(state, {});
+    EXPECT_TRUE(std::ranges::any_of(rendered->quads,
+                                    [caption_target](const auto& quad)
+                                    {
+                                        return quad.target == caption_target && quad.texture != 0;
+                                    }));
+    EXPECT_EQ(widget.revision_id(), revision);
+    invoke("Reset to schema default");
+    EXPECT_EQ(widget.preview().text(widget.preview_element("element_0")), "Initial");
+    invoke("Property Inspector");
+
+    invoke("Widget settings");
+    invoke("Use selected script");
+    EXPECT_EQ(widget.document().script.value_or(ui_content::widget_behavior{}).script.source,
+              script);
+    invoke("Add Event route…");
+    edit_field("Lua handler | ", U"missing");
+    EXPECT_FALSE(node("Add widget Event route").enabled);
+    EXPECT_TRUE(widget.document().script.value_or(ui_content::widget_behavior{}).events.empty());
+    edit_field("Lua handler | missing", U"on_changed");
+    ASSERT_TRUE(node("Add widget Event route").enabled);
+    invoke("Add widget Event route");
+    const auto behavior = widget.document().script.value_or(ui_content::widget_behavior{});
+    ASSERT_EQ(behavior.events.size(), 1U);
+    EXPECT_EQ(behavior.events.front().handler, "on_changed");
     view.reset();
 }
 

@@ -57,6 +57,8 @@ class designer_authoring
                             std::string& status); ///< Handle library browsing and asset placement.
     /// @brief Publish a complete draft against its captured revision.
     void commit_field(document_session& session, std::string& status);
+    /// @brief Apply typed input to the preview without publishing a document edit.
+    void commit_preview_value(document_session& session, std::string& status);
     /// @brief Capture a field’s display value for editing.
     void begin_field(const document_session& session, std::string_view field);
     /// @brief Show the selected property binding and compatible sources.
@@ -108,6 +110,7 @@ class designer_authoring
     /// @brief First field shown in a long group.
     std::size_t inspector_offset_ = 0;
     std::optional<ui::property> binding_property_; ///< Property whose source is being selected.
+    bool binding_preview_ = false;                 ///< Temporary value view for the bound Field.
     std::string binding_context_;                  ///< Chosen model context in the picker.
     std::size_t binding_page_ = 0;                 ///< Page of eligible contexts or Fields.
     /// @brief Bounded single-line field or filter draft.

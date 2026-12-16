@@ -21,13 +21,14 @@ These runtime capabilities do not supply the proposed visual authoring workflow.
 
 The current editor uses a split-pane panel and a compact Content Browser dock
 view of the same drafts. The Inspector supports the existing scalar binding
-adapters for Width, Height, Opacity and Visible. Those controls have display-only
-input paths, so they create one-way bindings. The text adapter and preview-only
-value editing remain future work. Incompatible referenced schema edits remain
+adapters for Width, Height, Opacity, Visible, and Caption. Those controls have
+display-only input paths, so they create one-way bindings. The resolved-value
+control opens typed test-value editing for the current Design Preview.
+Incompatible referenced schema edits remain
 recoverable drafts pending consumer migration. The References view reports
 current-widget connections and catalog dependents. Widget settings show the
-declared Event signature and pending Lua handler name. Handler existence is
-checked when runtime initializes the behavior. Dedicated PIE emission and
+declared Event signature and validate saved Lua handler declarations through a
+compile-only check. Runtime checks the actual returned function. Dedicated PIE emission and
 delivery inspection remains part of the runtime inspection work in #91.
 
 The [Flow preview](editor_flow.md#isolated-runtime-preview) already validates and runs
@@ -90,7 +91,7 @@ the control's input/write-back path support it. A display-only property must not
 an editable reverse route just because the binding descriptor has a two-way enum.
 Type compatibility and numeric ranges are checked before committing; conversions must
 be explicit and follow runtime rules. Unsupported properties show why binding is unavailable.
-Text Fields exist, but text-property binding still requires its own adapter capability.
+Caption uses the text adapter and accepts only text Fields.
 
 Preserve the authored literal when attaching a binding. Display its resolved value
 separately and restore the literal on Remove binding. A bound literal is not editable

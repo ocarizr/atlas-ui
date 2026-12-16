@@ -117,6 +117,13 @@ class document_session
     property_binding_value(const ui_content::property_binding& route) const;
     /// @brief Return the local context's declared Events and ordered parameter types.
     [[nodiscard]] std::vector<mvvm::signal_definition> model_events(std::string_view context) const;
+    /// @brief Read the active design-preview value without editing the schema or widget.
+    [[nodiscard]] mvvm::value preview_value(const ui_content::property_binding& route) const;
+    /// @brief Validate and replace a value in the private preview only.
+    void set_preview_value(std::string_view context, std::string_view field,
+                           const mvvm::value& value);
+    /// @brief Return a preview Field to its saved schema default.
+    void reset_preview_value(std::string_view context, std::string_view field);
     /// @brief Save a widget-owned behavior draft without executing its Lua source.
     void set_widget_behavior(std::optional<ui_content::widget_behavior> behavior,
                              std::shared_ptr<streaming::catalog_streamer> mount = {});
@@ -164,6 +171,14 @@ class document_session
   private:
     friend class document_workspace; ///< Workspace-wide palette changes preflight every document.
 
+    /// @brief Scoped values carried from one isolated design preview to its replacement.
+    struct preview_override
+    {
+        std::string_view context; ///< Borrowed widget context name.
+        std::string_view field;   ///< Borrowed schema Field name.
+        mvvm::value value;        ///< Owned test value.
+    };
+
     /// @brief A history entry owns authored values independently from the runtime state.
     struct revision
     {
@@ -176,7 +191,8 @@ class document_session
     [[nodiscard]] std::unique_ptr<ui_content::instance>
     make_preview(const ui_content::document& source,
                  const std::shared_ptr<streaming::catalog_streamer>& mount = {},
-                 std::shared_ptr<ui::palette_context> palette = {});
+                 std::shared_ptr<ui::palette_context> palette = {},
+                 std::span<const preview_override> overrides = {});
     [[nodiscard]] std::uint64_t allocate_revision(); ///< Allocate a fresh persistence identity.
     /// @brief Allocate a new element ID within the current session.
     std::string allocate_element_id(const ui_content::document& source);

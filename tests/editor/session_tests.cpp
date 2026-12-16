@@ -90,6 +90,32 @@ TEST_F(document_test, PropertyBindingsKeepLiteralAndHaveIndependentUndo)
     EXPECT_TRUE(bound.preview().requested(bound.preview_element("element_0")).visible);
     ASSERT_TRUE(bound.undo());
     EXPECT_FALSE(bound.preview().requested(bound.preview_element("element_0")).visible);
+
+    ASSERT_TRUE(bound.edit_element("element_0",
+                                   [](auto& node)
+                                   {
+                                       node.caption = "Literal";
+                                   }));
+    EXPECT_EQ(bound.compatible_fields("hud", ui::property::text),
+              (std::vector<std::string>{"label"}));
+    ASSERT_TRUE(bound.set_property_binding(ui::property::text, "hud", "label"));
+    bound.mark_saved();
+    const auto saved = bound.revision_id();
+    const auto authoring = ui_content::write_xml(bound.document());
+    EXPECT_EQ(ui_content::parse_xml({authoring}).elements.back().properties.back().binding.target,
+              ui::property::text);
+    EXPECT_EQ(bound.preview().text(bound.preview_element("element_0")), "HUD");
+    bound.set_preview_value("hud", "label", std::string{"Preview only"});
+    EXPECT_EQ(bound.preview().text(bound.preview_element("element_0")), "Preview only");
+    EXPECT_THROW(bound.set_preview_value("hud", "label", true), std::invalid_argument);
+    EXPECT_EQ(bound.preview().text(bound.preview_element("element_0")), "Preview only");
+    EXPECT_EQ(bound.revision_id(), saved);
+    EXPECT_EQ(ui_content::write_xml(bound.document()), authoring);
+    EXPECT_FALSE(bound.dirty());
+    bound.reset_preview_value("hud", "label");
+    EXPECT_EQ(bound.preview().text(bound.preview_element("element_0")), "HUD");
+    ASSERT_TRUE(bound.remove_property_binding(ui::property::text));
+    EXPECT_EQ(bound.preview().text(bound.preview_element("element_0")), "Literal");
 }
 
 /// @brief Schema history survives failed validation and tracks the exact saved revision.

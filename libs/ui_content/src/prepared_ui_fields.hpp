@@ -133,11 +133,16 @@ template <class Archive> void appearance_fields(Archive& format, element& node)
 /// @brief Encode MVVM binding and event declarations and optional Lua attachment.
 template <class Archive> void binding_fields(Archive& format, element& node)
 {
-    format.sequence(node.properties, 4,
+    format.sequence(node.properties, 5,
                     [](auto& archive, property_binding& value)
                     {
                         archive.fields(value.model, value.binding.source);
-                        archive.choice(value.binding.target, ui::property::visible);
+                        auto target = value.binding.target == ui::property::text
+                                          ? std::uint8_t{4}
+                                          : static_cast<std::uint8_t>(value.binding.target);
+                        archive.choice(target, std::uint8_t{4});
+                        value.binding.target =
+                            target == 4 ? ui::property::text : static_cast<ui::property>(target);
                         archive.choice(value.binding.mode, ui_mvvm::binding_mode::two_way);
                     });
     format.sequence(node.actions, 64,

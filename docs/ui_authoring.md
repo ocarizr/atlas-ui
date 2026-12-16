@@ -102,6 +102,16 @@ a second listener. Source versions 1–5 retain their original element-owned
 element script can depend on element input handlers. The prepared representation
 uses `AUIP` version 16 and includes widget behavior in its dependency closure.
 
+## Caption bindings
+
+UI XML version 7 adds `<bind model="hud" field="label" property="text"/>`.
+The target is the element's Caption and requires a text Field. The binding
+is one-way and preserves the authored `text` attribute, which is restored if
+the route is removed. The runtime publishes the resolved UTF-8 through the
+element tree and its snapshots for host text presentation. The prepared
+representation uses `AUIP` version 17 when the root or a prepared widget
+dependency binds text. Earlier versions retain their existing wire encodings.
+
 ## Identity and validation
 
 Each document has one root. Declare parents before children. Declaration

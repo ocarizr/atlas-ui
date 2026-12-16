@@ -1,5 +1,7 @@
 /** @file @brief Designer controls for scalar ViewModel property bindings. */
 #include "designer_authoring.hpp"
+#include "editor_text_field.hpp"
+#include "flow_values.hpp"
 #include <algorithm>
 
 namespace atlas::editor
@@ -33,6 +35,11 @@ std::optional<ui::property> designer_authoring::bindable(std::string_view field_
     if (field_name == "Visible")
     {
         return ui::property::visible;
+    }
+
+    if (field_name == "Caption")
+    {
+        return ui::property::text;
     }
 
     return {};
@@ -77,7 +84,18 @@ void designer_authoring::append_binding_picker(panel_plan& plan, ui::layout_rect
     if (const auto* route = bound(node, property))
     {
         emit("Source | " + route->model + "." + route->binding.source);
-        emit(session.property_binding_value(*route));
+        if (binding_preview_)
+        {
+            emit("Preview only");
+            emit(session.property_binding_value(*route));
+            emit(editing_ == "preview-value" ? editor_field_caption(draft_) : "Edit test value",
+                 "bind-edit-value");
+            emit("Reset to schema default", "bind-reset-value");
+            emit("Back to binding", "bind-preview");
+            return;
+        }
+
+        emit(session.property_binding_value(*route), "bind-preview");
         if (const auto context = std::ranges::find(session.document().models, route->model,
                                                    &ui_content::model_context::name);
             context != session.document().models.end())
@@ -149,6 +167,7 @@ bool designer_authoring::binding_command(std::string_view target, document_sessi
     if (target.starts_with("bind:"))
     {
         binding_property_ = bindable(target.substr(5));
+        binding_preview_ = false;
         binding_context_.clear();
         editing_.clear();
         binding_page_ = 0;
@@ -163,6 +182,42 @@ bool designer_authoring::binding_command(std::string_view target, document_sessi
     if (target == "bind-close")
     {
         binding_property_.reset();
+        editing_.clear();
+    }
+    else if (target == "bind-preview" || target == "bind-edit-value" ||
+             target == "bind-reset-value")
+    {
+        const auto& node = *std::ranges::find(session.document().elements, session.selected(),
+                                              &ui_content::element::id);
+        if (const auto* route = bound(node, *binding_property_))
+        {
+            try
+            {
+                if (target == "bind-preview")
+                {
+                    binding_preview_ = !binding_preview_;
+                    editing_.clear();
+                }
+                else if (target == "bind-reset-value")
+                {
+                    session.reset_preview_value(route->model, route->binding.source);
+                    editing_.clear();
+                    status.clear();
+                }
+                else
+                {
+                    draft_.begin(flow_value(session.preview_value(*route)));
+                    draft_.select_all();
+                    editing_ = "preview-value";
+                    edit_target_ = session.selected();
+                    edit_revision_ = session.revision_id();
+                }
+            }
+            catch (const std::exception& error)
+            {
+                status = error.what();
+            }
+        }
     }
     else if (target == "bind-next")
     {
@@ -193,6 +248,32 @@ bool designer_authoring::binding_command(std::string_view target, document_sessi
     }
 
     return true;
+}
+
+/// @brief Apply one test value using the current Field's exact type.
+void designer_authoring::commit_preview_value(document_session& session, std::string& status)
+{
+    if (!binding_property_)
+    {
+        return;
+    }
+
+    const auto& node = *std::ranges::find(session.document().elements, session.selected(),
+                                          &ui_content::element::id);
+    if (const auto* route = bound(node, *binding_property_))
+    {
+        try
+        {
+            const auto current = session.preview_value(*route);
+            session.set_preview_value(route->model, route->binding.source,
+                                      parse_flow_value(current, draft_.value()));
+            status = "Preview value updated";
+        }
+        catch (const std::exception& error)
+        {
+            status = error.what();
+        }
+    }
 }
 
 } // namespace atlas::editor

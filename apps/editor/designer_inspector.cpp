@@ -509,11 +509,6 @@ void designer_authoring::append_fields(panel_plan& plan, ui::layout_rect bounds,
         item.enabled = !route;
         item.help = route ? "Authored literal retained while the property is bound"
                           : "Enter to commit. Escape to cancel.";
-        if (!property && field.name == "Caption")
-        {
-            item.help += " Caption binding requires a text property adapter.";
-        }
-
         if (offer)
         {
             button(plan, {x + width - 52.F, y, 52.F, 23}, route ? "Bound" : "Bind",
@@ -598,6 +593,12 @@ void designer_authoring::commit_field(document_session& session, std::string& st
     if (session.selected() != edit_target_ || session.revision_id() != edit_revision_)
     {
         status = "Selection changed while editing";
+        return;
+    }
+
+    if (editing_ == "preview-value")
+    {
+        commit_preview_value(session, status);
         return;
     }
 

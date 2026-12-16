@@ -200,7 +200,7 @@ document read_document(pugi::xml_node root)
                                      result.item_context ? &*result.item_context : nullptr);
             }
             else if (node.type() == pugi::node_element && name == "widget-behavior" &&
-                     !result.script && std::string_view{root.attribute("version").value()} == "6")
+                     !result.script && std::string_view{root.attribute("version").value()} >= "6")
             {
                 widget_behavior_fields(node, result.script.emplace(), true);
             }
@@ -217,21 +217,24 @@ document read_document(pugi::xml_node root)
     }
 
     const std::string_view version = root.attribute("version").value();
-    if (detail::has_generation(result) && version != "3" && version != "4" && version != "5" &&
-        version != "6")
+    if (detail::has_generation(result) && version < "3")
     {
         throw std::invalid_argument("generation descriptors require UI XML version 3");
     }
 
-    if (detail::has_virtual_generation(result) && version != "4" && version != "5" &&
-        version != "6")
+    if (detail::has_virtual_generation(result) && version < "4")
     {
         throw std::invalid_argument("virtual generation requires UI XML version 4");
     }
 
-    if (detail::has_widget_instances(result) && version != "5" && version != "6")
+    if (detail::has_widget_instances(result) && version < "5")
     {
         throw std::invalid_argument("widget instance placements require UI XML version 5");
+    }
+
+    if (version < "7" && detail::has_text_bindings(result))
+    {
+        throw std::invalid_argument("text bindings require UI XML version 7");
     }
 
     detail::validate(result);
@@ -308,9 +311,11 @@ std::string write_xml(const document& source, const diagnostics::services& sinks
     auto root = xml.append_child("ui");
     detail::write_presentation(root, source.presentation);
     const bool widgets = detail::has_widget_instances(source);
-    if (source.script || widgets || detail::has_generation(source))
+    const bool text = detail::has_text_bindings(source);
+    if (text || source.script || widgets || detail::has_generation(source))
     {
-        root.attribute("version").set_value(source.script                            ? "6"
+        root.attribute("version").set_value(text                                     ? "7"
+                                            : source.script                          ? "6"
                                             : widgets                                ? "5"
                                             : detail::has_virtual_generation(source) ? "4"
                                                                                      : "3");

@@ -45,6 +45,8 @@ class view_model_panel
     /// @brief Display the selected authored route with separate context, Event and handler rows.
     void append_widget_routes(panel_plan& plan, ui::layout_rect area, document_session& widget,
                               std::span<const asset_row> scripts);
+    /// @brief Explain why a saved Lua source cannot supply a draft handler.
+    std::string widget_handler_error(assets::asset_ref script, std::string_view handler) const;
 
     /// @brief One independent source document and its persisted identity.
     struct draft

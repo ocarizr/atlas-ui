@@ -102,7 +102,10 @@ void validate_bindings(const element& node, const model_names& models)
     for (const auto& binding : node.properties)
     {
         if (!models.contains(binding.model) || binding.binding.source.empty() ||
-            binding.binding.target > ui::property::visible ||
+            (binding.binding.target > ui::property::visible &&
+             binding.binding.target != ui::property::text) ||
+            (binding.binding.target == ui::property::text &&
+             binding.binding.mode != ui_mvvm::binding_mode::one_way) ||
             binding.binding.mode > ui_mvvm::binding_mode::two_way ||
             !targets.insert(binding.binding.target).second)
         {

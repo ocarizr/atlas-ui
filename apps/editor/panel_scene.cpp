@@ -117,6 +117,65 @@ ui::element_handle make_element(ui::element_tree& tree, ui::element_handle paren
 constexpr unsigned char first_hint_char = 32; ///< First printable ASCII character.
 constexpr unsigned char last_hint_char = 126; ///< Last printable ASCII character.
 
+/// @brief Snapshot label and clip for authored preview text.
+struct preview_caption
+{
+    std::string text;          ///< UTF-8 caption copied from the runtime tree.
+    ui::element_handle target; ///< Runtime element that supplied the caption.
+    ui::layout_rect bounds;    ///< Arranged element in editor coordinates.
+    ui::layout_rect clip;      ///< Intersection of the element and inherited clips.
+    float size;                ///< Font size fitted to the preview scale.
+    float opacity;             ///< Combined element and ancestor opacity.
+};
+
+/// @brief Use committed text from the same tree and layout as the preview.
+void collect_captions(std::vector<preview_caption>& captions, const ui::element_tree& tree,
+                      const ui::element_snapshot& source, const ui::layout_snapshot& geometry,
+                      ui::layout_rect target, float x = 0.F, float y = 0.F, float scale = 1.F)
+{
+    const auto transform = [x, y, scale](ui::layout_rect bounds)
+    {
+        return ui::layout_rect{x + bounds.x * scale, y + bounds.y * scale, bounds.width * scale,
+                               bounds.height * scale};
+    };
+    for (const auto& element : source.elements())
+    {
+        if (!element.text || element.text->empty())
+        {
+            continue;
+        }
+
+        const auto item = geometry.find(element.target);
+        if (!item)
+        {
+            continue;
+        }
+
+        const auto bounds = transform(item->bounds);
+        auto clip = ui::intersect_clip(bounds, target);
+        float opacity = 1.F;
+        for (auto node = element.target; node.generation; node = tree.parent(node))
+        {
+            const auto requested = tree.requested(node);
+            opacity *= requested.visible ? requested.opacity : 0.F;
+            if (tree.paint(node).clip ||
+                std::holds_alternative<ui::scroll_layout>(tree.panel(node)))
+            {
+                if (const auto ancestor = geometry.find(node))
+                {
+                    clip = ui::intersect_clip(clip, transform(ancestor->bounds));
+                }
+            }
+        }
+
+        if (opacity > 0.F && clip.width > 0.F && clip.height > 0.F)
+        {
+            captions.push_back(
+                {*element.text, element.target, bounds, clip, 14.F * scale, opacity});
+        }
+    }
+}
+
 /// @brief Add bounded glyphs for drag feedback without rebuilding the active chrome atlas.
 void append_hint_glyphs(std::vector<ui_text::text_layout>& labels, std::vector<float>& advances,
                         float scale, const diagnostics::services& sinks)
@@ -131,14 +190,14 @@ void append_hint_glyphs(std::vector<ui_text::text_layout>& labels, std::vector<f
     }
 }
 
-/// @brief Append one label per visible control while preserving its logical clip.
-void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
-                   const diagnostics::services& sinks, std::vector<float>& advances,
-                   std::vector<std::pair<std::size_t, std::size_t>>& muted)
+/// @brief Render preview and chrome labels in one atlas and return the chrome quad boundary.
+std::size_t append_labels(editor_frame& packet, const panel_plan& plan, float scale,
+                          std::span<const preview_caption> captions,
+                          const diagnostics::services& sinks, std::vector<float>& advances,
+                          std::vector<std::pair<std::size_t, std::size_t>>& muted)
 {
-    const auto text_begin = packet.quads.size();
     std::vector<ui_text::text_layout> labels;
-    labels.reserve(plan.controls.size());
+    labels.reserve(plan.controls.size() + captions.size());
     for (const auto& item : plan.controls)
     {
         const auto caption = item.display_label.value_or(item.label);
@@ -153,6 +212,15 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
                                         sinks));
     }
 
+    for (const auto& caption : captions)
+    {
+        labels.push_back(ui_text::shape({.text = caption.text,
+                                         .size = caption.size,
+                                         .width = std::max(1.F, caption.bounds.width),
+                                         .dpi = 96.F * scale},
+                                        sinks));
+    }
+
     if (plan.preview_selection.generation)
     {
         append_hint_glyphs(labels, advances, scale, sinks);
@@ -160,6 +228,27 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
 
     packet.atlas =
         std::make_shared<const ui_text::glyph_atlas>(ui_text::glyph_atlas::pack(labels, {}, sinks));
+
+    for (std::size_t index = 0; index < captions.size(); ++index)
+    {
+        const auto& caption = captions[index];
+        auto color =
+            plan.palette ? plan.palette->color(plan.palette->find("text")) : ui::rgba{1, 1, 1, 1};
+        color[3] *= caption.opacity;
+        auto glyphs =
+            ui_text::glyph_quads(*packet.atlas, {.label = plan.controls.size() + index,
+                                                 .origin = {caption.bounds.x, caption.bounds.y},
+                                                 .clip = caption.clip,
+                                                 .color = color});
+        for (auto& glyph : glyphs)
+        {
+            glyph.target = caption.target;
+        }
+
+        packet.quads.insert(packet.quads.end(), glyphs.begin(), glyphs.end());
+    }
+
+    const auto text_begin = packet.quads.size();
     for (std::size_t i = 0; i < plan.controls.size(); ++i)
     {
         const auto& bounds = plan.controls[i].bounds;
@@ -178,6 +267,8 @@ void append_labels(editor_frame& packet, const panel_plan& plan, float scale,
 
         packet.quads.insert(packet.quads.end(), glyphs.begin(), glyphs.end());
     }
+
+    return text_begin;
 }
 
 /// @brief Build one untextured logical rectangle for editor-only feedback.
@@ -288,7 +379,8 @@ void panel_scene::create_controls(const panel_plan& plan, ui::element_handle roo
 
 /// @brief Fit the authored canvas into a read-only dock while retaining its layout dimensions.
 void append_fitted_preview(editor_frame& frame, const panel_plan& plan, ui::element_tree& tree,
-                           ui::layout_engine& layout, ui::paint_engine& paint)
+                           ui::layout_engine& layout, ui::paint_engine& paint,
+                           std::vector<preview_caption>& captions)
 {
     const auto canvas = *plan.fitted_preview;
     const auto target = plan.preview;
@@ -296,7 +388,9 @@ void append_fitted_preview(editor_frame& frame, const panel_plan& plan, ui::elem
     const auto x = target.x + (target.width - canvas.width * scale) / 2.F;
     const auto y = target.y + (target.height - canvas.height * scale) / 2.F;
     const auto geometry = layout.update(tree, {0, 0, canvas.width, canvas.height});
-    const auto packet = paint.calculate(tree.snapshot(), geometry);
+    const auto source = tree.snapshot();
+    const auto packet = paint.calculate(source, geometry);
+    collect_captions(captions, tree, source, geometry, target, x, y, scale);
     const auto transform = [x, y, scale](ui::layout_rect value)
     {
         return ui::layout_rect{x + value.x * scale, y + value.y * scale, value.width * scale,
@@ -351,6 +445,7 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
     }
 
     tool_begin_ = result->quads.size();
+    std::vector<preview_caption> captions;
     if (plan.flow_preview)
     {
         result->quads.insert(result->quads.end(), plan.flow_preview->begin(),
@@ -364,20 +459,22 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
     }
     else if (plan.fitted_preview)
     {
-        append_fitted_preview(*result, plan, preview, layout, paint);
+        append_fitted_preview(*result, plan, preview, layout, paint, captions);
     }
     else
     {
         const auto preview_geometry = layout.update(preview, plan.preview);
-        preview_paint_ = paint.calculate(preview.snapshot(), preview_geometry);
+        const auto source = preview.snapshot();
+        preview_paint_ = paint.calculate(source, preview_geometry);
+        collect_captions(captions, preview, source, preview_geometry, plan.preview);
         result->quads.insert(result->quads.end(), preview_paint_.quads().begin(),
                              preview_paint_.quads().end());
         append_preview_outline(*result, plan, preview_geometry);
     }
 
-    text_begin_ = result->quads.size();
-    drag_label_start_ = plan.controls.size();
-    append_labels(*result, plan, scale_, sinks, drag_advances_, muted_labels_);
+    drag_label_start_ = plan.controls.size() + captions.size();
+    text_begin_ =
+        append_labels(*result, plan, scale_, captions, sinks, drag_advances_, muted_labels_);
     packet_ = std::move(result);
 }
 

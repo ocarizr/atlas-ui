@@ -16,6 +16,17 @@ void validate(element_handle target, property field, const property_value& value
         throw std::invalid_argument("UI command needs a target generation and producer identity");
     }
 
+    if (field == property::text)
+    {
+        const auto* text = std::get_if<std::shared_ptr<const std::string>>(&value);
+        if (!text || !*text || (*text)->size() > 4096)
+        {
+            throw std::invalid_argument("UI text requires a caption of at most 4096 bytes");
+        }
+
+        return;
+    }
+
     if (field == property::visible)
     {
         if (!std::holds_alternative<bool>(value))
@@ -74,6 +85,11 @@ bool valid_scalar(property field, float value) noexcept
 /// @brief Index the closed command vocabulary without exposing its storage.
 std::string_view property_name(property field) noexcept
 {
+    if (field == property::text)
+    {
+        return "text";
+    }
+
     if (field == property::scroll_x || field == property::scroll_y)
     {
         return field == property::scroll_x ? "scroll-x" : "scroll-y";
@@ -188,7 +204,8 @@ void command_buffer::set(element_handle target, property field, property_value v
     }
 
     impl_->require_capacity(1);
-    impl_->history.push_back({target, field, value, producer, impl_->history.size() + 1});
+    impl_->history.push_back(
+        {target, field, std::move(value), producer, impl_->history.size() + 1});
 }
 
 /// @brief Check the remaining frame budget without changing pending or sealed history.

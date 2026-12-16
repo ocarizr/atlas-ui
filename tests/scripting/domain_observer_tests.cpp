@@ -3,6 +3,27 @@
 #include <atlas/scripting/domain.hpp>
 #include <gtest/gtest.h>
 
+/// @brief An authoring check must never call the compiled Lua chunk.
+TEST(lua_handler_contract, CompilesDeclaredHandlersWithoutExecutingTheChunk)
+{
+    const auto handlers = atlas::scripting::declared_event_handlers(R"lua(
+-- Widget callbacks
+---@atlas-handler on_ready
+error("do not execute while authoring")
+return {on_ready = function() end}
+)lua");
+    EXPECT_EQ(handlers, (std::vector<std::string>{"on_ready"}));
+    EXPECT_THROW(
+        (void)atlas::scripting::declared_event_handlers("---@atlas-handler on_ready\nreturn {"),
+        std::invalid_argument);
+    EXPECT_THROW((void)atlas::scripting::declared_event_handlers(
+                     "---@atlas-handler on_ready\n---@atlas-handler on_ready\nreturn {}"),
+                 std::invalid_argument);
+    EXPECT_TRUE(
+        atlas::scripting::declared_event_handlers("--[=[\n---@atlas-handler fake\n]=]\nreturn {}")
+            .empty());
+}
+
 namespace atlas::scripting::tests
 {
 /// @brief Registration and removal from Lua never mutate a model's active listener traversal.

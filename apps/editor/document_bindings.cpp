@@ -131,6 +131,11 @@ document_session::property_binding_value(const ui_content::property_binding& rou
             return std::format("Resolved value | {}", *boolean);
         }
 
+        if (const auto* text = std::get_if<std::shared_ptr<const std::string>>(&value))
+        {
+            return "Resolved value | " + **text;
+        }
+
         return std::format("Resolved value | {}", std::get<float>(value));
     }
     catch (const std::out_of_range&)
@@ -141,6 +146,62 @@ document_session::property_binding_value(const ui_content::property_binding& rou
     {
         return error.what();
     }
+}
+
+/// @brief Borrow the current model only long enough to copy the Field value.
+mvvm::value document_session::preview_value(const ui_content::property_binding& route) const
+{
+    const auto& model = preview_->model(route.model);
+    return model.read(model.description().field(route.binding.source));
+}
+
+/// @brief Publish a private candidate only after typed overrides and bound targets are valid.
+void document_session::set_preview_value(std::string_view context, std::string_view field,
+                                         const mvvm::value& value)
+{
+    const auto& current_model = preview_->model(context);
+    if (mvvm::type_of(value) !=
+        mvvm::type_of(current_model.read(current_model.description().field(field))))
+    {
+        throw std::invalid_argument("Preview value must match the Field type");
+    }
+
+    for (const auto& element : document().elements)
+    {
+        for (const auto& route : element.properties)
+        {
+            if (route.model == context && route.binding.source == field)
+            {
+                (void)ui_mvvm::convert_property(value, route.binding.target);
+            }
+        }
+    }
+
+    std::vector<preview_override> overrides;
+    for (const auto& entry : document().models)
+    {
+        const auto& model = preview_->model(entry.name);
+        for (const auto& definition : model.description().describe().fields)
+        {
+            auto current = entry.name == context && definition.name == field
+                               ? value
+                               : model.read(model.description().field(definition.name));
+            if (current != definition.initial)
+            {
+                overrides.push_back({entry.name, definition.name, std::move(current)});
+            }
+        }
+    }
+
+    preview_ = make_preview(document(), {}, {}, overrides);
+}
+
+/// @brief Reapply the immutable schema default without disturbing other test values.
+void document_session::reset_preview_value(std::string_view context, std::string_view field)
+{
+    const auto& description = preview_->model(context).description();
+    const auto slot = description.field(field);
+    set_preview_value(context, field, description.describe().fields.at(slot.index).initial);
 }
 
 /// @brief Copy Event signatures from the preview's independent model.

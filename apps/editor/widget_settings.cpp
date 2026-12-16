@@ -1,4 +1,5 @@
 /** @file @brief Root-independent widget script and typed model Event route authoring. */
+#include "document_file.hpp"
 #include "view_model_panel.hpp"
 #include <algorithm>
 
@@ -26,6 +27,31 @@ std::string signature(const mvvm::signal_definition& event)
     return label + ")";
 }
 } // namespace
+
+/// @brief Resolve the latest saved source and inspect its explicit declarations.
+std::string view_model_panel::widget_handler_error(assets::asset_ref script,
+                                                   std::string_view handler) const
+{
+    try
+    {
+        const auto& records = repository_.snapshot().document().records;
+        const auto source = std::ranges::find(records, script, &assets::asset_record::reference);
+        if (source == records.end())
+        {
+            return "Unresolved Lua source";
+        }
+
+        const auto text = read_editor_source(repository_.locate(source->source), jobs_, sinks_);
+        const auto handlers = scripting::declared_event_handlers(text);
+        return std::ranges::binary_search(handlers, handler)
+                   ? std::string{}
+                   : "Unresolved Lua handler. Declare it with @atlas-handler in the saved source.";
+    }
+    catch (const std::exception& error)
+    {
+        return std::string{"Cannot validate Lua handler | "} + error.what();
+    }
+}
 
 /// @brief Inspect and edit Lua routes owned by the whole widget.
 void view_model_panel::append_widget_settings(panel_plan& plan, ui::layout_rect area,
@@ -146,6 +172,13 @@ void view_model_panel::append_widget_route_draft(panel_plan& plan, ui::layout_re
                                                  document_session& widget,
                                                  const ui_content::model_context& context)
 {
+    const auto& behavior = widget.document().script;
+    if (!behavior)
+    {
+        return;
+    }
+
+    const auto script = behavior->script.source;
     float y = area.y + 32.F;
     const auto row = [&]
     {
@@ -185,10 +218,19 @@ void view_model_panel::append_widget_route_draft(panel_plan& plan, ui::layout_re
           {
               route_handler_ = value;
           });
+    const auto error =
+        route_handler_.empty() ? std::string{} : widget_handler_error(script, route_handler_);
+    plan.controls.back().help = error.empty() ? "Name declared in the saved Lua source" : error;
     command(
         plan, row(), "Add widget Event route", "widget:add-route",
-        [this, &widget, model = context.name, event_name = event.name]
+        [this, &widget, script, model = context.name, event_name = event.name]
         {
+            const auto diagnostic = widget_handler_error(script, route_handler_);
+            if (!diagnostic.empty())
+            {
+                throw std::invalid_argument(diagnostic);
+            }
+
             auto next = widget.document().script.value();
             next.events.push_back({model, event_name, route_handler_});
             widget.set_widget_behavior(std::move(next));
@@ -196,11 +238,12 @@ void view_model_panel::append_widget_route_draft(panel_plan& plan, ui::layout_re
             route_page_ = widget.document().script->events.size() - 1;
             widget_page_ = widget_page::routes;
         },
-        !route_handler_.empty());
+        !route_handler_.empty() && error.empty());
 
-    if (!status_.empty() && y + 23.F <= area.y + area.height)
+    const auto& feedback = error.empty() ? status_ : error;
+    if (!feedback.empty() && y + 23.F <= area.y + area.height)
     {
-        plan.controls.push_back({row(), clear, status_});
+        plan.controls.push_back({row(), clear, feedback});
     }
 }
 
@@ -260,8 +303,10 @@ void view_model_panel::append_widget_routes(panel_plan& plan, ui::layout_rect ar
         plan.controls.push_back({row(), clear, route.event});
         plan.controls.back().help =
             found == declared.end() ? "Unresolved Event" : signature(*found);
-        plan.controls.push_back({row(), clear, route.handler});
-        plan.controls.back().help = "Widget Lua handler checked at Play";
+        const auto error = widget_handler_error(behavior->script.source, route.handler);
+        plan.controls.push_back(
+            {row(), clear, error.empty() ? route.handler : "Unresolved | " + route.handler});
+        plan.controls.back().help = error.empty() ? "Declared in saved Lua source" : error;
         command(plan, row(), "Remove Event route", "widget:remove-route",
                 [this, &widget]
                 {

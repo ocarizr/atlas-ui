@@ -21,6 +21,17 @@ constexpr mvvm_content::detail::signature magic{std::byte{'A'}, std::byte{'U'}, 
                                                 std::byte{'P'}};
 constexpr std::uint16_t wire_version = 2; ///< Add the embedded ViewModel definition table.
 
+/// @brief Include text bindings on both the root and its prepared widget dependencies.
+bool has_text_bindings(const prepared_view& source)
+{
+    return detail::has_text_bindings(source.view) ||
+           std::ranges::any_of(source.widgets,
+                               [](const auto& widget)
+                               {
+                                   return detail::has_text_bindings(widget.value);
+                               });
+}
+
 /// @brief Collection-bearing models select the v12 table and preceding extension fields.
 bool has_collection_models(const prepared_view& source)
 {
@@ -260,12 +271,13 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
     const bool scroll = base >= 5;
     const bool scrollbars = base >= 6;
     const bool grids = base >= 7;
-    const bool behavior =
-        source.view.script || std::ranges::any_of(source.widgets,
-                                                  [](const auto& widget)
-                                                  {
-                                                      return widget.value.script.has_value();
-                                                  });
+    const bool text = has_text_bindings(source);
+    const bool behavior = text || source.view.script ||
+                          std::ranges::any_of(source.widgets,
+                                              [](const auto& widget)
+                                              {
+                                                  return widget.value.script.has_value();
+                                              });
     const bool placements = behavior || detail::has_widget_instances(source.view);
     const bool generation =
         behavior || detail::has_generation(source.view) || !source.widgets.empty();
@@ -344,7 +356,7 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
     // The extensions were introduced in this order, starting with wire version 3.
     const std::array extensions{presentation, events,        scroll,     scrollbars, grids,
                                 navigation,   accessibility, drag,       palettes,   collections,
-                                generation,   virtualized,   placements, behavior};
+                                generation,   virtualized,   placements, behavior,   text};
     const auto latest = std::ranges::find(extensions.rbegin(), extensions.rend(), true);
     const auto version =
         static_cast<std::uint16_t>(wire_version + (latest.base() - extensions.begin()));
@@ -357,7 +369,8 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
     const auto version = detail::prepared_version(bytes);
     if (version != wire_version && version != 3 && version != 4 && version != 5 && version != 6 &&
         version != 7 && version != 8 && version != 9 && version != 10 && version != 11 &&
-        version != 12 && version != 13 && version != 14 && version != 15 && version != 16)
+        version != 12 && version != 13 && version != 14 && version != 15 && version != 16 &&
+        version != 17)
     {
         throw std::invalid_argument("Unsupported prepared UI version");
     }
@@ -390,6 +403,11 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
     if (version >= 16)
     {
         serialize_widget_behaviors(archive, result);
+    }
+
+    if (version < 17 && has_text_bindings(result))
+    {
+        throw std::invalid_argument("Text bindings require prepared UI version 17");
     }
 
     if (version < 5 && std::ranges::any_of(
