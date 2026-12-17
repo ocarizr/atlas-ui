@@ -27,6 +27,20 @@ struct material_instance
 
 using material_document = std::variant<material_template, material_instance>; ///< XML v1 values.
 
+/// @brief Sparse shared-template authoring state, including incomplete sampled materials.
+struct material_edit
+{
+    ui::material_kind kind = ui::material_kind::texture; ///< Fixed pixel binding family.
+    std::optional<assets::asset_ref> shader{};           ///< Absence selects the built-in shader.
+    std::optional<assets::asset_ref> texture{}; ///< Required before a sampled template can publish.
+    std::vector<ui::material_override> parameters{}; ///< Explicit assignments, including defaults.
+};
+
+/// @brief Reopen a shared template or an editor-only incomplete draft.
+[[nodiscard]] material_edit parse_material_edit_xml(xml_source source);
+/// @brief Write a runtime template when complete, otherwise an editor-only draft.
+[[nodiscard]] std::string write_material_edit_xml(const material_edit& source);
+
 /// @brief Parse a strict, versioned material template or override without storage access.
 [[nodiscard]] material_document parse_material_xml(xml_source source,
                                                    const diagnostics::services& sinks = {});

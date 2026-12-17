@@ -2,9 +2,35 @@
 #pragma once
 #include "asset_repository.hpp"
 #include "palette_authoring.hpp"
+#include <atlas/ui_content/material.hpp>
 
 namespace atlas::editor
 {
+/// @brief Launch VS Code with the project workspace followed by an optional source.
+void launch_project_code(std::span<const std::filesystem::path> paths);
+/// @brief Register a Lua handler-table source and atomically admit the owning widget edit.
+[[nodiscard]] assets::asset_ref
+save_widget_script(asset_repository& repository, const assets::source_locator& target,
+                   const asset_repository::authored_publication& publish);
+/// @brief Read the registered and accepted revision through the native streamer.
+[[nodiscard]] std::string read_registered_source(const asset_repository& repository,
+                                                 const assets::asset_record& asset,
+                                                 jobs::job_system& jobs,
+                                                 const diagnostics::services& sinks);
+/// @brief Persist the sparse authored material and its typed dependencies.
+[[nodiscard]] assets::asset_ref
+save_material_asset(asset_repository& repository, const assets::source_locator& target,
+                    const ui_content::material_edit& material,
+                    std::optional<assets::asset_ref> previous,
+                    const asset_repository::authored_publication& publish = {});
+/// @brief Publish a sparse override without writing its shared template.
+[[nodiscard]] assets::asset_ref
+save_material_override(asset_repository& repository, const assets::source_locator& target,
+                       const ui_content::material_instance& material, assets::asset_ref previous,
+                       const asset_repository::authored_publication& publish);
+/// @brief Publish a shader source for the texture-free Atlas UI material ABI.
+[[nodiscard]] assets::asset_ref create_material_shader(asset_repository& repository,
+                                                       const assets::source_locator& target);
 /// @brief Publish canonical ViewModel XML as a new source or revision of a catalog asset.
 [[nodiscard]] assets::asset_ref save_view_model_asset(asset_repository& repository,
                                                       std::string_view destination,
@@ -58,7 +84,8 @@ mount_editor_assets(const assets::catalog& catalog, const std::filesystem::path&
 /// @brief Snapshot a repository using its configured project roots when available.
 [[nodiscard]] std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const asset_repository& repository, const std::filesystem::path& legacy_root,
-                    jobs::job_system& jobs, const diagnostics::services& sinks);
+                    jobs::job_system& jobs, const diagnostics::services& sinks,
+                    const assets::catalog* candidate = nullptr);
 /// @brief The host preflights views, invokes persistence, then installs the selected context.
 using palette_activation =
     std::function<void(std::shared_ptr<const ui::palette>, const std::function<void()>&)>;

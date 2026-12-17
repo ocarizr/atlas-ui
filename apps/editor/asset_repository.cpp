@@ -226,6 +226,12 @@ bool asset_repository::poll()
         }
     }
 
+    if (accepted.request.validate_candidate)
+    {
+        accepted.request.validate_candidate(*payload.bytes);
+        accepted.read->verify_source();
+    }
+
     auto& item = record(draft, *ref);
     item.source = accepted.request.target;
     item.byte_size = payload.bytes->size();

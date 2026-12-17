@@ -38,6 +38,14 @@ struct project_prompt_state
     bool shift = false, control = false;        ///< Held editor text modifiers.
 };
 
+/// @brief A confirmed Lua source belongs to the document that opened this ribbon prompt.
+struct widget_script_prompt
+{
+    std::uint64_t owner;     ///< Stable document session identity.
+    std::string destination; ///< Collision-free script-root-relative destination.
+    std::size_t context = 0; ///< Explicitly displayed local ViewModel context choice.
+};
+
 /// @brief Editable fields for one settings prompt.
 struct project_settings_state
 {
@@ -107,6 +115,9 @@ class editor_view::impl
     float compose_workspace_identity(panel_plan& plan, float width, const std::string& owner,
                                      const char* workspace_name, bool viewing_flow);
     panel_plan compose_workspace_shell(ui::layout_rect bounds); ///< Opt-in ribbon and docks.
+    /// @brief Append the expanded ribbon and return the top of the document strip.
+    float compose_workspace_groups(panel_plan& plan, ui::layout_rect bounds, float y,
+                                   bool viewing_flow);
     /// @brief Compose the workspace footer with the current owner or command status.
     void compose_workspace_status(panel_plan& plan, ui::layout_rect bounds, float y,
                                   const std::string& owner, const char* workspace_name);
@@ -116,6 +127,10 @@ class editor_view::impl
     void arrange_workspace_docks(ui::layout_rect area);
     /// @brief Route schema commands independently of widget editing commands.
     bool execute_view_model_action(const control_action& action);
+    /// @brief Route project and widget code actions by their owning document.
+    bool execute_code_action(const control_action& action);
+    /// @brief Reveal the contextual Inspector when starting material authoring.
+    void reveal_material_inspector(const control_action& action);
     /// @brief Route generic element and pagination commands to the editor session.
     void execute_element_action(const control_action& action);
     /// @brief Append the document strip and return the top of the authoring surface.
@@ -131,6 +146,7 @@ class editor_view::impl
     /// @brief Dispatch the project commands owned by the active window.
     void execute_project_ribbon_command(std::string_view target);
     void project_prompt_command(std::string_view target); ///< Open, browse, confirm or cancel.
+    void widget_script_command(std::string_view target);  ///< Stage or attach a widget Lua source.
     void compose_project_prompt(panel_plan& plan, ui::layout_rect bounds); ///< Shared chrome form.
     void project_settings_command(std::string_view target); ///< Change the modal settings draft.
     void compose_project_settings(panel_plan& plan, ui::layout_rect bounds); ///< Themed settings.
@@ -240,6 +256,7 @@ class editor_view::impl
     std::optional<workspace_preferences>
         workspace_shell{};                              ///< Active prototype layout, if enabled.
     std::optional<project_prompt_state> project_prompt; ///< Present only during project creation.
+    std::optional<widget_script_prompt> script_prompt;  ///< Present until confirmed or cancelled.
     std::optional<project_settings_state> project_settings; ///< Open modal draft.
     project_build_state project_build;                      ///< Independent project build commands.
     editor_clipboard clipboard; ///< Shared native or test clipboard transport.

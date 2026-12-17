@@ -114,7 +114,8 @@ void background(panel_plan& plan, ui::layout_rect rect, std::string title = {})
 void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool can_close,
                      bool recovery_pending, bool has_flow, bool sizing_open,
                      const project_actions& projects, const project_build_state& build,
-                     bool has_documents)
+                     bool has_documents, bool code_project, bool widget_script,
+                     bool can_create_script)
 {
     switch (state.ribbon)
     {
@@ -153,13 +154,18 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
                     bool(projects.package) && !build.pending.valid(), false,
                     "Assemble a Windows distribution using saved project settings");
             row.group("Development", 148);
-            row.add(148, "Open in VS Code", control_kind::unavailable, {}, false, false,
-                    "Requires a generated project workspace (#105)");
+            row.add(148, "Open in VS Code", control_kind::assets_content, "open-project-code",
+                    code_project, false, "Open the project's generated VS Code workspace");
             break;
         case 1:
             row.add(55, "Source");
-            row.add(136, "Open widget script", control_kind::unavailable, {}, false, false,
-                    "Requires a document-owned widget Lua source (#211)");
+            row.add(165, widget_script ? "Open widget script" : "Create widget script",
+                    control_kind::assets_content,
+                    widget_script ? "open-widget-code" : "widget-script/begin",
+                    widget_script ? code_project : can_create_script, false,
+                    widget_script ? "Open the current widget's Lua source"
+                                  : "Create Lua for a ViewModel context in this widget",
+                    accessibility::role::button, "</>");
             break;
         case 2:
             for (std::size_t index = 0; index < workspace_names.size(); ++index)
@@ -209,6 +215,22 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
         default:
             throw std::logic_error("Unknown ribbon group");
     }
+}
+
+/// @brief Offer the staged filename and model without growing the workspace layout owner.
+void append_widget_script_prompt(ribbon_row& row, const widget_script_prompt& prompt,
+                                 std::span<const ui_content::model_context> models)
+{
+    if (models.empty())
+    {
+        return;
+    }
+
+    row.add(242, "script/" + prompt.destination);
+    row.add(152, "Model: " + models[prompt.context % models.size()].name,
+            control_kind::assets_content, "widget-script/context");
+    row.add(72, "Create", control_kind::assets_content, "widget-script/confirm");
+    row.add(72, "Cancel", control_kind::assets_content, "widget-script/cancel");
 }
 
 /// @brief Show the available tabs and keep the collapse control beside them.
@@ -400,6 +422,30 @@ void editor_view::impl::arrange_workspace_docks(ui::layout_rect area)
     workspace_geometry = arrange_workspace(area, docks);
 }
 
+/// @brief Compose the active ribbon commands and the widget Lua confirmation row.
+float editor_view::impl::compose_workspace_groups(panel_plan& plan, ui::layout_rect bounds, float y,
+                                                  bool viewing_flow)
+{
+    const auto& state = active_workspace_preferences();
+    ribbon_row groups{plan, {.y = y, .width = bounds.width}};
+    ribbon_commands(groups, state, workspace && workspace->size() > 1,
+                    workspace && workspace->recovery_pending(), flow != nullptr, dock_sizing_open,
+                    projects, project_build, workspace != nullptr,
+                    assets && assets->has_code_project(),
+                    !viewing_flow && session().document().script.has_value(),
+                    assets && !viewing_flow && !session().document().models.empty());
+    if (state.ribbon == 1 && !viewing_flow)
+    {
+        if (const auto& prompt = script_prompt; prompt && prompt->owner == session().identity())
+        {
+            append_widget_script_prompt(groups, *prompt, session().document().models);
+        }
+    }
+
+    plan.stone_frames.push_back({4, y - 2, std::max(1.F, bounds.width - 8), groups.end() - y + 2});
+    return compose_layout_menu(plan, bounds, groups.end());
+}
+
 /// @brief Reuse document and tool owners while changing their on-screen composition.
 panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
 {
@@ -448,13 +494,7 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
 
     if (!state.ribbon_collapsed)
     {
-        ribbon_row groups{plan, {.y = y, .width = bounds.width}};
-        ribbon_commands(groups, state, workspace && workspace->size() > 1,
-                        workspace && workspace->recovery_pending(), flow != nullptr,
-                        dock_sizing_open, projects, project_build, workspace != nullptr);
-        plan.stone_frames.push_back(
-            {4, y - 2, std::max(1.F, bounds.width - 8), groups.end() - y + 2});
-        y = compose_layout_menu(plan, bounds, groups.end());
+        y = compose_workspace_groups(plan, bounds, y, viewing_flow);
     }
 
     y = compose_document_tabs(plan, {.y = y, .width = bounds.width}, owner, viewing_flow);

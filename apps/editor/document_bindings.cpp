@@ -219,11 +219,12 @@ std::vector<mvvm::signal_definition> document_session::model_events(std::string_
 
 /// @brief Publish widget-level behavior into the UI document history.
 void document_session::set_widget_behavior(std::optional<ui_content::widget_behavior> behavior,
-                                           std::shared_ptr<streaming::catalog_streamer> mount)
+                                           std::shared_ptr<streaming::catalog_streamer> mount,
+                                           const std::function<void()>& persist)
 {
     auto candidate = document();
     candidate.script = std::move(behavior);
-    publish_edit(std::move(candidate), current_.selected, std::move(mount));
+    publish_edit(std::move(candidate), current_.selected, std::move(mount), persist);
 }
 
 } // namespace atlas::editor

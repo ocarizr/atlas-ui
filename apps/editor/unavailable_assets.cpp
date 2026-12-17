@@ -4,6 +4,49 @@
 
 namespace atlas::editor
 {
+/// @brief Report native persistence requirements in SDK-free builds.
+assets::asset_ref save_material_override(asset_repository&, const assets::source_locator&,
+                                         const ui_content::material_instance&, assets::asset_ref,
+                                         const asset_repository::authored_publication&)
+{
+    throw std::logic_error("Material override persistence requires a native asset store");
+}
+
+/// @brief Widget script creation needs native atomic source persistence.
+assets::asset_ref save_widget_script(asset_repository&, const assets::source_locator&,
+                                     const asset_repository::authored_publication&)
+{
+    throw std::logic_error("Widget script persistence requires a native asset store");
+}
+
+/// @brief SDK-free editor hosts cannot read native project sources.
+std::string read_registered_source(const asset_repository&, const assets::asset_record&,
+                                   jobs::job_system&, const diagnostics::services&)
+{
+    throw std::logic_error("Reading registered sources requires a native asset store");
+}
+
+/// @brief Source authoring requires the native persistence adapter.
+assets::asset_ref create_material_shader(asset_repository&, const assets::source_locator&)
+{
+    throw std::logic_error("Shader source persistence requires a native asset store");
+}
+
+/// @brief Opening VS Code requires the native process adapter.
+void launch_project_code(std::span<const std::filesystem::path>)
+{
+    throw std::logic_error("Opening VS Code is unavailable in this build");
+}
+
+/// @brief Material authoring requires native atomic source persistence.
+assets::asset_ref save_material_asset(asset_repository&, const assets::source_locator&,
+                                      const ui_content::material_edit&,
+                                      std::optional<assets::asset_ref>,
+                                      const asset_repository::authored_publication&)
+{
+    throw std::logic_error("Material source persistence requires a native asset store");
+}
+
 /// @brief Report unavailable native persistence on the portable application target.
 assets::asset_ref save_view_model_asset(asset_repository&, std::string_view, std::string_view,
                                         std::optional<assets::asset_ref>)
@@ -107,10 +150,9 @@ std::unique_ptr<asset_repository> open_asset_repository(const application::proje
 }
 
 /// @brief Report that a build without native storage cannot create an editor preview mount.
-std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const asset_repository&,
-                                                                 const std::filesystem::path&,
-                                                                 jobs::job_system&,
-                                                                 const diagnostics::services&)
+std::shared_ptr<streaming::catalog_streamer>
+mount_editor_assets(const asset_repository&, const std::filesystem::path&, jobs::job_system&,
+                    const diagnostics::services&, const assets::catalog*)
 {
     throw std::runtime_error("Editor asset mounts are unavailable in this build");
 }

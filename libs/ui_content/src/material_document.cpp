@@ -134,6 +134,59 @@ void instance_fields(detail::fields& xml, material_instance& entry)
     xml.reference("texture", entry.texture, assets::asset_type::texture);
     parameters(xml, entry.parameters);
 }
+
+/// @brief Share the fixed template XML fields while retaining sparse assignment presence.
+void edit_fields(detail::fields& xml, material_edit& entry)
+{
+    if (xml.reading() && !xml.node().attribute("kind"))
+    {
+        throw std::invalid_argument("Material template requires a shader kind");
+    }
+
+    xml.choice("kind", entry.kind, std::array{"texture", "shape"});
+    xml.reference("shader", entry.shader, assets::asset_type::shader);
+    xml.reference("texture", entry.texture, assets::asset_type::texture);
+    parameters(xml, entry.parameters);
+}
+
+/// @brief Check draft invariants while leaving the required sampled input open for editing.
+bool incomplete(const material_edit& entry)
+{
+    (void)ui::resolve_material({.kind = entry.kind}, entry.parameters);
+    if (entry.shader)
+    {
+        require_type(*entry.shader, assets::asset_type::shader);
+    }
+
+    if (entry.texture)
+    {
+        require_type(*entry.texture, assets::asset_type::texture);
+        if (entry.kind != ui::material_kind::texture)
+        {
+            throw std::invalid_argument("Shape material cannot assign a texture");
+        }
+    }
+
+    return entry.kind == ui::material_kind::texture && !entry.texture;
+}
+
+/// @brief Collect canonical bounded XML without a filesystem dependency.
+std::string serialize(const pugi::xml_document& xml)
+{
+    /// @brief Collect XML chunks into the caller-owned result.
+    struct writer final : pugi::xml_writer
+    {
+        std::string bytes; ///< Owned UTF-8 result.
+
+        void write(const void* data, std::size_t size) override
+        {
+            bytes.append(static_cast<const char*>(data), size);
+        } ///< Append a serialized chunk.
+    } result;
+
+    xml.save(result, "  ", pugi::format_default, pugi::encoding_utf8);
+    return std::move(result.bytes);
+}
 } // namespace
 
 /// @brief Validate prepared or parsed descriptors consistently.
@@ -211,18 +264,44 @@ std::string write_material_xml(const material_document& source, const diagnostic
         instance_fields(fields, std::get<material_instance>(entry));
     }
 
-    /// @brief Store the bounded fixed-schema XML in an owned string.
-    struct writer final : pugi::xml_writer
+    return serialize(xml);
+}
+
+/// @brief Read the authoring-only draft or a sparse complete runtime template.
+material_edit parse_material_edit_xml(xml_source source)
+{
+    pugi::xml_document xml;
+    const auto root = detail::read_root(xml, source.bytes, detail::max_material_bytes);
+    const std::string_view name = root.name();
+    detail::fields fields{root, true};
+    std::string version;
+    fields.value("version", version, true);
+    if (version != "1" || (name != "material-template" && name != "material-draft"))
     {
-        std::string bytes; ///< Owned canonical UTF-8.
+        throw std::invalid_argument("Expected a shared material template or draft (version 1)");
+    }
 
-        void write(const void* data, std::size_t size) override
-        {
-            bytes.append(static_cast<const char*>(data), size);
-        } ///< Append one serialized chunk.
-    } result;
+    material_edit result;
+    edit_fields(fields, result);
+    fields.finish();
+    detail::expect_empty(root);
+    if (incomplete(result) != (name == "material-draft"))
+    {
+        throw std::invalid_argument("Material XML form does not match the required inputs");
+    }
 
-    xml.save(result, "  ", pugi::format_default, pugi::encoding_utf8);
-    return std::move(result.bytes);
+    return result;
+}
+
+/// @brief Select the XML root based on whether the required inputs are assigned.
+std::string write_material_edit_xml(const material_edit& source)
+{
+    auto entry = source;
+    pugi::xml_document xml;
+    auto root = xml.append_child(incomplete(entry) ? "material-draft" : "material-template");
+    root.append_attribute("version").set_value("1");
+    detail::fields fields{root, false};
+    edit_fields(fields, entry);
+    return serialize(xml);
 }
 } // namespace atlas::ui_content

@@ -6,6 +6,30 @@ namespace atlas::ui_content::tests
 {
 using namespace std::chrono_literals;
 
+/// @brief An incomplete sampled material can be reopened only through the authoring codec.
+TEST(ui_material, IncompleteAuthoringDraftKeepsExplicitDefaultsOutOfRuntime)
+{
+    const assets::asset_ref shader{
+        assets::parse_id("018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001"),
+        assets::asset_type::shader};
+    material_edit draft{.shader = shader};
+    draft.parameters.push_back({ui::property::material_alpha, 1.F});
+    const auto xml = write_material_edit_xml(draft);
+    const auto loaded = parse_material_edit_xml({xml});
+    EXPECT_EQ(loaded.shader, shader);
+    EXPECT_FALSE(loaded.texture);
+    ASSERT_EQ(loaded.parameters.size(), 1U);
+    EXPECT_EQ(loaded.parameters.front().slot, ui::property::material_alpha);
+    EXPECT_THROW((void)parse_material_xml({xml}), std::invalid_argument);
+
+    draft.texture =
+        assets::asset_ref{assets::parse_id("018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000002"),
+                          assets::asset_type::texture};
+    const auto complete = write_material_edit_xml(draft);
+    EXPECT_NO_THROW((void)parse_material_xml({complete}));
+    EXPECT_EQ(parse_material_edit_xml({complete}).parameters.size(), 1U);
+}
+
 /// @brief An explicitly default-valued replacement survives the authoring round trip.
 TEST(ui_material, RetainsExplicitOverrideValues)
 {

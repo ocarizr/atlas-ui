@@ -101,9 +101,14 @@ class source_read final : public asset_read
     asset_payload take() override
     {
         future_.get();
-        source_.validate();
+        verify_source();
         return std::move(output_->payload);
     } ///< Propagate ready-job failure without publishing partial metadata.
+
+    void verify_source() const override
+    {
+        source_.validate();
+    } ///< Check the snapshot again after owner-side byte validation.
 
     void cancel() noexcept override
     {

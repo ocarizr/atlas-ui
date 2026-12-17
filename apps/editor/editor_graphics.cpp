@@ -1,6 +1,8 @@
 /** @file @brief Present editor chrome and preview without crossing mutable thread ownership. */
 #include "editor_graphics.hpp"
 #include "drag_feedback.hpp"
+#include "panels.hpp"
+#include <atlas/renderer_content/images.hpp>
 
 namespace atlas::editor
 {
@@ -69,6 +71,83 @@ void editor_graphics::prepare_target(renderer::surface_extent extent)
     extent_ = extent;
 }
 
+/// @brief Reuse the texture for previously uploaded immutable pixels.
+void editor_graphics::bind_image(std::uint64_t key,
+                                 std::shared_ptr<const renderer_content::image_data> image)
+{
+    auto found = material_textures_.find(key);
+    if (found != material_textures_.end() && found->second.pixels != image)
+    {
+        resources_.release(found->second.view);
+        resources_.release(found->second.texture);
+        material_textures_.erase(found);
+        found = material_textures_.end();
+    }
+
+    if (found == material_textures_.end())
+    {
+        const auto texture =
+            resources_.create_texture({image->width, image->height, renderer::texture_role::sampled,
+                                       renderer::texture_format::rgba8_srgb});
+        renderer::descriptor_handle view{};
+        try
+        {
+            resources_.wait(resources_.upload(texture, image->pixels));
+            view = resources_.create_view(texture);
+            found = material_textures_.emplace(key, resident_image{texture, view, std::move(image)})
+                        .first;
+        }
+        catch (...)
+        {
+            if (view.owner)
+            {
+                resources_.release(view);
+            }
+
+            resources_.release(texture);
+            throw;
+        }
+    }
+
+    bindings_.push_back({key, found->second.view});
+}
+
+/// @brief Merge sampled material views with glyph bindings on the graphics owner.
+void editor_graphics::update_material_textures()
+{
+    const auto atlas_bindings = active_atlas_->bindings();
+    bindings_.assign(atlas_bindings.begin(), atlas_bindings.end());
+    for (auto it = material_textures_.begin(); it != material_textures_.end();)
+    {
+        const bool retained =
+            it->first == material_preview_texture_key
+                ? bool(active_->inspector_pixels)
+                : active_->document_pixels.find(it->first & ~document_image_key_bit) != nullptr;
+        if (retained)
+        {
+            ++it;
+            continue;
+        }
+
+        resources_.release(it->second.view);
+        resources_.release(it->second.texture);
+        it = material_textures_.erase(it);
+    }
+
+    if (active_->inspector_pixels)
+    {
+        bind_image(material_preview_texture_key, active_->inspector_pixels);
+    }
+
+    for (const auto& image : active_->document_pixels.entries())
+    {
+        if (image.pixels)
+        {
+            bind_image(image.key | document_image_key_bit, image.pixels);
+        }
+    }
+}
+
 /// @brief Consume a CPU packet and submit its full UI with painter order intact.
 void editor_graphics::render(const render_host::frame_snapshot& frame)
 {
@@ -102,8 +181,9 @@ void editor_graphics::render(const render_host::frame_snapshot& frame)
         quads = drag_quads_;
     }
 
-    fence = painter_.submit_quads({active_->viewport, quads}, target_, extent,
-                                  active_atlas_->bindings(), &recording_);
+    update_material_textures();
+    fence =
+        painter_.submit_quads({active_->viewport, quads}, target_, extent, bindings_, &recording_);
     if (surface_.present(resources_, target_) == renderer::frame_result::presented)
     {
         presented_.fetch_add(1, std::memory_order_relaxed);

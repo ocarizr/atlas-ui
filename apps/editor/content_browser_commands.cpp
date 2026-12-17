@@ -107,9 +107,75 @@ void asset_panel::prepare_content_import()
     }
 }
 
+/// @brief The catalog validates the complete locator before either source or metadata is written.
+void asset_panel::confirm_shader_creation(std::string_view draft_name)
+{
+    auto name = std::string{draft_name};
+    constexpr std::string_view valid_characters =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-";
+    if (name.empty() || name.ends_with('.') ||
+        name.find_first_not_of(valid_characters) != std::string::npos)
+    {
+        throw std::invalid_argument("Enter a shader name using letters, digits, dots, _ or -");
+    }
+
+    if (!fold_content_name(name).ends_with(".hlsl"))
+    {
+        name += ".hlsl";
+    }
+
+    const auto separator = folder_.find('/');
+    const auto path =
+        separator == std::string::npos ? name : folder_.substr(separator + 1) + "/" + name;
+    selected_ = create_material_shader(repository_, {"shader", path});
+    shader_name_.reset();
+    files_.reset();
+    content_page_ = 0;
+    status_ = "Created shader " + name;
+}
+
+/// @brief Keep folder navigation and imports out of the active creation form.
+bool asset_panel::shader_creation_command(std::string_view command)
+{
+    if (shader_name_)
+    {
+        if (command == "confirm-shader")
+        {
+            confirm_shader_creation(shader_name_->value());
+        }
+        else if (command == "cancel-shader")
+        {
+            shader_name_.reset();
+            status_.clear();
+        }
+
+        return true;
+    }
+
+    if (command != "create-shader")
+    {
+        return false;
+    }
+
+    if (repository_.busy() || import_ || (folder_ != "shader" && !folder_.starts_with("shader/")))
+    {
+        throw std::invalid_argument("Open a shader folder before creating a shader");
+    }
+
+    menu_ = content_menu::closed;
+    status_.clear();
+    shader_name_.emplace(255 - std::string_view{".hlsl"}.size());
+    return true;
+}
+
 /// @brief Dispatch navigation, filter changes, and staged import actions.
 void asset_panel::content_command(std::string_view command)
 {
+    if (shader_creation_command(command))
+    {
+        return;
+    }
+
     if (command == "add" || command == "filters")
     {
         const auto next = command == "add" ? content_menu::add : content_menu::filters;
@@ -164,6 +230,17 @@ void asset_panel::content_command(std::string_view command)
     else if (command == "pick-import")
     {
         prepare_content_import();
+    }
+    else if (command == "create-material")
+    {
+        if (repository_.busy() || import_ ||
+            (folder_ != "material" && !folder_.starts_with("material/")))
+        {
+            throw std::invalid_argument("Open a material folder before creating a material");
+        }
+
+        menu_ = content_menu::closed;
+        materials_.begin(folder_ == "material" ? std::string{} : folder_.substr(9));
     }
     else if (command == "confirm-import" && import_)
     {

@@ -102,6 +102,7 @@ void editor_view::impl::compose_designer(panel_plan& plan)
     const shell_areas areas{regions.hierarchy, regions.inspector, regions.preview, true, rows};
     auto panels =
         accessibility ? make_panels(session(), {}, hierarchy_page, {}, &areas) : panel_plan{};
+    bool asset_inspector = false;
     if (!accessibility)
     {
         designer.observe(session());
@@ -111,7 +112,11 @@ void editor_view::impl::compose_designer(panel_plan& plan)
         designer.append_hierarchy(panels, regions.hierarchy, session());
         const auto resolved = layout.update(session().preview(), panels.preview);
         plan.preview_selection = session().preview_element(session().selected());
-        if (view_models && view_models->settings)
+        if (assets && assets->append_material_inspector(panels, regions.inspector))
+        {
+            asset_inspector = true;
+        }
+        else if (view_models && view_models->settings)
         {
             view_models->append_widget_settings(panels, regions.inspector, session());
         }
@@ -123,14 +128,15 @@ void editor_view::impl::compose_designer(panel_plan& plan)
     }
 
     panels.palette = plan.palette;
-    bool inspector_has_header = false;
+    bool inspector_has_header = asset_inspector;
     if (panels.inspector.width >= 148 && panels.inspector.height >= 200)
     {
         if (accessibility)
         {
             workspace_accessibility_fields.append(panels, session(), true);
         }
-        else if ((!view_models || !view_models->settings) && !designer.has_binding_picker())
+        else if (!asset_inspector && (!view_models || !view_models->settings) &&
+                 !designer.has_binding_picker())
         {
             compose_inspectors(panels);
             if (project_palettes && !generation_fields.visible && !accessibility_fields.visible &&
@@ -205,6 +211,13 @@ void editor_view::impl::compose_designer_docks(panel_plan& plan, panel_plan& pan
 
     plan.preview = panels.preview;
     plan.inspector = panels.inspector;
+    plan.inspector_preview = std::move(panels.inspector_preview);
+    plan.inspector_pixels = std::move(panels.inspector_pixels);
+    if (assets)
+    {
+        assets->append_document_images(plan, session());
+    }
+
     plan.controls.insert(plan.controls.end(), std::make_move_iterator(panels.controls.begin()),
                          std::make_move_iterator(panels.controls.end()));
     for (std::size_t dock = 0; dock < regions.splitters.size(); ++dock)

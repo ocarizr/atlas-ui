@@ -101,11 +101,12 @@ function(atlas_add_application target source output label argument)
             apps/editor/asset_repository.cpp apps/editor/asset_transactions.cpp apps/editor/asset_analysis.cpp apps/editor/authored_asset.cpp
             apps/editor/asset_document.cpp apps/editor/asset_panel.cpp apps/editor/asset_panel_commands.cpp
             apps/editor/content_browser.cpp apps/editor/content_browser_commands.cpp apps/editor/content_query.cpp
+            apps/editor/material_inspector.cpp apps/editor/material_inspector_commands.cpp apps/editor/material_inspector_view.cpp apps/editor/material_preview.cpp apps/editor/editor_document_images.cpp
             apps/editor/accessibility_inspector.cpp apps/editor/accessibility_fields.cpp apps/editor/editor_accessibility.cpp apps/editor/editor_view.cpp apps/editor/editor_input.cpp apps/editor/editor_graphics.cpp apps/editor/panel_scene.cpp
             apps/editor/panels.cpp apps/editor/tool_registry.cpp apps/editor/tool_panel.cpp apps/editor/editor_commands.cpp)
         target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common"
             "${PROJECT_SOURCE_DIR}/apps/editor")
-        target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::ui_text atlas::renderer_jobs atlas::memory)
+        target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::ui_text atlas::ui_images atlas::renderer_jobs atlas::memory)
         set(editor_assets "${PROJECT_SOURCE_DIR}/assets/editor_tools")
         set(editor_sources "${editor_assets}/commands.xml" "${editor_assets}/commands.lua"
             "${editor_assets}/shell.xml" "${editor_assets}/width.xml")
@@ -263,7 +264,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
     target_include_directories(atlas_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/apps/editor"
         "${PROJECT_SOURCE_DIR}/apps/common")
     target_sources(atlas_editor_tests PRIVATE apps/editor/content_query.cpp tests/editor/content_query_tests.cpp)
-    target_link_libraries(atlas_editor_tests PRIVATE atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::application GTest::gtest_main yaml-cpp::yaml-cpp re2::re2)
+    target_link_libraries(atlas_editor_tests PRIVATE atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::application atlas::ui_images GTest::gtest_main yaml-cpp::yaml-cpp re2::re2)
     if(ATLAS_BUILD_WINDOWS_INTEGRATION)
         target_sources(atlas_editor_tests PRIVATE ${atlas_flow_panel_sources} ${atlas_workspace_shell_sources}
             tests/platform/windows/editor/workspace_shell_tests.cpp
@@ -272,8 +273,10 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
             libs/platform/windows/editor/document_file.cpp apps/editor/editor_accessibility.cpp apps/editor/editor_view.cpp apps/editor/editor_input.cpp
             apps/editor/panels.cpp apps/editor/panel_scene.cpp apps/editor/tool_registry.cpp
             apps/editor/tool_panel.cpp apps/editor/editor_commands.cpp tests/platform/windows/editor/tool_tests.cpp
-            tests/platform/windows/editor/recovery_tests.cpp tests/platform/windows/editor/asset_tests.cpp)
+            tests/platform/windows/editor/recovery_tests.cpp tests/platform/windows/editor/asset_tests.cpp
+            tests/platform/windows/editor/shader_authoring_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE apps/editor/asset_panel.cpp apps/editor/asset_panel_commands.cpp
+            apps/editor/material_inspector.cpp apps/editor/material_inspector_commands.cpp apps/editor/material_inspector_view.cpp apps/editor/material_preview.cpp apps/editor/editor_document_images.cpp
             apps/editor/content_browser.cpp apps/editor/content_browser_commands.cpp
             apps/common/project_assets.cpp apps/editor/project_editor.cpp
             libs/platform/windows/editor/asset_files.cpp libs/platform/windows/editor/asset_acquisition.cpp

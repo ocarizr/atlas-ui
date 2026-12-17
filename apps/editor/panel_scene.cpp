@@ -39,7 +39,15 @@ class click_handler final : public ui::input_handler
             (semantic_action_ && event.kind == ui::event_kind::action &&
              event.phase == ui::route_phase::target && event.action && event.action->action == 1))
         {
-            output_.push_back(action_);
+            if (action_.kind == control_kind::assets_shader_select)
+            {
+                output_.push_back({control_kind::assets_open, action_.target});
+            }
+            else
+            {
+                output_.push_back(action_);
+            }
+
             return {.stop = true};
         }
 
@@ -437,6 +445,8 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
     const auto chrome = paint.calculate(source_, geometry_);
     auto result = std::make_shared<editor_frame>();
     result->viewport = viewport;
+    result->inspector_pixels = plan.inspector_pixels;
+    result->document_pixels = plan.document_pixels;
     result->quads.assign(plan.shell.quads().begin(), plan.shell.quads().end());
     result->quads.insert(result->quads.end(), chrome.quads().begin(), chrome.quads().end());
     if (palette_)
@@ -472,6 +482,24 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
         append_preview_outline(*result, plan, preview_geometry);
     }
 
+    for (auto index = tool_begin_; index < result->quads.size(); ++index)
+    {
+        auto& item = result->quads.at(index);
+        if (const auto found = std::ranges::find(plan.document_images, item.target,
+                                                 &document_image_target::element);
+            found != plan.document_images.end())
+        {
+            item.texture = found->key;
+        }
+        else if (item.material && item.material->kind == ui::material_kind::texture &&
+                 item.texture == 0)
+        {
+            item.material.reset();
+        }
+    }
+
+    result->quads.insert(result->quads.end(), plan.inspector_preview.begin(),
+                         plan.inspector_preview.end());
     drag_label_start_ = plan.controls.size() + captions.size();
     text_begin_ =
         append_labels(*result, plan, scale_, captions, sinks, drag_advances_, muted_labels_);

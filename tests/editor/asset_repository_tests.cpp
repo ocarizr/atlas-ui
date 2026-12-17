@@ -231,6 +231,27 @@ TEST_F(asset_repository_test, RejectsMissingFingerprintBeforeSourceCreation)
     EXPECT_EQ(repository.snapshot().document().records.size(), 1U);
 }
 
+/// @brief Failed dependent authoring must leave neither a new catalog identity nor staged bytes.
+TEST_F(asset_repository_test, RejectedDependentEditRollsBackStagedScript)
+{
+    const auto before = assets::write_xml(repository.snapshot());
+    const assets::source_locator target{"script", "widget.lua"};
+    auto& source = store->delivery->payload;
+    source.bytes = std::make_shared<const streaming::asset_bytes>(4, 42);
+    source.digest = std::string(64, 'b');
+    const auto reject = [&](assets::asset_ref ref, const assets::catalog& draft, const auto&)
+    {
+        EXPECT_TRUE(store->exists(target));
+        EXPECT_EQ(draft.resolve(ref).reference.type, assets::asset_type::script);
+        throw std::runtime_error("dependent validation failed");
+    };
+    EXPECT_THROW(
+        (void)repository.write_authored(target, assets::asset_type::script, source, {}, reject),
+        std::runtime_error);
+    EXPECT_FALSE(store->exists(target));
+    EXPECT_EQ(assets::write_xml(repository.snapshot()), before);
+}
+
 /// @brief Authored revisions keep IDs and old bytes, with atomic catalog rollback.
 TEST_F(asset_repository_test, AuthoredRevisionPreservesIdentityAndRollsBackFailedPublication)
 {

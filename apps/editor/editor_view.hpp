@@ -7,8 +7,14 @@
 #include "project_package.hpp"
 #include <atlas/editor_flow/persistence.hpp>
 #include <atlas/ui/accessibility_frame.hpp>
+#include <atlas/ui_images/image_cache.hpp>
 #include <atlas/ui_text/paint.hpp>
 #include <future>
+
+namespace atlas::renderer_content
+{
+struct image_data; ///< Immutable decoded pixels.
+}
 
 namespace atlas::editor
 {
@@ -49,8 +55,10 @@ struct editor_frame final : render_host::frame_payload
     ui::layout_rect viewport;          ///< Full editor viewport in DIPs.
     std::vector<ui::paint_quad> quads; ///< Ordered chrome, preview, and label draws.
     std::shared_ptr<const ui_text::glyph_atlas> atlas; ///< Immutable masks shared across frames.
-    std::shared_ptr<const editor_frame> base{};        ///< Share unchanged chrome while dragging.
-    std::optional<ui::drag_feedback> drag{}; ///< Render-only feedback; never a hit-test target.
+    std::shared_ptr<const renderer_content::image_data> inspector_pixels; ///< Sampled swatch.
+    ui_images::image_frame document_pixels;     ///< Immutable sampled document textures.
+    std::shared_ptr<const editor_frame> base{}; ///< Share unchanged chrome while dragging.
+    std::optional<ui::drag_feedback> drag{};    ///< Render-only feedback; never a hit-test target.
     std::string drag_message{}; ///< Candidate placement and policy observed before release.
 };
 

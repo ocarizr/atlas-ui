@@ -455,6 +455,7 @@ components:
     - mvvm-content
     - ui-text
     - ui-renderer
+    - ui-images
     - streaming
     - asset-bundles
     build_targets:
@@ -473,6 +474,7 @@ components:
     - mvvm-content
     - ui-text
     - ui-renderer
+    - ui-images
     - streaming
     - asset-bundles
     vendors:

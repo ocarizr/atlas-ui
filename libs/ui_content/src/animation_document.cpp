@@ -216,10 +216,7 @@ void validate_animations(const document& source)
                     "Animation track targets a property owned by an MVVM binding");
             }
 
-            if ((ui::paint_color_slot(track.property) && !target->color_key.empty()) ||
-                (track.property >= ui::property::material_red &&
-                 track.property <= ui::property::material_alpha &&
-                 !target->material_color_key.empty()))
+            if (ui::paint_color_slot(track.property) && !target->color_key.empty())
             {
                 throw std::invalid_argument("Animation color channel is owned by a palette key");
             }

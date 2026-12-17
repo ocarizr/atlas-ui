@@ -102,5 +102,5 @@ def test_authoring_validates_hosts_and_restores_only_composition_inputs(ui_confi
     ids=["cache-source", "portable-tests", "native-tests"],
 )
 def test_image_changes_select_consumers_without_retesting_prerequisites(ui_configuration, path):
-    """Image-only edits select host consumers, not unchanged jobs, streaming or core UI tests."""
-    assert select_components(ui_configuration, [path]) == {"ui-images", "game"}
+    """Image-only edits select the image library and both host consumers."""
+    assert select_components(ui_configuration, [path]) == {"ui-images", "editor", "game"}
