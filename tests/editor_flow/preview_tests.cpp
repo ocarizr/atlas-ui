@@ -92,6 +92,36 @@ TEST_F(preview_test, CancelledApplyNeverReplacesPublishedState)
     EXPECT_FALSE(runtime.running());
 }
 
+/// @brief Starting at a selected screen preserves the authored entry and restart snapshot.
+TEST_F(preview_test, SelectedEntryRestartsFromItsAppliedSnapshot)
+{
+    auto draft = example();
+    draft.graph.screens.push_back({"settings", "viewport", draft.graph.screens.front().asset});
+    draft.graph.transitions.push_back({"open", "home", "settings"});
+    session source{draft};
+    preview runtime{jobs.dispatcher()};
+    runtime.apply(source.compile(), loader(), {}, "settings");
+    for (int i = 0; i < 6 && !runtime.running(); ++i)
+    {
+        (void)runtime.frame({0, 0, 100, 100});
+    }
+
+    ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
+    EXPECT_EQ(runtime.presentation().front().screen, "settings");
+    EXPECT_EQ(runtime.history().front().second, std::vector<std::string>{"settings"});
+
+    source.apply(example());
+    runtime.restart();
+    for (int i = 0; i < 6 && runtime.applying(); ++i)
+    {
+        (void)runtime.frame({0, 0, 100, 100});
+    }
+
+    ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
+    EXPECT_EQ(runtime.presentation().front().screen, "settings");
+    EXPECT_TRUE(source.dirty());
+}
+
 /// @brief Registration/native callbacks cannot mutate the coordinator during private preflight.
 TEST_F(preview_test, RejectsReentrantNavigationFromRegistrationCallbacks)
 {

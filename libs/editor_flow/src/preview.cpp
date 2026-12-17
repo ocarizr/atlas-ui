@@ -73,14 +73,20 @@ void preview::impl::close(std::shared_ptr<runtime>& state)
 
 /// @brief Build a replacement privately; no implicit application follows document mutations.
 void preview::apply(runtime_candidate candidate, ui_content::flow_loader loader,
-                    preview_registration registration)
+                    preview_registration registration, std::string entry)
 {
     impl_->check();
     const detail::owner_scope guard{impl_->busy};
-    (void)candidate.graph();
+    const auto& graph = candidate.graph();
     if (!loader)
     {
         throw std::invalid_argument("Flow preview requires a screen loader");
+    }
+
+    if (!entry.empty() && std::ranges::find(graph.screens, entry, &ui_content::flow_screen::id) ==
+                              graph.screens.end())
+    {
+        throw std::invalid_argument("Selected Flow preview entry no longer exists");
     }
 
     impl_->probe.reset();
@@ -89,6 +95,7 @@ void preview::apply(runtime_candidate candidate, ui_content::flow_loader loader,
     next->candidate = std::move(candidate);
     next->loader = std::move(loader);
     next->registration = std::move(registration);
+    next->entry_screen = std::move(entry);
     next->sinks = impl_->sinks;
     impl_->pending = std::move(next);
     impl_->cursor = 0;
@@ -125,7 +132,8 @@ void preview::restart()
         throw std::logic_error("Restart requires an applied preview");
     }
 
-    apply(impl_->active->candidate, impl_->active->loader, impl_->active->registration);
+    apply(impl_->active->candidate, impl_->active->loader, impl_->active->registration,
+          impl_->active->entry_screen);
 }
 
 /// @brief Stop is independent from XML source persistence and editor undo history.
@@ -194,7 +202,7 @@ void preview::impl::poll(ui::layout_rect bounds)
                                                                    {
                                                                        return state->guard(edge);
                                                                    });
-        pending->flow->start();
+        pending->flow->start(pending->entry_screen);
     }
 
     const auto result = pending->flow->advance(++clock);

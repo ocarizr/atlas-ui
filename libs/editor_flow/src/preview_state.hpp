@@ -21,6 +21,7 @@ class preview::impl
         runtime_candidate candidate;       ///< Immutable graph and outgoing predicate declarations.
         ui_content::flow_loader loader;    ///< Streamer-backed owner load factory.
         preview_registration registration; ///< Frozen callable source/native snapshot.
+        std::string entry_screen;          ///< Explicit startup target retained across restart.
         std::unique_ptr<ui_content::flow_manager> flow;      ///< Published only after preflight.
         std::unique_ptr<ui_content::flow_viewport> viewport; ///< Shared real input composition.
         std::map<ui_content::instance*, ui_content::flow_guard_evaluator>

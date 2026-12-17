@@ -4,6 +4,7 @@
 #include "document_file.hpp"
 #include "project_assets.hpp"
 #include <Windows.h>
+#include <algorithm>
 #include <random>
 
 namespace atlas::editor
@@ -399,11 +400,12 @@ open_asset_repository(const application::project_descriptor& project, jobs::job_
     return repository;
 }
 
-/// @brief Every view retains its immutable mount independently of later catalog edits.
-std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const assets::catalog& catalog,
-                                                                 const std::filesystem::path& root,
-                                                                 jobs::job_system& jobs,
-                                                                 const diagnostics::services& sinks)
+namespace
+{
+/// @brief Resolve a standalone asset root through the loose-source boundary.
+streaming::storage_mount prepare_editor_mount(const assets::catalog& catalog,
+                                              const std::filesystem::path& root,
+                                              const diagnostics::services& sinks)
 {
     const auto origin = std::filesystem::canonical(root);
     auto roots = source_roots(origin);
@@ -412,25 +414,70 @@ std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const assets::c
         type.directory = contained({origin, type.directory});
     }
 
+    return streaming::prepare_loose_mount(catalog, roots, sinks);
+}
+
+/// @brief Rebind only open unsaved UI sources to an immutable, in-memory streamer backing.
+assets::catalog snapshot_drafts(const asset_repository& repository, const assets::catalog& saved,
+                                streaming::storage_mount& mount, const ui_draft_lookup& drafts)
+{
+    auto catalog = saved.document();
+    bool changed = false;
+    for (auto& record : catalog.records)
+    {
+        if (!assets::is_ui(record.reference.type))
+        {
+            continue;
+        }
+
+        const auto* draft = drafts(repository.locate(record.source));
+        if (!draft)
+        {
+            continue;
+        }
+
+        const auto bytes = ui_content::write_xml(*draft);
+        const auto route =
+            std::ranges::find(mount.routes, record.reference, &streaming::asset_route::reference);
+        if (route == mount.routes.end())
+        {
+            throw std::logic_error("Missing source for Flow UI draft snapshot");
+        }
+
+        mount.sources.at(route->backing) = streaming::memory_asset{
+            std::make_shared<const streaming::asset_bytes>(bytes.begin(), bytes.end())};
+        record.byte_size = bytes.size();
+        record.source_hash.clear();
+        changed = true;
+    }
+
+    return changed ? assets::catalog::compile(std::move(catalog)) : saved;
+}
+} // namespace
+
+/// @brief Every view retains its immutable mount independently of later catalog edits.
+std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const assets::catalog& catalog,
+                                                                 const std::filesystem::path& root,
+                                                                 jobs::job_system& jobs,
+                                                                 const diagnostics::services& sinks)
+{
     return std::make_shared<streaming::catalog_streamer>(
-        jobs, catalog, streaming::prepare_loose_mount(catalog, roots, sinks),
-        streaming::streamer_limits{}, nullptr, sinks);
+        jobs, catalog, prepare_editor_mount(catalog, root, sinks), streaming::streamer_limits{},
+        nullptr, sinks);
 }
 
 /// @brief Mount the snapshot against its external layout or the standalone root.
 std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const asset_repository& repository, const std::filesystem::path& legacy_root,
                     jobs::job_system& jobs, const diagnostics::services& sinks,
-                    const assets::catalog* candidate)
+                    const assets::catalog* candidate, const ui_draft_lookup& drafts)
 {
     const auto& snapshot = candidate ? *candidate : repository.snapshot();
-    if (const auto* project = repository.project_layout())
-    {
-        return std::make_shared<streaming::catalog_streamer>(
-            jobs, snapshot, application::prepare_project_mount(*project, snapshot, sinks),
-            streaming::streamer_limits{}, nullptr, sinks);
-    }
-
-    return mount_editor_assets(snapshot, legacy_root, jobs, sinks);
+    const auto* project = repository.project_layout();
+    auto mount = project ? application::prepare_project_mount(*project, snapshot, sinks)
+                         : prepare_editor_mount(snapshot, legacy_root, sinks);
+    const auto catalog = drafts ? snapshot_drafts(repository, snapshot, mount, drafts) : snapshot;
+    return std::make_shared<streaming::catalog_streamer>(
+        jobs, catalog, std::move(mount), streaming::streamer_limits{}, nullptr, sinks);
 }
 } // namespace atlas::editor

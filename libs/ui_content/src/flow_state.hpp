@@ -61,6 +61,7 @@ struct flow_command
     std::uint64_t origin = 0; ///< Zero means an explicit host request.
     std::string source{};     ///< Nonempty for destination-free scoped exit actions.
     flow_operation operation = flow_operation::exit_menu; ///< Built-in exit vocabulary.
+    std::optional<std::size_t> entry{}; ///< Selected startup screen, if specified by the host.
 }; ///< At most one outstanding command per viewport.
 
 struct flow_admission

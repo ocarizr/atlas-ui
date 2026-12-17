@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atlas/editor_flow/workspace.hpp>
 #include <cmath>
+#include <limits>
+#include <random>
 #include <utility>
 
 namespace atlas::editor_flow
@@ -21,12 +23,49 @@ void finite(point value)
 } // namespace
 
 /// @brief Seed transient selection from the persisted primary item.
-workspace::workspace(session& owner) : owner_{owner}
+workspace::workspace(session& owner, const std::string& identity_scope)
+    : owner_{owner},
+      identity_scope_{identity_scope.empty()
+                          ? std::string{}
+                          : assets::format_namespace(assets::parse_namespace(identity_scope))}
 {
     if (owner.current().selection.kind != item_kind::none)
     {
         selected_.push_back(owner.current().selection);
     }
+}
+
+/// @brief Generate an identity unique to this authoring session.
+std::string workspace::allocate_id(std::string_view prefix)
+{
+    const auto& source = owner_.current();
+    if (identity_scope_.empty())
+    {
+        std::random_device entropy;
+        assets::namespace_id value;
+        for (auto& byte : value.bytes)
+        {
+            byte = static_cast<std::uint8_t>(entropy());
+        }
+
+        value.bytes.front() |= 1;
+        identity_scope_ = assets::format_namespace(value);
+    }
+
+    std::string result;
+    do
+    {
+        if (next_ == std::numeric_limits<std::uint64_t>::max())
+        {
+            throw std::overflow_error("Flow identity sequence exhausted");
+        }
+
+        result = std::string{prefix} + identity_scope_ + "_" + std::to_string(next_++);
+    } while (detail::contains(source, {item_kind::screen, result}) ||
+             detail::contains(source, {item_kind::region, result}) ||
+             detail::contains(source, {item_kind::transition, result}));
+
+    return result;
 }
 
 /// @brief Borrow history after checking the coordinator's affinity.
@@ -83,6 +122,19 @@ point workspace::position(const item_ref& item) const
     const auto& source = owner_.current();
     const auto found = std::ranges::find(source.layout, item, &item_layout::item);
     point result = found == source.layout.end() ? point{} : point{found->x, found->y};
+    if (found == source.layout.end() && item.kind == item_kind::screen)
+    {
+        const auto screen =
+            std::ranges::find(source.graph.screens, item.id, &ui_content::flow_screen::id);
+        if (screen != source.graph.screens.end())
+        {
+            const auto offset = screen - source.graph.screens.begin();
+            const auto row = offset / 3;
+            result = {24 + static_cast<double>(offset % 3) * 245,
+                      24 + static_cast<double>(row) * 104};
+        }
+    }
+
     if (gesture_ && std::ranges::find(selected_, item) != selected_.end())
     {
         result.x += delta_.x;
@@ -152,7 +204,8 @@ void workspace::end_move(bool cancel)
         auto found = std::ranges::find(source.layout, item, &item_layout::item);
         if (found == source.layout.end())
         {
-            source.layout.push_back({item, item.id, 0, 0});
+            const auto initial = position(item);
+            source.layout.push_back({item, item.id, initial.x, initial.y});
             found = std::prev(source.layout.end());
         }
 
@@ -189,6 +242,36 @@ void workspace::zoom_at(double factor, point anchor)
     finite(origin);
     zoom_ = scale;
     pan_ = origin;
+}
+
+/// @brief Frame the current graph without modifying authored coordinates.
+void workspace::fit(point viewport)
+{
+    finite(viewport);
+    const auto& screens = owner_.current().graph.screens;
+    if (screens.empty() || viewport.x <= 0 || viewport.y <= 0)
+    {
+        pan_ = {};
+        zoom_ = 1;
+        return;
+    }
+
+    auto min = position({item_kind::screen, screens.front().id});
+    auto max = min;
+    for (const auto& screen : screens)
+    {
+        const auto node = position({item_kind::screen, screen.id});
+        min.x = std::min(min.x, node.x);
+        min.y = std::min(min.y, node.y);
+        max.x = std::max(max.x, node.x);
+        max.y = std::max(max.y, node.y);
+    }
+
+    const auto width = max.x - min.x + 144;
+    const auto height = max.y - min.y + 44;
+    zoom_ = std::clamp(std::min((viewport.x - 96) / width, (viewport.y - 44) / height), 0.25, 1.0);
+    pan_ = {(viewport.x - 54 - width * zoom_) / 2 - min.x * zoom_,
+            (viewport.y - height * zoom_) / 2 - min.y * zoom_};
 }
 
 /// @brief Convert view coordinates to graph coordinates using the current bounded transform.

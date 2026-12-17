@@ -94,7 +94,7 @@ std::vector<std::pair<std::string, std::vector<std::string>>> flow_manager::hist
 }
 
 /// @brief Queue initialization for the next owner publication point.
-void flow_manager::start()
+void flow_manager::start(std::string_view entry)
 {
     impl_->check();
     if (!impl_->current.at(impl_->root).empty() || impl_->admission->command || impl_->candidate)
@@ -102,7 +102,13 @@ void flow_manager::start()
         throw std::logic_error("Flow already has a viewport or pending request");
     }
 
-    impl_->admission->command.emplace();
+    detail::flow_command command;
+    if (!entry.empty())
+    {
+        command.entry = impl_->screen(entry);
+    }
+
+    impl_->admission->command = std::move(command);
 }
 
 /// @brief Admit only one explicit action before the next sync point.

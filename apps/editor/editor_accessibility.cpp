@@ -120,8 +120,9 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
         impl_->flow->pump_preview(events, density, frame, impl_->accessible_text);
     const auto checkpoint = frame ? frame->checkpoint() : 0;
     const bool changed = (!events.empty() || frame) && impl_->dispatch(events, frame);
-    if (changed || preview_changed || editing || searching || layout_editing || prompt_changed ||
-        designer_changed || project_build_changed)
+    // A runtime frame must not retire a chrome control between press and release.
+    if (changed || (preview_changed && !impl_->chrome->input().captured().generation) || editing ||
+        searching || layout_editing || prompt_changed || designer_changed || project_build_changed)
     {
         if (frame)
         {

@@ -173,6 +173,17 @@ std::optional<std::uint64_t> document_workspace::open_id(const std::filesystem::
     return found == entries_.end() ? std::nullopt : std::optional{found->id};
 }
 
+/// @brief Find a dirty source without activating its document tab.
+const ui_content::document* document_workspace::draft_for(const std::filesystem::path& path) const
+{
+    const auto found = std::ranges::find_if(entries_,
+                                            [&](const auto& item)
+                                            {
+                                                return item.view->dirty() && owns(item, path);
+                                            });
+    return found == entries_.end() ? nullptr : &found->view->document();
+}
+
 /// @brief Backends can probe malformed data without parsing it as a normal document.
 bool document_workspace::exists(const std::filesystem::path& path) const
 {

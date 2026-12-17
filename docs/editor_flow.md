@@ -40,11 +40,29 @@ edits stay on the coordinator rather than creating jobs.
 The editor supplies the application's shared PMR resource to its graph tree, input
 state and isolated callable domain.
 
+Use **Add node** or right-click the graph and choose **Add node here**. Select a
+region or one of its nodes to set the insertion region. The Regions outline shows
+the owning screen above its nested regions and marks each region's entry. Select a
+node to edit its caption, focus, region and screen asset. An unassociated node's
+stable key can be edited before assigning its UI asset. Once assigned, its key
+remains fixed because UI event bindings can reference it. **Fit graph**, wheel
+zoom and background dragging adjust the view without dirtying the draft.
+
 Typed catalog choices follow region ownership. Top-level nodes accept Menu, Popup
 and legacy UI assets; submenu regions accept Submenu assets. Reusable Widgets and
 media are not graph destinations. Missing assets remain explicit draft values.
+The node Inspector filters compatible assets by type, path or ID. Flow has its
+own Regions outline and omits the Content Browser.
+
 Forward connections require existing endpoints in the same region; history-return
-operations have no authored destination.
+operations have no authored destination. Drag a node's output socket onto another
+screen to add a route. Release outside an eligible screen or press Escape to cancel.
+Select an edge chip to edit its destination key, operation, enabled state or guards.
+An edge uses the destination's caption by default, so reconnecting or renaming the
+target updates the caption while preserving the route ID and its bindings.
+Set a semantic label to distinguish parallel routes. Asterisks mark guarded routes.
+Use **Add history route** on a node for History Back and other destination-free
+operations.
 
 ## Event and condition inspectors
 
@@ -92,9 +110,18 @@ and exact callable generations, including revalidation while a transition loads.
 
 A complete initial presentation replaces the old preview only after preflight.
 Failure or cancellation preserves its active views. `restart` uses the last
-applied graph/registration snapshot, independent of dirty drafts; `stop` cancels
+applied graph, entry target, UI draft buffers and registration snapshot; `stop` cancels
 loads and delivers owner lifecycle cleanup. No editor graph edits occur during
 runtime navigation, and no source/recovery file is overwritten by preview.
+
+**Apply entry** starts from the authored viewport entry. **Apply selected** starts
+from the selected screen and its owning region chain. An explicitly selected Popup
+opens over the viewport entry. Both commands build a private streamer mount with
+unsaved drafts of open, catalog-backed UI documents and the current saved external
+sources. Pending loads and candidate validation are visible in Diagnostics. The
+Flow preview owns these two entry points today. The isolated Play in Editor process
+and shared debugger lifecycle remain part of [#91](https://github.com/ocarizr/atlas-ui/issues/91).
+
 Preflight adds bounded startup reads; it is explicit, not a per-frame discovery
 pass. Ordinary transition loads continue through the same streamer and shared
 job pool. The host retains mounts and any borrowed construction tables until

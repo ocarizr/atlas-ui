@@ -152,7 +152,7 @@ std::unique_ptr<asset_repository> open_asset_repository(const application::proje
 /// @brief Report that a build without native storage cannot create an editor preview mount.
 std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const asset_repository&, const std::filesystem::path&, jobs::job_system&,
-                    const diagnostics::services&, const assets::catalog*)
+                    const diagnostics::services&, const assets::catalog*, const ui_draft_lookup&)
 {
     throw std::runtime_error("Editor asset mounts are unavailable in this build");
 }

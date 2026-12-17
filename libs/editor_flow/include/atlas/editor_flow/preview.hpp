@@ -41,7 +41,7 @@ class preview
     preview& operator=(const preview&) = delete; ///< Never alias preview ownership.
     /// @brief Preflight all screens privately; failure preserves the last running preview.
     void apply(runtime_candidate candidate, ui_content::flow_loader loader,
-               preview_registration registrations = {});
+               preview_registration registrations = {}, std::string entry = {});
     void cancel();  ///< Drop only an unapplied replacement and pending runtime navigation.
     void restart(); ///< Reconstruct the last applied snapshot, independent of current edits.
     void stop();    ///< Cancel and retire active views; no source document is modified.

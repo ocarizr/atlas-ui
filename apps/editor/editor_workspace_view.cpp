@@ -323,11 +323,27 @@ float editor_view::impl::compose_workspace_identity(panel_plan& plan, float widt
     identity.add(66, "Redo " + owner, control_kind::redo, history_target,
                  viewing_flow ? flow->history().can_redo() : session().can_redo(), false, owner,
                  button, "\u21B7", "Redo");
-    identity.add(77, "Editing");
+    identity.add(77, viewing_flow && flow->showing_preview() ? "Preview" : "Editing");
     constexpr std::array playback{"Play", "Pause", "Step", "Stop"};
     constexpr std::array glyphs{"\u25B6", "\u2016", "\u25B8", "\u25A0"};
     for (std::size_t command = 0; command < playback.size(); ++command)
     {
+        if (viewing_flow && command == 0)
+        {
+            identity.add(65, playback[command], control_kind::flow, "preview:play",
+                         flow->has_preview(), false, "Start Flow from its authored entry", button,
+                         glyphs[command]);
+            continue;
+        }
+
+        if (viewing_flow && command == 3)
+        {
+            identity.add(65, playback[command], control_kind::flow, "preview:stop-ribbon",
+                         flow->preview_active(), false, "Stop the current Flow snapshot", button,
+                         glyphs[command]);
+            continue;
+        }
+
         identity.add(65, playback[command], control_kind::unavailable, {}, false, false,
                      "Requires the isolated Play in Editor owner (#91)", button, glyphs[command]);
     }
@@ -459,7 +475,7 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     shell_visible = false;
     if (flow)
     {
-        flow->visible = state.active == workspace_mode::flow;
+        flow->activate(state.active == workspace_mode::flow);
     }
 
     panel_plan plan;

@@ -1,6 +1,8 @@
 /** @file @brief Standard Atlas input capture drives bounded graph gestures after dispatch. */
 #include "canvas_state.hpp"
 #include <algorithm>
+#include <ranges>
+#include <utility>
 
 namespace atlas::editor_flow
 {
@@ -44,19 +46,15 @@ class gesture_handler final : public ui::input_handler
 canvas::impl::impl(workspace& source_tool, diagnostics::services destinations,
                    std::shared_ptr<std::pmr::memory_resource> memory)
     : tool{source_tool}, sinks{std::move(destinations)},
-      tree{{.max_elements = 4096}, memory, sinks},
+      tree{{.max_elements = 8192}, memory, sinks},
       input{tree,
-            {.max_nodes = 4096, .max_bindings = 257, .max_events = 4096},
+            {.max_nodes = 8192, .max_bindings = 257, .max_events = 4096},
             std::move(memory),
             sinks}
 {
     pending.reserve(4096);
     root = tree.create();
     tree.set_panel(root, ui::canvas_layout{});
-    ui::paint_style background;
-    background.fill = background.clip = true;
-    background.color = {0.035F, 0.05F, 0.07F, 1};
-    tree.set_paint(root, background);
     input.bind(root, std::make_shared<gesture_handler>(item_ref{}, pending));
 }
 
@@ -79,6 +77,98 @@ canvas::canvas(workspace& tool, diagnostics::services sinks,
 /// @brief Retire input before releasing tree storage and borrowed gesture queues.
 canvas::~canvas() = default;
 
+/// @brief Resolve the topmost hit region from the last rendered frame.
+const canvas_hit* hit(std::span<const canvas_hit> areas, point location)
+{
+    for (const auto& area : areas | std::views::reverse)
+    {
+        const auto& rect = area.bounds;
+        if (location.x >= rect.x && location.x < rect.x + rect.width && location.y >= rect.y &&
+            location.y < rect.y + rect.height)
+        {
+            return &area;
+        }
+    }
+
+    return nullptr;
+}
+
+/// @brief Reject cancelled and ineligible targets before allocating a route.
+void canvas::impl::drop_connection(std::string_view origin_screen, point release)
+{
+    if (connection_revision != tool.edit().revision())
+    {
+        return;
+    }
+
+    const auto* over = hit(screen_areas, release);
+    if (!over || over->item.id == origin_screen)
+    {
+        return;
+    }
+
+    const auto& screens = tool.edit().current().graph.screens;
+    const auto from = std::ranges::find(screens, origin_screen, &ui_content::flow_screen::id);
+    const auto to = std::ranges::find(screens, over->item.id, &ui_content::flow_screen::id);
+    if (from != screens.end() && to != screens.end() && from->region == to->region)
+    {
+        tool.connect_screens(origin_screen, over->item.id);
+    }
+}
+
+/// @brief Resolve a single captured gesture using the painted hit regions.
+void canvas::impl::begin(const canvas_intent& command, bool extend, bool pan)
+{
+    if (origin)
+    {
+        return;
+    }
+
+    origin = last = command.position;
+    if (!pan)
+    {
+        if (const auto* port = hit(ports, command.position))
+        {
+            connecting = port->item.id;
+            connection_revision = tool.edit().revision();
+            return;
+        }
+
+        if (command.item.kind == item_kind::none)
+        {
+            if (const auto* route = hit(route_areas, command.position))
+            {
+                tool.select(route->item);
+                return;
+            }
+        }
+    }
+
+    moving = command.item.kind == item_kind::screen && !pan;
+    panning = !moving;
+    if (moving)
+    {
+        const auto selection = tool.selection();
+        if (extend || std::ranges::find(selection, command.item) == selection.end())
+        {
+            tool.select(command.item, extend);
+        }
+
+        if (!tool.selection().empty())
+        {
+            tool.begin_move();
+        }
+        else
+        {
+            moving = false;
+        }
+    }
+    else if (!pan && !extend)
+    {
+        tool.select({});
+    }
+}
+
 /// @brief Apply ordered value-only intents after the Atlas routing stack has unwound.
 bool canvas::impl::apply(std::span<const canvas_intent> commands, bool extend, bool pan)
 {
@@ -87,31 +177,7 @@ bool canvas::impl::apply(std::span<const canvas_intent> commands, bool extend, b
     {
         if (command.kind == ui::event_kind::pointer_down)
         {
-            origin = last = command.position;
-            moving = command.item.kind == item_kind::screen && !pan;
-            panning = !moving;
-            if (moving)
-            {
-                const auto selection = tool.selection();
-                if (extend || std::ranges::find(selection, command.item) == selection.end())
-                {
-                    tool.select(command.item, extend);
-                }
-
-                if (!tool.selection().empty())
-                {
-                    tool.begin_move();
-                }
-                else
-                {
-                    moving = false;
-                }
-            }
-            else if (!pan && !extend)
-            {
-                tool.select({});
-            }
-
+            begin(command, extend, pan);
             changed = true;
         }
         else if (origin && command.kind == ui::event_kind::pointer_move)
@@ -134,18 +200,32 @@ bool canvas::impl::apply(std::span<const canvas_intent> commands, bool extend, b
                             command.kind == ui::event_kind::pointer_cancel ||
                             command.kind == ui::event_kind::capture_lost))
         {
-            if (moving)
+            origin.reset();
+            panning = false;
+            const bool commit = command.kind == ui::event_kind::pointer_up;
+            const bool was_moving = std::exchange(moving, false);
+            const auto connection = std::exchange(connecting, {});
+            if (was_moving)
             {
-                tool.end_move(command.kind != ui::event_kind::pointer_up);
+                tool.end_move(!commit);
             }
 
-            origin.reset();
-            moving = panning = false;
+            if (commit && !connection.empty())
+            {
+                drop_connection(connection, command.position);
+            }
+
             changed = true;
         }
     }
 
     return changed;
+}
+
+/// @brief Send cancellation through the same capture path as device resets.
+void canvas::cancel_gesture()
+{
+    (void)process(std::array{ui::input_event{ui::input_kind::pointer_cancel}});
 }
 
 /// @brief Route through persistent capture geometry, then commit or cancel owned gestures.

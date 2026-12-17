@@ -162,7 +162,8 @@ class flow_manager
     ~flow_manager(); ///< Cancel pending work and release compositions on the owner.
     flow_manager(const flow_manager&) = delete;            ///< Mutable history has a single owner.
     flow_manager& operator=(const flow_manager&) = delete; ///< Own independent menu state.
-    void start(); ///< Queue initial screens, or retry initialization after failure.
+    /// @brief Queue authored entry, or seed a private session at a selected screen and its owners.
+    void start(std::string_view entry = {});
     [[nodiscard]] bool request(std::string_view transition); ///< Queue one named action.
     /// @brief Queue a history return scoped to the active source's owning menu.
     [[nodiscard]] bool exit_menu(std::string_view source);
