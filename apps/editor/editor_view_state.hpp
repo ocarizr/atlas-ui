@@ -1,6 +1,7 @@
 /** @file @brief Private owner state shared by editor presentation and document commands. */
 #pragma once
 #include "accessibility_inspector.hpp"
+#include "animation_panel.hpp"
 #include "asset_panel.hpp"
 #include "designer_authoring.hpp"
 #include "editor_view.hpp"
@@ -218,6 +219,7 @@ class editor_view::impl
     ui::layout_engine layout;            ///< Shared engine, reused by chrome and preview.
     ui::paint_engine paint;              ///< Shared ordered paint preparation.
     std::unique_ptr<panel_scene> chrome; ///< Cached controls and immutable packet.
+    animation_panel animations;          ///< Widget-local timeline view state.
     ui::layout_rect viewport;            ///< Last logical extent.
     float density = 0;                   ///< Last physical/logical ratio.
     std::size_t page = 0;                ///< Hierarchy page.

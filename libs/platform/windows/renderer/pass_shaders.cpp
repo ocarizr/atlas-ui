@@ -6,6 +6,28 @@ namespace atlas::renderer::detail
 {
 namespace
 {
+/// @brief Export only scalar and vector floats the portable draw packet can supply.
+void collect_constants(ID3D12ShaderReflectionConstantBuffer& buffer, UINT variables,
+                       std::vector<pixel_constant>& output)
+{
+    for (UINT index = 0; index < variables; ++index)
+    {
+        auto* variable = buffer.GetVariableByIndex(index);
+        D3D12_SHADER_VARIABLE_DESC field{};
+        D3D12_SHADER_TYPE_DESC type{};
+        check(variable->GetDesc(&field), "describe pixel field");
+        check(variable->GetType()->GetDesc(&type), "describe pixel field type");
+        if (type.Type == D3D_SVT_FLOAT && type.Elements == 0 && type.Rows == 1 &&
+            (type.Class == D3D_SVC_SCALAR || type.Class == D3D_SVC_VECTOR) && type.Columns >= 1 &&
+            type.Columns <= 4 && field.StartOffset % 4 == 0 &&
+            field.StartOffset + type.Columns * 4 <= 64)
+        {
+            output.push_back(
+                {field.Name, field.StartOffset, type.Columns, type.Class == D3D_SVC_VECTOR});
+        }
+    }
+}
+
 /// @brief Reject resources outside the fixed b0 and opt-in pixel bindings.
 void reflect(IDxcResult& result, const shader_input& shader, compiled_shader& output)
 {
@@ -52,10 +74,14 @@ void reflect(IDxcResult& result, const shader_input& shader, compiled_shader& ou
             binding.Space == 0 && binding.BindPoint == 1 && binding.BindCount == 1)
         {
             D3D12_SHADER_BUFFER_DESC buffer{};
-            check(reflection->GetConstantBufferByName(binding.Name)->GetDesc(&buffer),
-                  "describe pixel parameters");
+            auto* constants = reflection->GetConstantBufferByName(binding.Name);
+            check(constants->GetDesc(&buffer), "describe pixel parameters");
             allowed = buffer.Size <= 64;
             output.pixel_parameter_bytes = buffer.Size;
+            if (allowed && shader.collect_constants)
+            {
+                collect_constants(*constants, buffer.Variables, output.constants);
+            }
         }
 
         if (!allowed)
@@ -98,4 +124,33 @@ compiled_shader compile_pass_shader(shader_input shader)
           "read pass shader object");
     return output;
 }
+
+/// @brief Verify size and sampling requirements for a declared pixel family.
+void validate_pixel_resources(const compiled_shader& shader, pixel_resource_policy policy)
+{
+    const bool sampled = policy == pixel_resource_policy::constants_and_texture;
+    if (policy != pixel_resource_policy::infer &&
+        (shader.pixel_parameter_bytes != (sampled ? 16U : 64U) || shader.textured != sampled))
+    {
+        throw std::invalid_argument("Pixel shader does not match the material bindings");
+    }
+}
 } // namespace atlas::renderer::detail
+
+namespace atlas::renderer
+{
+/// @brief Compile the pixel entry and export its portable float metadata.
+std::vector<pixel_constant> reflect_pixel_constants(const pipeline_description& description)
+{
+    description.validate();
+    if (description.program != shader_program::custom || !description.pixel_parameters)
+    {
+        throw std::invalid_argument("Pixel constant reflection requires a custom shader with b1");
+    }
+
+    auto shader = detail::compile_pass_shader(
+        {description.source, description.pixel_entry, true, true, true});
+    detail::validate_pixel_resources(shader, description.pixel_resources);
+    return std::move(shader.constants);
+}
+} // namespace atlas::renderer

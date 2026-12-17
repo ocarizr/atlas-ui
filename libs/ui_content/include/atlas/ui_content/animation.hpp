@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/ui/commands.hpp>
+#include <atlas/ui_content/item_generation.hpp>
 #include <chrono>
 #include <optional>
 #include <string>
@@ -40,11 +41,21 @@ struct animation_track
     std::vector<animation_key> keys; ///< Strictly ordered nonnegative key times.
 };
 
+/// @brief Destination for an authored event key.
+enum class animation_event_target : std::uint8_t
+{
+    cue,    ///< Named event consumed by the host.
+    script, ///< Handler on the current widget's Lua behavior.
+    audio   ///< Named audio cue consumed by the host audio service.
+};
+
 /// @brief A typed notification key relative to the clip start.
 struct animation_marker
 {
     animation_time time; ///< Crossed during playback, silent during seek.
     std::uint32_t id;    ///< Nonzero application-defined marker identity.
+    std::string name{};  ///< Authored cue or handler name.
+    animation_event_target target = animation_event_target::cue; ///< Owner routing policy.
 };
 
 /// @brief A host-supplied clip resolved to runtime handles when started.
@@ -61,6 +72,16 @@ enum class animation_repeat : std::uint8_t
     once,     ///< Clamp to the terminal sample and signal completion.
     loop,     ///< Wrap to the starting endpoint.
     ping_pong ///< Alternate traversal directions.
+};
+
+/// @brief Reusable clip owned by the containing widget document.
+struct authored_animation
+{
+    std::string id;               ///< Stable local playback identity.
+    std::string name{};           ///< Optional display name.
+    animation_clip clip{};        ///< Shared runtime curve and marker representation.
+    std::string trigger_model{};  ///< Optional local ViewModel context.
+    std::string trigger_action{}; ///< Action that starts the clip.
 };
 
 /// @brief Instance-local player identity, never reused by that instance.
@@ -151,5 +172,8 @@ struct animation_event
     animation_handle player;   ///< Source playback identity.
     animation_event_kind kind; ///< Marker or lifecycle edge.
     std::uint32_t marker = 0;  ///< Nonzero only for markers.
+    std::string name{};        ///< Owned cue/handler for authored markers.
+    animation_event_target target = animation_event_target::cue; ///< Route selected by the key.
+    std::optional<entry_ticket> entry{}; ///< Scoped widget placement, if any.
 };
 } // namespace atlas::ui_content

@@ -4,6 +4,8 @@ set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_c
     apps/editor/flow_panel_inspector.cpp apps/editor/flow_panel_conditions.cpp apps/editor/flow_panel_events.cpp
     apps/editor/flow_preview.cpp)
 set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp
+    apps/editor/animation_panel.cpp apps/editor/animation_panel_input.cpp
+    apps/editor/animation_panel_keys.cpp apps/editor/animation_panel_layout.cpp
     apps/editor/editor_workspace_docks.cpp apps/editor/editor_workspace_commands.cpp
     apps/editor/editor_workspace_layouts.cpp apps/editor/project_prompt.cpp apps/editor/editor_text_field.cpp apps/editor/designer_authoring.cpp
     apps/editor/designer_inspector.cpp apps/editor/designer_bindings.cpp apps/editor/designer_widget_library.cpp
@@ -94,7 +96,7 @@ function(atlas_add_application target source output label argument)
             apps/editor/editor_theme_view.cpp apps/editor/document_generation.cpp apps/editor/generation_inspector.cpp apps/editor/document_colors.cpp apps/editor/color_inspector.cpp
             apps/editor/view_model_document.cpp apps/editor/document_bindings.cpp)
         target_link_libraries(${target} PRIVATE yaml-cpp::yaml-cpp re2::re2)
-        target_sources(${target} PRIVATE ${atlas_flow_panel_sources} apps/editor/flow_project.cpp apps/editor/flow_file.cpp apps/editor/document_session.cpp apps/editor/document_accessibility.cpp apps/editor/document_drag.cpp apps/editor/document_workspace.cpp
+        target_sources(${target} PRIVATE ${atlas_flow_panel_sources} apps/editor/flow_project.cpp apps/editor/flow_file.cpp apps/editor/document_session.cpp apps/editor/document_animation.cpp apps/editor/document_accessibility.cpp apps/editor/document_drag.cpp apps/editor/document_workspace.cpp
             apps/editor/document_recovery.cpp apps/editor/editor_host.cpp apps/editor/project_editor.cpp
             apps/editor/asset_repository.cpp apps/editor/asset_transactions.cpp apps/editor/asset_analysis.cpp apps/editor/authored_asset.cpp
             apps/editor/asset_document.cpp apps/editor/asset_panel.cpp apps/editor/asset_panel_commands.cpp
@@ -241,6 +243,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         apps/editor/editor_theme.cpp apps/editor/theme_yaml.cpp apps/editor/document_generation.cpp apps/editor/generation_inspector.cpp apps/editor/document_colors.cpp apps/editor/authored_asset.cpp tests/editor/theme_tests.cpp tests/editor/generation_tests.cpp
         apps/editor/view_model_document.cpp apps/editor/document_bindings.cpp
         "${PROJECT_SOURCE_DIR}/apps/editor/document_session.cpp"
+        "${PROJECT_SOURCE_DIR}/apps/editor/document_animation.cpp"
         "${PROJECT_SOURCE_DIR}/apps/editor/document_accessibility.cpp"
         "${PROJECT_SOURCE_DIR}/tests/editor/accessibility_document_tests.cpp"
         "${PROJECT_SOURCE_DIR}/apps/editor/document_drag.cpp"
@@ -294,7 +297,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
             apps/editor/editor_theme_view.cpp apps/editor/color_inspector.cpp tests/platform/windows/editor/theme_tests.cpp)
         target_link_libraries(atlas_editor_tests PRIVATE bcrypt comdlg32 shell32 ole32)
         add_dependencies(atlas_editor_tests atlas_editor_tools)
-        target_link_libraries(atlas_editor_tests PRIVATE atlas::ui_text)
+        target_link_libraries(atlas_editor_tests PRIVATE atlas::ui_text atlas::ui_renderer)
         target_compile_definitions(atlas_editor_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
     endif()
     atlas_configure_test(atlas_editor_tests)

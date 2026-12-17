@@ -11,7 +11,8 @@ void register_behavior_source(assets::asset_ref source, scripting::domain& domai
 /// @brief Initialize a widget-owned registration using only contexts local to that instance.
 [[nodiscard]] scripting::instance_handle
 make_widget_behavior(const widget_behavior& behavior, scripting::domain& domain,
-                     const std::function<std::string(std::string_view)>& context_name);
+                     const std::function<std::string(std::string_view)>& context_name,
+                     std::span<const authored_animation> animations);
 /// @brief Build one per-element registration while retaining declaration order.
 [[nodiscard]] std::shared_ptr<ui::input_handler>
 make_handler(const element& node, const model_map& models,

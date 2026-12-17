@@ -6,6 +6,44 @@
 
 namespace atlas::ui_content::tests
 {
+/// @brief Scope action triggers, samples and Lua handlers to a single placed widget.
+TEST_F(generation_content_fixture, LocalAnimationTriggerAndLuaKeyStayInsideTheirPlacement)
+{
+    using namespace std::chrono_literals;
+    auto widget = load(standalone_widget, {*storage});
+    widget.models.push_back({"local", model_asset});
+    widget.script = widget_behavior{{script_asset, "local"}};
+    widget.animations.push_back({"enter",
+                                 "Enter",
+                                 {100ms,
+                                  {{"icon", ui::property::opacity, {{0ms, 0.F}, {100ms, 1.F}}}},
+                                  {{25ms, 1, "tick", animation_event_target::script}}},
+                                 "local",
+                                 "animate"});
+    const auto schema = mvvm::compile({"inventory", {{"counter", std::int64_t{0}}}, {{"animate"}}});
+    const std::array models{prepared_model_schema{model_asset, 1, &schema}};
+    const std::array widgets{prepared_widget{standalone_widget, 1, &widget}};
+    auto view = instance::build(load(standalone_view, {*storage}),
+                                {.storage = *storage, .model_schemas = models, .widgets = widgets});
+    const auto first = view->generated().entries(view->generation_host("first")).front();
+    const auto second = view->generated().entries(view->generation_host("second")).front();
+    auto& left = view->model(first, "local");
+    auto& right = view->model(second, "local");
+    view->begin_models(2);
+    left.invoke(left.description().action("animate"));
+    view->synchronize();
+    view->advance_animation(50ms);
+    view->tree().commands().begin_frame(2);
+    view->dispatch_animation_events();
+    view->synchronize();
+    view->publish_animation();
+    view->tree().apply(view->tree().commands().seal());
+    EXPECT_FLOAT_EQ(view->tree().requested(view->find(first, "icon")).opacity, 0.5F);
+    EXPECT_FLOAT_EQ(view->tree().requested(view->find(second, "icon")).opacity, 1.F);
+    EXPECT_EQ(left.integer(left.description().field("counter")), 1);
+    EXPECT_EQ(right.integer(right.description().field("counter")), 0);
+}
+
 /// @brief Mount ordinary widget references through XML and cooked source with isolated scopes.
 TEST_F(generation_content_fixture, DirectWidgetPlacementsUseSeparateScopesAndCookedSources)
 {

@@ -252,7 +252,9 @@ TEST_F(asset_repository_test, AuthoredRevisionPreservesIdentityAndRollsBackFaile
     EXPECT_EQ(repository.snapshot().document().records.front().source.path, "first.bin");
     EXPECT_TRUE(repository.redo());
     EXPECT_EQ(repository.snapshot().document().records.front().source.path, "second.bin");
-}
+
+    // The MSVC STL shared pointer's control block is owned by payload through the GTest paths.
+} // NOLINT(clang-analyzer-cplusplus.NewDeleteLeaks)
 
 /// @brief Invalid sources and incomplete fingerprints have no durable side effects.
 TEST_F(asset_repository_test, AuthoredPublicationValidatesBeforeCreatingSources)

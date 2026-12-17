@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/assets/catalog.hpp>
+#include <atlas/ui_content/animation.hpp>
 #include <atlas/ui_content/generation_document.hpp>
 #include <atlas/ui_mvvm/action_handler.hpp>
 #include <atlas/ui_mvvm/binding_session.hpp>
@@ -189,6 +190,7 @@ struct document
     std::vector<entry_template_reference> entry_templates{}; ///< Reusable widget aliases.
     std::optional<item_context_definition> item_context{};   ///< Widget item schema, if required.
     std::optional<widget_behavior> script{}; ///< Behavior of the complete current widget instance.
+    std::vector<authored_animation> animations{}; ///< Clips owned by this document.
 };
 
 /// @brief Borrowed XML payload and diagnostic identity.

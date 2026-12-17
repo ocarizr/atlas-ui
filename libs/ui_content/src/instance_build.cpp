@@ -153,11 +153,13 @@ void instance::impl::bind_elements(const document& source, const construction& o
     {
         detail::register_behavior_source(source.script->script.source, *domain, registered,
                                          options);
-        (void)detail::make_widget_behavior(*source.script, *domain,
-                                           [](auto name)
-                                           {
-                                               return std::string{name};
-                                           });
+        widget_behavior = detail::make_widget_behavior(
+            *source.script, *domain,
+            [](auto name)
+            {
+                return std::string{name};
+            },
+            source.animations);
     }
 
     detail::material_sources materials{options};
@@ -238,6 +240,37 @@ std::unique_ptr<instance> instance::build(const document& source, const construc
         throw jobs::job_cancelled{};
     }
 
-    return std::unique_ptr<instance>{new instance{std::move(state)}};
+    state->dispatch_animation_event = options.dispatch_animation_event;
+    auto result = std::unique_ptr<instance>{new instance{std::move(state)}};
+    if (result->impl_->generated)
+    {
+        result->impl_->generated->bind_animation_player(*result);
+    }
+
+    for (const auto& animation : source.animations)
+    {
+        if (animation.clip.tracks.empty() && animation.clip.markers.empty())
+        {
+            continue;
+        }
+
+        result->register_animation(animation.id, animation.clip);
+        if (!animation.trigger_model.empty())
+        {
+            if (options.activate_widget_behavior)
+            {
+                result->bind_animation_action({animation.trigger_model, animation.trigger_action},
+                                              animation.clip);
+            }
+            else
+            {
+                (void)result->model(animation.trigger_model)
+                    .description()
+                    .action(animation.trigger_action);
+            }
+        }
+    }
+
+    return result;
 }
 } // namespace atlas::ui_content

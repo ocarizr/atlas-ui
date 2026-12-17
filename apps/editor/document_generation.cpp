@@ -20,20 +20,21 @@ bool document_session::set_generation(std::optional<ui_content::generation_defin
 {
     auto candidate = document();
     const auto node = std::ranges::find(candidate.elements, selected(), &ui_content::element::id);
-    if (node->generation.has_value() == definition.has_value() &&
-        (!definition || values(*node->generation) == values(*definition)))
+    const auto& previous = node->generation;
+    if ((!previous && !definition) ||
+        (previous && definition && values(*previous) == values(*definition)))
     {
         return false;
     }
 
     const auto selection = std::string{selected()};
-    if (definition && definition->policy.virtualization &&
-        std::holds_alternative<ui::vertical_layout>(node->panel))
+    const bool was_virtual = previous && previous->policy.virtualization.has_value();
+    const bool will_virtualize = definition && definition->policy.virtualization.has_value();
+    if (will_virtualize && std::holds_alternative<ui::vertical_layout>(node->panel))
     {
         node->panel = ui::scroll_layout{};
     }
-    else if ((!definition || !definition->policy.virtualization) && node->generation &&
-             node->generation->policy.virtualization)
+    else if (!will_virtualize && was_virtual)
     {
         node->panel = ui::vertical_layout{};
     }

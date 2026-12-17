@@ -173,6 +173,15 @@ generation_runtime::~generation_runtime()
     control_->active = false;
 }
 
+/// @brief Allow live entry subscriptions to start playback after candidate publication.
+void generation_runtime::bind_animation_player(instance& owner)
+{
+    control_->play_animation = [&owner](const entry_ticket& entry, std::string_view animation)
+    {
+        (void)owner.start_named_animation(entry, animation);
+    };
+}
+
 /// @brief Measured height admission shares the ordinary all-host safe publication boundary.
 bool generation_runtime::measure(const ui::layout_snapshot& geometry)
 {

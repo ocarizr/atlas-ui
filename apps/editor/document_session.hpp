@@ -133,6 +133,20 @@ class document_session
     preview_owner(ui::element_handle target) const; ///< Map a rendered child to its editable owner.
     bool undo(); ///< Restore a retained authored revision and rebuild preview.
     bool redo(); ///< Reapply a retained authored revision and rebuild preview.
+    /// @brief Commit one complete widget-local timeline edit to document history.
+    void
+    edit_animations(const std::function<void(std::vector<ui_content::authored_animation>&)>& edit);
+    /// @brief Pose a clip in the isolated preview without firing its event keys.
+    void seek_animation_preview(std::string_view clip, ui_content::animation_time time);
+    void clear_animation_preview(); ///< Restore the pose captured before preview.
+    /// @brief Advance the current preview player and return its ordered notifications.
+    [[nodiscard]] std::vector<ui_content::animation_event>
+    advance_animation_preview(ui_content::animation_time delta);
+    void reverse_animation_preview(); ///< Change current direction without moving the playhead.
+    /// @brief List compatible scalar targets on the selected element.
+    [[nodiscard]] std::vector<ui::property> animation_channels(std::string_view element) const;
+    /// @brief Read the value that an explicit recording command will capture.
+    [[nodiscard]] float animation_value(std::string_view element, ui::property field) const;
     /// @brief Validate selected semantics and commit one undoable source revision.
     bool set_accessibility(std::optional<ui::accessible_element> descriptor, bool decorative);
     /// @brief Commit one validated generator edit; realized entries never enter authored history.
@@ -211,5 +225,9 @@ class document_session
     std::vector<revision> undo_;      ///< Oldest to newest, with a bounded retention policy.
     std::vector<revision> redo_;      ///< Oldest to newest undo results.
     std::uint64_t next_id_ = 1;       ///< Monotonic generated suffix within this session.
+    ui_content::animation_handle animation_preview_{}; ///< Handle scoped to the current tree.
+    std::string animation_clip_;                       ///< Current clip identity for preview reuse.
+    std::uint64_t animation_frame_ = 2;                ///< Follows initial preview construction.
+    void publish_animation_preview();                  ///< Apply the sampled runtime commands.
 };
 } // namespace atlas::editor

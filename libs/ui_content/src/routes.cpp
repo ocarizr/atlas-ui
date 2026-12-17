@@ -113,13 +113,27 @@ void register_behavior_source(assets::asset_ref source, scripting::domain& domai
 /// @brief Create a behavior from widget-local context names.
 scripting::instance_handle
 make_widget_behavior(const widget_behavior& behavior, scripting::domain& domain,
-                     const std::function<std::string(std::string_view)>& context_name)
+                     const std::function<std::string(std::string_view)>& context_name,
+                     std::span<const authored_animation> animations)
 {
     scripting::behavior_spec spec{assets::format_id(behavior.script.source.id),
                                   context_name(behavior.script.model)};
     for (const auto& route : behavior.events)
     {
         spec.events.push_back({context_name(route.model), route.event, route.handler});
+    }
+
+    std::set<std::string_view> handlers;
+    for (const auto& animation : animations)
+    {
+        for (const auto& marker : animation.clip.markers)
+        {
+            if (marker.target == animation_event_target::script &&
+                handlers.insert(marker.name).second)
+            {
+                spec.required_handlers.push_back(marker.name);
+            }
+        }
     }
 
     return domain.create(std::move(spec));

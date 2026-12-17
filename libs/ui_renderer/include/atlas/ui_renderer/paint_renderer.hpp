@@ -41,6 +41,16 @@ struct material_shader
     std::string_view hlsl;  ///< Borrowed bytes defining atlas_material(float4, float2).
 };
 
+/// @brief One reflected shader scalar mapped to a stable Atlas animation channel.
+struct material_parameter
+{
+    ui::property slot; ///< Portable material command property.
+    std::string name;  ///< HLSL identifier, with a swizzle for vector lanes.
+};
+
+/// @brief Return the float parameters that occupy writable lanes of the selected UI material ABI.
+[[nodiscard]] std::vector<material_parameter> reflect_material_parameters(material_shader source);
+
 class paint_renderer
 {
   public:

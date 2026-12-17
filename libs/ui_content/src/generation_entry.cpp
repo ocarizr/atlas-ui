@@ -60,11 +60,13 @@ void bind_entry_nodes(entry_context& context, const std::shared_ptr<local_entry>
     bind_script_contexts(*state);
     if (compiled.value.script)
     {
-        (void)make_widget_behavior(*compiled.value.script, *compiled.control->domain,
-                                   [&](auto name)
-                                   {
-                                       return state->script_contexts.find(name)->second;
-                                   });
+        state->widget_behavior = make_widget_behavior(
+            *compiled.value.script, *compiled.control->domain,
+            [&](auto name)
+            {
+                return state->script_contexts.find(name)->second;
+            },
+            compiled.value.animations);
     }
 
     if (!has_item)

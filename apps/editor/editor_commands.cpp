@@ -10,6 +10,7 @@ void editor_view::impl::new_session()
     if (!workspace)
     {
         session().replace(new_document(), false);
+        animations.forget(session().identity());
         return;
     }
 
@@ -69,7 +70,9 @@ bool editor_view::impl::execute_document(control_kind kind)
         case control_kind::close_document:
             if (workspace->size() > 1)
             {
+                const auto closing = session().identity();
                 workspace->close(workspace->active_id(), close_policy::preserve);
+                animations.forget(closing);
                 page = 0;
             }
             else
@@ -194,6 +197,20 @@ void editor_view::impl::execute(const control_action& action)
             return;
         }
 
+        if (action.kind == control_kind::animation)
+        {
+            if (action.target == "maximize")
+            {
+                animations.toggle_maximized(session());
+            }
+            else
+            {
+                animations.execute(action.target, session());
+            }
+
+            return;
+        }
+
         if (view_models && action.kind == control_kind::select)
         {
             view_models->settings = false;
@@ -230,10 +247,11 @@ void editor_view::impl::execute(const control_action& action)
     catch (const std::exception& error)
     {
         diagnostics::write(sinks, diagnostics::log_level::warning, "editor", error.what());
-        status =
-            action.kind == control_kind::workspace_shell && action.target.starts_with("project-")
-                ? error.what()
-                : "Operation failed. See log.";
+        status = (action.kind == control_kind::workspace_shell &&
+                  action.target.starts_with("project-")) ||
+                         action.kind == control_kind::animation
+                     ? error.what()
+                     : "Operation failed. See log.";
     }
 }
 

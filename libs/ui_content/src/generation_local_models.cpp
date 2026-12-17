@@ -27,6 +27,34 @@ class local_dirty_observer final : public mvvm::observer
     std::weak_ptr<generation_control> control_; ///< Inert after the owning composition retires.
     std::size_t host_;                          ///< Source host whose entry scalar values changed.
 };
+
+/// @brief Scope a model action's playback request to one published placement.
+class local_animation_trigger final : public mvvm::observer
+{
+  public:
+    /// @brief Retain the local clip ID and borrow the publication owner weakly.
+    local_animation_trigger(std::weak_ptr<generation_control> control, entry_ticket entry,
+                            std::string clip)
+        : control_(std::move(control)), entry_(entry), clip_(std::move(clip))
+    {
+    }
+
+    /// @brief Ignore deferred notifications once their source placement has retired.
+    void on_notify(const mvvm::notification&, mvvm::view_model&) override
+    {
+        if (const auto control = control_.lock(); control && control->active &&
+                                                  control->session->accepts(entry_) &&
+                                                  control->play_animation)
+        {
+            control->play_animation(entry_, clip_);
+        }
+    }
+
+  private:
+    std::weak_ptr<generation_control> control_; ///< Inert after the realization owner retires.
+    entry_ticket entry_; ///< Full placement generation, never just a physical handle.
+    std::string clip_;   ///< Widget-local authored playback ID.
+};
 } // namespace
 
 /// @brief Reserve bounded weak state independently of collection size and source retention.
@@ -99,6 +127,23 @@ local_entry::local_entry(std::shared_ptr<compiled_entry> source, entry_ticket bi
 
             properties.push_back(
                 {node.id, model, field, property.binding.target, property.binding.mode});
+        }
+    }
+
+    for (const auto& clip : compiled->value.animations)
+    {
+        if (clip.trigger_model.empty())
+        {
+            continue;
+        }
+
+        const auto model = models.at(clip.trigger_model);
+        const auto action = model->description().action(clip.trigger_action);
+        if (compiled->animate)
+        {
+            auto trigger =
+                std::make_shared<local_animation_trigger>(compiled->control, ticket, clip.id);
+            subscriptions.emplace_back(model, model->subscribe(action, std::move(trigger)));
         }
     }
 }

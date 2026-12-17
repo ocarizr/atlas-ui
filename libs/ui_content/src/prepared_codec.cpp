@@ -1,5 +1,6 @@
 /** @file @brief Version and integrity envelope for typed UI binary content. */
 #include "accessibility_content.hpp"
+#include "animation_document.hpp"
 #include "document_validation.hpp"
 #include "drag_content.hpp"
 #include "generation_xml.hpp"
@@ -218,6 +219,50 @@ template <class Archive> void serialize_widget_behaviors(Archive& format, prepar
 }
 
 /// @brief Preserve the legacy wire feature ladder independently from newer content extensions.
+template <class Archive> void serialize_animations(Archive& format, prepared_view& source)
+{
+    const auto serialize_document = [&](document& view)
+    {
+        format.sequence(
+            view.animations, detail::max_animation_clips,
+            [](auto& archive, authored_animation& animation)
+            {
+                archive.fields(animation.id, animation.name, animation.trigger_model,
+                               animation.trigger_action);
+                auto duration = animation.clip.duration.count();
+                archive.field(duration);
+                animation.clip.duration = animation_time{duration};
+                archive.sequence(animation.clip.tracks, detail::max_animation_tracks,
+                                 [](auto& tracks, animation_track& track)
+                                 {
+                                     tracks.fields(track.element, track.property);
+                                     tracks.sequence(track.keys, detail::max_animation_keys,
+                                                     [](auto& keys, animation_key& key)
+                                                     {
+                                                         auto time = key.time.count();
+                                                         keys.fields(time, key.value, key.curve,
+                                                                     key.controls[0],
+                                                                     key.controls[1]);
+                                                         key.time = animation_time{time};
+                                                     });
+                                 });
+                archive.sequence(animation.clip.markers, detail::max_animation_markers,
+                                 [](auto& events, animation_marker& event)
+                                 {
+                                     auto time = event.time.count();
+                                     events.fields(time, event.id, event.name, event.target);
+                                     event.time = animation_time{time};
+                                 });
+            });
+    };
+    serialize_document(source.view);
+    for (auto& widget : source.widgets)
+    {
+        serialize_document(widget.value);
+    }
+}
+
+/// @brief Preserve the legacy wire feature ladder independently from newer content extensions.
 std::uint16_t base_encoding_version(const document& source)
 {
     const bool presentation = source.presentation.type != assets::asset_type::ui;
@@ -257,154 +302,42 @@ std::uint16_t base_encoding_version(const document& source)
            : presentation ? std::uint16_t{3}
                           : wire_version;
 }
-} // namespace
 
-/// @brief Write a deterministic envelope around the validated prepared descriptors.
-std::vector<std::byte> encode_prepared(const prepared_view& source)
+/// @brief Check when a view needs the prepared drag extension.
+bool has_drag_routes(const document& source)
 {
-    detail::validate_prepared(source);
-    auto copy = source;
-    detail::binary<false> payload;
-    const auto base = base_encoding_version(source.view);
-    const bool presentation = base >= 3;
-    const bool events = base >= 4;
-    const bool scroll = base >= 5;
-    const bool scrollbars = base >= 6;
-    const bool grids = base >= 7;
-    const bool text = has_text_bindings(source);
-    const bool behavior = text || source.view.script ||
-                          std::ranges::any_of(source.widgets,
-                                              [](const auto& widget)
-                                              {
-                                                  return widget.value.script.has_value();
-                                              });
-    const bool placements = behavior || detail::has_widget_instances(source.view);
-    const bool generation =
-        behavior || detail::has_generation(source.view) || !source.widgets.empty();
-    const bool virtualized = detail::has_virtual_generation(source.view);
-    const bool collections = generation || has_collection_models(source);
-    const bool palettes =
-        collections || std::ranges::any_of(source.view.elements,
-                                           [](const auto& node)
-                                           {
-                                               return !node.color_key.empty() ||
-                                                      !node.material_color_key.empty();
-                                           });
-    const bool drag =
-        palettes ||
-        std::ranges::any_of(source.view.elements,
-                            [](const auto& node)
-                            {
-                                return node.drag_source || node.drop_target ||
-                                       std::ranges::any_of(node.actions,
-                                                           [](const auto& route)
-                                                           {
-                                                               return route.binding.event >
-                                                                      ui::event_kind::activate;
-                                                           });
-                            });
-    const bool accessibility =
-        drag ||
-        std::ranges::any_of(source.view.elements,
-                            [](const auto& node)
-                            {
-                                return node.accessible.has_value() || node.decorative ||
-                                       std::ranges::any_of(node.actions,
-                                                           [](const auto& route)
-                                                           {
-                                                               return route.binding.event ==
-                                                                      ui::event_kind::activate;
-                                                           });
-                            });
-    const bool navigation =
-        accessibility || source.view.focus_input.has_value() ||
-        std::ranges::any_of(source.view.elements,
-                            [](const auto& node)
-                            {
-                                return node.focus.has_value() || node.focus_scope.has_value();
-                            });
-    serialize(payload, copy, presentation || events || scroll || scrollbars || grids || navigation,
-              events || scroll || scrollbars || grids || navigation,
-              scrollbars || grids || navigation, grids || navigation, navigation, accessibility,
-              drag, collections);
-    if (palettes)
-    {
-        detail::palette_fields(payload, copy.view);
-    }
-
-    if (generation)
-    {
-        detail::prepared_generation_fields(payload, copy.view);
-        serialize_widgets(payload, copy);
-    }
-
-    if (virtualized || placements)
-    {
-        detail::prepared_virtualization_fields(payload, copy.view);
-    }
-
-    if (placements)
-    {
-        detail::prepared_widget_instances(payload, copy.view);
-    }
-
-    if (behavior)
-    {
-        serialize_widget_behaviors(payload, copy);
-    }
-
-    // The extensions were introduced in this order, starting with wire version 3.
-    const std::array extensions{presentation, events,        scroll,     scrollbars, grids,
-                                navigation,   accessibility, drag,       palettes,   collections,
-                                generation,   virtualized,   placements, behavior,   text};
-    const auto latest = std::ranges::find(extensions.rbegin(), extensions.rend(), true);
-    const auto version =
-        static_cast<std::uint16_t>(wire_version + (latest.base() - extensions.begin()));
-    return mvvm_content::detail::seal_prepared(payload, magic, version);
+    return std::ranges::any_of(source.elements,
+                               [](const auto& node)
+                               {
+                                   return node.drag_source || node.drop_target ||
+                                          std::ranges::any_of(node.actions,
+                                                              [](const auto& route)
+                                                              {
+                                                                  return route.binding.event >
+                                                                         ui::event_kind::activate;
+                                                              });
+                               });
 }
 
-/// @brief Reject incorrect extent, version and checksum before decoding typed records.
-prepared_view decode_prepared(std::span<const std::byte> bytes)
+/// @brief Check when a view needs the prepared accessibility extension.
+bool has_accessibility_routes(const document& source)
 {
-    const auto version = detail::prepared_version(bytes);
-    if (version != wire_version && version != 3 && version != 4 && version != 5 && version != 6 &&
-        version != 7 && version != 8 && version != 9 && version != 10 && version != 11 &&
-        version != 12 && version != 13 && version != 14 && version != 15 && version != 16 &&
-        version != 17)
-    {
-        throw std::invalid_argument("Unsupported prepared UI version");
-    }
+    return std::ranges::any_of(source.elements,
+                               [](const auto& node)
+                               {
+                                   return node.accessible.has_value() || node.decorative ||
+                                          std::ranges::any_of(node.actions,
+                                                              [](const auto& route)
+                                                              {
+                                                                  return route.binding.event ==
+                                                                         ui::event_kind::activate;
+                                                              });
+                               });
+}
 
-    detail::binary<true> archive{mvvm_content::detail::open_prepared(bytes, magic, version)};
-    prepared_view result;
-    serialize(archive, result, version >= 3, version >= 4, version >= 6, version >= 7, version >= 8,
-              version >= 9, version >= 10, version >= 12);
-    if (version >= 11)
-    {
-        detail::palette_fields(archive, result.view);
-    }
-
-    if (version >= 13)
-    {
-        detail::prepared_generation_fields(archive, result.view);
-        serialize_widgets(archive, result);
-    }
-
-    if (version >= 14)
-    {
-        detail::prepared_virtualization_fields(archive, result.view);
-    }
-
-    if (version >= 15)
-    {
-        detail::prepared_widget_instances(archive, result.view);
-    }
-
-    if (version >= 16)
-    {
-        serialize_widget_behaviors(archive, result);
-    }
-
+/// @brief Reject fields whose wire version predates their owning extension.
+void validate_legacy_extensions(const prepared_view& result, std::uint16_t version)
+{
     if (version < 17 && has_text_bindings(result))
     {
         throw std::invalid_argument("Text bindings require prepared UI version 17");
@@ -449,7 +382,146 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
     {
         throw std::invalid_argument("Drag events require prepared UI version 10");
     }
+}
+} // namespace
 
+/// @brief Write a deterministic envelope around the validated prepared descriptors.
+std::vector<std::byte> encode_prepared(const prepared_view& source)
+{
+    detail::validate_prepared(source);
+    auto copy = source;
+    detail::binary<false> payload;
+    const auto base = base_encoding_version(source.view);
+    const bool presentation = base >= 3;
+    const bool events = base >= 4;
+    const bool scroll = base >= 5;
+    const bool scrollbars = base >= 6;
+    const bool grids = base >= 7;
+    const bool animations = !source.view.animations.empty() ||
+                            std::ranges::any_of(source.widgets,
+                                                [](const auto& widget)
+                                                {
+                                                    return !widget.value.animations.empty();
+                                                });
+    const bool text = has_text_bindings(source);
+    const bool behavior = animations || text || source.view.script ||
+                          std::ranges::any_of(source.widgets,
+                                              [](const auto& widget)
+                                              {
+                                                  return widget.value.script.has_value();
+                                              });
+    const bool placements = behavior || detail::has_widget_instances(source.view);
+    const bool generation =
+        behavior || detail::has_generation(source.view) || !source.widgets.empty();
+    const bool virtualized = detail::has_virtual_generation(source.view);
+    const bool collections = generation || has_collection_models(source);
+    const bool palettes =
+        collections || std::ranges::any_of(source.view.elements,
+                                           [](const auto& node)
+                                           {
+                                               return !node.color_key.empty() ||
+                                                      !node.material_color_key.empty();
+                                           });
+    const bool drag = palettes || has_drag_routes(source.view);
+    const bool accessibility = drag || has_accessibility_routes(source.view);
+    const bool navigation =
+        accessibility || source.view.focus_input.has_value() ||
+        std::ranges::any_of(source.view.elements,
+                            [](const auto& node)
+                            {
+                                return node.focus.has_value() || node.focus_scope.has_value();
+                            });
+    serialize(payload, copy, presentation || events || scroll || scrollbars || grids || navigation,
+              events || scroll || scrollbars || grids || navigation,
+              scrollbars || grids || navigation, grids || navigation, navigation, accessibility,
+              drag, collections);
+    if (palettes)
+    {
+        detail::palette_fields(payload, copy.view);
+    }
+
+    if (generation)
+    {
+        detail::prepared_generation_fields(payload, copy.view);
+        serialize_widgets(payload, copy);
+    }
+
+    if (virtualized || placements)
+    {
+        detail::prepared_virtualization_fields(payload, copy.view);
+    }
+
+    if (placements)
+    {
+        detail::prepared_widget_instances(payload, copy.view);
+    }
+
+    if (behavior)
+    {
+        serialize_widget_behaviors(payload, copy);
+    }
+
+    if (animations)
+    {
+        serialize_animations(payload, copy);
+    }
+
+    // The extensions were introduced in this order, starting with wire version 3.
+    const std::array extensions{presentation, events,      scroll,        scrollbars,
+                                grids,        navigation,  accessibility, drag,
+                                palettes,     collections, generation,    virtualized,
+                                placements,   behavior,    text,          animations};
+    const auto latest = std::ranges::find(extensions.rbegin(), extensions.rend(), true);
+    const auto version =
+        static_cast<std::uint16_t>(wire_version + (latest.base() - extensions.begin()));
+    return mvvm_content::detail::seal_prepared(payload, magic, version);
+}
+
+/// @brief Reject incorrect extent, version and checksum before decoding typed records.
+prepared_view decode_prepared(std::span<const std::byte> bytes)
+{
+    const auto version = detail::prepared_version(bytes);
+    if (version < wire_version || version > 18)
+    {
+        throw std::invalid_argument("Unsupported prepared UI version");
+    }
+
+    detail::binary<true> archive{mvvm_content::detail::open_prepared(bytes, magic, version)};
+    prepared_view result;
+    serialize(archive, result, version >= 3, version >= 4, version >= 6, version >= 7, version >= 8,
+              version >= 9, version >= 10, version >= 12);
+    if (version >= 11)
+    {
+        detail::palette_fields(archive, result.view);
+    }
+
+    if (version >= 13)
+    {
+        detail::prepared_generation_fields(archive, result.view);
+        serialize_widgets(archive, result);
+    }
+
+    if (version >= 14)
+    {
+        detail::prepared_virtualization_fields(archive, result.view);
+    }
+
+    if (version >= 15)
+    {
+        detail::prepared_widget_instances(archive, result.view);
+    }
+
+    if (version >= 16)
+    {
+        serialize_widget_behaviors(archive, result);
+    }
+
+    if (version >= 18)
+    {
+        serialize_animations(archive, result);
+    }
+
+    validate_legacy_extensions(result, version);
     if (!archive.exhausted())
     {
         throw std::invalid_argument("Trailing prepared UI payload");

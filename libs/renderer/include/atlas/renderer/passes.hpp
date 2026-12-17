@@ -6,6 +6,7 @@
 #include <atlas/renderer/recording.hpp>
 #include <atlas/renderer/resources.hpp>
 #include <optional>
+#include <vector>
 
 namespace atlas::renderer
 {
@@ -64,6 +65,19 @@ struct pipeline_description
     void validate() const;       ///< Reject unsupported enums and malformed shader inputs.
     bool operator==(const pipeline_description&) const = default; ///< Compare all cache inputs.
 };
+
+/// @brief Reflected 32-bit float variable in the opt-in pixel b1 buffer.
+struct pixel_constant
+{
+    std::string name;              ///< Authored HLSL variable.
+    std::uint32_t byte_offset = 0; ///< Offset in the packed constant buffer.
+    std::uint32_t components = 0;  ///< One scalar or up to four vector components.
+    bool vector = false;           ///< Whether to qualify components with swizzles.
+};
+
+/// @brief Compile and reflect a custom pixel entry without a device or source file access.
+[[nodiscard]] std::vector<pixel_constant>
+reflect_pixel_constants(const pipeline_description& description);
 /// @brief Distinct identity for fence-retired graphics pipelines.
 struct pipeline_tag;
 /// @brief Renderer-local generation and provenance.

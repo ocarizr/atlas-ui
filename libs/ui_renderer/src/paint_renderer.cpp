@@ -20,7 +20,56 @@ struct reset_busy
         busy = false;
     } ///< Restore after native operations and diagnostic callbacks unwind.
 };
+
+/// @brief Apply the same pixel source wrapper during admission and reflection.
+renderer::pipeline_description material_pipeline(material_shader source)
+{
+    if (!source.key || source.kind > ui::material_kind::shape || source.hlsl.empty() ||
+        source.hlsl.size() > std::size_t{1024} * 1024 - detail::authored_pixel_entry.size() ||
+        source.hlsl.find('\0') != std::string_view::npos)
+    {
+        throw std::invalid_argument("Invalid UI material shader registration");
+    }
+
+    renderer::pipeline_description description;
+    description.program = renderer::shader_program::custom;
+    description.blend = renderer::blend_mode::straight_alpha;
+    description.source = source.hlsl;
+    description.source.append(detail::authored_pixel_entry);
+    description.pixel_parameters = true;
+    description.builtin_vertex = true;
+    description.pixel_resources = source.kind == ui::material_kind::shape
+                                      ? renderer::pixel_resource_policy::constants_only
+                                      : renderer::pixel_resource_policy::constants_and_texture;
+    return description;
+}
 } // namespace
+
+/// @brief Map each compatible reflected lane back to its portable command.
+std::vector<material_parameter> reflect_material_parameters(material_shader source)
+{
+    const auto fields = renderer::reflect_pixel_constants(material_pipeline(source));
+    const auto channels = detail::material_channels(source.kind);
+    std::vector<material_parameter> result;
+    for (const auto& field : fields)
+    {
+        const auto first = field.byte_offset / sizeof(float);
+        for (std::size_t component = 0;
+             component < field.components && first + component < channels.size(); ++component)
+        {
+            auto name = field.name;
+            if (field.vector)
+            {
+                name += '.';
+                name += std::string_view{"xyzw"}[component];
+            }
+
+            result.push_back({channels[first + component], std::move(name)});
+        }
+    }
+
+    return result;
+}
 
 class paint_renderer::impl
 {
@@ -41,12 +90,76 @@ class paint_renderer::impl
         }
     } ///< Check before touching borrowed graphics services.
 
+    /// @brief Retire detached stream revisions and compile only newly visible shaders.
+    void prepare_authored_materials(paint_list list)
+    {
+        if (list.quads.size() > 65536)
+        {
+            throw std::invalid_argument("UI shader collection exceeds its quad budget");
+        }
+
+        std::map<std::uint64_t, const ui::material_style*> wanted;
+        for (const auto& quad : list.quads)
+        {
+            if (quad.material && quad.material->shader_source)
+            {
+                wanted.try_emplace(quad.material->shader, &*quad.material);
+            }
+        }
+
+        for (auto it = custom.begin(); it != custom.end();)
+        {
+            if (!it->second.managed || wanted.contains(it->first))
+            {
+                ++it;
+                continue;
+            }
+
+            if (it->second.pipeline.owner)
+            {
+                passes.release(it->second.pipeline);
+            }
+
+            it = custom.erase(it);
+        }
+
+        for (const auto& [key, material] : wanted)
+        {
+            const auto [entry, inserted] =
+                custom.try_emplace(key, detail::custom_pipeline{material->kind, {}, true});
+            if (!inserted)
+            {
+                continue;
+            }
+
+            try
+            {
+                auto description =
+                    material_pipeline({key, material->kind, *material->shader_source});
+                description.color_format = color_format;
+                entry->second.pipeline = passes.create_pipeline(description);
+            }
+            catch (const std::exception& error)
+            {
+                diagnostics::write(destinations, diagnostics::log_level::warning, "ui.material",
+                                   error.what());
+            }
+        }
+    }
+
     /// @brief Compile material pipelines on first use and retain them until graphics teardown.
     void prepare_materials(paint_list list)
     {
         for (const auto& quad : list.quads)
         {
-            if (!quad.material || quad.material->shader != 0)
+            if (!quad.material)
+            {
+                continue;
+            }
+
+            const auto custom_shader = custom.find(quad.material->shader);
+            if (quad.material->shader != 0 &&
+                (custom_shader == custom.end() || custom_shader->second.pipeline.owner != 0))
             {
                 continue;
             }
@@ -131,7 +244,10 @@ paint_renderer::~paint_renderer()
     impl_->busy = true;
     for (const auto& binding : impl_->custom)
     {
-        impl_->passes.release(binding.second.pipeline);
+        if (binding.second.pipeline.owner)
+        {
+            impl_->passes.release(binding.second.pipeline);
+        }
     }
 
     if (impl_->shape_material.owner != 0)
@@ -156,13 +272,8 @@ void paint_renderer::register_shader(material_shader source)
     const reset_busy guard{impl_->busy};
     const diagnostics::operation_scope scope{impl_->destinations,
                                              {"ui.renderer.register_shader", "ui.cpu"}};
-    if (!source.key || source.kind > ui::material_kind::shape || source.hlsl.empty() ||
-        source.hlsl.size() > std::size_t{1024} * 1024 - detail::authored_pixel_entry.size() ||
-        source.hlsl.find('\0') != std::string_view::npos)
-    {
-        throw std::invalid_argument("Invalid UI material shader registration");
-    }
-
+    auto description = material_pipeline(source);
+    description.color_format = impl_->color_format;
     const auto [entry, inserted] =
         impl_->custom.try_emplace(source.key, detail::custom_pipeline{source.kind, {}});
     if (!inserted)
@@ -172,17 +283,6 @@ void paint_renderer::register_shader(material_shader source)
 
     try
     {
-        renderer::pipeline_description description;
-        description.program = renderer::shader_program::custom;
-        description.blend = renderer::blend_mode::straight_alpha;
-        description.source = source.hlsl;
-        description.source.append(detail::authored_pixel_entry);
-        description.pixel_parameters = true;
-        description.color_format = impl_->color_format;
-        description.builtin_vertex = true;
-        description.pixel_resources = source.kind == ui::material_kind::shape
-                                          ? renderer::pixel_resource_policy::constants_only
-                                          : renderer::pixel_resource_policy::constants_and_texture;
         entry->second.pipeline = impl_->passes.create_pipeline(description);
     }
     catch (...)
@@ -202,7 +302,11 @@ void paint_renderer::release_shader(std::uint64_t key)
         throw std::invalid_argument("Unknown UI material shader key");
     }
 
-    impl_->passes.release(found->second.pipeline);
+    if (found->second.pipeline.owner)
+    {
+        impl_->passes.release(found->second.pipeline);
+    }
+
     impl_->custom.erase(found);
 }
 
@@ -231,6 +335,7 @@ renderer::completion_token paint_renderer::submit_quads(paint_list list,
 
     const diagnostics::operation_scope scope{impl_->destinations, {"ui.renderer.submit", "ui.cpu"}};
     detail::draw_preparation prepared{impl_->memory.get()};
+    impl_->prepare_authored_materials(list);
     impl_->prepare_materials(list);
     const detail::paint_pipelines pipelines{impl_->solid, impl_->textured, impl_->texture_material,
                                             impl_->shape_material, impl_->custom};

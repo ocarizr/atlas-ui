@@ -15,9 +15,10 @@ struct generation_control
 {
     std::shared_ptr<std::pmr::memory_resource> memory; ///< Outlives PMR weak metadata.
     std::shared_ptr<scripting::domain> domain; ///< One interpreter shared with the owning UI.
-    generation_session* session = nullptr;     ///< Borrow only while active.
-    generation_limits limits;          ///< Includes old/new model and entry-state admission.
-    diagnostics::services diagnostics; ///< Shared conversion/script profiling endpoints.
+    std::function<void(const entry_ticket&, std::string_view)> play_animation; ///< Owner bridge.
+    generation_session* session = nullptr; ///< Borrow only while active.
+    generation_limits limits;              ///< Includes old/new model and entry-state admission.
+    diagnostics::services diagnostics;     ///< Shared conversion/script profiling endpoints.
     std::pmr::vector<std::weak_ptr<local_entry>>
         locals;              ///< Live/staged/retiring bounded entry state.
     std::size_t models = 0;  ///< Live plus candidate local models.
@@ -73,6 +74,7 @@ struct compiled_entry : std::enable_shared_from_this<compiled_entry>
         dispatch_entry;                   ///< Scoped owner bridge.
     std::size_t host = 0;                 ///< Source host identity assigned before factories run.
     bool standalone = false;              ///< Direct widget placement with no collection item.
+    bool animate = true;                  ///< Enable authored Action subscriptions at runtime.
     void create(entry_context& context);  ///< Construct fresh nested elements and local models.
     void refresh(entry_context& context); ///< Read immutable item/local values into the draft.
 };
@@ -103,7 +105,8 @@ struct local_entry
     std::vector<std::pair<std::shared_ptr<mvvm::view_model>, mvvm::subscription>>
         subscriptions; ///< RAII observers.
     std::map<std::string, std::string, std::less<>>
-        script_contexts; ///< Local-to-physical Lua names.
+        script_contexts;                                       ///< Local-to-physical Lua names.
+    std::optional<scripting::instance_handle> widget_behavior; ///< Local animation event owner.
     local_entry(std::shared_ptr<compiled_entry> source,
                 entry_ticket binding); ///< Reserve and create local state.
     ~local_entry(); ///< Unsubscribe and retire model/behavior contexts without callbacks.
@@ -126,6 +129,7 @@ class generation_runtime
         std::uint64_t frame); ///< Open every retained local model in deterministic creation order.
     void flush(); ///< Dispatch local model notifications before the shared domain synchronizes.
     void invalidate(); ///< Mark all authored hosts dirty for externally changed palette state.
+    void bind_animation_player(instance& owner); ///< Connect entry triggers to the shared player.
     bool measure(const ui::layout_snapshot& geometry); ///< Publish inside-padding viewport heights.
     generation_session session; ///< One transaction spans all authored generated hosts.
     std::map<assets::asset_ref, streaming::read_stamp>

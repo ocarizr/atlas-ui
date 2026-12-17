@@ -79,6 +79,7 @@ class project_view
         input.tick();
         input.late_tick();
         input.end_frame();
+        content_->dispatch_animation_events();
         content_->synchronize();
         content_->publish_animation();
         tree.apply(tree.commands().seal());

@@ -108,6 +108,12 @@ ui::property_value read_animation_value(const ui::element_tree& tree, ui::elemen
         throw std::invalid_argument("Animation material no longer exists");
     }
 
+    if (ui::paint_color_slot(field))
+    {
+        const auto index = static_cast<unsigned>(field) - static_cast<unsigned>(paint_red);
+        return tree.paint(target).color[index];
+    }
+
     if (field >= margin_left)
     {
         return layout_value(tree, target, field);

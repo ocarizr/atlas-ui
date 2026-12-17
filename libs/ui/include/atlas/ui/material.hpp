@@ -32,6 +32,7 @@ struct material_style
     std::array<float, 2> uv_scale{1, 1}; ///< Texture-coordinate multipliers.
     float unite = 0;          ///< Blend toward the union of the rectangle and an offset ellipse.
     std::uint64_t shader = 0; ///< Resident custom shader key; zero selects the built-in program.
+    std::shared_ptr<const std::string> shader_source{};     ///< Immutable stream-resolved HLSL.
     bool operator==(const material_style&) const = default; ///< Compare complete instance data.
 };
 

@@ -426,6 +426,7 @@ jobs:
     - ui-content
     - mvvm-content
     - ui-text
+    - ui-renderer
     - streaming
     - asset-bundles
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'editor') }}

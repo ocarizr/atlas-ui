@@ -74,6 +74,9 @@ class instance::impl
         bool retired = false;                  ///< Terminal or cancelled layer awaits publication.
         bool cancelled = false; ///< Hold last applied pose on cancellation unless restoring.
         bool started = false;   ///< A delayed layer has reached its first sample.
+        bool entry_markers =
+            true; ///< Only unseeked starts deliver authored keys at the entry edge.
+        std::optional<entry_ticket> entry{}; ///< Retires with its placement generation.
     };
 
     /// @brief Pre-resolved channels and scratch retained across state changes.
@@ -88,11 +91,16 @@ class instance::impl
         bool dirty = false;                   ///< Current pose awaits admission.
     };
 
-    playback resolve(const instance& view, animation_clip& clip,
-                     animation_repeat repeat);       ///< Validate the complete target set.
+    playback resolve(const instance& view, animation_clip& clip, animation_repeat repeat,
+                     const std::optional<entry_ticket>& entry = {}); ///< Validate all targets.
+    void retire_detached_animations();               ///< Drop layers from retired placements.
     player& require_player(animation_handle handle); ///< Reject foreign and retired handles.
     void advance_players(animation_time elapsed);    ///< Advance concurrent clocks on the owner.
     void advance_player(player& active, animation_time elapsed); ///< Advance one player.
+    /// @brief Traverse intervals after the startup and reduced-motion policies are applied.
+    void advance_traversals(player& active, animation_time remaining);
+    /// @brief Queue authored markers at the current entry endpoint.
+    void queue_entry_markers(const player& active);
     void queue_event(animation_event event); ///< Bounded owner notification queue.
     void publish_players();                  ///< Compose complete samples before command admission.
     void advance_states(animation_time elapsed); ///< Advance transitions after clips succeed.
@@ -135,6 +143,8 @@ class instance::impl
     std::map<std::string, state_group, std::less<>> animation_states; ///< Named state groups.
     std::set<std::pair<std::uint32_t, ui::property>> state_channels;  ///< Exclusive state channels.
     std::map<std::string, animation_clip, std::less<>> named_animations; ///< Reusable definitions.
+    std::optional<scripting::instance_handle> widget_behavior; ///< Owner of script event keys.
+    std::function<void(const animation_event&)> dispatch_animation_event; ///< Host cue bridge.
     std::vector<animation_event> animation_events; ///< Pending owner notifications.
     std::vector<std::pair<mvvm::view_model*, mvvm::subscription>>
         animation_routes;                                         ///< Model registrations.

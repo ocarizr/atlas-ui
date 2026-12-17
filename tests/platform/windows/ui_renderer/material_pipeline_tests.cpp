@@ -1,4 +1,5 @@
 /** @file @brief Reference pixels and bounded native registration for authored material shaders. */
+#include <algorithm>
 #include <atlas/ui_renderer/paint_renderer.hpp>
 #include <gtest/gtest.h>
 
@@ -74,6 +75,37 @@ class authored_material_test : public testing::Test
     }
 };
 } // namespace
+
+/// @brief Resolve named shader vector lanes to the same commands that supply draw constants.
+TEST_F(authored_material_test, ReflectionMapsShaderNamesToAnimatedMaterialSlots)
+{
+    const auto fields = reflect_material_parameters({1, ui::material_kind::shape, shape_source});
+    const auto radius =
+        std::ranges::find(fields, ui::property::material_radius_tl, &material_parameter::slot);
+    ASSERT_NE(radius, fields.end());
+    EXPECT_EQ(radius->name, "a.x");
+    const auto unite =
+        std::ranges::find(fields, ui::property::material_union, &material_parameter::slot);
+    ASSERT_NE(unite, fields.end());
+    EXPECT_EQ(unite->name, "d.x");
+}
+
+/// @brief Use native GPU pixels to verify automatic registration and successive constant values.
+TEST_F(authored_material_test, MaterialPacketCompilesStreamedShaderAndUpdatesGpuConstants)
+{
+    auto foreground = quad({0, 0, 16, 16}, {1, 1, 1, 1});
+    foreground.material =
+        ui::material_style{.kind = ui::material_kind::shape,
+                           .radius = {1, 0, 0, 0},
+                           .shader = 8,
+                           .shader_source = std::make_shared<const std::string>(shape_source)};
+    const paint_list packet{{0, 0, 16, 16}, std::span{&foreground, 1}};
+    resources.wait(painter.submit_quads(packet, target, {16, 16}));
+    EXPECT_EQ(pixel(4, 4).at(0), 255u);
+    foreground.material->radius[0] = 0.25F;
+    resources.wait(painter.submit_quads(packet, target, {16, 16}));
+    EXPECT_NEAR(pixel(4, 4).at(0), 64, 1);
+}
 
 /// @brief Validate actual pixel reflection and preserve painter order, alpha and scissor.
 TEST_F(authored_material_test, ShapeShaderKeepsClipBlendAndRetirement)

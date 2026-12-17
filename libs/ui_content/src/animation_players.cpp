@@ -51,7 +51,10 @@ animation_time validate_options(const animation_clip& clip, const animation_opti
     animation_time previous{};
     for (const auto& marker : clip.markers)
     {
-        if (marker.id == 0 || marker.time < previous || marker.time > clip.duration)
+        mvvm::validate_text(marker.name, 128);
+        if (marker.id == 0 || marker.time < previous || marker.time > clip.duration ||
+            marker.target > animation_event_target::audio ||
+            (marker.name.empty() && marker.target != animation_event_target::cue))
         {
             throw std::invalid_argument("Invalid or unordered animation marker");
         }
@@ -110,12 +113,40 @@ void instance::bind_animation_action(animation_action_route route, animation_cli
 /// @brief Share the base of an already animated channel and diagnose equal-priority aliases.
 animation_handle instance::start_animation(animation_clip clip, animation_options options)
 {
+    return start_scoped_animation(std::move(clip), options, {});
+}
+
+/// @brief Resolve one named clip without crossing the placement boundary.
+animation_handle instance::start_named_animation(const entry_ticket& entry, std::string_view name,
+                                                 animation_options options)
+{
+    if (!impl_->generated)
+    {
+        throw std::invalid_argument("UI instance has no generated hosts");
+    }
+
+    const auto state = impl_->generated->local(entry);
+    const auto& clips = state->compiled->value.animations;
+    const auto found = std::ranges::find(clips, name, &authored_animation::id);
+    if (found == clips.end())
+    {
+        throw std::out_of_range("Unknown widget animation");
+    }
+
+    return start_scoped_animation(found->clip, options, entry);
+}
+
+/// @brief Admit a clip into the common layer stack with optional entry lifetime checks.
+animation_handle instance::start_scoped_animation(animation_clip clip, animation_options options,
+                                                  std::optional<entry_ticket> entry)
+{
     (void)impl_->tree.size();
     if (impl_->animation)
     {
         throw std::logic_error("Stop legacy playback before starting concurrent clips");
     }
 
+    impl_->retire_detached_animations();
     if (impl_->players.size() == detail::max_animation_players ||
         impl_->animation_sequence == std::numeric_limits<std::uint64_t>::max())
     {
@@ -123,7 +154,7 @@ animation_handle instance::start_animation(animation_clip clip, animation_option
     }
 
     const auto end = validate_options(clip, options);
-    auto candidate = impl_->resolve(*this, clip, animation_repeat::once);
+    auto candidate = impl_->resolve(*this, clip, animation_repeat::once, entry);
     if (options.repeat == animation_repeat::once)
     {
         options.traversals = 1;
@@ -157,10 +188,10 @@ animation_handle instance::start_animation(animation_clip clip, animation_option
     }
 
     const animation_handle handle{impl_->animation_sequence + 1,
-                                  candidate.tracks.front().target.session};
+                                  impl_->elements.begin()->second.session};
     const bool started = options.delay == animation_time::zero();
     impl_->players.push_back({handle, std::move(candidate), options, end, std::move(clip.markers),
-                              0, false, false, false, started});
+                              0, false, false, false, started, true, entry});
     ++impl_->animation_sequence;
     return handle;
 }
@@ -171,6 +202,7 @@ instance::start_animation_group(std::span<const animation_group_entry> group,
                                 animation_group_order order)
 {
     (void)impl_->tree.size();
+    impl_->retire_detached_animations();
     if (group.empty() || group.size() > detail::max_animation_players - impl_->players.size() ||
         order > animation_group_order::sequential)
     {
@@ -294,13 +326,35 @@ void instance::seek_animation(animation_handle handle, animation_time position)
     active.clip.position = std::clamp(position, active.options.start, active.end);
     active.clip.dirty = true;
     active.remainder = 0;
+    active.entry_markers = false;
+}
+
+/// @brief A terminal sample remains observable until publication retires the player.
+std::optional<animation_time> instance::animation_position(animation_handle handle) const
+{
+    (void)impl_->tree.size();
+    const auto found = std::ranges::find(impl_->players, handle, &impl::player::handle);
+    return found == impl_->players.end() ? std::nullopt : std::optional{found->clip.position};
+}
+
+/// @brief Validate a single channel with the same admission path as a clip.
+ui::property_value instance::animation_value(std::string_view element, ui::property field)
+{
+    animation_clip probe{animation_time{1}, {{std::string{element}, field, {{{}, 0.F}}}}};
+    auto candidate = impl_->resolve(*this, probe, animation_repeat::once);
+    return detail::read_animation_value(impl_->tree, candidate.tracks.front().target, field);
 }
 
 /// @brief Cancel the active layer and let the next publication apply its end policy.
 void instance::cancel_animation(animation_handle handle)
 {
     auto& active = impl_->require_player(handle);
-    impl_->queue_event({handle, animation_event_kind::cancelled});
+    impl_->queue_event({handle,
+                        animation_event_kind::cancelled,
+                        0,
+                        {},
+                        animation_event_target::cue,
+                        active.entry});
     active.cancelled = true;
     active.retired = true;
     active.clip.dirty = true;
@@ -332,6 +386,43 @@ std::vector<animation_event> instance::take_animation_events()
     (void)impl_->tree.size();
     std::vector<animation_event> events;
     events.swap(impl_->animation_events);
+    std::erase_if(events,
+                  [&](const auto& event)
+                  {
+                      return event.entry && !impl_->generated->session.accepts(*event.entry);
+                  });
     return events;
+}
+
+/// @brief Seek never queues markers, and script calls stay within the current widget instance.
+void instance::dispatch_animation_events()
+{
+    for (const auto& event : take_animation_events())
+    {
+        if (event.kind != animation_event_kind::marker || event.name.empty())
+        {
+            continue;
+        }
+
+        if (event.entry && !impl_->generated->session.accepts(*event.entry))
+        {
+            continue;
+        }
+
+        if (event.target == animation_event_target::script)
+        {
+            const auto behavior = event.entry
+                                      ? impl_->generated->local(*event.entry)->widget_behavior
+                                      : impl_->widget_behavior;
+            if (behavior)
+            {
+                (void)impl_->domain->call(*behavior, event.name);
+            }
+        }
+        else if (impl_->dispatch_animation_event)
+        {
+            impl_->dispatch_animation_event(event);
+        }
+    }
 }
 } // namespace atlas::ui_content

@@ -84,6 +84,7 @@ struct construction
         immutable_collections{}; ///< Read-only source captures.
     bool activate_widget_behavior =
         true; ///< Design preview can inspect models without running Lua.
+    std::function<void(const animation_event&)> dispatch_animation_event{}; ///< Native cue bridge.
 };
 
 /// @brief Acquire an authored UI document through a typed catalog mount.
@@ -161,6 +162,10 @@ class instance
     [[nodiscard]] animation_handle
     start_named_animation(std::string_view name,
                           animation_options options = {}); ///< Start a registered clip.
+    /// @brief Start a reusable clip on one generation-checked widget placement.
+    [[nodiscard]] animation_handle start_named_animation(const entry_ticket& entry,
+                                                         std::string_view name,
+                                                         animation_options options = {});
     /// @brief Start a group transactionally. Sequential entries play once at normal rate.
     [[nodiscard]] std::vector<animation_handle>
     start_animation_group(std::span<const animation_group_entry> group,
@@ -171,6 +176,10 @@ class instance
     void pause_animation(animation_handle player, bool paused); ///< Freeze or resume its clock.
     void reverse_animation(animation_handle player); ///< Change direction without changing pose.
     void seek_animation(animation_handle player, animation_time position); ///< Scrub silently.
+    /// @brief Read the clip clock until the terminal sample is published.
+    [[nodiscard]] std::optional<animation_time> animation_position(animation_handle player) const;
+    /// @brief Validate a scalar channel and read its current value, including automatic size.
+    [[nodiscard]] ui::property_value animation_value(std::string_view element, ui::property field);
     void cancel_animation(animation_handle player); ///< Retire the handle and publish hold/restore.
     void set_animation_weight(animation_handle player, float weight); ///< Adjust a layer blend.
     /// @brief Subscribe a reusable clip to an MVVM action. Resolve names during registration.
@@ -187,13 +196,17 @@ class instance
     void bind_animation_state(animation_action_route route, animation_state_target target);
     void set_reduced_motion(bool enabled); ///< Finish finite clips early; freeze decorative loops.
     [[nodiscard]] std::vector<animation_event>
-    take_animation_events(); ///< Drain owner notifications.
+    take_animation_events();          ///< Drain owner notifications.
+    void dispatch_animation_events(); ///< Deliver authored markers in the active owner frame.
     /// @brief Queue the explicit reverse write for an authored two-way binding.
     void write_back(std::string_view id, ui::property property, ui::property_value value);
 
   private:
     class impl; ///< Private candidate and the owner of all adapter lifetimes.
     explicit instance(std::unique_ptr<impl> state); ///< Publish a completed composition.
-    std::unique_ptr<impl> impl_;                    ///< Destroy adapters before tree and models.
+    /// @brief Reuse admission and composition for document and placement playback.
+    animation_handle start_scoped_animation(animation_clip clip, animation_options options,
+                                            std::optional<entry_ticket> entry);
+    std::unique_ptr<impl> impl_; ///< Destroy adapters before tree and models.
 };
 } // namespace atlas::ui_content

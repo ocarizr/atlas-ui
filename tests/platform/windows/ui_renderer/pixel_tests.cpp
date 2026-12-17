@@ -54,7 +54,7 @@ TEST_F(material_pixel_test, MaterialShapeChangesPixelsWithoutChangingGeometry)
     tree.set_paint(node, style);
     const auto geometry = layout.update(tree, {0, 0, 64, 64});
     const auto target = resources.create_texture({64, 64, renderer::texture_role::color_target});
-    const auto render = [&](ui::material_style value)
+    const auto render = [&](const ui::material_style& value)
     {
         tree.set_material(node, value);
         const auto packet = paint.calculate(tree.snapshot(), geometry);

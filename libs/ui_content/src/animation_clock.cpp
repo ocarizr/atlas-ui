@@ -48,7 +48,7 @@ void cross(const std::vector<animation_marker>& markers, crossing interval, bool
     {
         for (auto key = upper(from), end = upper(to); key != end; ++key)
         {
-            emit(key->id);
+            emit(*key);
         }
 
         return;
@@ -60,7 +60,7 @@ void cross(const std::vector<animation_marker>& markers, crossing interval, bool
         const auto first = lower((end - 1)->time);
         for (auto key = first; key != end; ++key)
         {
-            emit(key->id);
+            emit(*key);
         }
 
         end = first;
@@ -76,7 +76,17 @@ void instance::impl::queue_event(animation_event event)
         throw std::overflow_error("UI animation event capacity exhausted");
     }
 
-    animation_events.push_back(event);
+    animation_events.push_back(std::move(event));
+}
+
+/// @brief Retire old placement clocks before they can enqueue events for reused cells.
+void instance::impl::retire_detached_animations()
+{
+    std::erase_if(players,
+                  [&](const auto& player)
+                  {
+                      return player.entry && !generated->session.accepts(*player.entry);
+                  });
 }
 
 /// @brief Advance one clock, bounding expensive traversal even for huge elapsed values.
@@ -96,7 +106,12 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
             const bool backwards =
                 options.backwards !=
                 (options.repeat == animation_repeat::ping_pong && options.traversals % 2 == 0);
-            queue_event({active.handle, animation_event_kind::completed});
+            queue_event({active.handle,
+                         animation_event_kind::completed,
+                         0,
+                         {},
+                         animation_event_target::cue,
+                         active.entry});
             clip.position = backwards ? options.start : active.end;
             active.started = active.retired = clip.dirty = true;
         }
@@ -114,6 +129,12 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
     }
 
     auto remaining = scaled(elapsed, options.rate_percent, active.remainder);
+    if (active.started && active.entry_markers)
+    {
+        queue_entry_markers(active);
+        active.entry_markers = false;
+    }
+
     const auto width = active.end - options.start;
     const auto initial_edge = options.backwards ? options.start : active.end;
     if (active.markers.empty() && remaining >= width && clip.position != initial_edge)
@@ -137,6 +158,36 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
         }
     }
 
+    advance_traversals(active, remaining);
+}
+
+/// @brief Emit authored markers at a fresh entry endpoint in declaration order.
+void instance::impl::queue_entry_markers(const player& active)
+{
+    const auto position = active.clip.position;
+    auto marker = std::ranges::lower_bound(active.markers, position, {}, &animation_marker::time);
+    while (marker != active.markers.end() && marker->time == position)
+    {
+        if (!marker->name.empty())
+        {
+            queue_event({active.handle, animation_event_kind::marker, marker->id, marker->name,
+                         marker->target, active.entry});
+        }
+
+        ++marker;
+    }
+}
+
+/// @brief Walk half-open playback intervals and handle their terminal edges.
+void instance::impl::advance_traversals(player& active, animation_time remaining)
+{
+    auto& options = active.options;
+    auto& clip = active.clip;
+    const auto emit = [&](const animation_marker& marker)
+    {
+        queue_event({active.handle, animation_event_kind::marker, marker.id, marker.name,
+                     marker.target, active.entry});
+    };
     for (std::size_t crossings = 0; remaining > animation_time::zero(); ++crossings)
     {
         if (crossings == detail::max_animation_events)
@@ -148,11 +199,7 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
         const auto distance = options.backwards ? clip.position - edge : edge - clip.position;
         const auto step = std::min(remaining, distance);
         const auto next = options.backwards ? clip.position - step : clip.position + step;
-        cross(active.markers, {clip.position, next}, options.backwards,
-              [&](auto marker)
-              {
-                  queue_event({active.handle, animation_event_kind::marker, marker});
-              });
+        cross(active.markers, {clip.position, next}, options.backwards, emit);
         clip.dirty = true;
         clip.position = next;
         remaining -= step;
@@ -166,7 +213,12 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
             --options.traversals;
             if (options.traversals == 0)
             {
-                queue_event({active.handle, animation_event_kind::completed});
+                queue_event({active.handle,
+                             animation_event_kind::completed,
+                             0,
+                             {},
+                             animation_event_target::cue,
+                             active.entry});
                 active.retired = true;
                 break;
             }
@@ -179,6 +231,7 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
         else
         {
             clip.position = options.backwards ? active.end : options.start;
+            queue_entry_markers(active);
         }
     }
 }
@@ -186,6 +239,8 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
 /// @brief Roll clocks and queue back together if event traversal exhausts its budget.
 void instance::impl::advance_players(animation_time elapsed)
 {
+    retire_detached_animations();
+
     /// @brief Preserve only clock state, never copy track or marker storage.
     struct clock_state
     {
@@ -195,6 +250,7 @@ void instance::impl::advance_players(animation_time elapsed)
         bool dirty;                ///< Previous publication state.
         bool started;              ///< Previous delay status.
         bool retired;              ///< Previous terminal status.
+        bool entry_markers;        ///< Whether the initial endpoint is still pending.
     };
 
     if (players.empty())
@@ -210,8 +266,9 @@ void instance::impl::advance_players(animation_time elapsed)
     {
         for (auto& active : players)
         {
-            previous.at(attempted++) = {active.options,    active.clip.position, active.remainder,
-                                        active.clip.dirty, active.started,       active.retired};
+            previous.at(attempted++) = {active.options,      active.clip.position, active.remainder,
+                                        active.clip.dirty,   active.started,       active.retired,
+                                        active.entry_markers};
             advance_player(active, elapsed);
         }
     }
@@ -227,6 +284,7 @@ void instance::impl::advance_players(animation_time elapsed)
             active.clip.dirty = old.dirty;
             active.started = old.started;
             active.retired = old.retired;
+            active.entry_markers = old.entry_markers;
         }
 
         animation_events.resize(event_count);

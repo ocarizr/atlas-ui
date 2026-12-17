@@ -1,5 +1,6 @@
 /** @file @brief Resident-key resolution, logical projection and adjacent draw preparation. */
 #include "paint_draws.hpp"
+#include "material_shader.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -63,6 +64,12 @@ renderer::pipeline_handle select_pipeline(const ui::material_style& material,
         throw std::invalid_argument("Unresolved or incompatible UI material shader");
     }
 
+    if (found->second.pipeline.owner == 0)
+    {
+        return material.kind == ui::material_kind::shape ? pipelines.shape_material
+                                                         : pipelines.texture_material;
+    }
+
     return found->second.pipeline;
 }
 
@@ -80,6 +87,15 @@ bool apply_material(const ui::paint_quad& quad, const paint_pipelines& pipelines
     ui::validate_material(material);
     draw.tint = material.tint;
     draw.pipeline = select_pipeline(material, pipelines);
+    // Use the same ABI table as shader reflection so aliases and sampled values cannot drift.
+    auto values = material;
+    const auto channels = material_channels(material.kind);
+    std::ranges::transform(channels, draw.pixel_parameters.begin(),
+                           [&](ui::property slot)
+                           {
+                               const auto value = ui::material_value(values, slot);
+                               return slot == ui::property::material_phase ? value + phase : value;
+                           });
     if (material.kind == ui::material_kind::texture)
     {
         if (quad.texture == 0)
@@ -87,8 +103,6 @@ bool apply_material(const ui::paint_quad& quad, const paint_pipelines& pipelines
             throw std::invalid_argument("Texture material requires a resident texture key");
         }
 
-        draw.pixel_parameters = {material.uv_offset[0], material.uv_offset[1], material.uv_scale[0],
-                                 material.uv_scale[1]};
         return false;
     }
 
@@ -97,11 +111,6 @@ bool apply_material(const ui::paint_quad& quad, const paint_pipelines& pipelines
         throw std::invalid_argument("Shape material cannot sample a texture");
     }
 
-    draw.pixel_parameters = {material.radius[0], material.radius[1], material.radius[2],
-                             material.radius[3], material.bevel,     material.scale,
-                             material.morph,     material.outline,   material.glow,
-                             material.reveal,    material.gradient,  material.phase + phase,
-                             material.unite};
     return true;
 }
 } // namespace

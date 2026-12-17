@@ -169,8 +169,12 @@ void editor_view::impl::execute_controls(std::span<const control_action> command
 bool editor_view::impl::designer_input(std::span<const input::event> events,
                                        std::vector<input::event>& forwarded)
 {
-    bool changed =
-        designer.input(events, forwarded, session(), workspace_geometry.hierarchy, density, status);
+    std::vector<input::event> remainder;
+    const bool timeline_changed =
+        animations.input(events, remainder, session(), density, clipboard);
+    bool changed = designer.input(remainder, forwarded, session(), workspace_geometry.hierarchy,
+                                  density, status) ||
+                   timeline_changed;
     for (const auto& event : forwarded)
     {
         if (event.kind == input::event_kind::focus_lost ||
