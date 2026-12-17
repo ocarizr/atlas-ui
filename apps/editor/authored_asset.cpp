@@ -8,7 +8,8 @@ namespace atlas::editor
 /// @brief Validate metadata and reserve history before creating a source owned by this transaction.
 assets::asset_ref asset_repository::write_authored(const assets::source_locator& target,
                                                    assets::asset_type type, asset_payload payload,
-                                                   std::optional<assets::asset_ref> asset)
+                                                   std::optional<assets::asset_ref> asset,
+                                                   const authored_publication& publish)
 {
     const diagnostics::operation_scope scope{sinks_, {"editor.assets.write", "editor.assets"}};
     if (pending_)
@@ -47,7 +48,7 @@ assets::asset_ref asset_repository::write_authored(const assets::source_locator&
     entry.source_hash = std::move(payload.digest);
     entry.byte_size = payload.bytes->size();
     entry.dependencies = std::move(payload.dependencies);
-    (void)assets::catalog::compile(draft, sinks_);
+    const auto candidate = assets::catalog::compile(draft, sinks_);
     (void)storage_->locate(target);
     if (storage_->exists(target))
     {
@@ -55,14 +56,41 @@ assets::asset_ref asset_repository::write_authored(const assets::source_locator&
     }
 
     storage_->create(target, *payload.bytes);
+    bool committed = false;
+    const auto persist = [&]
+    {
+        if (committed)
+        {
+            throw std::logic_error("Authored source was already published");
+        }
+
+        commit(std::move(draft));
+        committed = true;
+    };
     try
     {
-        commit(std::move(draft));
+        if (publish)
+        {
+            publish(*asset, candidate, persist);
+        }
+        else
+        {
+            persist();
+        }
+
+        if (!committed)
+        {
+            throw std::logic_error("Dependent edit did not publish its authored source");
+        }
     }
     catch (...)
     {
         const auto failure = std::current_exception();
-        storage_->rollback(target);
+        if (!committed)
+        {
+            storage_->rollback(target);
+        }
+
         std::rethrow_exception(failure);
     }
 

@@ -77,6 +77,9 @@ struct asset_row
 class asset_repository
 {
   public:
+    /// @brief Stage a dependent owner edit, then invoke the durable catalog commit once.
+    using authored_publication = std::function<void(assets::asset_ref, const assets::catalog&,
+                                                    const std::function<void()>&)>;
     asset_repository(assets::catalog initial, std::shared_ptr<asset_store> storage,
                      diagnostics::services sinks = {}); ///< Retain one writable origin.
     ~asset_repository(); ///< Cancel and drain acquisition before releasing the store.
@@ -104,7 +107,8 @@ class asset_repository
     /// @brief Persist validated authored bytes at a fresh locator; preserve prior sources for undo.
     [[nodiscard]] assets::asset_ref write_authored(const assets::source_locator& target,
                                                    assets::asset_type type, asset_payload payload,
-                                                   std::optional<assets::asset_ref> asset = {});
+                                                   std::optional<assets::asset_ref> asset = {},
+                                                   const authored_publication& publish = {});
     bool poll();   ///< Publish a current successful result, or propagate failure without mutation.
     void cancel(); ///< Invalidate the pending generation before requesting cancellation.
     [[nodiscard]] bool busy() const noexcept; ///< Ready acquisition still needs owner polling.

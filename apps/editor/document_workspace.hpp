@@ -69,7 +69,8 @@ class document_workspace
     void checkpoint_all(); ///< Persist every changed dirty revision, preserving earlier successes.
     void close(std::uint64_t id, close_policy policy); ///< Failure retains the selected session.
     /// @brief Rebind each preview to the current immutable source snapshot.
-    void refresh_assets(const std::shared_ptr<streaming::catalog_streamer>& mount);
+    void refresh_assets(const std::shared_ptr<streaming::catalog_streamer>& mount,
+                        const std::function<void()>& persist = {});
     bool references_asset(assets::asset_ref reference) const; ///< Check every live history.
     /// @brief Validate every preview before saving selection and publishing any replacement.
     void select_palette(std::shared_ptr<const ui::palette> candidate,

@@ -81,7 +81,18 @@ std::vector<assets::asset_ref> inspect_asset(assets::asset_type type,
 
     if (type == assets::asset_type::material)
     {
-        const auto source = ui_content::parse_material_xml({text});
+        std::optional<ui_content::material_document> strict;
+        try
+        {
+            strict = ui_content::parse_material_xml({text});
+        }
+        catch (const std::invalid_argument&)
+        {
+            const auto draft = ui_content::parse_material_edit_xml({text});
+            return draft.shader ? std::vector{*draft.shader} : std::vector<assets::asset_ref>{};
+        }
+
+        const auto& source = strict.value();
         if (const auto* value = std::get_if<ui_content::material_template>(&source))
         {
             if (value->shader)

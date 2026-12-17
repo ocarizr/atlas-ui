@@ -126,7 +126,10 @@ class document_session
     void reset_preview_value(std::string_view context, std::string_view field);
     /// @brief Save a widget-owned behavior draft without executing its Lua source.
     void set_widget_behavior(std::optional<ui_content::widget_behavior> behavior,
-                             std::shared_ptr<streaming::catalog_streamer> mount = {});
+                             std::shared_ptr<streaming::catalog_streamer> mount = {},
+                             const std::function<void()>& persist = {});
+    /// @brief Resolve the current element's sampled source after material inheritance.
+    [[nodiscard]] std::optional<assets::asset_ref> preview_texture(std::string_view element) const;
     /// @brief Resolve a stable ID in the current isolated preview.
     [[nodiscard]] ui::element_handle preview_element(std::string_view id) const;
     std::string
@@ -212,7 +215,8 @@ class document_session
     std::string allocate_element_id(const ui_content::document& source);
     /// @brief Build the preview before replacing the current revision.
     void publish_edit(ui_content::document source, std::string selected,
-                      std::shared_ptr<streaming::catalog_streamer> mount = {});
+                      std::shared_ptr<streaming::catalog_streamer> mount = {},
+                      const std::function<void()>& persist = {});
     /// @brief Publish a validated authored candidate and report rejected values.
     bool publish_hierarchy(ui_content::document source, std::string selected);
     const std::uint64_t identity_;     ///< Stable owner identity independent of local revisions.

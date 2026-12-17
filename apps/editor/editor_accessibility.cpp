@@ -31,6 +31,11 @@ void editor_view::impl::prepare_snapshot(ui::layout_rect bounds, float scale)
         chrome.reset();
     }
 
+    if (assets && assets->poll_document_images(session(), jobs, sinks))
+    {
+        chrome.reset();
+    }
+
     const bool timeline_visible = workspace_shell &&
                                   workspace_shell->active == workspace_mode::designer &&
                                   workspace_geometry.animations.height > 0.F && !project_modal();
@@ -96,7 +101,7 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     const auto focus = impl_->chrome->focused_action();
     const bool searching = impl_->workspace_shell && impl_->assets && focus &&
                            focus->kind == control_kind::assets_search &&
-                           impl_->assets->search_input(events);
+                           impl_->assets->search_input(events, focus->target);
     std::vector<input::event> filtered;
     if (editing)
     {

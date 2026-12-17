@@ -231,6 +231,17 @@ void asset_panel::content_command(std::string_view command)
     {
         prepare_content_import();
     }
+    else if (command == "create-material")
+    {
+        if (repository_.busy() || import_ ||
+            (folder_ != "material" && !folder_.starts_with("material/")))
+        {
+            throw std::invalid_argument("Open a material folder before creating a material");
+        }
+
+        menu_ = content_menu::closed;
+        materials_.begin(folder_ == "material" ? std::string{} : folder_.substr(9));
+    }
     else if (command == "confirm-import" && import_)
     {
         auto request = std::move(import_->request);

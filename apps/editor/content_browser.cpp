@@ -258,6 +258,12 @@ void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
 
     const dock_view dock{plan, bounds};
     const auto width = dock.width();
+    if (materials_.creating())
+    {
+        materials_.append_creation(plan, {bounds.x + 4, bounds.y, width, bounds.height});
+        return;
+    }
+
     if (shader_name_)
     {
         dock.note(28, status_.empty() ? "Destination: Assets/" + folder_ : status_);
@@ -296,8 +302,10 @@ void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
     {
         const float column = width / 3;
         dock.command(0, 52, column - 3, "Import external asset", "pick-import", !folder_.empty());
-        dock.command(column, 52, column - 3, "Create material", "create-material", false);
-        dock.plan.controls.back().help = "Requires material authoring support";
+        const bool material_folder = folder_ == "material" || folder_.starts_with("material/");
+        dock.command(column, 52, column - 3, "Create material", "create-material", material_folder);
+        dock.plan.controls.back().help =
+            material_folder ? "Create a shared material asset" : "Open a material folder first";
         const bool shader_folder = folder_ == "shader" || folder_.starts_with("shader/");
         dock.command(2 * column, 52, column, "Create shader", "create-shader", shader_folder);
         dock.plan.controls.back().help =

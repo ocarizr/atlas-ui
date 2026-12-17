@@ -228,10 +228,16 @@ std::uint64_t document_session::allocate_revision()
 
 /// @brief Commit one edit and discard redo only after the candidate succeeds.
 void document_session::publish_edit(ui_content::document source, std::string selected,
-                                    std::shared_ptr<streaming::catalog_streamer> mount)
+                                    std::shared_ptr<streaming::catalog_streamer> mount,
+                                    const std::function<void()>& persist)
 {
     auto ready = make_preview(source, mount);
     const auto id = allocate_revision();
+    if (persist)
+    {
+        persist();
+    }
+
     retain(undo_, std::move(current_));
     current_ = {std::move(source), std::move(selected), id};
     preview_ = std::move(ready);

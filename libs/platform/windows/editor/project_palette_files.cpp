@@ -78,7 +78,9 @@ read_palette(const asset_repository& repository, const std::filesystem::path& ro
 /// @brief A new source locator preserves every prior revision's bytes for catalog undo/redo.
 assets::asset_ref save_revision(asset_repository& repository, assets::source_locator locator,
                                 assets::asset_type type, std::string_view xml,
-                                std::optional<assets::asset_ref> reference)
+                                std::optional<assets::asset_ref> reference,
+                                std::vector<assets::asset_ref> dependencies = {},
+                                const asset_repository::authored_publication& publish = {})
 {
     if (reference)
     {
@@ -95,10 +97,50 @@ assets::asset_ref save_revision(asset_repository& repository, assets::source_loc
     }
 
     const auto bytes = std::make_shared<const streaming::asset_bytes>(xml.begin(), xml.end());
-    return repository.write_authored(locator, type, {bytes, {}, asset_source_hash(*bytes)},
-                                     reference);
+    return repository.write_authored(locator, type,
+                                     {bytes, std::move(dependencies), asset_source_hash(*bytes)},
+                                     reference, publish);
 }
 } // namespace
+
+/// @brief Publish a template or incomplete draft with its exact input references.
+assets::asset_ref save_material_asset(asset_repository& repository,
+                                      const assets::source_locator& target,
+                                      const ui_content::material_edit& material,
+                                      std::optional<assets::asset_ref> previous,
+                                      const asset_repository::authored_publication& publish)
+{
+    std::vector<assets::asset_ref> dependencies;
+    for (const auto reference : {material.shader, material.texture})
+    {
+        if (reference)
+        {
+            dependencies.push_back(*reference);
+        }
+    }
+
+    return save_revision(repository, target, assets::asset_type::material,
+                         ui_content::write_material_edit_xml(material), previous,
+                         std::move(dependencies), publish);
+}
+
+/// @brief Persist only the override asset and its explicit dependencies.
+assets::asset_ref save_material_override(asset_repository& repository,
+                                         const assets::source_locator& target,
+                                         const ui_content::material_instance& material,
+                                         assets::asset_ref previous,
+                                         const asset_repository::authored_publication& publish)
+{
+    std::vector dependencies{material.source};
+    if (material.texture)
+    {
+        dependencies.push_back(*material.texture);
+    }
+
+    return save_revision(repository, target, assets::asset_type::material,
+                         ui_content::write_material_xml(material), previous,
+                         std::move(dependencies), publish);
+}
 
 /// @brief Publish ViewModel XML with the shared revision-safe asset writer.
 assets::asset_ref save_view_model_asset(asset_repository& repository, std::string_view destination,

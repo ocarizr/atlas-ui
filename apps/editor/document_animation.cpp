@@ -81,9 +81,7 @@ std::vector<ui::property> document_session::animation_channels(std::string_view 
     for (unsigned index = 0; index <= static_cast<unsigned>(ui::property::paint_alpha); ++index)
     {
         const auto field = static_cast<ui::property>(index);
-        if ((ui::paint_color_slot(field) && !node->color_key.empty()) ||
-            (field >= ui::property::material_red && field <= ui::property::material_alpha &&
-             !node->material_color_key.empty()))
+        if (ui::paint_color_slot(field) && !node->color_key.empty())
         {
             continue;
         }

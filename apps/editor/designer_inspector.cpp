@@ -401,6 +401,12 @@ void inspector_actions(panel_plan& plan, ui::layout_rect row, const element& nod
             ui::layout_rect{x, y, width, 23}, background, "Drop texture or material",
             control_action{control_kind::drop_asset, node.id});
         target.destination = ui::drop_target_options{{"atlas.asset"}, ui::drag_operations::copy};
+        if (node.material)
+        {
+            plan.controls.emplace_back(
+                ui::layout_rect{x, y + 25, width, 23}, background, "Edit shared material",
+                control_action{control_kind::assets_select, assets::format_id(node.material->id)});
+        }
     }
     else if (section == "Interaction")
     {

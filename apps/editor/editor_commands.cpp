@@ -4,6 +4,78 @@
 
 namespace atlas::editor
 {
+/// @brief Commit a Lua source to the active widget only after explicit ribbon confirmation.
+void editor_view::impl::widget_script_command(std::string_view target)
+{
+    auto& widget = session();
+    const auto& models = widget.document().models;
+    if (target == "cancel")
+    {
+        script_prompt.reset();
+    }
+    else if (target == "begin")
+    {
+        if (widget.document().script || models.empty())
+        {
+            throw std::invalid_argument("Choose a widget with an attached ViewModel context");
+        }
+
+        const auto stem = path().stem().u8string();
+        script_prompt.emplace(widget_script_prompt{
+            widget.identity(),
+            assets->widget_script_destination(std::string{stem.begin(), stem.end()})});
+    }
+    else if (script_prompt && script_prompt->owner == widget.identity() && !models.empty())
+    {
+        if (target == "context")
+        {
+            script_prompt->context = (script_prompt->context + 1) % models.size();
+        }
+        else if (target == "confirm")
+        {
+            assets->create_widget_script(widget, script_prompt->destination,
+                                         models.at(script_prompt->context % models.size()).name,
+                                         jobs, sinks);
+            script_prompt.reset();
+            status = "Widget script created";
+        }
+    }
+}
+
+/// @brief Launch or create the document-owned code without consulting visual selection.
+bool editor_view::impl::execute_code_action(const control_action& action)
+{
+    if (!assets || action.kind != control_kind::assets_content)
+    {
+        return false;
+    }
+
+    if (action.target.starts_with("widget-script/"))
+    {
+        widget_script_command(action.target.substr(14));
+    }
+    else if (action.target == "open-project-code")
+    {
+        assets->open_code();
+    }
+    else if (action.target == "open-widget-code")
+    {
+        const auto& behavior = session().document().script;
+        if (!behavior)
+        {
+            throw std::invalid_argument("Attach a Lua source in Widget settings");
+        }
+
+        assets->open_code(behavior->script.source);
+    }
+    else
+    {
+        return false;
+    }
+
+    return true;
+}
+
 /// @brief Preserve the original document when starting another authoring session.
 void editor_view::impl::new_session()
 {
@@ -216,6 +288,11 @@ void editor_view::impl::execute(const control_action& action)
             view_models->settings = false;
         }
 
+        if (assets && action.kind == control_kind::select)
+        {
+            assets->close_material_inspector();
+        }
+
         if (workspace_shell && workspace_shell->active == workspace_mode::designer &&
             designer.execute(action, session(), status))
         {
@@ -232,25 +309,9 @@ void editor_view::impl::execute(const control_action& action)
             return;
         }
 
-        if (assets && action.kind == control_kind::assets_content)
+        if (execute_code_action(action))
         {
-            if (action.target == "open-project-code")
-            {
-                assets->open_code();
-                return;
-            }
-
-            if (action.target == "open-widget-code")
-            {
-                const auto& behavior = session().document().script;
-                if (!behavior)
-                {
-                    throw std::invalid_argument("Attach a Lua source in Widget settings");
-                }
-
-                assets->open_code(behavior->script.source);
-                return;
-            }
+            return;
         }
 
         if (assets && assets->execute(action, workspace, jobs, sinks))
@@ -273,8 +334,10 @@ void editor_view::impl::execute(const control_action& action)
              action.target.starts_with("project-")) ||
                     action.kind == control_kind::animation ||
                     action.kind == control_kind::assets_open ||
+                    action.kind == control_kind::assets_shader_select ||
                     (action.kind == control_kind::assets_content &&
-                     (action.target == "open-project-code" || action.target == "open-widget-code"))
+                     (action.target == "open-project-code" || action.target == "open-widget-code" ||
+                      action.target.starts_with("widget-script/")))
                 ? error.what()
                 : "Operation failed. See log.";
     }

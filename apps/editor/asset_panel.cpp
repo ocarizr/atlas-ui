@@ -14,7 +14,8 @@ std::span<const assets::asset_record> asset_panel::catalog_records() const
 /// @brief Origin configuration remains independent of project scaffolding.
 asset_panel::asset_panel(asset_repository& repository, std::filesystem::path root,
                          code_launcher launch_code)
-    : repository_{repository}, root_{std::move(root)}, launch_code_{std::move(launch_code)}
+    : repository_{repository}, root_{std::move(root)}, launch_code_{std::move(launch_code)},
+      materials_{repository}
 {
 }
 
@@ -70,8 +71,13 @@ bool asset_panel::keyboard(std::span<const input::event> events)
 }
 
 /// @brief Search only when the dock text control has keyboard focus.
-bool asset_panel::search_input(std::span<const input::event> events)
+bool asset_panel::search_input(std::span<const input::event> events, std::string_view field)
 {
+    if (field.starts_with("material-"))
+    {
+        return materials_.input(events, field);
+    }
+
     bool changed = false;
     auto& entry = shader_name_ ? *shader_name_ : dock_query_;
     for (const auto& event : events)
@@ -111,6 +117,24 @@ bool asset_panel::search_input(std::span<const input::event> events)
     return changed;
 }
 
+/// @brief Compose the selected shared material alongside the active document.
+bool asset_panel::append_material_inspector(panel_plan& plan, ui::layout_rect bounds) const
+{
+    if (!materials_.visible())
+    {
+        return false;
+    }
+
+    materials_.append(plan, bounds);
+    return true;
+}
+
+/// @brief Leave asset editing without discarding the staged values.
+void asset_panel::close_material_inspector()
+{
+    materials_.close();
+}
+
 /// @brief Keep the same typed asset rows and drag offers in either browser arrangement.
 void asset_panel::append_rows(panel_plan& plan, ui::layout_rect bounds, std::size_t per_page,
                               std::string_view query)
@@ -133,13 +157,16 @@ void asset_panel::append_asset_row(panel_plan& plan, ui::layout_rect bounds,
                                    const std::string& label)
 {
     const auto is_selected = selected_ == record.reference;
-    plan.controls.push_back(
-        {.bounds = bounds,
-         .color = {0.14F, 0.21F, 0.30F, 1},
-         .label = (missing ? "Missing " : "") + label,
-         .action = {control_kind::assets_select, assets::format_id(record.reference.id)},
-         .color_key = is_selected ? "accent" : "",
-         .selected = is_selected});
+    plan.controls.push_back({.bounds = bounds,
+                             .color = {0.14F, 0.21F, 0.30F, 1},
+                             .label = (missing ? "Missing " : "") + label,
+                             .action = {record.reference.type == assets::asset_type::shader &&
+                                                !missing && has_code_project()
+                                            ? control_kind::assets_shader_select
+                                            : control_kind::assets_select,
+                                        assets::format_id(record.reference.id)},
+                             .color_key = is_selected ? "accent" : "",
+                             .selected = is_selected});
     if (!missing && (record.reference.type == assets::asset_type::texture ||
                      record.reference.type == assets::asset_type::material))
     {
@@ -206,18 +233,20 @@ void asset_panel::append(panel_plan& plan)
 bool asset_panel::poll(document_workspace* documents, jobs::job_system& jobs,
                        const diagnostics::services& sinks)
 {
+    const bool image_changed = materials_.poll_preview(jobs, sinks);
     if (!repository_.busy())
     {
-        return false;
+        return image_changed;
     }
 
     try
     {
         if (repository_.poll())
         {
-            if (std::exchange(refreshing_shader_, false))
+            if (const auto refreshed = std::exchange(refreshing_shader_, std::nullopt))
             {
                 status_ = "Shader source refreshed";
+                materials_.catalog_changed(*refreshed, jobs, sinks);
             }
             else
             {
@@ -239,19 +268,20 @@ bool asset_panel::poll(document_workspace* documents, jobs::job_system& jobs,
             active_import_.clear();
         }
 
-        if (!repository_.busy() && std::exchange(refreshing_shader_, false))
+        if (!repository_.busy() && std::exchange(refreshing_shader_, std::nullopt))
         {
             status_ = "Shader source unchanged";
         }
 
-        return !repository_.busy();
+        return image_changed || !repository_.busy();
     }
     catch (const std::exception& error)
     {
-        if (std::exchange(refreshing_shader_, false))
+        if (const auto rejected = std::exchange(refreshing_shader_, std::nullopt))
         {
             status_ =
                 std::string{"Shader refresh failed. Preview revision unchanged. "} + error.what();
+            materials_.stale(*rejected, error.what());
         }
         else
         {

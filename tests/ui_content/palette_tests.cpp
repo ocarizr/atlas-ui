@@ -135,10 +135,12 @@ TEST_F(palette_instance_test, MaterialAnimationRetainsOwnershipAcrossThemeSelect
     using namespace std::chrono_literals;
     source.elements.front().paint.material = ui::material_style{.kind = ui::material_kind::shape};
     source.elements.front().material_color_key = "surface";
+    source.animations.push_back(
+        {.id = "tint",
+         .clip = {1s, {{"root", ui::property::material_red, {{0ns, .25F}, {1s, .75F}}}}}});
     const auto view = instance::build(source, options);
     const auto root = view->find("root");
-    view->play_animation({1s, {{"root", ui::property::material_red, {{0ns, .25F}, {1s, .75F}}}}},
-                         animation_repeat::once);
+    const auto animation = view->start_named_animation("tint", {.restore = true});
     view->tree().commands().begin_frame(2);
     view->publish_animation();
     view->tree().apply(view->tree().commands().seal());
@@ -162,6 +164,18 @@ TEST_F(palette_instance_test, MaterialAnimationRetainsOwnershipAcrossThemeSelect
     EXPECT_FLOAT_EQ(material->tint[0], .25F);
     EXPECT_FLOAT_EQ(material->tint[1], .2F);
     EXPECT_FLOAT_EQ(material->tint[2], .3F);
+    view->cancel_animation(animation);
+    view->tree().commands().begin_frame(3);
+    view->publish_animation();
+    view->tree().apply(view->tree().commands().seal());
+    const auto restored = view->tree().material(root);
+    if (!restored)
+    {
+        FAIL() << "The material was lost when the animation restored its tint";
+        return;
+    }
+
+    EXPECT_FLOAT_EQ(restored->tint[0], .1F);
 }
 
 /// @brief Warm color publication uses pre-existing tree storage and never invalidates geometry.

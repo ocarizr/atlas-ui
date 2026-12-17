@@ -200,6 +200,12 @@ bool editor_view::impl::designer_input(std::span<const input::event> events,
                  chrome->in_preview(point) && drag.feedback().phase == ui::drag_phase::idle)
         {
             const auto id = session().preview_owner(chrome->pick_preview(point));
+            if (assets && assets->material_inspector_visible())
+            {
+                assets->close_material_inspector();
+                changed = true;
+            }
+
             if (session().selected() != id)
             {
                 session().select(id);

@@ -6,6 +6,12 @@
 
 namespace atlas::editor
 {
+/// @brief Read the active instance's inherited texture if the authored element is realized.
+std::optional<assets::asset_ref> document_session::preview_texture(std::string_view element) const
+{
+    return preview_element(element).generation ? preview_->texture(element) : std::nullopt;
+}
+
 namespace
 {
 /// @brief Reuse assigned references and allocate one bounded collision-free local alias.
@@ -215,11 +221,32 @@ void document_session::refresh_assets(std::shared_ptr<streaming::catalog_streame
 }
 
 /// @brief Derived previews change without adding document history or clearing recovery state.
-void document_workspace::refresh_assets(const std::shared_ptr<streaming::catalog_streamer>& mount)
+void document_workspace::refresh_assets(const std::shared_ptr<streaming::catalog_streamer>& mount,
+                                        const std::function<void()>& persist)
 {
+    if (!mount)
+    {
+        throw std::invalid_argument("Preview refresh requires a catalog mount");
+    }
+
+    std::vector<std::unique_ptr<ui_content::instance>> previews;
+    previews.reserve(entries_.size());
     for (auto& entry : entries_)
     {
-        entry.view->refresh_assets(mount);
+        previews.push_back(entry.view->make_preview(entry.view->document(), mount));
+    }
+
+    if (persist)
+    {
+        persist();
+    }
+
+    for (std::size_t index = 0; index < entries_.size(); ++index)
+    {
+        auto& view = *entries_.at(index).view;
+        auto previous = std::move(view.asset_mount_);
+        view.preview_ = std::move(previews.at(index));
+        view.asset_mount_ = mount;
     }
 }
 

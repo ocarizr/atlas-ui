@@ -114,7 +114,8 @@ void background(panel_plan& plan, ui::layout_rect rect, std::string title = {})
 void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool can_close,
                      bool recovery_pending, bool has_flow, bool sizing_open,
                      const project_actions& projects, const project_build_state& build,
-                     bool has_documents, bool code_project, bool widget_script)
+                     bool has_documents, bool code_project, bool widget_script,
+                     bool can_create_script)
 {
     switch (state.ribbon)
     {
@@ -158,10 +159,12 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
             break;
         case 1:
             row.add(55, "Source");
-            row.add(158, "Open widget script", control_kind::assets_content, "open-widget-code",
-                    code_project && widget_script, false,
+            row.add(165, widget_script ? "Open widget script" : "Create widget script",
+                    control_kind::assets_content,
+                    widget_script ? "open-widget-code" : "widget-script/begin",
+                    widget_script ? code_project : can_create_script, false,
                     widget_script ? "Open the current widget's Lua source"
-                                  : "Attach a Lua source in Widget settings",
+                                  : "Create Lua for a ViewModel context in this widget",
                     accessibility::role::button, "</>");
             break;
         case 2:
@@ -456,7 +459,19 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
                         workspace && workspace->recovery_pending(), flow != nullptr,
                         dock_sizing_open, projects, project_build, workspace != nullptr,
                         assets && assets->has_code_project(),
-                        !viewing_flow && session().document().script.has_value());
+                        !viewing_flow && session().document().script.has_value(),
+                        assets && !viewing_flow && !session().document().models.empty());
+        if (script_prompt && state.ribbon == 1 && !viewing_flow &&
+            script_prompt->owner == session().identity() && !session().document().models.empty())
+        {
+            const auto& models = session().document().models;
+            groups.add(242, "script/" + script_prompt->destination);
+            groups.add(152, "Model: " + models.at(script_prompt->context % models.size()).name,
+                       control_kind::assets_content, "widget-script/context");
+            groups.add(72, "Create", control_kind::assets_content, "widget-script/confirm");
+            groups.add(72, "Cancel", control_kind::assets_content, "widget-script/cancel");
+        }
+
         plan.stone_frames.push_back(
             {4, y - 2, std::max(1.F, bounds.width - 8), groups.end() - y + 2});
         y = compose_layout_menu(plan, bounds, groups.end());

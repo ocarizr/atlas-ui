@@ -8,6 +8,33 @@
 
 namespace atlas::editor
 {
+/// @brief Create an Atlas widget Lua handler table within the catalog transaction.
+assets::asset_ref save_widget_script(asset_repository& repository,
+                                     const assets::source_locator& target,
+                                     const asset_repository::authored_publication& publish)
+{
+    constexpr std::string_view script = "-- Add widget Event handlers to this table.\nreturn {}\n";
+    const auto bytes = std::make_shared<const streaming::asset_bytes>(script.begin(), script.end());
+    return repository.write_authored(target, assets::asset_type::script,
+                                     {bytes, {}, asset_source_hash(*bytes)}, {}, publish);
+}
+
+/// @brief Stream the current source and verify its accepted fingerprint.
+std::string read_registered_source(const asset_repository& repository,
+                                   const assets::asset_record& asset, jobs::job_system& jobs,
+                                   const diagnostics::services& sinks)
+{
+    auto bytes = read_editor_source(repository.locate(asset.source), jobs, sinks);
+    if (!asset.source_hash.empty() &&
+        asset.source_hash !=
+            asset_source_hash({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()}))
+    {
+        throw std::invalid_argument("Source changed on disk. Refresh the registered asset first.");
+    }
+
+    return bytes;
+}
+
 /// @brief Keep the generated b1 layout in the procedural material family.
 assets::asset_ref create_material_shader(asset_repository& repository,
                                          const assets::source_locator& target)
@@ -393,16 +420,17 @@ std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const assets::c
 /// @brief Mount the snapshot against its external layout or the standalone root.
 std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const asset_repository& repository, const std::filesystem::path& legacy_root,
-                    jobs::job_system& jobs, const diagnostics::services& sinks)
+                    jobs::job_system& jobs, const diagnostics::services& sinks,
+                    const assets::catalog* candidate)
 {
+    const auto& snapshot = candidate ? *candidate : repository.snapshot();
     if (const auto* project = repository.project_layout())
     {
         return std::make_shared<streaming::catalog_streamer>(
-            jobs, repository.snapshot(),
-            application::prepare_project_mount(*project, repository.snapshot(), sinks),
+            jobs, snapshot, application::prepare_project_mount(*project, snapshot, sinks),
             streaming::streamer_limits{}, nullptr, sinks);
     }
 
-    return mount_editor_assets(repository.snapshot(), legacy_root, jobs, sinks);
+    return mount_editor_assets(snapshot, legacy_root, jobs, sinks);
 }
 } // namespace atlas::editor

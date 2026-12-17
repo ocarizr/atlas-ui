@@ -38,6 +38,14 @@ struct project_prompt_state
     bool shift = false, control = false;        ///< Held editor text modifiers.
 };
 
+/// @brief A confirmed Lua source belongs to the document that opened this ribbon prompt.
+struct widget_script_prompt
+{
+    std::uint64_t owner;     ///< Stable document session identity.
+    std::string destination; ///< Collision-free script-root-relative destination.
+    std::size_t context = 0; ///< Explicitly displayed local ViewModel context choice.
+};
+
 /// @brief Editable fields for one settings prompt.
 struct project_settings_state
 {
@@ -116,6 +124,8 @@ class editor_view::impl
     void arrange_workspace_docks(ui::layout_rect area);
     /// @brief Route schema commands independently of widget editing commands.
     bool execute_view_model_action(const control_action& action);
+    /// @brief Route project and widget code actions by their owning document.
+    bool execute_code_action(const control_action& action);
     /// @brief Route generic element and pagination commands to the editor session.
     void execute_element_action(const control_action& action);
     /// @brief Append the document strip and return the top of the authoring surface.
@@ -131,6 +141,7 @@ class editor_view::impl
     /// @brief Dispatch the project commands owned by the active window.
     void execute_project_ribbon_command(std::string_view target);
     void project_prompt_command(std::string_view target); ///< Open, browse, confirm or cancel.
+    void widget_script_command(std::string_view target);  ///< Stage or attach a widget Lua source.
     void compose_project_prompt(panel_plan& plan, ui::layout_rect bounds); ///< Shared chrome form.
     void project_settings_command(std::string_view target); ///< Change the modal settings draft.
     void compose_project_settings(panel_plan& plan, ui::layout_rect bounds); ///< Themed settings.
@@ -240,6 +251,7 @@ class editor_view::impl
     std::optional<workspace_preferences>
         workspace_shell{};                              ///< Active prototype layout, if enabled.
     std::optional<project_prompt_state> project_prompt; ///< Present only during project creation.
+    std::optional<widget_script_prompt> script_prompt;  ///< Present until confirmed or cancelled.
     std::optional<project_settings_state> project_settings; ///< Open modal draft.
     project_build_state project_build;                      ///< Independent project build commands.
     editor_clipboard clipboard; ///< Shared native or test clipboard transport.
