@@ -21,7 +21,11 @@ from scripts.ci import verify_vendor_inputs
         pytest.param(
             "editor",
             ["testing", "memory", "ipc", "content", "graphics"],
-            "@(accessibility|accessibility-host|application|asset-bundles|asset-catalog|asset-crypto|diagnostics|editor-flow|input|ipc|jobs|jobs-diagnostics|localization|memory|mvvm|mvvm-content|render-host|renderer|renderer-jobs|scripting|streaming|ui|ui-content|ui-mvvm|ui-renderer|ui-scripting|ui-text|window)",
+            "@(accessibility|accessibility-host|application|asset-bundles|asset-catalog|"
+            "asset-crypto|diagnostics|editor-flow|input|ipc|jobs|jobs-diagnostics|localization|"
+            "memory|mvvm|mvvm-content|render-host|renderer|renderer-content|renderer-jobs|"
+            "scripting|streaming|ui|ui-content|ui-images|ui-mvvm|ui-renderer|ui-scripting|"
+            "ui-text|window)",
             id="transitive-prerequisites",
         ),
     ],
