@@ -378,9 +378,9 @@ TEST_F(native_assets_test, OpensMovedShaderInItsProjectCodeWorkspace)
     const auto project_root = root.parent_path() / "Project With Spaces";
     std::filesystem::create_directory(project_root);
     const auto descriptor = project_root / "atlas.project.yaml";
+    const auto workspace = project_root / "project.code-workspace";
     write_editor_source(descriptor, "version: 1\n");
-    write_editor_source(project_root / "project.code-workspace",
-                        "{\"folders\":[{\"path\":\".\"}]}");
+    write_editor_source(workspace, "{\"folders\":[{\"path\":\".\"}]}");
     const auto project = application::load_project_descriptor(descriptor);
     auto repository = open_asset_repository(project, workers, {});
     const auto shader = create_material_shader(*repository, {"shader", "old.hlsl"});
@@ -388,21 +388,28 @@ TEST_F(native_assets_test, OpensMovedShaderInItsProjectCodeWorkspace)
     repository->begin({previous, {"shader", "moved.hlsl"}, shader.type, shader});
     ASSERT_TRUE(finish(*repository));
 
+    const auto moved = project.source_root("shader") / "moved.hlsl";
     std::vector<std::filesystem::path> arguments;
+    // Windows can expand an 8.3 alias when resolving the project directory.
+    const auto expect_code_arguments = [&]
+    {
+        ASSERT_EQ(arguments.size(), 2U);
+        EXPECT_TRUE(std::filesystem::equivalent(arguments.at(0), workspace));
+        EXPECT_TRUE(std::filesystem::equivalent(arguments.at(1), moved));
+    };
     asset_panel panel{*repository, project_root, [&](std::span<const std::filesystem::path> paths)
                       {
                           arguments.assign(paths.begin(), paths.end());
                       }};
     ASSERT_TRUE(panel.execute({control_kind::assets_open, assets::format_id(shader.id)}, nullptr,
                               workers, {}));
-    const auto moved = project.source_root("shader") / "moved.hlsl";
-    EXPECT_EQ(arguments, (std::vector{project_root / "project.code-workspace", moved}));
+    ASSERT_NO_FATAL_FAILURE(expect_code_arguments());
     arguments.clear();
     const control_action click{control_kind::assets_shader_select, assets::format_id(shader.id)};
     ASSERT_TRUE(panel.execute(click, nullptr, workers, {}));
     EXPECT_TRUE(arguments.empty());
     ASSERT_TRUE(panel.execute(click, nullptr, workers, {}));
-    EXPECT_EQ(arguments, (std::vector{project_root / "project.code-workspace", moved}));
+    ASSERT_NO_FATAL_FAILURE(expect_code_arguments());
     arguments.clear();
     ASSERT_TRUE(std::filesystem::remove(moved));
     EXPECT_THROW(panel.execute({control_kind::assets_open, assets::format_id(shader.id)}, nullptr,
