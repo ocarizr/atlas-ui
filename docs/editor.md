@@ -402,10 +402,10 @@ The starter renders a procedural gradient on a UI quad using the shape
 material bindings. It requires no texture. **Cancel** closes the form before
 any source or catalog changes.
 
-In a `material` folder, **Create material** asks for a filename and a UI
-shader. The new shared asset starts with no explicit assignments. Its
-Inspector shows shader inputs, defaults, explicit assignments and an
-independent UI-quad preview. A sampled material can be saved as a draft
+In a `material` folder, **Create material** opens the Inspector to enter a
+filename and choose a UI shader. The shared asset starts with no explicit
+assignments. Its Inspector shows shader inputs, defaults, explicit assignments
+and an independent UI-quad preview. A sampled material can be saved as a draft
 while its required texture is unassigned. Runtime publication requires the
 texture. **Save** writes the shared asset, and **Undo** restores the previous
 asset edit. Changing shaders prompts for confirmation before removing
@@ -420,7 +420,8 @@ that element's instance. A restoring tint clip returns to the element's
 current palette color when it ends. A texture assignment is an asset reference.
 
 In an external project, double-click a registered shader or activate **Open source**
-to open its current source in VS Code alongside the generated workspace.
+in the shader or material Inspector to open the current HLSL source in VS Code
+alongside the generated workspace.
 **Project > Open in VS Code** opens the workspace by itself. **Edit > Open
 widget script** opens the Lua asset attached in Widget settings for the
 current document. If there is no script, **Create widget script** creates a

@@ -64,6 +64,15 @@ class animation_panel
         std::string preview_clip;           ///< Clip currently applied to that tree.
     };
 
+    /// @brief Reflection is valid while the immutable shader revision is resident.
+    struct material_reflection
+    {
+        std::weak_ptr<const std::string> source; ///< Shader revision without a residency lease.
+        ui::material_kind kind;                  ///< ABI used by the shader.
+        std::vector<ui_renderer::material_parameter> parameters; ///< Names by stable slot.
+        std::string error; ///< Reflection diagnostic for the channel picker.
+    };
+
     document_view& state(document_session& session); ///< Switch the transient interaction owner.
     void pose(document_session& session, document_view& owner,
               clip_view& view); ///< Sample silently.
@@ -79,7 +88,12 @@ class animation_panel
     /// @brief Apply scalar and event key mutations.
     void edit_keys(std::string_view action, document_session& session, clip_view& view,
                    const ui_content::animation_clip& clip);
-    void reflect_channels(document_session& session);      ///< Cache the current material aliases.
+    /// @brief Cache aliases by immutable shader source and UI material ABI.
+    const material_reflection* reflect_channels(document_session& session,
+                                                std::string_view element);
+    /// @brief Keep a track's name consistent with its shader and animation picker.
+    std::string track_label(const ui_content::authored_animation& clip, std::size_t index,
+                            document_session& session);
     void seek_pointer(document_session& session, float x); ///< Snap a ruler gesture to clip time.
     /// @brief Apply wheel or ruler input within its observed viewport.
     bool route_pointer(const input::event& event, ui::layout_point point, document_session& session,
@@ -95,7 +109,8 @@ class animation_panel
                             const ui_content::animation_clip& clip, clip_view& view);
     /// @brief Arrange visible track rows and group overlapping key markers.
     void append_tracks(panel_plan& plan, ui::layout_rect area,
-                       const ui_content::authored_animation& clip, clip_view& view);
+                       const ui_content::authored_animation& clip, clip_view& view,
+                       document_session& session);
     std::map<std::uint64_t, document_view> documents_; ///< Nonreused document identities.
     std::uint64_t owner_ = 0;                      ///< Owner of the active transient interaction.
     ui::layout_rect tracks_{};                     ///< Wheel-responsive track window.
@@ -106,9 +121,7 @@ class animation_panel
     input::text_entry draft_{128};                    ///< Current committed-text buffer.
     std::string field_;                               ///< Draft destination in the selected pane.
     std::string error_;                               ///< Rejected draft diagnostic.
-    std::shared_ptr<const std::string> reflected_source_; ///< Cached shader revision bytes.
-    ui::material_kind reflected_kind_ = ui::material_kind::texture; ///< Cache ABI family.
-    std::vector<ui_renderer::material_parameter> reflected_;        ///< Animatable shader aliases.
+    std::vector<material_reflection> reflections_;    ///< Aliases for resident shader revisions.
     std::string reflection_error_; ///< Compile or reflection message for the picker.
     bool control_ = false;         ///< Held clipboard/navigation modifier.
     bool shift_ = false;           ///< Held selection modifier.

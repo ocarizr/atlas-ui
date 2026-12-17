@@ -211,6 +211,13 @@ bool material_inspector::visible() const noexcept
     return selected_.has_value();
 }
 
+/// @brief Use the resolved material so overrides can open their inherited source.
+std::optional<assets::asset_ref> material_inspector::active_shader() const
+{
+    const auto* state = current();
+    return state ? state->current.value.shader : std::nullopt;
+}
+
 /// @brief Read the selected editable state when available.
 const material_inspector::asset_state* material_inspector::current() const noexcept
 {

@@ -217,6 +217,22 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
     }
 }
 
+/// @brief Offer the staged filename and model without growing the workspace layout owner.
+void append_widget_script_prompt(ribbon_row& row, const widget_script_prompt& prompt,
+                                 std::span<const ui_content::model_context> models)
+{
+    if (models.empty())
+    {
+        return;
+    }
+
+    row.add(242, "script/" + prompt.destination);
+    row.add(152, "Model: " + models[prompt.context % models.size()].name,
+            control_kind::assets_content, "widget-script/context");
+    row.add(72, "Create", control_kind::assets_content, "widget-script/confirm");
+    row.add(72, "Cancel", control_kind::assets_content, "widget-script/cancel");
+}
+
 /// @brief Show the available tabs and keep the collapse control beside them.
 void ribbon_tabs(ribbon_row& tabs, const workspace_preferences& state)
 {
@@ -406,6 +422,30 @@ void editor_view::impl::arrange_workspace_docks(ui::layout_rect area)
     workspace_geometry = arrange_workspace(area, docks);
 }
 
+/// @brief Compose the active ribbon commands and the widget Lua confirmation row.
+float editor_view::impl::compose_workspace_groups(panel_plan& plan, ui::layout_rect bounds, float y,
+                                                  bool viewing_flow)
+{
+    const auto& state = active_workspace_preferences();
+    ribbon_row groups{plan, {.y = y, .width = bounds.width}};
+    ribbon_commands(groups, state, workspace && workspace->size() > 1,
+                    workspace && workspace->recovery_pending(), flow != nullptr, dock_sizing_open,
+                    projects, project_build, workspace != nullptr,
+                    assets && assets->has_code_project(),
+                    !viewing_flow && session().document().script.has_value(),
+                    assets && !viewing_flow && !session().document().models.empty());
+    if (state.ribbon == 1 && !viewing_flow)
+    {
+        if (const auto& prompt = script_prompt; prompt && prompt->owner == session().identity())
+        {
+            append_widget_script_prompt(groups, *prompt, session().document().models);
+        }
+    }
+
+    plan.stone_frames.push_back({4, y - 2, std::max(1.F, bounds.width - 8), groups.end() - y + 2});
+    return compose_layout_menu(plan, bounds, groups.end());
+}
+
 /// @brief Reuse document and tool owners while changing their on-screen composition.
 panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
 {
@@ -454,27 +494,7 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
 
     if (!state.ribbon_collapsed)
     {
-        ribbon_row groups{plan, {.y = y, .width = bounds.width}};
-        ribbon_commands(groups, state, workspace && workspace->size() > 1,
-                        workspace && workspace->recovery_pending(), flow != nullptr,
-                        dock_sizing_open, projects, project_build, workspace != nullptr,
-                        assets && assets->has_code_project(),
-                        !viewing_flow && session().document().script.has_value(),
-                        assets && !viewing_flow && !session().document().models.empty());
-        if (script_prompt && state.ribbon == 1 && !viewing_flow &&
-            script_prompt->owner == session().identity() && !session().document().models.empty())
-        {
-            const auto& models = session().document().models;
-            groups.add(242, "script/" + script_prompt->destination);
-            groups.add(152, "Model: " + models.at(script_prompt->context % models.size()).name,
-                       control_kind::assets_content, "widget-script/context");
-            groups.add(72, "Create", control_kind::assets_content, "widget-script/confirm");
-            groups.add(72, "Cancel", control_kind::assets_content, "widget-script/cancel");
-        }
-
-        plan.stone_frames.push_back(
-            {4, y - 2, std::max(1.F, bounds.width - 8), groups.end() - y + 2});
-        y = compose_layout_menu(plan, bounds, groups.end());
+        y = compose_workspace_groups(plan, bounds, y, viewing_flow);
     }
 
     y = compose_document_tabs(plan, {.y = y, .width = bounds.width}, owner, viewing_flow);

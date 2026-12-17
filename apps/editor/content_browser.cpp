@@ -260,7 +260,8 @@ void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
     const auto width = dock.width();
     if (materials_.creating())
     {
-        materials_.append_creation(plan, {bounds.x + 4, bounds.y, width, bounds.height});
+        dock.note(28, "Create material in the Inspector");
+        dock.command(0, 52, 100, "Cancel", "material/back");
         return;
     }
 

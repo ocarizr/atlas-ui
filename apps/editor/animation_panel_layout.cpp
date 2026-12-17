@@ -114,35 +114,74 @@ std::string name(ui::property property)
 }
 } // namespace
 
-/// @brief Resolve float names against the selected shader revision and UI ABI.
-void animation_panel::reflect_channels(document_session& session)
+/// @brief Resolve float names against the element's shader revision and UI ABI.
+const animation_panel::material_reflection*
+animation_panel::reflect_channels(document_session& session, std::string_view element)
 {
-    const auto target = session.preview_element(session.selected());
+    const auto target = session.preview_element(element);
     const auto material = target.generation ? session.preview().material(target) : std::nullopt;
-    const auto source = material ? material->shader_source : nullptr;
-    const bool same_source = source == reflected_source_ ||
-                             (source && reflected_source_ && *source == *reflected_source_);
-    if (same_source && (!material || material->kind == reflected_kind_))
+    if (!material || !material->shader_source)
     {
-        return;
+        return nullptr;
     }
 
-    reflected_.clear();
-    reflection_error_.clear();
-    reflected_source_ = source;
-    if (material && source)
+    const auto& source = material->shader_source;
+    const auto cached =
+        std::ranges::find_if(reflections_,
+                             [&](const material_reflection& item)
+                             {
+                                 return item.kind == material->kind && item.source.lock() == source;
+                             });
+    if (cached != reflections_.end())
     {
-        reflected_kind_ = material->kind;
-        try
+        return &*cached;
+    }
+
+    std::erase_if(reflections_,
+                  [](const material_reflection& item)
+                  {
+                      return item.source.expired();
+                  });
+    auto& reflection =
+        reflections_.emplace_back(material_reflection{source, material->kind, {}, {}});
+    try
+    {
+        reflection.parameters =
+            ui_renderer::reflect_material_parameters({material->shader, material->kind, *source});
+    }
+    catch (const std::exception& error)
+    {
+        reflection.error = error.what();
+    }
+
+    return &reflection;
+}
+
+/// @brief Label existing tracks using the shader on each animated element.
+std::string animation_panel::track_label(const authored_animation& clip, std::size_t index,
+                                         document_session& session)
+{
+    if (index == clip.clip.tracks.size())
+    {
+        return "Events";
+    }
+
+    const auto& track = clip.clip.tracks.at(index);
+    auto label = ui::property_name(track.property);
+    if (ui::material_slot(track.property))
+    {
+        if (const auto* reflection = reflect_channels(session, track.element))
         {
-            reflected_ = ui_renderer::reflect_material_parameters(
-                {material->shader, material->kind, *source});
-        }
-        catch (const std::exception& error)
-        {
-            reflection_error_ = error.what();
+            const auto parameter = std::ranges::find(reflection->parameters, track.property,
+                                                     &ui_renderer::material_parameter::slot);
+            if (parameter != reflection->parameters.end())
+            {
+                label = parameter->name;
+            }
         }
     }
+
+    return track.element + " / " + std::string{label};
 }
 
 /// @brief Lay out clip ownership and the selected timeline editor.
@@ -210,7 +249,7 @@ void animation_panel::append(panel_plan& plan, ui::layout_rect dock, document_se
 
     if (view.page == detail::timeline)
     {
-        append_tracks(plan, main, selected, view);
+        append_tracks(plan, main, selected, view, session);
     }
     else
     {
@@ -230,7 +269,8 @@ void animation_panel::append(panel_plan& plan, ui::layout_rect dock, document_se
 
 /// @brief Draw only the visible track window and collapse overlapping markers.
 void animation_panel::append_tracks(panel_plan& plan, ui::layout_rect area,
-                                    const authored_animation& clip, clip_view& view)
+                                    const authored_animation& clip, clip_view& view,
+                                    document_session& session)
 {
     toolbar(plan, {area.x, area.y, area.width, row_height - gap},
             {{view.playing ? "Pause" : "Play", "play"},
@@ -267,10 +307,7 @@ void animation_panel::append_tracks(panel_plan& plan, ui::layout_rect area,
         const auto index = row + view.scroll;
         const auto top = tracks_.y + static_cast<float>(row) * row_height;
         const bool events = index == clip.clip.tracks.size();
-        const auto tag = events
-                             ? "Events"
-                             : clip.clip.tracks[index].element + " / " +
-                                   std::string{ui::property_name(clip.clip.tracks[index].property)};
+        const auto tag = track_label(clip, index, session);
         button(plan, {area.x, top, left - gap, row_height - gap}, tag,
                "track/" + std::to_string(index), view.track == index);
         line(plan, {ruler_.x, top + row_height / 2.F, timeline_width, 1.F}, line_color,
@@ -394,7 +431,11 @@ void animation_panel::append_channel_picker(panel_plan& plan, ui::layout_rect ar
                                row_height - gap};
     };
     tracks_ = area;
-    reflect_channels(session);
+    const auto* reflection = reflect_channels(session, session.selected());
+    reflection_error_ = reflection ? reflection->error : std::string{};
+    const std::span<const ui_renderer::material_parameter> parameters =
+        reflection ? std::span{reflection->parameters}
+                   : std::span<const ui_renderer::material_parameter>{};
     const auto candidates = session.animation_channels(session.selected());
     const auto existing = [&](ui::property property)
     {
@@ -408,15 +449,15 @@ void animation_panel::append_channel_picker(panel_plan& plan, ui::layout_rect ar
     auto choices = candidates;
     const auto reflected = [&](ui::property property)
     {
-        return std::ranges::find(reflected_, property, &ui_renderer::material_parameter::slot);
+        return std::ranges::find(parameters, property, &ui_renderer::material_parameter::slot);
     };
     std::erase_if(choices,
                   [&](ui::property property)
                   {
                       return existing(property) ||
-                             (reflected_source_ && property > ui::property::material_alpha &&
+                             (reflection && property > ui::property::material_alpha &&
                               ui::material_slot(property) &&
-                              reflected(property) == reflected_.end());
+                              reflected(property) == parameters.end());
                   });
     view.channel =
         std::min(view.channel, choices.size() > count - 1 ? choices.size() - count + 1 : 0);
@@ -425,7 +466,7 @@ void animation_panel::append_channel_picker(panel_plan& plan, ui::layout_rect ar
         const auto property = choices[index + view.channel];
         const auto parameter = reflected(property);
         const auto label =
-            parameter == reflected_.end() ? name(property) : "Shader / " + parameter->name;
+            parameter == parameters.end() ? name(property) : "Shader / " + parameter->name;
         button(plan, row(index + 1), std::string{session.selected()} + " / " + label,
                "channel/" + std::to_string(static_cast<unsigned>(property)));
     }

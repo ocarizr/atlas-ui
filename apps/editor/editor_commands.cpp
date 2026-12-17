@@ -76,6 +76,32 @@ bool editor_view::impl::execute_code_action(const control_action& action)
     return true;
 }
 
+/// @brief Keep the compact creation form reachable and focus the draft name.
+void editor_view::impl::reveal_material_inspector(const control_action& action)
+{
+    const bool creating =
+        action.kind == control_kind::assets_content && action.target == "create-material";
+    if ((!creating && action.kind != control_kind::assets_select) || !assets ||
+        !assets->material_inspector_visible() || !workspace_shell ||
+        workspace_shell->active != workspace_mode::designer)
+    {
+        return;
+    }
+
+    auto next = active_workspace_preferences();
+    auto& docks = next.docks[static_cast<std::size_t>(next.active)];
+    if (docks.collapsed(workspace_dock::inspector))
+    {
+        docks.toggle(workspace_dock::inspector);
+        change_workspace(std::move(next));
+    }
+
+    if (creating)
+    {
+        restored_focus = control_action{control_kind::assets_search, "material-name"};
+    }
+}
+
 /// @brief Preserve the original document when starting another authoring session.
 void editor_view::impl::new_session()
 {
@@ -316,6 +342,7 @@ void editor_view::impl::execute(const control_action& action)
 
         if (assets && assets->execute(action, workspace, jobs, sinks))
         {
+            reveal_material_inspector(action);
             return;
         }
 
@@ -337,6 +364,7 @@ void editor_view::impl::execute(const control_action& action)
                     action.kind == control_kind::assets_shader_select ||
                     (action.kind == control_kind::assets_content &&
                      (action.target == "open-project-code" || action.target == "open-widget-code" ||
+                      action.target == "material/open-source" ||
                       action.target.starts_with("widget-script/")))
                 ? error.what()
                 : "Operation failed. See log.";

@@ -236,8 +236,9 @@ TEST_F(asset_repository_test, RejectedDependentEditRollsBackStagedScript)
 {
     const auto before = assets::write_xml(repository.snapshot());
     const assets::source_locator target{"script", "widget.lua"};
-    asset_payload source{
-        std::make_shared<const streaming::asset_bytes>(4, 42), {}, std::string(64, 'b')};
+    auto& source = store->delivery->payload;
+    source.bytes = std::make_shared<const streaming::asset_bytes>(4, 42);
+    source.digest = std::string(64, 'b');
     const auto reject = [&](assets::asset_ref ref, const assets::catalog& draft, const auto&)
     {
         EXPECT_TRUE(store->exists(target));

@@ -60,7 +60,7 @@ class asset_panel
 
     bool material_inspector_visible() const noexcept
     {
-        return materials_.visible();
+        return materials_.visible() || materials_.creating();
     } ///< Contextual asset Inspector visibility.
 
     /// @brief Submit or poll sampled element previews in the active Designer document.

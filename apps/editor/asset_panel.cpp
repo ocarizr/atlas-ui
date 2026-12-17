@@ -120,6 +120,12 @@ bool asset_panel::search_input(std::span<const input::event> events, std::string
 /// @brief Compose the selected shared material alongside the active document.
 bool asset_panel::append_material_inspector(panel_plan& plan, ui::layout_rect bounds) const
 {
+    if (materials_.creating())
+    {
+        materials_.append_creation(plan, bounds);
+        return true;
+    }
+
     if (!materials_.visible())
     {
         return false;

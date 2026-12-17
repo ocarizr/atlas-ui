@@ -115,6 +115,9 @@ class editor_view::impl
     float compose_workspace_identity(panel_plan& plan, float width, const std::string& owner,
                                      const char* workspace_name, bool viewing_flow);
     panel_plan compose_workspace_shell(ui::layout_rect bounds); ///< Opt-in ribbon and docks.
+    /// @brief Append the expanded ribbon and return the top of the document strip.
+    float compose_workspace_groups(panel_plan& plan, ui::layout_rect bounds, float y,
+                                   bool viewing_flow);
     /// @brief Compose the workspace footer with the current owner or command status.
     void compose_workspace_status(panel_plan& plan, ui::layout_rect bounds, float y,
                                   const std::string& owner, const char* workspace_name);
@@ -126,6 +129,8 @@ class editor_view::impl
     bool execute_view_model_action(const control_action& action);
     /// @brief Route project and widget code actions by their owning document.
     bool execute_code_action(const control_action& action);
+    /// @brief Reveal the contextual Inspector when starting material authoring.
+    void reveal_material_inspector(const control_action& action);
     /// @brief Route generic element and pagination commands to the editor session.
     void execute_element_action(const control_action& action);
     /// @brief Append the document strip and return the top of the authoring surface.

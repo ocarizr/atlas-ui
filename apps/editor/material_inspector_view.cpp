@@ -1,6 +1,7 @@
 /** @file @brief Dock controls and an isolated UI-quad material preview. */
 #include "material_inspector.hpp"
 #include <algorithm>
+#include <format>
 
 namespace atlas::editor
 {
@@ -43,22 +44,22 @@ ui::paint_quad quad(ui::layout_rect bounds, std::array<float, 4> color)
 }
 } // namespace
 
-/// @brief Place explicit shader and filename choices inside the Content Browser.
+/// @brief Keep the name and shader picker reachable from the compact Inspector.
 void material_inspector::append_creation(panel_plan& plan, ui::layout_rect bounds) const
 {
-    if (!creation_ || bounds.height < 103.F)
+    if (!creation_ || bounds.height < 125.F)
     {
         return;
     }
 
     const auto& form = *creation_;
-    control_at(plan, {bounds.x, bounds.y + 25, bounds.width, 23},
+    control_at(plan, {bounds.x, bounds.y, bounds.width, 23},
                status_.empty() ? "Destination: material/" + form.folder : status_);
     const float half = bounds.width / 2;
-    control_at(plan, {bounds.x, bounds.y + 50, half, 23},
+    control_at(plan, {bounds.x, bounds.y + 25, bounds.width, 23},
                "Material name: " + std::string{form.name.value()}, "text/material-name");
-    control_at(plan, {bounds.x + half, bounds.y + 50, half / 2, 23}, "Cancel", "back");
-    control_at(plan, {bounds.x + half * 1.5F, bounds.y + 50, half / 2, 23}, "Create", "create",
+    control_at(plan, {bounds.x, bounds.y + 50, half, 23}, "Cancel", "back");
+    control_at(plan, {bounds.x + half, bounds.y + 50, half, 23}, "Create", "create",
                form.shader.has_value() && !form.name.value().empty());
     append_picker(plan, bounds, 75, assets::asset_type::shader);
 }
@@ -132,7 +133,17 @@ void material_inspector::append(panel_plan& plan, ui::layout_rect bounds) const
                                                : "Built-in shader";
     }
 
-    control_at(plan, {bounds.x, bounds.y + 50, bounds.width, 23}, std::move(source));
+    constexpr float source_width = 100.F;
+    const bool has_source = state->current.value.shader && repository_.project_layout();
+    control_at(plan,
+               {bounds.x, bounds.y + 50, bounds.width - (has_source ? source_width : 0.F), 23},
+               std::move(source));
+    if (has_source)
+    {
+        control_at(plan, {bounds.x + bounds.width - source_width, bounds.y + 50, source_width, 23},
+                   "Open source", "open-source");
+    }
+
     if (picker_ == picker::shader || picker_ == picker::texture)
     {
         append_picker(plan, bounds, 75,
@@ -182,7 +193,7 @@ void material_inspector::append(panel_plan& plan, ui::layout_rect bounds) const
 void material_inspector::append_parameters(panel_plan& plan, ui::layout_rect bounds,
                                            const asset_state& state) const
 {
-    constexpr float preview_height = 72;
+    const auto preview_height = std::clamp(bounds.height * 0.20F, 72.F, 136.F);
     const auto& material = state.current.value;
     float top = 75;
     if (material.kind == ui::material_kind::texture)
@@ -243,7 +254,7 @@ void material_inspector::append_parameters(panel_plan& plan, ui::layout_rect bou
             material.parameters.end();
         control_at(plan, {bounds.x, bounds.y + top, bounds.width, 23},
                    name + (assigned ? " | Assigned " : " | Default ") +
-                       std::to_string(ui::material_value(values, slot)),
+                       std::format("{:.6g}", ui::material_value(values, slot)),
                    "field/" + std::to_string(static_cast<unsigned>(slot)));
         top += row_height;
     }
@@ -274,6 +285,9 @@ void material_inspector::append_preview(panel_plan& plan, ui::layout_rect bounds
 
     bounds.y += 23;
     bounds.height -= 23;
+    const auto preview_width = std::min(bounds.width, bounds.height * 4.F);
+    bounds.x += (bounds.width - preview_width) / 2.F;
+    bounds.width = preview_width;
     constexpr int columns = 8;
     constexpr int rows = 3;
     const float width = bounds.width / static_cast<float>(columns);
@@ -290,7 +304,10 @@ void material_inspector::append_preview(panel_plan& plan, ui::layout_rect bounds
         }
     }
 
-    auto sample = quad(bounds, {1, 1, 1, 1});
+    constexpr float inset = 6.F;
+    const ui::layout_rect sample_bounds{bounds.x + inset, bounds.y + inset,
+                                        bounds.width - 2.F * inset, bounds.height - 2.F * inset};
+    auto sample = quad(sample_bounds, {1, 1, 1, 1});
     if (value.kind == ui::material_kind::texture)
     {
         sample.texture = material_preview_texture_key;

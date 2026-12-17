@@ -52,6 +52,15 @@ TEST_F(native_assets_test, MaterialAssignedToImageExposesAndAnimatesInspectorSlo
     EXPECT_TRUE(material_channel->label.ends_with("Shader / composition.x"));
     EXPECT_EQ(control(ui::property::material_u_scale), timeline_plan.controls.end());
     timeline.execute(material_channel->action.target, session);
+    session.select("root");
+    panel_plan track_plan;
+    timeline.append(track_plan, {0, 0, 1000, 1400}, session);
+    EXPECT_TRUE(std::ranges::any_of(track_plan.controls,
+                                    [](const auto& item)
+                                    {
+                                        return item.action.target == "track/0" &&
+                                               item.label.ends_with(" / composition.x");
+                                    }));
     const auto clip_id = session.document().animations.front().id;
     using namespace std::chrono_literals;
     session.edit_animations(
@@ -146,6 +155,14 @@ TEST_F(native_assets_test, CreatesAndEditsSharedMaterialThroughContentBrowser)
     panel.append_dock(initial, {0, 0, 720, 600});
     run(control_kind::assets_content, "folder:material");
     run(control_kind::assets_content, "create-material");
+    panel_plan compact;
+    panel.append_dock(compact, {0, 0, 465, 100});
+    ASSERT_TRUE(panel.append_material_inspector(compact, {470, 0, 220, 210}));
+    EXPECT_TRUE(std::ranges::any_of(compact.controls,
+                                    [](const auto& control)
+                                    {
+                                        return control.enabled && control.label == "panel.hlsl";
+                                    }));
     for (const unsigned char letter : std::string_view{"panel"})
     {
         const input::event event{.kind = input::event_kind::text_input, .control = letter};

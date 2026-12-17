@@ -279,6 +279,16 @@ void asset_panel::select_asset(std::string_view identity)
 void asset_panel::execute_content(std::string_view target, document_workspace* documents,
                                   jobs::job_system& jobs, const diagnostics::services& sinks)
 {
+    if (target == "material/open-source")
+    {
+        if (const auto shader = materials_.active_shader())
+        {
+            open_code(shader);
+        }
+
+        return;
+    }
+
     if (target.starts_with("material/"))
     {
         const auto publish = [&](assets::asset_ref, const assets::catalog& candidate,

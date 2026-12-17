@@ -20,6 +20,8 @@ class material_inspector
     void close(); ///< Return to the selected UI element while retaining staged edits.
     [[nodiscard]] bool creating() const noexcept; ///< Creation uses the Content Browser dock.
     [[nodiscard]] bool visible() const noexcept;  ///< Asset Inspector owns the Inspector dock.
+    /// @brief Return the shader of the selected template or resolved override.
+    [[nodiscard]] std::optional<assets::asset_ref> active_shader() const;
     /// @brief Route a material command and return a newly committed asset when available.
     [[nodiscard]] std::optional<assets::asset_ref>
     execute(std::string_view command, jobs::job_system& jobs, const diagnostics::services& sinks,
