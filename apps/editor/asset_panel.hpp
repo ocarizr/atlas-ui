@@ -23,8 +23,20 @@ namespace atlas::editor
 class asset_panel
 {
   public:
+    /// @brief Testable native editor launch, receiving the workspace and optional source paths.
+    using code_launcher = std::function<void(std::span<const std::filesystem::path>)>;
     /// @brief Borrow a repository that outlives the panel.
-    asset_panel(asset_repository& repository, std::filesystem::path root);
+    asset_panel(asset_repository& repository, std::filesystem::path root,
+                code_launcher launch_code = launch_project_code);
+    /// @brief Resolve a shader or widget Lua source from the current project catalog.
+    void open_code(std::optional<assets::asset_ref> source = {}) const;
+
+    /// @brief Code commands require the context of an external project.
+    bool has_code_project() const noexcept
+    {
+        return repository_.project_layout() != nullptr;
+    }
+
     void append(panel_plan& plan); ///< Materialize bounded rows, actions and reference details.
     void append_dock(panel_plan& plan, ui::layout_rect bounds); ///< Compact content browser.
     std::span<const assets::asset_record>
@@ -59,6 +71,10 @@ class asset_panel
     void content_command(std::string_view command);
     /// @brief Choose a source and stage the import destination.
     void prepare_content_import();
+    /// @brief Commit a named shader source from the creation form.
+    void confirm_shader_creation(std::string_view draft_name);
+    /// @brief Route the shader creation form independently of browser navigation.
+    bool shader_creation_command(std::string_view command);
     /// @brief Reparse the query and rewind the results page.
     void change_content_query();
     /// @brief Materialize filtered rows and stable drag offers.
@@ -66,6 +82,7 @@ class asset_panel
                      std::string_view query);
     asset_repository& repository_;                     ///< Durable metadata authority.
     std::filesystem::path root_;                       ///< Authorized typed content origin.
+    code_launcher launch_code_;                        ///< Native workspace and source launch.
     assets::asset_type type_ = assets::asset_type::ui; ///< Active category.
     std::optional<assets::asset_ref> selected_{};      ///< Stable selection.
     std::size_t page_ = 0;                             ///< Bounded list page.
@@ -82,7 +99,8 @@ class asset_panel
         std::filesystem::path destination; ///< Authorized path displayed in the dock.
     };
 
-    std::optional<staged_import> import_; ///< Validated file awaiting confirmation.
+    std::optional<staged_import> import_;          ///< Validated file awaiting confirmation.
+    std::optional<input::text_entry> shader_name_; ///< Shader creation form and local name draft.
     /// @brief Identify the menu occupying the dock.
     enum class content_menu : std::uint8_t
     {
@@ -94,6 +112,7 @@ class asset_panel
     std::size_t content_page_ = 0;             ///< Current results page.
     std::size_t filter_page_ = 0;              ///< Current type checkbox page.
     std::string active_import_;                ///< Destination of the accepted import.
+    bool refreshing_shader_ = false;           ///< Explicit refresh awaiting catalog collection.
     std::string status_;                       ///< Preparation status and failures.
 };
 } // namespace atlas::editor

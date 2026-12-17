@@ -4,6 +4,18 @@
 
 namespace atlas::editor
 {
+/// @brief Source authoring requires the native persistence adapter.
+assets::asset_ref create_material_shader(asset_repository&, const assets::source_locator&)
+{
+    throw std::logic_error("Shader source persistence requires a native asset store");
+}
+
+/// @brief Opening VS Code requires the native process adapter.
+void launch_project_code(std::span<const std::filesystem::path>)
+{
+    throw std::logic_error("Opening VS Code is unavailable in this build");
+}
+
 /// @brief Report unavailable native persistence on the portable application target.
 assets::asset_ref save_view_model_asset(asset_repository&, std::string_view, std::string_view,
                                         std::optional<assets::asset_ref>)

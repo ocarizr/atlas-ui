@@ -232,6 +232,27 @@ void editor_view::impl::execute(const control_action& action)
             return;
         }
 
+        if (assets && action.kind == control_kind::assets_content)
+        {
+            if (action.target == "open-project-code")
+            {
+                assets->open_code();
+                return;
+            }
+
+            if (action.target == "open-widget-code")
+            {
+                const auto& behavior = session().document().script;
+                if (!behavior)
+                {
+                    throw std::invalid_argument("Attach a Lua source in Widget settings");
+                }
+
+                assets->open_code(behavior->script.source);
+                return;
+            }
+        }
+
         if (assets && assets->execute(action, workspace, jobs, sinks))
         {
             return;
@@ -247,11 +268,15 @@ void editor_view::impl::execute(const control_action& action)
     catch (const std::exception& error)
     {
         diagnostics::write(sinks, diagnostics::log_level::warning, "editor", error.what());
-        status = (action.kind == control_kind::workspace_shell &&
-                  action.target.starts_with("project-")) ||
-                         action.kind == control_kind::animation
-                     ? error.what()
-                     : "Operation failed. See log.";
+        status =
+            (action.kind == control_kind::workspace_shell &&
+             action.target.starts_with("project-")) ||
+                    action.kind == control_kind::animation ||
+                    action.kind == control_kind::assets_open ||
+                    (action.kind == control_kind::assets_content &&
+                     (action.target == "open-project-code" || action.target == "open-widget-code"))
+                ? error.what()
+                : "Operation failed. See log.";
     }
 }
 

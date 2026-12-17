@@ -1,6 +1,7 @@
 /** @file @brief Bounded asset browsing, path search and reference inspection. */
 #include "asset_panel.hpp"
 #include <algorithm>
+#include <utility>
 
 namespace atlas::editor
 {
@@ -11,8 +12,9 @@ std::span<const assets::asset_record> asset_panel::catalog_records() const
 }
 
 /// @brief Origin configuration remains independent of project scaffolding.
-asset_panel::asset_panel(asset_repository& repository, std::filesystem::path root)
-    : repository_{repository}, root_{std::move(root)}
+asset_panel::asset_panel(asset_repository& repository, std::filesystem::path root,
+                         code_launcher launch_code)
+    : repository_{repository}, root_{std::move(root)}, launch_code_{std::move(launch_code)}
 {
 }
 
@@ -71,29 +73,37 @@ bool asset_panel::keyboard(std::span<const input::event> events)
 bool asset_panel::search_input(std::span<const input::event> events)
 {
     bool changed = false;
+    auto& entry = shader_name_ ? *shader_name_ : dock_query_;
     for (const auto& event : events)
     {
         if (event.kind == input::event_kind::text_input)
         {
-            changed |= dock_query_.append(event.control);
+            changed |= entry.append(event.control);
         }
         else if (event.kind == input::event_kind::control_changed &&
                  event.device.kind == input::device_kind::keyboard && event.value.x > 0)
         {
             if (event.control == static_cast<unsigned>(input::key::backspace))
             {
-                dock_query_.backspace();
+                entry.backspace();
                 changed = true;
             }
             else if (event.control == static_cast<unsigned>(input::key::escape))
             {
-                dock_query_.begin({});
+                if (shader_name_)
+                {
+                    shader_name_.reset();
+                    status_.clear();
+                    return true;
+                }
+
+                entry.begin({});
                 changed = true;
             }
         }
     }
 
-    if (changed)
+    if (changed && !shader_name_)
     {
         change_content_query();
     }
@@ -205,7 +215,15 @@ bool asset_panel::poll(document_workspace* documents, jobs::job_system& jobs,
     {
         if (repository_.poll())
         {
-            status_ = active_import_.empty() ? "Catalog saved" : "Imported " + active_import_;
+            if (std::exchange(refreshing_shader_, false))
+            {
+                status_ = "Shader source refreshed";
+            }
+            else
+            {
+                status_ = active_import_.empty() ? "Catalog saved" : "Imported " + active_import_;
+            }
+
             files_.reset();
             active_import_.clear();
             if (documents)
@@ -221,11 +239,25 @@ bool asset_panel::poll(document_workspace* documents, jobs::job_system& jobs,
             active_import_.clear();
         }
 
+        if (!repository_.busy() && std::exchange(refreshing_shader_, false))
+        {
+            status_ = "Shader source unchanged";
+        }
+
         return !repository_.busy();
     }
     catch (const std::exception& error)
     {
-        status_ = active_import_.empty() ? error.what() : active_import_ + " - " + error.what();
+        if (std::exchange(refreshing_shader_, false))
+        {
+            status_ =
+                std::string{"Shader refresh failed. Preview revision unchanged. "} + error.what();
+        }
+        else
+        {
+            status_ = active_import_.empty() ? error.what() : active_import_ + " - " + error.what();
+        }
+
         active_import_.clear();
         diagnostics::write(sinks, diagnostics::log_level::warning, "editor.assets", status_);
         return true;

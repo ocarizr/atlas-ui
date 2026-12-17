@@ -1,9 +1,75 @@
 /** @file @brief Owner-only file selection, catalog edits and typed document assignment. */
 #include "asset_panel.hpp"
 #include <algorithm>
+#include <atlas/ui_renderer/paint_renderer.hpp>
 
 namespace atlas::editor
 {
+namespace
+{
+/// @brief Both fixed material families share a pixel entry but require different bindings.
+void validate_shader(std::span<const std::uint8_t> bytes)
+{
+    const std::string_view source{reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+    try
+    {
+        (void)ui_renderer::reflect_material_parameters({1, ui::material_kind::shape, source});
+    }
+    catch (const std::invalid_argument&)
+    {
+        (void)ui_renderer::reflect_material_parameters({1, ui::material_kind::texture, source});
+    }
+}
+} // namespace
+
+/// @brief Resolve the workspace and registered locator at invocation time.
+void asset_panel::open_code(std::optional<assets::asset_ref> source) const
+{
+    const auto* project = repository_.project_layout();
+    if (!project)
+    {
+        throw std::invalid_argument("Open an external Atlas project to use its VS Code workspace");
+    }
+
+    std::vector paths{application::authorize_project_path(
+        project->root(), project->root() / "project.code-workspace")};
+    if (!std::filesystem::is_regular_file(paths.front()))
+    {
+        throw std::invalid_argument("Add project.code-workspace to the Atlas project folder");
+    }
+
+    if (source)
+    {
+        if (source->type != assets::asset_type::shader &&
+            source->type != assets::asset_type::script)
+        {
+            throw std::invalid_argument("Open source requires a shader or Lua asset");
+        }
+
+        const auto records = catalog_records();
+        const auto record = std::ranges::find(records, *source, &assets::asset_record::reference);
+        if (record == records.end())
+        {
+            throw std::invalid_argument("The source asset is no longer registered");
+        }
+
+        const auto path = repository_.locate(record->source);
+        const auto status = std::filesystem::status(path);
+        constexpr auto write = std::filesystem::perms::owner_write |
+                               std::filesystem::perms::group_write |
+                               std::filesystem::perms::others_write;
+        if (!std::filesystem::is_regular_file(status) ||
+            (status.permissions() & write) == std::filesystem::perms::none)
+        {
+            throw std::invalid_argument("Source is missing or read-only: " + record->source.path);
+        }
+
+        paths.push_back(path);
+    }
+
+    launch_code_(paths);
+}
+
 /// @brief Look up the stable ID in the current catalog, never a dragged path or selected row.
 void asset_panel::drop(assets::asset_id identity, std::string_view target,
                        document_session& document, jobs::job_system& jobs,
@@ -38,7 +104,15 @@ void asset_panel::transfer(control_kind kind)
     {
         const auto& records = repository_.snapshot().document().records;
         const auto found = std::ranges::find(records, *ref, &assets::asset_record::reference);
-        repository_.begin({{}, found->source, ref->type, ref, false});
+        asset_transfer request{{}, found->source, ref->type, ref, false};
+        const bool shader = ref->type == assets::asset_type::shader;
+        if (shader)
+        {
+            request.validate_candidate = validate_shader;
+        }
+
+        repository_.begin(std::move(request));
+        refreshing_shader_ = shader;
         return;
     }
 
@@ -182,6 +256,7 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
             break;
         case control_kind::assets_cancel:
             repository_.cancel();
+            refreshing_shader_ = false;
             break;
         case control_kind::assets_undo:
         case control_kind::assets_redo:
@@ -210,14 +285,20 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
                 select_asset(action.target);
             }
 
-            if (!documents || !assets::is_ui(selected().type))
+            const auto ref = selected();
+            if (ref.type == assets::asset_type::shader)
+            {
+                open_code(ref);
+                break;
+            }
+
+            if (!documents || !assets::is_ui(ref.type))
             {
                 throw std::invalid_argument("Open requires a UI asset and document workspace");
             }
 
             const auto& records = repository_.snapshot().document().records;
-            const auto found =
-                std::ranges::find(records, selected(), &assets::asset_record::reference);
+            const auto found = std::ranges::find(records, ref, &assets::asset_record::reference);
             (void)documents->open(repository_.locate(found->source),
                                   mount_editor_assets(repository_, root_, jobs, sinks));
             break;
@@ -226,7 +307,7 @@ bool asset_panel::execute(const control_action& action, document_workspace* docu
             return false;
     }
 
-    status_ = "Ready";
+    status_ = refreshing_shader_ ? "Validating shader source..." : "Ready";
     if (action.kind == control_kind::assets_undo || action.kind == control_kind::assets_redo ||
         action.kind == control_kind::assets_remove)
     {

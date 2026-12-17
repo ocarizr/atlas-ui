@@ -396,8 +396,23 @@ The open folder determines the destination and type independently of the
 search filters. Existing destinations are protected. A supported unregistered
 file already at that destination can be registered in place. The browser
 shows the pending import and allows cancellation before catalog publication.
-The material and shader creation choices become available with the authoring
-work in [#210](https://github.com/ocarizr/atlas-ui/issues/210).
+In the `shader` folder or one of its subfolders, **Create shader** accepts a
+portable filename and creates a registered `.hlsl` source at that destination.
+The starter renders a procedural gradient on a UI quad using the shape
+material bindings. It requires no texture. **Cancel** closes the form before
+any source or catalog changes. Material creation is tracked in
+[#210](https://github.com/ocarizr/atlas-ui/issues/210).
+
+In an external project, select a registered shader and activate **Open source**
+to open its current source in VS Code alongside the generated workspace.
+**Project > Open in VS Code** opens the workspace by itself. **Edit > Open
+widget script** opens the Lua asset attached in Widget settings for the
+current document. Install VS Code and add it to PATH or set
+`ATLAS_VSCODE_EXECUTABLE` to the absolute path to `Code.exe`.
+After saving the HLSL source on disk, select **Refresh** to check it against
+the fixed shape or sampled UI material ABI before accepting a new revision.
+A compile error reports the compiler diagnostic and preserves the accepted
+catalog revision. Refresh reads the saved file on disk.
 
 The browser labels each type folder with its logical catalog root. In
 standalone mode this corresponds to a directory in the selected asset origin.

@@ -22,6 +22,11 @@ class asset_read
     virtual bool ready() const = 0;     ///< Poll without waiting.
     virtual asset_payload take() = 0;   ///< Consume only after readiness.
     virtual void cancel() noexcept = 0; ///< Request cooperative cancellation.
+
+    /// @brief Recheck a mutable source after owner-side validation.
+    virtual void verify_source() const
+    {
+    }
 };
 
 /// @brief Infrastructure has exclusive file access; catalog mutations remain owner-only.
@@ -57,6 +62,8 @@ struct asset_transfer
     assets::asset_type type;       ///< Expected content interpretation.
     std::optional<assets::asset_ref> asset{}; ///< Existing identity for relink/move/refresh.
     bool copy = true;                         ///< False registers bytes already at the target.
+    /// @brief Optional validation of changed bytes before admitting a revision.
+    std::function<void(std::span<const std::uint8_t>)> validate_candidate{};
 };
 
 /// @brief Per-record rows remain bounded by the catalog size.

@@ -1,8 +1,8 @@
 # Editor materials, shaders and external code UX study
 
-Status: design extension to the [editor UX study](editor_ux_study.md), not implemented
-editor behavior. Materials use the existing Inspector; no separate material workspace
-is required. No live Atlas session or usability test was run for this extension.
+This design extends the [editor UX study](editor_ux_study.md). Material authoring
+uses the existing Inspector. The [editor guide](editor.md#asset-workspace) covers
+the delivered shader source workflow. No live usability test was run for this extension.
 
 ![Material Inspector, UI-quad preview and Content Browser creation choices](images/editor_ux/material_inspector_dark.png)
 
@@ -92,12 +92,35 @@ Parameter discovery must combine a validated renderer binding contract with auth
 metadata; arbitrary HLSL variable names alone do not establish editable inputs.
 Reflection alone also does not supply meaningful labels, ranges or defaults.
 
-Keep HLSL as the shader source. Any accompanying serialized asset metadata follows the
-project's XML content policy. The precise metadata/reflection format and supported
-resource types need a separate design and tests before implementation. Start with the
-supported UI ABI and extend deliberately rather than claiming every HLSL declaration
-is already bindable. Shader dependencies and texture references remain catalog IDs,
-not physical paths or GPU handles embedded into materials.
+Keep HLSL as the shader source. Shader dependencies and texture references remain
+catalog IDs. The first Inspector implementation can derive its metadata from the
+current UI ABI without a companion file.
+
+| Binding | Stable Inspector identity | Values and defaults |
+| --- | --- | --- |
+| Procedural shape, 64-byte `b1` | The 13 authored shape slots in the renderer's lane table | Scalar values with the existing ranges and defaults in `ui::material_style`. Reserved lanes are omitted. |
+| Sampled texture, 16-byte `b1` | UV offset and scale slots in the renderer's lane table | Scalars grouped into two vectors in the Inspector. The default offset is zero and scale is one. |
+| Sampled texture, `t0` and `s0` | One required Texture input, with the ABI's sampler | A compatible Texture asset ID. The input starts unassigned. |
+| Draw tint, both families | The existing material red, green, blue and alpha slots | Linear RGBA with the existing white default, supplied through the draw's vertex color. |
+
+Compile using the Atlas pixel wrapper and admit the shader if its reflected bindings
+match a supported family. The renderer maps eligible floating-point fields by byte
+offset to existing property IDs. HLSL field and component names can appear in diagnostics
+and help text. Inspector labels, ranges and defaults come from the stable slots. An
+explicit value equal to its default remains an assignment until the author resets it.
+
+On shader replacement, list the assignments that can be carried forward, the assignments
+that will be removed and any newly required input. The same slot in the same family keeps
+its value when it passes that slot's validator. Tint slots carry across families because
+both use the same draw input. Texture assignments carry between sampled shaders. The
+author confirms the replacement as one undoable edit. If the replacement fails compilation,
+the old shader and all assignments remain available.
+
+Persist an incomplete template as an authoring draft under a distinct versioned XML root.
+The editor can reopen that asset by its catalog ID and present the missing input. The
+strict runtime material loader and cook path require a complete template. Completed
+templates use the existing runtime XML contract, including optional attributes for
+explicit slot values.
 
 ## Create shader and open source in VS Code
 

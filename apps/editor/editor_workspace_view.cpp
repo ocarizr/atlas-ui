@@ -114,7 +114,7 @@ void background(panel_plan& plan, ui::layout_rect rect, std::string title = {})
 void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool can_close,
                      bool recovery_pending, bool has_flow, bool sizing_open,
                      const project_actions& projects, const project_build_state& build,
-                     bool has_documents)
+                     bool has_documents, bool code_project, bool widget_script)
 {
     switch (state.ribbon)
     {
@@ -153,13 +153,16 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
                     bool(projects.package) && !build.pending.valid(), false,
                     "Assemble a Windows distribution using saved project settings");
             row.group("Development", 148);
-            row.add(148, "Open in VS Code", control_kind::unavailable, {}, false, false,
-                    "Requires a generated project workspace (#105)");
+            row.add(148, "Open in VS Code", control_kind::assets_content, "open-project-code",
+                    code_project, false, "Open the project's generated VS Code workspace");
             break;
         case 1:
             row.add(55, "Source");
-            row.add(136, "Open widget script", control_kind::unavailable, {}, false, false,
-                    "Requires a document-owned widget Lua source (#211)");
+            row.add(158, "Open widget script", control_kind::assets_content, "open-widget-code",
+                    code_project && widget_script, false,
+                    widget_script ? "Open the current widget's Lua source"
+                                  : "Attach a Lua source in Widget settings",
+                    accessibility::role::button, "</>");
             break;
         case 2:
             for (std::size_t index = 0; index < workspace_names.size(); ++index)
@@ -451,7 +454,9 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
         ribbon_row groups{plan, {.y = y, .width = bounds.width}};
         ribbon_commands(groups, state, workspace && workspace->size() > 1,
                         workspace && workspace->recovery_pending(), flow != nullptr,
-                        dock_sizing_open, projects, project_build, workspace != nullptr);
+                        dock_sizing_open, projects, project_build, workspace != nullptr,
+                        assets && assets->has_code_project(),
+                        !viewing_flow && session().document().script.has_value());
         plan.stone_frames.push_back(
             {4, y - 2, std::max(1.F, bounds.width - 8), groups.end() - y + 2});
         y = compose_layout_menu(plan, bounds, groups.end());

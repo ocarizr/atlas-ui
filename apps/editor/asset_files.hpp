@@ -5,6 +5,11 @@
 
 namespace atlas::editor
 {
+/// @brief Launch VS Code with the project workspace followed by an optional source.
+void launch_project_code(std::span<const std::filesystem::path> paths);
+/// @brief Publish a shader source for the texture-free Atlas UI material ABI.
+[[nodiscard]] assets::asset_ref create_material_shader(asset_repository& repository,
+                                                       const assets::source_locator& target);
 /// @brief Publish canonical ViewModel XML as a new source or revision of a catalog asset.
 [[nodiscard]] assets::asset_ref save_view_model_asset(asset_repository& repository,
                                                       std::string_view destination,

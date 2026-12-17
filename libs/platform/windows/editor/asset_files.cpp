@@ -8,6 +8,31 @@
 
 namespace atlas::editor
 {
+/// @brief Keep the generated b1 layout in the procedural material family.
+assets::asset_ref create_material_shader(asset_repository& repository,
+                                         const assets::source_locator& target)
+{
+    // Atlas supplies the vertex shader and calls atlas_material for each pixel of the UI quad.
+    constexpr std::string_view source = R"(// Atlas UI procedural (shape) material
+cbuffer material : register(b1)
+{
+    float4 corners;      // Radii: top-left, top-right, bottom-left, bottom-right
+    float4 shape;        // Bevel, scale, morph, outline
+    float4 effects;      // Glow, reveal, gradient, phase
+    float4 composition; // Union, then three reserved lanes
+};
+
+float4 atlas_material(float4 color, float2 uv)
+{
+    float brightness = lerp(0.25, 0.9, saturate(uv.x + composition.x));
+    return float4(color.rgb * brightness, color.a);
+}
+)";
+    const auto bytes = std::make_shared<const streaming::asset_bytes>(source.begin(), source.end());
+    return repository.write_authored(target, assets::asset_type::shader,
+                                     {bytes, {}, asset_source_hash(*bytes)});
+}
+
 namespace
 {
 /// @brief Name both sides of a path authorization request.

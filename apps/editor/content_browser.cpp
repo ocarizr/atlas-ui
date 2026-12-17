@@ -258,6 +258,16 @@ void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
 
     const dock_view dock{plan, bounds};
     const auto width = dock.width();
+    if (shader_name_)
+    {
+        dock.note(28, status_.empty() ? "Destination: Assets/" + folder_ : status_);
+        dock.button(0, 52, width, "Shader name: " + std::string{shader_name_->value()},
+                    {control_kind::assets_search, "shader-name"});
+        dock.command(0, 76, 68, "Cancel", "cancel-shader");
+        dock.command(72, 76, 68, "Create", "confirm-shader", !shader_name_->value().empty());
+        return;
+    }
+
     const float search_width = width - 92;
     dock.button(0, 28, search_width, "Search: " + std::string{dock_query_.value()},
                 {control_kind::assets_search, {}});
@@ -288,8 +298,10 @@ void asset_panel::append_dock(panel_plan& plan, ui::layout_rect bounds)
         dock.command(0, 52, column - 3, "Import external asset", "pick-import", !folder_.empty());
         dock.command(column, 52, column - 3, "Create material", "create-material", false);
         dock.plan.controls.back().help = "Requires material authoring support";
-        dock.command(2 * column, 52, column, "Create shader", "create-shader", false);
-        dock.plan.controls.back().help = "Requires shader authoring support";
+        const bool shader_folder = folder_ == "shader" || folder_.starts_with("shader/");
+        dock.command(2 * column, 52, column, "Create shader", "create-shader", shader_folder);
+        dock.plan.controls.back().help =
+            shader_folder ? "Create an Atlas UI HLSL source" : "Open a shader folder first";
         if (folder_.empty())
         {
             dock.note(76, "Open a type folder to choose an import destination");
@@ -341,14 +353,23 @@ void asset_panel::append_content_results(panel_plan& plan, ui::layout_rect bound
     float y = 76;
     if (bounds.height >= y + 2 * row_height)
     {
-        const float column = width / 4;
-        dock.button(0, y, column - 3, "Open UI", {control_kind::assets_open, {}},
-                    selected_ && assets::is_ui(selected_->type));
+        const bool shader = selected_ && selected_->type == assets::asset_type::shader;
+        const float column = width / (shader ? 5.F : 4.F);
+        dock.button(0, y, column - 3, shader ? "Open source" : "Open UI",
+                    {control_kind::assets_open, {}},
+                    selected_ && (shader ? has_code_project() : assets::is_ui(selected_->type)));
         dock.command(column, y, column - 3, "Move", "move", selected_ && !repository_.busy());
         dock.button(2 * column, y, column - 3, "Undo", {control_kind::assets_undo, {}},
                     !repository_.busy());
         dock.button(3 * column, y, column, "Redo", {control_kind::assets_redo, {}},
                     !repository_.busy());
+        if (shader)
+        {
+            dock.button(4 * column, y, column, "Refresh", {control_kind::assets_refresh, {}},
+                        !repository_.busy());
+            dock.plan.controls.back().help = "Validate the saved shader source for preview";
+        }
+
         y += row_height;
     }
 
