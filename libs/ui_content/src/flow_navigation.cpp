@@ -320,6 +320,22 @@ bool flow_manager::impl::plan(const detail::flow_command& command)
         return false;
     }
 
+    for (auto entry = command.entry; entry;)
+    {
+        const auto& destination = graph.screens.at(*entry);
+        const auto owner = region(destination.region);
+        const auto& scope = graph.regions.at(owner);
+        auto& stack = next.stacks.at(owner);
+        const bool overlay = destination.asset.type == assets::asset_type::popup;
+        if (overlay)
+        {
+            stack.push_back({screen(scope.initial)});
+        }
+
+        stack.push_back({*entry, overlay});
+        entry = scope.owner.empty() ? std::nullopt : std::optional{screen(scope.owner)};
+    }
+
     populate(next.stacks, root);
     const auto shown = visible(next.stacks);
     if (shown.size() > 32)

@@ -19,7 +19,8 @@ struct point
 class workspace
 {
   public:
-    explicit workspace(session& owner);              ///< Owner must outlive the tool.
+    /// @brief Borrow one session and optionally inject a deterministic identity scope.
+    explicit workspace(session& owner, const std::string& identity_scope = {});
     [[nodiscard]] session& edit() const;             ///< Enforce the session's thread affinity.
     void select(item_ref item, bool extend = false); ///< Transient bounded multi-selection.
     [[nodiscard]] std::vector<item_ref> selection() const;    ///< Prune removed items after undo.
@@ -28,16 +29,21 @@ class workspace
     void move_by(point delta);          ///< Replace graph-space displacement from gesture origin.
     void end_move(bool cancel = false); ///< One revision on release, none on cancel.
     void pan(point delta);              ///< View-only movement does not dirty the document.
-    void zoom_at(double factor, point anchor);       ///< Keep the anchor's graph coordinate fixed.
-    [[nodiscard]] point to_graph(point view) const;  ///< Inverse view transform.
-    [[nodiscard]] point to_view(point graph) const;  ///< Forward view transform.
-    [[nodiscard]] double zoom() const;               ///< Bounded scale from 0.25 to 4.
+    void zoom_at(double factor, point anchor);      ///< Keep the anchor's graph coordinate fixed.
+    void fit(point viewport);                       ///< Center screen geometry without an edit.
+    [[nodiscard]] point to_graph(point view) const; ///< Inverse view transform.
+    [[nodiscard]] point to_view(point graph) const; ///< Forward view transform.
+    [[nodiscard]] double zoom() const;              ///< Bounded scale from 0.25 to 4.
+    [[nodiscard]] std::string allocate_id(std::string_view prefix); ///< Never recycle tool IDs.
+    [[nodiscard]] std::string caption(const item_ref& item) const;  ///< Effective display label.
     void add_region(ui_content::flow_region region); ///< Add an editable region declaration.
     void add_screen(ui_content::flow_screen screen, point at,
-                    std::string label = {});            ///< Reject incompatible asset kinds.
-    void connect(ui_content::flow_transition route);    ///< Stable ID, same-region permissions.
-    void update_region(ui_content::flow_region region); ///< Preserve region identity.
-    void update_screen(ui_content::flow_screen screen); ///< Preserve node identity.
+                    std::string label = {});         ///< Reject incompatible asset kinds.
+    void connect(ui_content::flow_transition route); ///< Stable ID, same-region permissions.
+    void connect_screens(std::string_view from, std::string_view to); ///< Default typed route.
+    void rekey_screen(std::string_view id, std::string key);   ///< Unassociated draft screen only.
+    void update_region(ui_content::flow_region region);        ///< Preserve region identity.
+    void update_screen(ui_content::flow_screen screen);        ///< Preserve node identity.
     void update_transition(ui_content::flow_transition route); ///< Preserve route identity.
     void rename(item_ref item, std::string label); ///< Captions never rename references.
     void erase_selection(); ///< Remove selected declarations and dependent links atomically.
@@ -51,5 +57,12 @@ class workspace
     double zoom_ = 1;                ///< Finite bounded scale.
     point delta_{};                  ///< Pending graph-space displacement.
     std::uint64_t gesture_ = 0;      ///< Exact source revision, zero when idle.
+    std::string identity_scope_;     ///< Unique across independent authoring sessions.
+    std::uint64_t next_ = 1;         ///< Monotonic tool-local identity sequence.
 };
+
+/// @brief Operations taking an explicit destination.
+[[nodiscard]] bool targets_screen(ui_content::flow_operation operation);
+/// @brief Short human-readable operation vocabulary shared by graph and Inspector.
+[[nodiscard]] std::string_view operation_name(ui_content::flow_operation operation);
 } // namespace atlas::editor_flow

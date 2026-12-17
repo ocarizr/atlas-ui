@@ -2,6 +2,7 @@
 #include "flow_panel.hpp"
 #include "palette_authoring.hpp"
 #include <algorithm>
+#include <set>
 
 namespace atlas::editor
 {
@@ -56,9 +57,19 @@ bool flow_panel::preview_command(std::string_view action)
     }
 
     const auto operation = action.substr(8);
-    if (operation == "apply")
+    if (operation == "apply" || operation == "play")
     {
         apply_preview();
+    }
+    else if (operation == "apply-selected")
+    {
+        const auto selected = tool_.selection();
+        if (selected.size() != 1 || selected.front().kind != editor_flow::item_kind::screen)
+        {
+            throw std::invalid_argument("Select one screen to start the Flow preview");
+        }
+
+        apply_preview(selected.front().id);
     }
     else if (operation == "graph")
     {
@@ -73,7 +84,7 @@ bool flow_panel::preview_command(std::string_view action)
     {
         preview_visible_ = true;
     }
-    else if (operation == "stop")
+    else if (operation == "stop" || operation == "stop-ribbon")
     {
         preview_->stop();
         preview_quads_.clear();
@@ -103,13 +114,8 @@ bool flow_panel::preview_command(std::string_view action)
 }
 
 /// @brief Snapshot current graph/catalog/registrations once, outside per-frame dispatch.
-void flow_panel::apply_preview()
+void flow_panel::apply_preview(std::string entry)
 {
-    if (preview_->applying())
-    {
-        preview_->cancel();
-    }
-
     const auto mount = preview_mount_ ? preview_mount_() : preview_storage_;
     if (!mount)
     {
@@ -146,19 +152,21 @@ void flow_panel::apply_preview()
         std::make_shared<const std::vector<scripting::source_asset>>(preview_sources_);
     const auto modules =
         std::make_shared<const std::vector<scripting::callable_module>>(preview_modules_);
-    preview_->apply(candidate, std::move(loader),
-                    [sources, modules](auto& scripts)
-                    {
-                        for (const auto& source : *sources)
-                        {
-                            scripts.register_source(source);
-                        }
+    preview_->apply(
+        candidate, std::move(loader),
+        [sources, modules](auto& scripts)
+        {
+            for (const auto& source : *sources)
+            {
+                scripts.register_source(source);
+            }
 
-                        for (const auto& module : *modules)
-                        {
-                            scripts.load_callable_module(module);
-                        }
-                    });
+            for (const auto& module : *modules)
+            {
+                scripts.load_callable_module(module);
+            }
+        },
+        std::move(entry));
     preview_visible_ = true;
 }
 
@@ -167,7 +175,7 @@ bool flow_panel::pump_preview(std::span<const input::event> events, float densit
                               ui::accessibility_frame* accessibility,
                               const ui::accessible_text& resolve)
 {
-    if (!visible || !preview_visible_ || !preview_ || preview_bounds_.width <= 0)
+    if (!visible || !preview_visible_ || !preview_active() || preview_bounds_.width <= 0)
     {
         preview_tick_ = {};
         return false;
@@ -212,41 +220,31 @@ bool flow_panel::pump_preview(std::span<const input::event> events, float densit
     return true;
 }
 
-/// @brief Bounded diagnostics use the same Atlas controls as every other editor panel.
-void flow_panel::append_preview(panel_plan& plan)
+/// @brief Summarize the current presentation, history and most recent guard outcomes.
+std::vector<std::string> flow_panel::preview_observations() const
 {
-    const auto bounds = plan.preview;
-    preview_bounds_ = {bounds.x + 4, bounds.y + 54, std::max(1.F, bounds.width - 256),
-                       std::max(1.F, bounds.height - 80)};
-    plan.flow_preview = preview_quads_;
-    const std::array actions{"graph", "apply", "restart", "cancel", "stop", "next-route", "route"};
-    const std::array titles{"Graph", "Apply",      "Restart",       "Cancel load",
-                            "Stop",  "Next route", "Traverse route"};
-    const auto width = std::max(1.F, (bounds.width - 8) / 7 - 4);
-    for (std::size_t i = 0; i < actions.size(); ++i)
-    {
-        plan.controls.push_back(
-            {{bounds.x + 4 + static_cast<float>(i) * (width + 4), bounds.y, width, 23},
-             {0.14F, 0.21F, 0.30F, 1},
-             titles[i],
-             {control_kind::flow, "preview:" + std::string{actions[i]}}});
-    }
-
     std::vector<std::string> rows;
-    constexpr std::array states{"Idle", "Loading", "Published", "Rejected", "Failed"};
-    rows.push_back("State: " +
-                   std::string{states.at(static_cast<std::size_t>(preview_->status()))});
+    rows.push_back(preview_->applying()  ? "Validating draft"
+                   : preview_->running() ? "Running snapshot"
+                                         : "Preview stopped");
     const auto routes = preview_->routes();
     if (!routes.empty())
     {
-        rows.push_back("Selected: " + routes[preview_route_ % routes.size()]);
+        rows.push_back("Test route: " + routes[preview_route_ % routes.size()]);
     }
 
-    rows.push_back("Route: " + std::string{preview_->active_route()});
+    if (!preview_->active_route().empty())
+    {
+        rows.push_back("Last route: " + std::string{preview_->active_route()});
+    }
+
     for (const auto& item : preview_->presentation())
     {
         rows.push_back(item.region + ": " + item.screen + (item.popup ? " [popup]" : ""));
-        rows.push_back("Focus: " + item.focus + (item.input ? " | input" : " | suspended"));
+        if (!item.focus.empty() || !item.input)
+        {
+            rows.push_back(item.input ? "Focus: " + item.focus : "Input suspended");
+        }
     }
 
     for (const auto& [region, entries] : preview_->history())
@@ -260,13 +258,55 @@ void flow_panel::append_preview(panel_plan& plan)
         rows.push_back(std::move(text));
     }
 
-    for (const auto& [edge, allowed] : preview_->conditions())
+    const auto conditions = preview_->conditions();
+    std::set<std::string_view> shown;
+    for (auto it = conditions.rbegin(); it != conditions.rend(); ++it)
     {
-        rows.push_back(edge + (allowed ? " allowed" : " blocked"));
+        const auto& [edge, allowed] = *it;
+        if (shown.insert(edge).second)
+        {
+            rows.push_back(edge + (allowed ? " allowed" : " blocked"));
+        }
     }
 
-    rows.push_back("Traversal uses real guards");
-    rows.push_back("Graph paths are structural");
+    return rows;
+}
+
+/// @brief Bounded diagnostics use the same Atlas controls as every other editor panel.
+void flow_panel::append_preview(panel_plan& plan)
+{
+    const auto bounds = plan.preview;
+    preview_bounds_ = {bounds.x + 4, bounds.y + 54, std::max(1.F, bounds.width - 256),
+                       std::max(1.F, bounds.height - 80)};
+    plan.flow_preview = preview_quads_;
+    const std::array actions{"graph", "apply", "restart", "cancel", "stop", "next-route", "route"};
+    const std::array titles{"Graph", "Apply entry", "Restart",       "Cancel load",
+                            "Stop",  "Next route",  "Traverse route"};
+    const auto width = std::max(1.F, (bounds.width - 8) / 7 - 4);
+    for (std::size_t i = 0; i < actions.size(); ++i)
+    {
+        plan.controls.push_back(
+            {{bounds.x + 4 + static_cast<float>(i) * (width + 4), bounds.y, width, 23},
+             {0.14F, 0.21F, 0.30F, 1},
+             titles[i],
+             {control_kind::flow, "preview:" + std::string{actions[i]}}});
+        if (i == 2 || i >= 5)
+        {
+            plan.controls.back().enabled = preview_->running();
+        }
+
+        if (i == 3)
+        {
+            plan.controls.back().enabled = preview_->applying();
+        }
+
+        if (i == 4)
+        {
+            plan.controls.back().enabled = preview_->running() || preview_->applying();
+        }
+    }
+
+    const auto rows = preview_observations();
     const auto count = static_cast<std::size_t>(std::max(1.F, bounds.height - 110) / 23);
     for (std::size_t i = 0; i < std::min(count, rows.size()); ++i)
     {

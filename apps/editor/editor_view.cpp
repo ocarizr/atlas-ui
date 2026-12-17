@@ -249,6 +249,25 @@ void editor_view::bind_assets(asset_repository& repository, std::filesystem::pat
     {
         return mount_editor_assets(repository, root, *workers, sinks);
     };
+    impl_->flow_draft_mount = [&repository, root, state = impl_.get()]
+    {
+        return mount_editor_assets(
+            repository, root, state->jobs, state->sinks, nullptr,
+            [state](const std::filesystem::path& path) -> const ui_content::document*
+            {
+                if (state->workspace)
+                {
+                    return state->workspace->draft_for(path);
+                }
+
+                if (state->session().dirty() && state->path() == path)
+                {
+                    return &state->session().document();
+                }
+
+                return nullptr;
+            });
+    };
     impl_->project_palettes = std::make_unique<palette_panel>(
         make_project_palette_services(
             repository, root, impl_->jobs, impl_->sinks,
@@ -319,7 +338,7 @@ void editor_view::bind_flow_preview(std::shared_ptr<streaming::catalog_streamer>
     }
 
     impl_->flow->bind_preview_palette(impl_->session().palette_context());
-    impl_->flow->preview_mount_factory(impl_->flow_mount);
+    impl_->flow->preview_mount_factory(impl_->flow_draft_mount);
 }
 
 /// @brief The workspace remains the sole owner of documents as selection changes.

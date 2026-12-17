@@ -9,9 +9,10 @@ namespace atlas::editor_flow
 namespace
 {
 /// @brief Resolve a declaration by persistent ID, never by vector offset.
-template <class T> auto& require(std::vector<T>& values, std::string_view id)
+template <class T> auto& require(T& values, std::string_view id)
 {
-    const auto found = std::ranges::find(values, id, &T::id);
+    using record = typename std::remove_cv_t<T>::value_type; ///< Stored declaration.
+    const auto found = std::ranges::find(values, id, &record::id);
     if (found == values.end())
     {
         throw std::invalid_argument("Unknown Flow item: " + std::string{id});
@@ -49,10 +50,7 @@ void compatible(const document& source, const ui_content::flow_screen& node)
 void route_shape(document& source, const ui_content::flow_transition& route)
 {
     const auto& from = require(source.graph.screens, route.from);
-    const bool target = route.operation == ui_content::flow_operation::push ||
-                        route.operation == ui_content::flow_operation::replace ||
-                        route.operation == ui_content::flow_operation::overlay;
-    if (target)
+    if (targets_screen(route.operation) && !route.to.empty())
     {
         const auto& to = require(source.graph.screens, route.to);
         if (from.region != to.region)
@@ -66,6 +64,45 @@ void route_shape(document& source, const ui_content::flow_transition& route)
     }
 }
 } // namespace
+
+/// @brief Identify operations carrying a forward destination.
+bool targets_screen(ui_content::flow_operation operation)
+{
+    using enum ui_content::flow_operation;
+    return operation == push || operation == replace || operation == overlay;
+}
+
+/// @brief Provide the same route vocabulary in the canvas and Inspector.
+std::string_view operation_name(ui_content::flow_operation operation)
+{
+    constexpr std::array names{"Open with history", "Replace", "Close top", "History Back",
+                               "Open popup",        "Reload",  "Exit menu", "Close popup"};
+    return names.at(static_cast<std::size_t>(operation));
+}
+
+/// @brief Resolve semantic overrides and dynamic destination captions.
+std::string workspace::caption(const item_ref& item) const
+{
+    const auto& source = owner_.current();
+    const auto metadata = std::ranges::find(source.layout, item, &item_layout::item);
+    if (metadata != source.layout.end() && !metadata->label.empty())
+    {
+        return metadata->label;
+    }
+
+    if (item.kind == item_kind::transition)
+    {
+        const auto& route = require(source.graph.transitions, item.id);
+        if (targets_screen(route.operation) && !route.to.empty())
+        {
+            return caption({item_kind::screen, route.to});
+        }
+
+        return std::string{operation_name(route.operation)};
+    }
+
+    return item.id;
+}
 
 /// @brief Unresolved initial/host values remain editable, but declaration identities stay unique.
 void workspace::add_region(ui_content::flow_region region)
@@ -91,9 +128,89 @@ void workspace::add_screen(ui_content::flow_screen screen, point at, std::string
 void workspace::connect(ui_content::flow_transition route)
 {
     auto source = owner_.current();
+    if (targets_screen(route.operation) && route.to.empty())
+    {
+        throw std::invalid_argument("The Flow route needs a destination");
+    }
+
     route_shape(source, route);
     source.graph.transitions.push_back(std::move(route));
     owner_.apply(std::move(source));
+}
+
+/// @brief Create a stable route using the target's presentation contract.
+void workspace::connect_screens(std::string_view from, std::string_view to)
+{
+    const auto& screens = owner_.current().graph.screens;
+    const auto& target = require(screens, to);
+    if (from == to || require(screens, from).region != target.region)
+    {
+        throw std::invalid_argument("Connect to a different screen in the same region");
+    }
+
+    auto operation = ui_content::flow_operation::push;
+    if (target.asset.type == assets::asset_type::popup)
+    {
+        operation = ui_content::flow_operation::overlay;
+    }
+    else if (target.asset.type == assets::asset_type::submenu)
+    {
+        operation = ui_content::flow_operation::replace;
+    }
+
+    const auto id = allocate_id("route_");
+    connect({id, std::string{from}, std::string{to}, operation});
+    select({item_kind::transition, id});
+}
+
+/// @brief Update internal references before assigning a UI asset.
+void workspace::rekey_screen(std::string_view id, std::string key)
+{
+    auto source = owner_.current();
+    auto& screen = require(source.graph.screens, id);
+    if (screen.asset.id != assets::asset_id{})
+    {
+        throw std::invalid_argument("Set the screen key before associating a UI asset");
+    }
+
+    screen.id = key;
+    for (auto& region : source.graph.regions)
+    {
+        if (region.initial == id)
+        {
+            region.initial = key;
+        }
+
+        if (region.owner == id)
+        {
+            region.owner = key;
+        }
+    }
+
+    for (auto& route : source.graph.transitions)
+    {
+        if (route.from == id)
+        {
+            route.from = key;
+        }
+
+        if (route.to == id)
+        {
+            route.to = key;
+        }
+    }
+
+    for (auto& layout : source.layout)
+    {
+        if (layout.item == item_ref{item_kind::screen, std::string{id}})
+        {
+            layout.item.id = key;
+        }
+    }
+
+    source.selection = {item_kind::screen, key};
+    owner_.apply(std::move(source));
+    select({item_kind::screen, std::move(key)});
 }
 
 /// @brief Region ownership and host-element names are independent editable fields.
@@ -134,7 +251,8 @@ void workspace::rename(item_ref item, std::string label)
     auto found = std::ranges::find(source.layout, item, &item_layout::item);
     if (found == source.layout.end())
     {
-        source.layout.push_back({std::move(item), std::move(label), 0, 0});
+        const auto initial = position(item);
+        source.layout.push_back({std::move(item), std::move(label), initial.x, initial.y});
     }
     else
     {

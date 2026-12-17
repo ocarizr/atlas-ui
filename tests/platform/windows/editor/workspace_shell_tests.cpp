@@ -800,7 +800,9 @@ TEST_F(workspace_shell_test, SavesTheExplicitFlowOwner)
             << label;
     }
 
-    EXPECT_NE(std::ranges::find(graph_nodes, "Connect", &accessibility::node::name),
+    EXPECT_NE(std::ranges::find(graph_nodes, "Add node", &accessibility::node::name),
+              graph_nodes.end());
+    EXPECT_EQ(std::ranges::find(graph_nodes, "Content Browser", &accessibility::node::name),
               graph_nodes.end());
     EXPECT_EQ(std::ranges::count(graph_nodes, "Save test_flow", &accessibility::node::name), 1);
     invoke("Save test_flow");

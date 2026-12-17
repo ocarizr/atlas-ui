@@ -81,11 +81,14 @@ locate_content_folder(const std::filesystem::path& root, std::string_view folder
 [[nodiscard]] std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const assets::catalog& catalog, const std::filesystem::path& root,
                     jobs::job_system& jobs, const diagnostics::services& sinks);
-/// @brief Snapshot a repository using its configured project roots when available.
+/// @brief Look up an open UI document by authorized source path.
+using ui_draft_lookup = std::function<const ui_content::document*(const std::filesystem::path&)>;
+
+/// @brief Snapshot the saved catalog and any supplied open drafts.
 [[nodiscard]] std::shared_ptr<streaming::catalog_streamer>
 mount_editor_assets(const asset_repository& repository, const std::filesystem::path& legacy_root,
                     jobs::job_system& jobs, const diagnostics::services& sinks,
-                    const assets::catalog* candidate = nullptr);
+                    const assets::catalog* candidate = nullptr, const ui_draft_lookup& drafts = {});
 /// @brief The host preflights views, invokes persistence, then installs the selected context.
 using palette_activation =
     std::function<void(std::shared_ptr<const ui::palette>, const std::function<void()>&)>;

@@ -249,7 +249,9 @@ class editor_view::impl
         assets;                  ///< Browser state references the host's durable repository.
     ui::layout_rect tool_bounds; ///< Last arranged contribution viewport.
     std::function<std::shared_ptr<streaming::catalog_streamer>()>
-        flow_mount;                   ///< Current catalog snapshot factory.
+        flow_mount; ///< Current catalog snapshot factory.
+    /// @brief Snapshot the participating UI drafts when Flow applies.
+    std::function<std::shared_ptr<streaming::catalog_streamer>()> flow_draft_mount;
     ui::drag_drop_session drag;       ///< One native-window interaction domain across panels.
     std::uint64_t input_frame = 0;    ///< Domain identity is independent of panel reconstruction.
     std::unique_ptr<flow_panel> flow; ///< Optional persistent Atlas graph tool.

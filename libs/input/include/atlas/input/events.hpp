@@ -50,9 +50,10 @@ enum class event_kind : std::uint8_t
 
 namespace pointer_control
 {
-inline constexpr std::uint32_t primary = 1;  ///< Primary button control.
-inline constexpr std::uint32_t position = 2; ///< Absolute position vector.
-inline constexpr std::uint32_t wheel = 3;    ///< Transient two-axis wheel, never a held control.
+inline constexpr std::uint32_t primary = 1;   ///< Primary button control.
+inline constexpr std::uint32_t position = 2;  ///< Absolute position vector.
+inline constexpr std::uint32_t wheel = 3;     ///< Transient two-axis wheel, never a held control.
+inline constexpr std::uint32_t secondary = 4; ///< Secondary button for context actions.
 } // namespace pointer_control
 
 struct event

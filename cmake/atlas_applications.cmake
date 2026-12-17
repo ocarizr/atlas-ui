@@ -1,6 +1,6 @@
 option(ATLAS_PROTECT_EXECUTABLES "Apply Windows shipping executable protection during validation" OFF)
 
-set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_commands.cpp apps/editor/flow_panel_bindings.cpp
+set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_view.cpp apps/editor/flow_panel_commands.cpp apps/editor/flow_panel_bindings.cpp
     apps/editor/flow_panel_inspector.cpp apps/editor/flow_panel_conditions.cpp apps/editor/flow_panel_events.cpp
     apps/editor/flow_preview.cpp)
 set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp

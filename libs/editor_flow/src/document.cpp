@@ -164,9 +164,14 @@ void validate(const document& source)
 document import_runtime(std::string id, ui_content::xml_source source)
 {
     document result{std::move(id), ui_content::parse_flow_xml(source), {}, {}};
-    for (const auto& screen : result.graph.screens)
+    for (std::size_t i = 0; i < result.graph.screens.size(); ++i)
     {
-        result.layout.push_back({{item_kind::screen, screen.id}, screen.id, 0, 0});
+        const auto& screen = result.graph.screens[i];
+        const auto row = i / 3;
+        result.layout.push_back({{item_kind::screen, screen.id},
+                                 screen.id,
+                                 24 + static_cast<double>(i % 3) * 245,
+                                 24 + static_cast<double>(row) * 104});
     }
 
     validate(result);

@@ -8,6 +8,7 @@
 #include <atlas/editor_flow/inspector.hpp>
 #include <atlas/editor_flow/persistence.hpp>
 #include <atlas/editor_flow/preview.hpp>
+#include <atlas/input/text_entry.hpp>
 #include <map>
 
 namespace atlas::editor
@@ -27,7 +28,8 @@ class flow_panel
                 bool show_history = true);                         ///< Render graph and Inspector.
     bool input(std::span<const input::event> events, float scale); ///< Owner input, no native SDK.
     bool execute(const control_action& command, document_session& ui); ///< Apply after callbacks.
-    void checkpoint(); ///< Preserve the graph independently from UI documents.
+    void checkpoint();          ///< Preserve the graph independently from UI documents.
+    void activate(bool active); ///< Cancel any canvas gesture when leaving Flow.
     void require_preview_palette(const ui::palette& candidate)
         const; ///< Reject incompatible swaps while a preview is active.
     void bind_preview_palette(std::shared_ptr<ui::palette_context>
@@ -45,6 +47,24 @@ class flow_panel
     bool visible = false; ///< Explicit graph/normal-UI workspace switch.
     [[nodiscard]] const editor_flow::session& history() const; ///< Explicit graph history owner.
 
+    /// @brief Report whether the host attached preview storage.
+    [[nodiscard]] bool has_preview() const noexcept
+    {
+        return preview_ != nullptr;
+    }
+
+    /// @brief Report a pending candidate or installed preview.
+    [[nodiscard]] bool preview_active() const
+    {
+        return preview_ && (preview_->running() || preview_->applying());
+    }
+
+    /// @brief Report whether the workspace displays the runtime surface.
+    [[nodiscard]] bool showing_preview() const noexcept
+    {
+        return preview_visible_;
+    }
+
     [[nodiscard]] std::string_view status() const noexcept
     {
         return status_;
@@ -58,11 +78,13 @@ class flow_panel
     }
 
   private:
-    void apply_preview(); ///< Build a private graph/catalog snapshot on explicit apply.
+    void apply_preview(std::string entry = {}); ///< Freeze the draft for the requested target.
     std::function<std::shared_ptr<streaming::catalog_streamer>()>
         preview_mount_;                            ///< Explicit mount snapshot factory.
     bool preview_command(std::string_view action); ///< Explicit apply/restart/cancel/stop/traverse.
     void append_preview(panel_plan& plan); ///< Atlas preview and bounded diagnostics controls.
+    /// @brief Read the current runtime observations for the panel.
+    [[nodiscard]] std::vector<std::string> preview_observations() const;
     using field_writer = std::function<void(std::string)>; ///< One validated inspector assignment.
     void inspect(std::vector<control>& rows,
                  const document_session& ui); ///< Materialize typed rows.
@@ -80,20 +102,34 @@ class flow_panel
     void inspect_conditions(std::vector<control>& rows, const std::string& route);
     /// @brief Bind supported control events to graph/registry-backed actions.
     void inspect_events(std::vector<control>& rows, const document_session& ui);
-    bool command(std::string_view action, document_session& ui);    ///< Graph vocabulary.
-    [[nodiscard]] std::string allocate_id(std::string_view prefix); ///< Collision-checked identity.
+    bool command(std::string_view action, document_session& ui); ///< Graph vocabulary.
     bool create_command(std::string_view action,
                         document_session& ui); ///< New nodes/regions/edges.
-    void choose_asset(); ///< Select an asset compatible with the active destination region.
+    /// @brief Search typed assets for the selected node.
+    void inspect_asset(std::vector<control>& rows, const ui_content::flow_screen& screen);
+    /// @brief Render the region ownership tree and its screens.
+    void append_outline(panel_plan& plan, ui::layout_rect area);
+    /// @brief Render the collapsible draft and preview observations.
+    void append_diagnostics(panel_plan& plan, ui::layout_rect area);
+    /// @brief Render graph and preview entry controls.
+    void append_toolbar(panel_plan& plan, bool show_history,
+                        std::span<const editor_flow::item_ref> selection);
     bool binding_command(std::string_view action,
                          document_session& ui);   ///< Commit UI binding edits.
     bool choice_command(std::string_view action); ///< Bounded typed route/callable choices.
     bool key_input(std::uint32_t key,
                    bool pressed); ///< Deferred inspector text and held modifiers.
-    void inspect_region(std::vector<control>& rows); ///< Region ownership and entry fields.
+    /// @brief Normalize pointer packets and consume graph chrome gestures.
+    bool pointer_input(input::event& event, float scale, const std::function<void()>& flush,
+                       bool& changed);
+    /// @brief Edit an entry and its owning region metadata.
+    void inspect_region(std::vector<control>& rows, const std::string& id);
     void inspect_screen(std::vector<control>& rows,
-                        const document_session& ui);     ///< Typed node fields.
-    void inspect_transition(std::vector<control>& rows); ///< Outgoing edge and decorator fields.
+                        const document_session& ui); ///< Typed node fields.
+    /// @brief Edit the selected route by its stable ID.
+    void inspect_transition(std::vector<control>& rows, const std::string& id);
+    /// @brief Edit a route's typed parameter guard.
+    void inspect_guard(std::vector<control>& rows, const ui_content::flow_transition& edge);
     /// @brief Leaf context and exact scalar argument controls.
     void inspect_condition_values(std::vector<control>& rows, const std::string& route,
                                   const editor_flow::authored_condition& node,
@@ -112,21 +148,24 @@ class flow_panel
     std::map<std::string, std::pair<std::string, field_writer>>
         fields_;                      ///< Current inspector rows.
     std::string editing_;             ///< Active field key, empty outside text entry.
-    std::string text_;                ///< Uncommitted bounded text.
+    input::text_entry text_{4096};    ///< Uncommitted bounded Unicode draft.
     std::string status_;              ///< Visible validation/storage error or successful operation.
     std::string region_ = "viewport"; ///< Destination region for node creation.
-    std::optional<assets::asset_ref> asset_; ///< Compatible selected destination asset.
-    std::string route_;     ///< Selected outgoing edge, independent of endpoint ambiguity.
-    std::string predicate_; ///< Selected condition descriptor.
-    std::string
-        identity_scope_;     ///< Fresh authoring namespace prevents deleted-ID reuse after reopen.
-    std::uint64_t next_ = 1; ///< Generated suffix, collision checked against existing IDs.
-    std::size_t page_ = 0;   ///< Bounded inspector page.
-    ui::layout_rect graph_bounds_{};              ///< Current clipped canvas viewport.
-    application::ui_input_batch bridge_{nullptr}; ///< Reused portable physical-input adapter.
-    bool extend_ = false;                         ///< Held multiselect modifier (M).
-    bool pan_ = false;                            ///< Held explicit pan modifier (Space).
-    std::optional<std::string> region_selection_; ///< Region inspector selection.
+    std::string asset_query_;         ///< Last committed typed asset filter for the selected node.
+    std::string predicate_;           ///< Selected condition descriptor.
+    std::size_t page_ = 0;            ///< Bounded inspector page.
+    std::size_t outline_page_ = 0;    ///< Bounded region outline page.
+    std::vector<editor_flow::item_ref> inspected_; ///< Last contextual selection.
+    ui::layout_rect graph_bounds_{};               ///< Current clipped canvas viewport.
+    ui::layout_rect context_bounds_{};             ///< Visible graph context menu hit area.
+    std::optional<editor_flow::point> context_at_; ///< Logical graph context anchor.
+    application::ui_input_batch bridge_{nullptr};  ///< Reused portable physical-input adapter.
+    bool extend_ = false;                          ///< Held multiselect modifier (M).
+    bool pan_ = false;                             ///< Held explicit pan modifier (Space).
+    bool diagnostics_open_ = false;                ///< Collapsible validation and preview status.
+    bool control_held_ = false;                    ///< Text selection shortcuts.
+    bool operation_open_ = false;                  ///< Explicit edge operation choices.
+    bool asset_open_ = false;                      ///< Typed association picker expanded.
     std::shared_ptr<streaming::catalog_streamer>
         preview_storage_;                                       ///< Retained exact catalog mount.
     std::shared_ptr<std::pmr::memory_resource> preview_memory_; ///< Shared project allocator.

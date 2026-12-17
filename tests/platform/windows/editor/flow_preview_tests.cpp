@@ -1,5 +1,10 @@
 /** @file @brief The native editor composes an isolated Atlas Flow preview from a typed mount. */
+#include "../../../../libs/platform/windows/editor/asset_acquisition.hpp"
 #include "../../../editor_flow/fixture.hpp"
+#include "../../../streaming/temporary_assets.hpp"
+#include "asset_files.hpp"
+#include "document_file.hpp"
+#include "editor_view.hpp"
 #include "flow_panel.hpp"
 #include "palette_authoring.hpp"
 #include <chrono>
@@ -8,6 +13,51 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Freeze an unsaved catalog-backed UI document without editing its file or its owner.
+TEST(flow_editor_preview, DraftMountRetainsUnsavedUiBytesWithoutCatalogWrites)
+{
+    streaming::tests::temporary_assets files;
+    jobs::job_system jobs{1};
+    const auto root = files.path().parent_path() / "content";
+    auto repository = open_asset_repository(root, jobs, {});
+    const std::string saved_xml = "<ui version='2' kind='menu'><element id='root'/></ui>";
+    const auto bytes =
+        std::make_shared<const streaming::asset_bytes>(saved_xml.begin(), saved_xml.end());
+    const assets::source_locator locator{"menu", "home.xml"};
+    const auto ref = repository->write_authored(locator, assets::asset_type::menu,
+                                                {bytes, {}, asset_source_hash(*bytes)});
+    const auto source = repository->locate(locator);
+    const auto catalog = repository->snapshot().document();
+    auto saved_mount = mount_editor_assets(*repository, root, jobs, {});
+    document_workspace workspace{{*saved_mount}, make_document_storage(jobs, {})};
+    const auto tab = workspace.open(source);
+    auto& author = workspace.active();
+    ASSERT_TRUE(author.edit_element("root",
+                                    [](auto& element)
+                                    {
+                                        element.caption = "First draft";
+                                    }));
+    const auto mount = mount_editor_assets(*repository, root, jobs, {}, nullptr,
+                                           [&](const auto& path)
+                                           {
+                                               return workspace.draft_for(path);
+                                           });
+    ASSERT_TRUE(author.edit_element("root",
+                                    [](auto& element)
+                                    {
+                                        element.caption = "Later edit";
+                                    }));
+
+    EXPECT_EQ(ui_content::load(ref, {*mount}).elements.front().caption, "First draft");
+    EXPECT_EQ(ui_content::load(ref, {*saved_mount}).elements.front().caption, "");
+    EXPECT_EQ(workspace.active_id(), tab);
+    EXPECT_TRUE(author.dirty());
+    EXPECT_TRUE(author.can_undo());
+    EXPECT_EQ(repository->snapshot().document(), catalog);
+    EXPECT_EQ(read_editor_source(source, jobs, {}), saved_xml);
+    EXPECT_FALSE(std::filesystem::exists(recovery_path(source)));
+}
+
 /// @brief Real panel commands publish runtime packets without modifying either authored document.
 TEST(flow_editor_preview, AppliesGraphThroughSharedStreamerAndKeepsUiAuthoringIndependent)
 {
@@ -81,5 +131,56 @@ TEST(flow_editor_preview, AppliesGraphThroughSharedStreamerAndKeepsUiAuthoringIn
     panel.append(plan, layout, paint, ui);
     ASSERT_TRUE(plan.flow_preview.has_value());
     EXPECT_TRUE(plan.flow_preview.value_or(std::vector<ui::paint_quad>{}).empty());
+}
+
+/// @brief A preview tick between physical press and release preserves toolbar capture.
+TEST(flow_editor_preview, RunningPreviewKeepsChromeCaptureUntilStopRelease)
+{
+    streaming::tests::temporary_assets files;
+    jobs::job_system jobs{1};
+    const auto root = files.path().parent_path() / "content";
+    auto repository = open_asset_repository(root, jobs, {});
+    const std::string xml = "<ui version='2' kind='menu'><element id='root'/></ui>";
+    const auto bytes = std::make_shared<const streaming::asset_bytes>(xml.begin(), xml.end());
+    auto source = editor_flow::tests::example();
+    source.graph.screens.front().asset = repository->write_authored(
+        {"menu", "home.xml"}, assets::asset_type::menu, {bytes, {}, asset_source_hash(*bytes)});
+    auto storage = mount_editor_assets(*repository, root, jobs, {});
+    document_session ui{new_document(), {*storage}};
+    editor_flow::tests::memory_storage persistence;
+    editor_flow::persistence graph{"flow.xml", source, persistence.adapter()};
+    editor_view view{ui, jobs, files.path(), {}};
+    view.bind_flow(graph, repository.get());
+    view.bind_flow_preview(storage);
+    const auto channel = std::make_shared<accessibility::channel>();
+    view.bind_accessibility(channel);
+    const window::window_state bounds{960, 540, 1};
+    const auto button = [](input::input_value position, float pressed)
+    {
+        return input::event{.device = {1, input::device_kind::pointer},
+                            .control = input::pointer_control::primary,
+                            .value = {pressed, 0},
+                            .position = position};
+    };
+    const auto click = [&](input::input_value position)
+    {
+        (void)view.snapshot(bounds, std::array{button(position, 1.F), button(position, 0.F)});
+    };
+    const auto stop_enabled = [&]
+    {
+        const auto tree = channel->read();
+        const auto found = std::ranges::find(tree->nodes(), "Stop", &accessibility::node::name);
+        return found != tree->nodes().end() && found->enabled;
+    };
+
+    (void)view.snapshot(bounds, {});
+    click({820, 524});
+    click({775, 18});
+    ASSERT_TRUE(stop_enabled());
+    (void)view.snapshot(bounds, std::array{button({600, 18}, 1.F)});
+    (void)view.snapshot(bounds, {});
+    (void)view.snapshot(bounds, std::array{button({600, 18}, 0.F)});
+    EXPECT_FALSE(stop_enabled());
+    EXPECT_TRUE(persistence.files.empty());
 }
 } // namespace atlas::editor::tests

@@ -2,8 +2,6 @@
 #include "flow_panel.hpp"
 #include "flow_values.hpp"
 #include <algorithm>
-#include <cctype>
-#include <random>
 
 namespace atlas::editor
 {
@@ -13,34 +11,28 @@ const editor_flow::session& flow_panel::history() const
     return document_.edit();
 }
 
-namespace
-{
-/// @brief A fresh 128-bit authoring scope keeps reopen/delete/new operations from recycling IDs.
-std::string fresh_identity_scope()
-{
-    std::random_device entropy;
-    assets::namespace_id value;
-    for (auto& byte : value.bytes)
-    {
-        byte = static_cast<std::uint8_t>(entropy());
-    }
-
-    value.bytes.front() |= 1;
-    return assets::format_namespace(value);
-}
-} // namespace
-
 /// @brief Borrow graph persistence and retain portable view/input and isolated registry state.
 flow_panel::flow_panel(editor_flow::persistence& document, diagnostics::services sinks,
                        asset_repository* repository,
                        std::shared_ptr<std::pmr::memory_resource> memory,
                        const std::string& identity_scope)
-    : document_{document}, tool_{document.edit()}, canvas_{tool_, sinks, memory},
-      sinks_{std::move(sinks)}, repository_{repository}, registry_{{}, std::move(memory), sinks_},
-      identity_scope_{identity_scope.empty()
-                          ? fresh_identity_scope()
-                          : assets::format_namespace(assets::parse_namespace(identity_scope))}
+    : document_{document}, tool_{document.edit(), identity_scope}, canvas_{tool_, sinks, memory},
+      sinks_{std::move(sinks)}, repository_{repository}, registry_{{}, std::move(memory), sinks_}
 {
+}
+
+/// @brief Cancel captured canvas edits before leaving the workspace.
+void flow_panel::activate(bool active)
+{
+    if (visible && !active)
+    {
+        canvas_.cancel_gesture();
+        context_at_.reset();
+        editing_.clear();
+        extend_ = pan_ = control_held_ = false;
+    }
+
+    visible = active;
 }
 
 /// @brief Discover descriptors from registered immutable sources without invoking behavior.
@@ -103,7 +95,8 @@ void flow_panel::field(std::vector<control>& rows, const std::string& key, std::
                        const std::string& value, field_writer write)
 {
     fields_.insert_or_assign(key, std::pair{value, std::move(write)});
-    button(rows, std::move(title) + ": " + value, "field:" + key);
+    button(rows, std::move(title) + ": " + (editing_ == key ? std::string{text_.value()} : value),
+           "field:" + key);
 }
 
 /// @brief Add an immediate bounded inspector mutation outside Atlas callbacks.
@@ -123,8 +116,9 @@ void flow_panel::edit_field(std::string_view key)
         throw std::invalid_argument("Inspector changed; select the field again");
     }
 
+    text_.begin(found->second.first);
+    text_.select_all();
     editing_ = key;
-    text_ = found->second.first;
 }
 
 /// @brief Keep failed text edits visible while preserving the previous valid source revision.
@@ -136,14 +130,19 @@ void flow_panel::commit_field()
         throw std::invalid_argument("Inspector field is no longer available");
     }
 
-    found->second.second(text_);
+    found->second.second(std::string{text_.value()});
     editing_.clear();
-    text_.clear();
 }
 
 /// @brief Stage bounded field text and modifier changes without entering Atlas callbacks.
 bool flow_panel::key_input(std::uint32_t key, bool pressed)
 {
+    if (key == static_cast<unsigned>(input::key::control))
+    {
+        control_held_ = pressed;
+        return false;
+    }
+
     bool changed = false;
     if (!pressed && key == 'M')
     {
@@ -157,6 +156,13 @@ bool flow_panel::key_input(std::uint32_t key, bool pressed)
 
     if (editing_.empty())
     {
+        if (pressed && key == static_cast<unsigned>(input::key::escape))
+        {
+            canvas_.cancel_gesture();
+            context_at_.reset();
+            return true;
+        }
+
         if (key == 'M')
         {
             extend_ = pressed;
@@ -179,32 +185,47 @@ bool flow_panel::key_input(std::uint32_t key, bool pressed)
             {
                 editing_.clear();
             }
-            else if (key == static_cast<unsigned>(input::key::backspace) ||
-                     key == static_cast<unsigned>(input::key::left))
+            else if (key == static_cast<unsigned>(input::key::backspace))
             {
-                if (!text_.empty())
-                {
-                    text_.pop_back();
-                }
+                text_.backspace();
+            }
+            else if (key == static_cast<unsigned>(input::key::erase))
+            {
+                text_.erase();
+            }
+            else if (control_held_ && key == 'A')
+            {
+                text_.select_all();
+            }
+            else if (key == static_cast<unsigned>(input::key::left))
+            {
+                text_.move(input::text_motion::left);
+            }
+            else if (key == static_cast<unsigned>(input::key::right))
+            {
+                text_.move(input::text_motion::right);
+            }
+            else if (key == static_cast<unsigned>(input::key::home))
+            {
+                text_.move(input::text_motion::start);
+            }
+            else if (key == static_cast<unsigned>(input::key::end))
+            {
+                text_.move(input::text_motion::end);
             }
             else if (key == static_cast<unsigned>(input::key::up) ||
                      key == static_cast<unsigned>(input::key::down))
             {
-                text_ =
-                    step_flow_number(text_, key == static_cast<unsigned>(input::key::up) ? 1 : -1);
-            }
-            else if (((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) &&
-                     text_.size() < 128)
-            {
-                text_.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(key))));
-            }
-            else if (key == static_cast<unsigned>(input::key::space) && text_.size() < 128)
-            {
-                text_ += '_';
+                if (editing_ != "asset_search")
+                {
+                    text_.begin(step_flow_number(
+                        text_.value(), key == static_cast<unsigned>(input::key::up) ? 1 : -1));
+                }
             }
         }
         catch (const std::exception& error)
         {
+            diagnostics_open_ = true;
             status_ = error.what();
             diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow", status_);
         }
@@ -213,6 +234,73 @@ bool flow_panel::key_input(std::uint32_t key, bool pressed)
     }
 
     return changed;
+}
+
+/// @brief Consume pointer commands owned by the graph chrome before Atlas dispatch.
+bool flow_panel::pointer_input(input::event& event, float scale, const std::function<void()>& flush,
+                               bool& changed)
+{
+    const auto inside = [](input::input_value point, ui::layout_rect rect)
+    {
+        return point.x >= rect.x && point.x < rect.x + rect.width && point.y >= rect.y &&
+               point.y < rect.y + rect.height;
+    };
+    event.position.x /= scale;
+    event.position.y /= scale;
+    if (event.kind == input::event_kind::pointer_motion)
+    {
+        event.value.x /= scale;
+        event.value.y /= scale;
+    }
+
+    if (event.kind == input::event_kind::pointer_scroll && editing_.empty() && !context_at_ &&
+        inside(event.position, graph_bounds_) && event.value.y != 0)
+    {
+        flush();
+        canvas_.cancel_gesture();
+        tool_.zoom_at(event.value.y < 0 ? 1.25 : 0.8,
+                      {event.position.x - graph_bounds_.x, event.position.y - graph_bounds_.y});
+        changed = true;
+        return true;
+    }
+
+    if (event.kind == input::event_kind::control_changed &&
+        event.control == input::pointer_control::secondary)
+    {
+        if (event.value.x == 0)
+        {
+            flush();
+            canvas_.cancel_gesture();
+            editing_.clear();
+            context_at_.reset();
+            if (inside(event.position, graph_bounds_))
+            {
+                context_at_ = editor_flow::point{event.position.x, event.position.y};
+            }
+
+            changed = true;
+        }
+
+        return true;
+    }
+
+    if (context_at_ && inside(event.position, context_bounds_))
+    {
+        return true;
+    }
+
+    if (event.kind == input::event_kind::control_changed &&
+        event.control == input::pointer_control::primary && event.value.x > 0)
+    {
+        changed |= context_at_.has_value();
+        context_at_.reset();
+        if (inside(event.position, graph_bounds_))
+        {
+            editing_.clear();
+        }
+    }
+
+    return false;
 }
 
 /// @brief Normalize physical coordinates once and route through persistent Atlas capture state.
@@ -229,35 +317,50 @@ bool flow_panel::input(std::span<const input::event> events, float scale)
     }
 
     bool changed = false;
+    const auto flush = [&]
+    {
+        try
+        {
+            changed |= canvas_.process(bridge_.values(), extend_, pan_);
+        }
+        catch (const std::exception& error)
+        {
+            status_ = error.what();
+            diagnostics_open_ = true;
+            changed = true;
+        }
+
+        bridge_.clear();
+    };
     bridge_.clear();
     for (auto event : events)
     {
         if (event.kind == input::event_kind::focus_lost ||
             event.kind == input::event_kind::source_reset)
         {
-            changed |= canvas_.process(bridge_.values(), extend_, pan_);
-            bridge_.clear();
-            extend_ = pan_ = false;
+            flush();
+            extend_ = pan_ = control_held_ = false;
             editing_.clear();
+            context_at_.reset();
+        }
+
+        if (event.kind == input::event_kind::text_input && !editing_.empty())
+        {
+            changed |= text_.append(event.control);
+            continue;
         }
 
         if (event.device.kind == input::device_kind::keyboard &&
             event.kind == input::event_kind::control_changed)
         {
-            changed |= canvas_.process(bridge_.values(), extend_, pan_);
-            bridge_.clear();
+            flush();
             changed |= key_input(event.control, event.value.x > 0);
         }
 
-        if (event.device.kind == input::device_kind::pointer)
+        if (event.device.kind == input::device_kind::pointer &&
+            pointer_input(event, scale, flush, changed))
         {
-            event.position.x /= scale;
-            event.position.y /= scale;
-            if (event.kind == input::event_kind::pointer_motion)
-            {
-                event.value.x /= scale;
-                event.value.y /= scale;
-            }
+            continue;
         }
 
         if (editing_.empty() || event.device.kind != input::device_kind::pointer)
@@ -266,7 +369,7 @@ bool flow_panel::input(std::span<const input::event> events, float scale)
         }
     }
 
-    changed |= canvas_.process(bridge_.values(), extend_, pan_);
+    flush();
     return changed;
 }
 
@@ -275,8 +378,7 @@ bool flow_panel::execute(const control_action& action, document_session& ui)
 {
     if (action.kind == control_kind::flow_toggle)
     {
-        editing_.clear();
-        visible = !visible;
+        activate(!visible);
         return true;
     }
 
@@ -288,6 +390,12 @@ bool flow_panel::execute(const control_action& action, document_session& ui)
     try
     {
         const diagnostics::operation_scope scope{sinks_, {"editor.flow.command", "editor.flow"}};
+        canvas_.cancel_gesture();
+        if (action.target != "context-screen")
+        {
+            context_at_.reset();
+        }
+
         status_.clear();
         if (!action.target.starts_with("field:"))
         {
@@ -315,6 +423,7 @@ bool flow_panel::execute(const control_action& action, document_session& ui)
     }
     catch (const std::exception& error)
     {
+        diagnostics_open_ = true;
         status_ = error.what();
         diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow", status_);
     }
@@ -322,87 +431,4 @@ bool flow_panel::execute(const control_action& action, document_session& ui)
     return true;
 }
 
-/// @brief Compose clipped graph paint and paginated Atlas inspector controls in logical DIPs.
-void flow_panel::append(panel_plan& plan, ui::layout_engine& layout, ui::paint_engine& paint,
-                        const document_session& ui, bool show_history)
-{
-    const auto bounds = plan.preview;
-    if (preview_visible_)
-    {
-        append_preview(plan);
-        return;
-    }
-
-    graph_bounds_ = {bounds.x + 4, bounds.y + 54, std::max(1.F, bounds.width - 256),
-                     std::max(1.F, bounds.height - 80)};
-    plan.tool = canvas_.arrange(graph_bounds_, layout, paint);
-    for (const auto& item : canvas_.labels())
-    {
-        if (item.bounds.width > 12 && item.bounds.height > 12)
-        {
-            plan.controls.push_back({item.bounds, {0, 0, 0, 0}, item.text});
-        }
-    }
-
-    const std::array actions{"screen", "region",  "connect", "delete", "save",  "undo",
-                             "redo",   "recover", "discard", "zoom+",  "zoom-", "preview:apply"};
-    const std::array titles{"Screen +",  "Region +", "Connect", "Delete",
-                            "Save Flow", "Undo",     "Redo",    "Recover",
-                            "Discard",   "Zoom +",   "Zoom -",  "Apply preview"};
-    const auto width = std::max(1.F, (bounds.width - 8) / 6 - 4);
-    std::size_t slot = 0;
-    for (std::size_t i = 0; i < actions.size(); ++i)
-    {
-        const auto action = std::string_view{actions[i]};
-        if (!show_history && (action == "save" || action == "undo" || action == "redo"))
-        {
-            continue;
-        }
-
-        const auto toolbar_row = slot / 6;
-        plan.controls.push_back({{bounds.x + 4 + static_cast<float>(slot % 6) * (width + 4),
-                                  bounds.y + static_cast<float>(toolbar_row) * 26, width, 23},
-                                 {0.14F, 0.21F, 0.30F, 1},
-                                 titles[i],
-                                 {control_kind::flow, actions[i]}});
-        ++slot;
-    }
-
-    fields_.clear();
-    std::vector<control> rows;
-    inspect(rows, ui);
-    const auto count =
-        std::max(std::size_t{1}, static_cast<std::size_t>(std::max(1.F, bounds.height - 116) / 25));
-    const auto pages = std::max(std::size_t{1}, (rows.size() + count - 1) / count);
-    page_ %= pages;
-    for (std::size_t i = page_ * count; i < std::min(rows.size(), (page_ + 1) * count); ++i)
-    {
-        rows[i].bounds = {bounds.x + bounds.width - 244,
-                          bounds.y + 54 + static_cast<float>(i % count) * 25, 240, 23};
-        plan.controls.push_back(std::move(rows[i]));
-    }
-
-    plan.controls.push_back(
-        {{bounds.x + bounds.width - 244, bounds.y + bounds.height - 54, 240, 23},
-         {0.14F, 0.21F, 0.30F, 1},
-         "Inspector page " + std::to_string(page_ + 1) + "/" + std::to_string(pages),
-         {control_kind::flow, "page"}});
-    plan.controls.push_back(
-        {{bounds.x + 4, bounds.y + bounds.height - 26, std::max(1.F, bounds.width - 8), 23},
-         {0, 0, 0, 0},
-         editing_.empty()
-             ? (status_.empty()
-                    ? "Drag nodes | M: multiselect | Space: pan | background: pan | XML draft"
-                    : status_)
-             : editing_ + ": " + text_ + " | Enter: apply, Esc: cancel, Space: underscore"});
-    if (preview_ && (preview_->running() || preview_->applying()))
-    {
-        plan.controls.back().bounds.width = std::max(1.F, bounds.width - 120);
-        plan.controls.push_back(
-            {{bounds.x + bounds.width - 112, bounds.y + bounds.height - 26, 108, 23},
-             {0.14F, 0.21F, 0.30F, 1},
-             "Resume preview",
-             {control_kind::flow, "preview:show"}});
-    }
-}
 } // namespace atlas::editor

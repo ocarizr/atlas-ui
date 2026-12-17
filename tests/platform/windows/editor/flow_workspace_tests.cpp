@@ -84,18 +84,18 @@ TEST_F(flow_workspace_test, GraphDragSaveUndoAndReopenUseIndependentDocument)
     const std::array drag{input::event{.device = {1, input::device_kind::pointer},
                                        .control = input::pointer_control::primary,
                                        .value = {1, 0},
-                                       .position = {40, 100}},
+                                       .position = {210, 100}},
                           input::event{.kind = input::event_kind::pointer_motion,
                                        .device = {1, input::device_kind::pointer},
-                                       .value = {80, 130}},
+                                       .value = {250, 130}},
                           input::event{.device = {1, input::device_kind::pointer},
                                        .control = input::pointer_control::primary,
-                                       .position = {80, 130}}};
+                                       .position = {250, 130}}};
     ASSERT_TRUE(view.snapshot(state, drag));
     EXPECT_DOUBLE_EQ(graph.edit().current().layout.front().x, 50);
     EXPECT_DOUBLE_EQ(graph.edit().current().layout.front().y, 50);
     EXPECT_FALSE(ui.dirty());
-    click(view, 670, 18); // Save Flow, independent from the toolbar's UI save.
+    click(view, 85, 44); // Save Flow, independent from the UI source.
     EXPECT_FALSE(graph.edit().dirty());
     editor_flow::persistence reopened{files.path(), make_flow_storage(jobs, {})};
     EXPECT_DOUBLE_EQ(reopened.edit().current().layout.front().x, 50);
@@ -135,8 +135,8 @@ TEST_F(flow_workspace_test, EventInspectorWritesUiOwnerAndPreservesGraphIdentity
     EXPECT_TRUE(ui.document().elements.back().events.empty());
 }
 
-/// @brief Modifier changes keep their order relative to pointer samples in the same native batch.
-TEST_F(flow_workspace_test, MultiselectAndConnectPreserveModifierOrdering)
+/// @brief Real physical input creates routes and opens the context menu in the actual workspace.
+TEST_F(flow_workspace_test, ConnectorAndContextMenuUseTheVisibleGraph)
 {
     editor_flow::document initial;
     initial.id = "test_flow";
@@ -150,22 +150,30 @@ TEST_F(flow_workspace_test, MultiselectAndConnectPreserveModifierOrdering)
     view.bind_flow(graph, nullptr, {}, "018d0b95cf2673c6a0d7dd8ce5d29b23");
     (void)view.snapshot(state, {});
     click(view, 820, 524);
-    click(view, 40, 100);
-    const std::array events{
-        input::event{.device = {2, input::device_kind::keyboard}, .control = 'M', .value = {1, 0}},
-        input::event{.device = {1, input::device_kind::pointer},
-                     .control = input::pointer_control::primary,
-                     .value = {1, 0},
-                     .position = {210, 100}},
-        input::event{.device = {1, input::device_kind::pointer},
-                     .control = input::pointer_control::primary,
-                     .position = {210, 100}},
-        input::event{.device = {2, input::device_kind::keyboard}, .control = 'M'}};
+    const std::array events{input::event{.device = {1, input::device_kind::pointer},
+                                         .control = input::pointer_control::primary,
+                                         .value = {1, 0},
+                                         .position = {336, 104}},
+                            input::event{.kind = input::event_kind::pointer_motion,
+                                         .device = {1, input::device_kind::pointer},
+                                         .value = {390, 104}},
+                            input::event{.device = {1, input::device_kind::pointer},
+                                         .control = input::pointer_control::primary,
+                                         .position = {390, 104}}};
     (void)view.snapshot(state, events);
-    click(view, 400, 18);
     ASSERT_EQ(graph.edit().current().graph.transitions.size(), 1U);
     EXPECT_EQ(graph.edit().current().graph.transitions.front().from, "home");
     EXPECT_EQ(graph.edit().current().graph.transitions.front().to, "other");
+    EXPECT_FALSE(ui.dirty());
+
+    const std::array context{input::event{.device = {1, input::device_kind::pointer},
+                                          .control = input::pointer_control::secondary,
+                                          .position = {410, 210}}};
+    (void)view.snapshot(state, context);
+    click(view, 460, 220);
+    ASSERT_EQ(graph.edit().current().graph.screens.size(), 3U);
+    EXPECT_DOUBLE_EQ(graph.edit().current().layout.back().y, 148);
+    EXPECT_FALSE(ui.dirty());
 }
 
 /// @brief Reopening a graph tool cannot recycle a deleted route/node identity from an older tool.

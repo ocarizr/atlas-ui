@@ -93,6 +93,48 @@ void collect_text(native_input_state& state, std::uint32_t unit) noexcept
     }
 }
 
+/// @brief Keep the primary capture lifecycle independent of secondary context input.
+void collect_pointer(native_input_state& state, const native_input_message& packet) noexcept
+{
+    const auto [handle, message, native_key, data] = packet;
+    auto& queue = state.buffer;
+    if (message == WM_RBUTTONDOWN || message == WM_RBUTTONUP)
+    {
+        const input_value position{static_cast<float>(static_cast<std::int16_t>(LOWORD(data))),
+                                   static_cast<float>(static_cast<std::int16_t>(HIWORD(data)))};
+        (void)queue.try_push({event_kind::control_changed,
+                              {2, device_kind::pointer},
+                              pointer_control::secondary,
+                              {message == WM_RBUTTONDOWN ? 1.F : 0.F, 0},
+                              0,
+                              position});
+        return;
+    }
+
+    const input_value position{static_cast<float>(static_cast<std::int16_t>(LOWORD(data))),
+                               static_cast<float>(static_cast<std::int16_t>(HIWORD(data)))};
+    const bool motion = message == WM_MOUSEMOVE;
+    const auto kind = motion ? event_kind::pointer_motion : event_kind::control_changed;
+    const auto control = motion ? pointer_control::position : pointer_control::primary;
+    const auto value = motion ? position : input_value{message == WM_LBUTTONDOWN ? 1.F : 0.F, 0};
+    (void)queue.try_push({kind, {2, device_kind::pointer}, control, value, 0, position});
+    if (message == WM_MOUSEMOVE && !state.tracking)
+    {
+        TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, handle, 0};
+        state.tracking = TrackMouseEvent(&tracking) != 0;
+    }
+
+    if (message == WM_LBUTTONDOWN)
+    {
+        SetCapture(handle);
+    }
+
+    if (message == WM_LBUTTONUP && GetCapture() == handle)
+    {
+        ReleaseCapture();
+    }
+}
+
 } // namespace
 
 /// @brief OS callbacks never allocate, wait for jobs or invoke UI/Lua handlers.
@@ -122,32 +164,10 @@ bool collect_input(native_input_state& state, const native_input_message& packet
         return true;
     }
 
-    if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP)
+    if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
+        message == WM_RBUTTONDOWN || message == WM_RBUTTONUP)
     {
-        const input_value position{static_cast<float>(static_cast<std::int16_t>(LOWORD(data))),
-                                   static_cast<float>(static_cast<std::int16_t>(HIWORD(data)))};
-        const bool motion = message == WM_MOUSEMOVE;
-        const auto kind = motion ? event_kind::pointer_motion : event_kind::control_changed;
-        const auto control = motion ? pointer_control::position : pointer_control::primary;
-        const auto value =
-            motion ? position : input_value{message == WM_LBUTTONDOWN ? 1.F : 0.F, 0};
-        (void)queue.try_push({kind, {2, device_kind::pointer}, control, value, 0, position});
-        if (message == WM_MOUSEMOVE && !state.tracking)
-        {
-            TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, handle, 0};
-            state.tracking = TrackMouseEvent(&tracking) != 0;
-        }
-
-        if (message == WM_LBUTTONDOWN)
-        {
-            SetCapture(handle);
-        }
-
-        if (message == WM_LBUTTONUP && GetCapture() == handle)
-        {
-            ReleaseCapture();
-        }
-
+        collect_pointer(state, packet);
         return true;
     }
 
