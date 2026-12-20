@@ -36,6 +36,11 @@ save_material_override(asset_repository& repository, const assets::source_locato
                                                       std::string_view destination,
                                                       std::string_view xml,
                                                       std::optional<assets::asset_ref> previous);
+/// @brief Publish validated localization XML as a copy-on-write catalog revision.
+[[nodiscard]] assets::asset_ref
+save_localization_asset(asset_repository& repository, std::string_view destination,
+                        std::string_view xml, std::optional<assets::asset_ref> previous,
+                        const asset_repository::authored_publication& publish = {});
 /// @brief Open or initialize a writable editor-owned typed content origin.
 [[nodiscard]] std::unique_ptr<asset_repository>
 open_asset_repository(const std::filesystem::path& root, jobs::job_system& jobs,

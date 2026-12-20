@@ -3,6 +3,19 @@
 #include <atlas/ui_text/text_layout.hpp>
 #include <gtest/gtest.h>
 
+/// @brief Trim a long one-line caption within the requested cell width.
+TEST(ui_text_layout, ellipsizes_one_line_at_the_requested_width)
+{
+    atlas::ui_text::text_request request{
+        .text = "Long localized caption that exceeds the cell", .width = 90.F, .wrap = false};
+    EXPECT_GT(atlas::ui_text::shape(request).size.width, request.width);
+    request.ellipsis = true;
+    const auto trimmed = atlas::ui_text::shape(request);
+    EXPECT_LE(trimmed.size.width, request.width);
+    EXPECT_EQ(trimmed.lines, 1U);
+    EXPECT_FALSE(trimmed.glyphs.empty());
+}
+
 namespace atlas::ui_text::tests
 {
 /// @brief Logical wrapping is stable across raster densities, while mask coverage grows.

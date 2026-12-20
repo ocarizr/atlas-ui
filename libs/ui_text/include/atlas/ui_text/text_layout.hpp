@@ -20,6 +20,7 @@ struct text_request
     float dpi = 96;                       ///< Physical pixels per logical 96 DIPs.
     bool wrap = true;                     ///< Wrap using native line break opportunities.
     bool right_to_left = false; ///< Base paragraph direction; mixed runs are shaped natively.
+    bool ellipsis = false;      ///< Mark visually trimmed text at the layout's horizontal boundary.
 };
 
 /// @brief One reusable grayscale glyph mask.

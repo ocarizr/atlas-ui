@@ -66,10 +66,11 @@ HRESULT __stdcall glyph_capture::DrawStrikethrough(void*, FLOAT, FLOAT, const DW
 }
 
 /// @brief No embedded native drawing objects are accepted in a text request.
-HRESULT __stdcall glyph_capture::DrawInlineObject(void*, FLOAT, FLOAT, IDWriteInlineObject*, BOOL,
-                                                  BOOL, IUnknown*) noexcept
+HRESULT __stdcall glyph_capture::DrawInlineObject(void* context, FLOAT x, FLOAT y,
+                                                  IDWriteInlineObject* object, BOOL sideways,
+                                                  BOOL right_to_left, IUnknown* effect) noexcept
 {
-    return E_NOTIMPL;
+    return object ? object->Draw(context, this, x, y, sideways, right_to_left, effect) : E_POINTER;
 }
 
 /// @brief Restore original context for allocation and native coverage errors.

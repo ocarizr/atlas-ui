@@ -56,6 +56,8 @@ struct definition
 [[nodiscard]] std::string normalize_tag(std::string_view tag);
 /// @brief Parse at most 8 MiB of XML bytes; never open a file or infer project paths.
 [[nodiscard]] definition parse_xml(std::string_view bytes, const diagnostics::services& sinks = {});
+/// @brief Validate and serialize an authored table without opening a file.
+[[nodiscard]] std::string write_xml(definition source);
 /// @brief Platform adapter for cardinal selection; throws when no backend is available.
 [[nodiscard]] plural_category select_plural(std::string_view locale, double number);
 /// @brief Query whether this build includes native cardinal selection.

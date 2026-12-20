@@ -1,6 +1,7 @@
 /** @file @brief Value-only Atlas editor panel and control descriptions. */
 #pragma once
 #include "document_session.hpp"
+#include <atlas/localization/context.hpp>
 #include <atlas/ui/paint_engine.hpp>
 #include <atlas/ui_images/image_cache.hpp>
 #include <limits>
@@ -70,6 +71,7 @@ enum class control_kind : std::uint8_t
     color_source,         ///< Select a literal or preview-contract semantic tint.
     project_palette,      ///< Author and explicitly select project palette assets.
     view_model,           ///< Independent ViewModel source and context authoring.
+    localization,         ///< Draft translation commands with their own history.
     animation,            ///< Widget-local timeline, clip and keyframe authoring.
     designer,             ///< Authoring actions owned by the UI Designer.
     designer_drop,        ///< Typed hierarchy destination.
@@ -105,6 +107,17 @@ struct control
     bool wrap = false; ///< Wrap multiline prompt paths and validation feedback within their bounds.
     bool heading = false;                            ///< Use the shared section-heading type style.
     std::optional<std::string_view> display_label{}; ///< Compact text for a fully named action.
+    std::optional<std::string> authored_caption{};   ///< Owned display value when semantics differ.
+    bool right_to_left = false; ///< Use RTL base direction when shaping authored text.
+    bool ellipsis = false;      ///< Mark clipped single-line labels.
+    std::string locale{};       ///< Explicit locale for authored text.
+};
+
+/// @brief Show a resolved value on a referenced element in a private contextual preview.
+struct localized_preview_caption
+{
+    ui::element_handle element;        ///< Existing element geometry to inspect.
+    localization::resolved_text value; ///< Owned resolved text, locale and actual direction.
 };
 
 /// @brief A ready image binding on one element in the current document preview.
@@ -123,6 +136,7 @@ struct panel_plan
     std::vector<control> controls;              ///< Insertion order, back to front.
     ui::layout_rect preview; ///< Clip and viewport for the isolated runtime tree.
     std::optional<ui::layout_extent> fitted_preview{}; ///< Read-only canvas fitted into its dock.
+    std::optional<localized_preview_caption> localized_caption{}; ///< Preview-only text.
     ui::element_handle preview_selection{}; ///< Selected authored element in the Designer.
     ui::paint_snapshot shell;               ///< Authored editor background, panels and controls.
     std::optional<ui::paint_snapshot> tool; ///< Active authored contribution in the center.

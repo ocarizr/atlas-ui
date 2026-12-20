@@ -3,6 +3,22 @@
 #include <atlas/input/text_entry.hpp>
 #include <gtest/gtest.h>
 
+/// @brief Accept multiline paste without splitting UTF-8 scalars during editing.
+TEST(multiline_text_entry, accepts_line_breaks_and_preserves_scalar_editing)
+{
+    atlas::input::text_entry draft{128, atlas::input::text_lines::multiple};
+    draft.begin("first\n\u0646");
+    EXPECT_TRUE(draft.append(U'\n'));
+    EXPECT_TRUE(draft.replace_selection("another\r\nlast"));
+    EXPECT_EQ(draft.value(), "first\n\u0646\nanother\nlast");
+    draft.move(atlas::input::text_motion::start);
+    draft.select_all();
+    EXPECT_TRUE(draft.replace_selection("\u65e5\n"));
+    EXPECT_EQ(draft.caret(), 4U);
+    draft.backspace();
+    EXPECT_EQ(draft.value(), "\u65e5");
+}
+
 namespace atlas::input::tests
 {
 /// @brief Append whole Unicode scalars and remove an entire UTF-8 scalar with backspace.

@@ -315,6 +315,18 @@ float editor_view::impl::compose_workspace_identity(panel_plan& plan, float widt
     identity.add(184, std::string{"Atlas UI  |  "} + workspace_name);
     identity.add(178, owner);
     using enum accessibility::role;
+    if (active_workspace_preferences().active == workspace_mode::localization && translations)
+    {
+        const auto command = control_kind::localization;
+        identity.add(66, "Save " + owner, command, "save", translations->can_save(), false, owner,
+                     button, "\u2193", "Save");
+        identity.add(66, "Undo " + owner, command, "undo", translations->can_undo(), false, owner,
+                     button, "\u21B6", "Undo");
+        identity.add(66, "Redo " + owner, command, "redo", translations->can_redo(), false, owner,
+                     button, "\u21B7", "Redo");
+        return identity.end();
+    }
+
     identity.add(66, "Save " + owner, control_kind::save, history_target, true, false, owner,
                  button, "\u2193", "Save");
     identity.add(66, "Undo " + owner, control_kind::undo, history_target,
@@ -488,7 +500,10 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     }
 
     const bool viewing_flow = flow && flow->visible;
-    const auto owner = viewing_flow ? flow->history().current().id : filename(path());
+    const bool localizing = state.active == workspace_mode::localization && translations;
+    const auto owner = viewing_flow ? flow->history().current().id
+                       : localizing ? translations->owner()
+                                    : filename(path());
     const char* workspace_name = workspace_names[index];
     const auto ribbon_top =
         compose_workspace_identity(plan, bounds.width, owner, workspace_name, viewing_flow);
@@ -531,13 +546,17 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
     {
         compose_view_model_workspace(plan, area);
     }
+    else if (localizing)
+    {
+        translations->append(plan, area, session(), layout);
+    }
     else
     {
         plan.tool = ui::paint_snapshot{};
         const auto help = state.active == workspace_mode::view_models
                               ? "Open a writable project catalog to author ViewModels."
                           : state.active == workspace_mode::localization
-                              ? "Translation authoring is tracked by #213."
+                              ? "Open a writable project catalog to edit translations."
                               : "Open a Flow document to edit the graph.";
         if (area.height >= 32)
         {
