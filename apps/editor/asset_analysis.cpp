@@ -1,6 +1,7 @@
 /** @file @brief Worker-safe content inspection without storage or live UI mutation. */
 #include "asset_analysis.hpp"
 #include <algorithm>
+#include <atlas/localization/catalog.hpp>
 #include <atlas/mvvm_content/document.hpp>
 #include <atlas/ui_content/flow.hpp>
 #include <atlas/ui_content/material.hpp>
@@ -77,6 +78,11 @@ std::vector<assets::asset_ref> inspect_asset(assets::asset_type type,
     if (type == assets::asset_type::view_model)
     {
         (void)mvvm_content::parse_xml(text);
+    }
+
+    if (type == assets::asset_type::localization)
+    {
+        (void)localization::parse_xml(text);
     }
 
     if (type == assets::asset_type::material)

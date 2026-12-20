@@ -4,6 +4,7 @@
 #include "asset_files.hpp"
 #include "document_file.hpp"
 #include <algorithm>
+#include <atlas/localization/catalog.hpp>
 #include <yaml-cpp/yaml.h>
 
 namespace atlas::editor
@@ -80,19 +81,22 @@ assets::asset_ref save_revision(asset_repository& repository, assets::source_loc
                                 assets::asset_type type, std::string_view xml,
                                 std::optional<assets::asset_ref> reference,
                                 std::vector<assets::asset_ref> dependencies = {},
-                                const asset_repository::authored_publication& publish = {})
+                                const asset_repository::authored_publication& publish = {},
+                                std::string_view revision_filename = {})
 {
     if (reference)
     {
         const auto info = repository.snapshot().resolve(*reference);
         auto id = assets::format_id(reference->id);
         std::ranges::replace(id, ':', '_');
-        locator.path = "revisions/" + id + "_" + std::to_string(info.revision) + ".xml";
+        const auto prefix = "revisions/" + id + "_" + std::to_string(info.revision);
+        const auto ending =
+            revision_filename.empty() ? ".xml" : "/" + std::string{revision_filename};
+        locator.path = prefix + ending;
         for (unsigned suffix = 0; suffix < 32 && document_exists(repository.locate(locator));
              ++suffix)
         {
-            locator.path = "revisions/" + id + "_" + std::to_string(info.revision) + "_" +
-                           std::to_string(suffix) + ".xml";
+            locator.path = prefix + "_" + std::to_string(suffix) + ending;
         }
     }
 
@@ -151,6 +155,19 @@ assets::asset_ref save_view_model_asset(asset_repository& repository, std::strin
     return save_revision(repository,
                          {std::string{assets::format_type(type)}, std::string{destination}}, type,
                          xml, previous);
+}
+
+/// @brief Keep the collection's name and identity stable across source publications.
+assets::asset_ref save_localization_asset(asset_repository& repository,
+                                          std::string_view destination, std::string_view xml,
+                                          std::optional<assets::asset_ref> previous,
+                                          const asset_repository::authored_publication& publish)
+{
+    (void)localization::parse_xml(xml);
+    const auto type = assets::asset_type::localization;
+    return save_revision(repository, {"localization", std::string{destination}}, type, xml,
+                         previous, {}, publish,
+                         destination.substr(destination.find_last_of('/') + 1));
 }
 
 /// @brief Errors at restart are visible diagnostics; no invalid snapshot is installed.

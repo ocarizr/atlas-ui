@@ -54,6 +54,14 @@ assets::asset_ref save_view_model_asset(asset_repository&, std::string_view, std
     throw std::logic_error("ViewModel source persistence requires a native asset store");
 }
 
+/// @brief Localization persistence requires native atomic source publication.
+assets::asset_ref save_localization_asset(asset_repository&, std::string_view, std::string_view,
+                                          std::optional<assets::asset_ref>,
+                                          const asset_repository::authored_publication&)
+{
+    throw std::logic_error("Localization source persistence requires a native asset store");
+}
+
 /// @brief Project selection requires native window integration.
 std::filesystem::path default_project_location()
 {

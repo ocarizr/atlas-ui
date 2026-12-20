@@ -295,6 +295,17 @@ void editor_view::impl::execute(const control_action& action)
             return;
         }
 
+        if (action.kind == control_kind::localization && translations && workspace_shell &&
+            workspace_shell->active == workspace_mode::localization)
+        {
+            translations->execute(action.target);
+            if (auto focus = translations->take_focus())
+            {
+                restored_focus = std::move(focus);
+            }
+            return;
+        }
+
         if (action.kind == control_kind::animation)
         {
             if (action.target == "maximize")

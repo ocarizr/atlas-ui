@@ -451,6 +451,7 @@ components:
     - application
     - renderer-jobs
     - editor-flow
+    - localization
     - ui-content
     - mvvm-content
     - ui-text
@@ -470,6 +471,7 @@ components:
     - application
     - renderer-jobs
     - editor-flow
+    - localization
     - ui-content
     - mvvm-content
     - ui-text

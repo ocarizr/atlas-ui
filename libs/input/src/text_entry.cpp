@@ -1,4 +1,4 @@
-/** @file @brief Unicode scalar validation and bounded single-line text drafts. */
+/** @file @brief Unicode scalar validation and bounded text drafts. */
 #include <algorithm>
 #include <array>
 #include <atlas/input/text_entry.hpp>
@@ -46,7 +46,8 @@ std::size_t next_scalar(std::string_view text, std::size_t position)
 } // namespace
 
 /// @brief Reject a zero byte budget before accepting any draft.
-text_entry::text_entry(std::size_t max_bytes) : max_bytes_{max_bytes}
+text_entry::text_entry(std::size_t max_bytes, text_lines lines)
+    : max_bytes_{max_bytes}, lines_{lines}
 {
     if (!max_bytes)
     {
@@ -62,10 +63,15 @@ void text_entry::begin(std::string_view value)
         throw std::length_error("text entry capacity exceeded");
     }
 
-    text_entry candidate{max_bytes_};
+    text_entry candidate{max_bytes_, lines_};
     for (std::size_t i = 0; i < value.size();)
     {
         const auto lead = static_cast<unsigned char>(value[i++]);
+        if (lines_ == text_lines::multiple && lead == '\r' && i < value.size() && value[i] == '\n')
+        {
+            ++i;
+        }
+
         std::size_t extra = 0;
         char32_t scalar = lead;
         char32_t minimum = 0;
@@ -104,7 +110,7 @@ void text_entry::begin(std::string_view value)
 
         if (scalar < minimum || !candidate.append(scalar))
         {
-            throw std::invalid_argument("invalid single-line text entry");
+            throw std::invalid_argument("invalid text entry");
         }
     }
 
@@ -115,8 +121,15 @@ void text_entry::begin(std::string_view value)
 /// @brief Admit a complete printable scalar only when its UTF-8 bytes fit.
 bool text_entry::append(char32_t scalar)
 {
-    if (scalar < 0x20 || (scalar >= 0x7f && scalar <= 0x9f) || scalar > 0x10ffff ||
-        (scalar >= 0xd800 && scalar <= 0xdfff))
+    if (lines_ == text_lines::multiple && scalar == U'\r')
+    {
+        scalar = U'\n';
+    }
+
+    const bool line_control =
+        lines_ == text_lines::multiple && (scalar == U'\n' || scalar == U'\t');
+    if ((!line_control && scalar < 0x20) || (scalar >= 0x7f && scalar <= 0x9f) ||
+        scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff))
     {
         return false;
     }
@@ -165,7 +178,7 @@ bool text_entry::replace_selection(std::string_view text)
         return false;
     }
 
-    text_entry checked{max_bytes_};
+    text_entry checked{max_bytes_, lines_};
     try
     {
         checked.begin(text);

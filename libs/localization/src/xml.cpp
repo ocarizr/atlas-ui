@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <pugixml.hpp>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 namespace atlas::localization
 {
 namespace
 {
+constexpr std::array category_names{"zero", "one", "two", "few", "many", "other"};
+
 /// @brief Reject unrecognized attributes instead of silently losing authored metadata.
 void attributes(pugi::xml_node node, std::initializer_list<std::string_view> allowed)
 {
@@ -48,14 +51,13 @@ std::string literal(pugi::xml_node node)
 /// @brief Stable category tokens map to the public indexed form array.
 std::size_t category(std::string_view name)
 {
-    constexpr std::array names{"zero", "one", "two", "few", "many", "other"};
-    const auto found = std::find(names.begin(), names.end(), name);
-    if (found == names.end())
+    const auto found = std::find(category_names.begin(), category_names.end(), name);
+    if (found == category_names.end())
     {
         throw std::invalid_argument("unknown localization plural category");
     }
 
-    return static_cast<std::size_t>(found - names.begin());
+    return static_cast<std::size_t>(found - category_names.begin());
 }
 
 /// @brief Parse a bounded message with no implicit fallback plural policy.
@@ -99,6 +101,22 @@ message read_message(pugi::xml_node node)
     }
 
     return result;
+}
+
+/// @brief Reject scalars that are inadmissible in XML 1.0 before constructing the output.
+const char* xml_value(const std::string& value)
+{
+    if (std::ranges::any_of(value,
+                            [](unsigned char byte)
+                            {
+                                return byte < 32 && byte != '\t' && byte != '\n' && byte != '\r';
+                            }) ||
+        value.find("\xef\xbf\xbe") != value.npos || value.find("\xef\xbf\xbf") != value.npos)
+    {
+        throw std::invalid_argument("invalid XML localization character");
+    }
+
+    return value.c_str();
 }
 } // namespace
 
@@ -181,5 +199,52 @@ definition parse_xml(std::string_view bytes, const diagnostics::services& sinks)
     }
 
     return detail::prepare(std::move(result))->data;
+}
+
+/// @brief Preserve missing entries, empty text, locale direction and every authored form.
+std::string write_xml(definition source)
+{
+    const auto validated = detail::prepare(std::move(source));
+    pugi::xml_document xml;
+    auto root = xml.append_child("localization");
+    root.append_attribute("fallback") = validated->data.fallback.c_str();
+    for (const auto& table : validated->data.languages)
+    {
+        auto language_node = root.append_child("language");
+        language_node.append_attribute("tag") = table.tag.c_str();
+        language_node.append_attribute("direction") =
+            table.direction == text_direction::right_to_left ? "rtl" : "ltr";
+        for (const auto& entry : table.messages)
+        {
+            auto node = language_node.append_child(entry.text ? "string" : "plural");
+            node.append_attribute("key") = xml_value(entry.key);
+            if (entry.text)
+            {
+                node.text().set(xml_value(*entry.text));
+            }
+            else
+            {
+                for (std::size_t index = 0; index < entry.forms.size(); ++index)
+                {
+                    if (const auto& value = entry.forms[index])
+                    {
+                        auto form = node.append_child("form");
+                        form.append_attribute("category") = category_names[index];
+                        form.text().set(xml_value(*value));
+                    }
+                }
+            }
+        }
+    }
+
+    std::ostringstream output;
+    xml.save(output, "  ", pugi::format_default, pugi::encoding_utf8);
+    auto result = std::move(output).str();
+    if (result.size() > std::size_t{8} * 1024 * 1024)
+    {
+        throw std::length_error("localization XML byte budget exceeded");
+    }
+
+    return result;
 }
 } // namespace atlas::localization

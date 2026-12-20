@@ -7,6 +7,7 @@
 #include "editor_view.hpp"
 #include "flow_panel.hpp"
 #include "generation_inspector.hpp"
+#include "localization_panel.hpp"
 #include "palette_panel.hpp"
 #include "panel_scene.hpp"
 #include "theme_panel.hpp"
@@ -198,6 +199,7 @@ class editor_view::impl
     std::unique_ptr<palette_panel>
         project_palettes;                          ///< Project-owned assets and preview selection.
     std::unique_ptr<view_model_panel> view_models; ///< Reused workspace and dock draft owner.
+    std::unique_ptr<localization_panel> translations; ///< Collection drafts and preview selection.
     std::shared_ptr<accessibility::channel>
         accessibility_channel;                          ///< Active window endpoint, not native UI.
     ui::accessibility_view accessibility_coordinates{}; ///< Captured client-to-screen transform.

@@ -4,6 +4,8 @@ set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_v
     apps/editor/flow_panel_inspector.cpp apps/editor/flow_panel_conditions.cpp apps/editor/flow_panel_events.cpp
     apps/editor/flow_preview.cpp)
 set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp
+    apps/editor/localization_panel.cpp apps/editor/localization_panel_input.cpp
+    apps/editor/localization_panel_view.cpp apps/editor/localization_inspector.cpp
     apps/editor/animation_panel.cpp apps/editor/animation_panel_input.cpp
     apps/editor/animation_panel_keys.cpp apps/editor/animation_panel_layout.cpp
     apps/editor/editor_workspace_docks.cpp apps/editor/editor_workspace_commands.cpp
@@ -106,7 +108,8 @@ function(atlas_add_application target source output label argument)
             apps/editor/panels.cpp apps/editor/tool_registry.cpp apps/editor/tool_panel.cpp apps/editor/editor_commands.cpp)
         target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common"
             "${PROJECT_SOURCE_DIR}/apps/editor")
-        target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::ui_text atlas::ui_images atlas::renderer_jobs atlas::memory)
+        target_sources(${target} PRIVATE apps/editor/localization_document.cpp)
+        target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::ui_text atlas::ui_images atlas::renderer_jobs atlas::memory atlas::localization)
         set(editor_assets "${PROJECT_SOURCE_DIR}/assets/editor_tools")
         set(editor_sources "${editor_assets}/commands.xml" "${editor_assets}/commands.lua"
             "${editor_assets}/shell.xml" "${editor_assets}/width.xml")
@@ -264,6 +267,8 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
     target_include_directories(atlas_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/apps/editor"
         "${PROJECT_SOURCE_DIR}/apps/common")
     target_sources(atlas_editor_tests PRIVATE apps/editor/content_query.cpp tests/editor/content_query_tests.cpp)
+    target_sources(atlas_editor_tests PRIVATE apps/editor/localization_document.cpp tests/editor/localization_workspace_tests.cpp)
+    target_link_libraries(atlas_editor_tests PRIVATE atlas::localization)
     target_link_libraries(atlas_editor_tests PRIVATE atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::application atlas::ui_images GTest::gtest_main yaml-cpp::yaml-cpp re2::re2)
     if(ATLAS_BUILD_WINDOWS_INTEGRATION)
         target_sources(atlas_editor_tests PRIVATE ${atlas_flow_panel_sources} ${atlas_workspace_shell_sources}
@@ -283,7 +288,8 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
             libs/platform/windows/editor/project_palette_files.cpp
             libs/platform/windows/editor/asset_dialog.cpp libs/platform/windows/editor/project_commands.cpp
             libs/platform/windows/editor/project_location.cpp)
-        target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/accessibility_tests.cpp tests/platform/windows/editor/generation_tests.cpp)
+        target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/accessibility_tests.cpp tests/platform/windows/editor/generation_tests.cpp
+            tests/platform/windows/editor/localization_workspace_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/project_palette_tests.cpp
             tests/platform/windows/editor/palette_panel_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/project_package_tests.cpp

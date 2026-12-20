@@ -99,6 +99,18 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
          (mode == workspace_mode::accessibility &&
           impl_->workspace_accessibility_fields.input(events, impl_->session())));
     const auto focus = impl_->chrome->focused_action();
+    std::vector<input::event> translation_events;
+    const bool translating =
+        !isolated && mode == workspace_mode::localization && impl_->translations &&
+        impl_->translations->route(events, focus, impl_->clipboard, translation_events);
+    if (translating)
+    {
+        events = translation_events;
+        if (auto target = impl_->translations->take_focus())
+        {
+            impl_->restored_focus = std::move(target);
+        }
+    }
     const bool searching = impl_->workspace_shell && impl_->assets && focus &&
                            focus->kind == control_kind::assets_search &&
                            impl_->assets->search_input(events, focus->target);
@@ -122,7 +134,8 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     const bool changed = (!events.empty() || frame) && impl_->dispatch(events, frame);
     // A runtime frame must not retire a chrome control between press and release.
     if (changed || (preview_changed && !impl_->chrome->input().captured().generation) || editing ||
-        searching || layout_editing || prompt_changed || designer_changed || project_build_changed)
+        searching || layout_editing || prompt_changed || designer_changed ||
+        project_build_changed || translating)
     {
         if (frame)
         {
