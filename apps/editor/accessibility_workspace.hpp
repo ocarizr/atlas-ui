@@ -60,6 +60,8 @@ class accessibility_workspace
 
     /// @brief Evaluate the captured widget and record its actionable findings.
     void check(const document_session& document, const diagnostics::services& diagnostics);
+    /// @brief Select a current finding and reveal its staged correction.
+    void select_finding(std::string_view index, document_session& document);
     /// @brief Discard navigation observations and restore editing.
     void end_walkthrough() noexcept;
     /// @brief Feed only the admitted navigation packets to the private input session.

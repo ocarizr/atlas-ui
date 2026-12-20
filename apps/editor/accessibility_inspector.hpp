@@ -19,6 +19,7 @@ class accessibility_inspector
     bool editing() const noexcept; ///< Suppress navigation while a field draft owns keyboard input.
     void reveal(std::string_view field); ///< Show the field addressed by the selected finding.
   private:
+    void append_dedicated(panel_plan& plan); ///< Compose the workspace's staged editor.
     void
     synchronize(const document_session& session); ///< Retire drafts on selection/revision change.
     std::string value(std::string_view field) const; ///< Present one supported scalar value.

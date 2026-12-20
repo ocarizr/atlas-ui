@@ -279,6 +279,31 @@ void accessibility_workspace::check(const document_session& document,
     }
 }
 
+/// @brief Resolve the current finding's authored owner and give its correction keyboard focus.
+void accessibility_workspace::select_finding(std::string_view command, document_session& document)
+{
+    std::size_t index = 0;
+    const auto result = std::from_chars(command.data(), command.data() + command.size(), index);
+    if (result.ec != std::errc{} || result.ptr != command.data() + command.size() ||
+        index >= findings_.size())
+    {
+        return;
+    }
+
+    selected_finding_ = index;
+    const auto& finding = findings_[index];
+    document.select(finding.element);
+    if (!finding.field.empty())
+    {
+        editing_ = true;
+        const auto& elements = document.document().elements;
+        const auto authored =
+            std::ranges::find(elements, finding.element, &ui_content::element::id);
+        focus_ = control_action{control_kind::accessibility,
+                                authored->accessible ? "field:" + finding.field : "mode"};
+    }
+}
+
 /// @brief Accept a workspace intent while its document and preview are current.
 bool accessibility_workspace::execute(std::string_view command, document_session& document,
                                       const diagnostics::services& diagnostics)
@@ -324,25 +349,7 @@ bool accessibility_workspace::execute(std::string_view command, document_session
     }
     else if (command.starts_with("finding:"))
     {
-        command.remove_prefix(8);
-        std::size_t index = 0;
-        const auto result = std::from_chars(command.data(), command.data() + command.size(), index);
-        if (result.ec == std::errc{} && result.ptr == command.data() + command.size() &&
-            index < findings_.size())
-        {
-            selected_finding_ = index;
-            const auto& finding = findings_[index];
-            document.select(finding.element);
-            if (!finding.field.empty())
-            {
-                editing_ = true;
-                const auto& elements = document.document().elements;
-                const auto authored =
-                    std::ranges::find(elements, finding.element, &ui_content::element::id);
-                focus_ = control_action{control_kind::accessibility,
-                                        authored->accessible ? "field:" + finding.field : "mode"};
-            }
-        }
+        select_finding(command.substr(8), document);
     }
     else if (command.starts_with("replay:") && walking_)
     {

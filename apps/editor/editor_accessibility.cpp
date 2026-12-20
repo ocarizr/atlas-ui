@@ -72,6 +72,43 @@ bool editor_view::impl::route_localization_input(std::span<const input::event>& 
     return true;
 }
 
+/// @brief Forward shared pointer events and give navigation keys to an active walkthrough.
+bool editor_view::impl::route_inspection_input(std::span<const input::event>& events,
+                                               std::vector<input::event>& forwarded)
+{
+    const bool replay = semantic_workspace.route(events, forwarded);
+    if (replay)
+    {
+        events = forwarded;
+    }
+
+    const bool selected = !semantic_workspace.walking() && select_preview(events);
+    return replay || selected;
+}
+
+/// @brief Retire the old chrome identities while retaining the window's focus owner.
+void editor_view::impl::rebuild_after_input(ui::layout_rect bounds, float scale,
+                                            ui::accessibility_frame* frame, std::size_t checkpoint)
+{
+    if (frame)
+    {
+        focus_owner = frame->focus_owner();
+    }
+
+    rebuild(bounds, scale);
+    if (!frame)
+    {
+        return;
+    }
+
+    frame->rollback(checkpoint);
+    frame->focus_owner(focus_owner);
+    (void)chrome->begin_input({});
+    frame->route(chrome->input());
+    frame->capture(chrome->input(), accessible_text);
+    (void)chrome->finish_input();
+}
+
 /// @brief Update layout for window changes, then route input and publish any resulting changes.
 std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_state& state,
                                                           std::span<const input::event> events)
@@ -112,15 +149,8 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     }
 
     std::vector<input::event> inspection_events;
-    const bool walking =
-        !isolated && inspecting && impl_->semantic_workspace.route(events, inspection_events);
-    if (walking)
-    {
-        events = inspection_events;
-    }
-
-    const bool selected_preview = !isolated && inspecting && !impl_->semantic_workspace.walking() &&
-                                  impl_->select_preview(events);
+    const bool inspection_changed =
+        !isolated && inspecting && impl_->route_inspection_input(events, inspection_events);
 
     const bool editing =
         !isolated &&
@@ -161,23 +191,9 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     // A runtime frame must not retire a chrome control between press and release.
     if (changed || (preview_changed && !impl_->chrome->input().captured().generation) || editing ||
         searching || layout_editing || prompt_changed || designer_changed ||
-        project_build_changed || translating || walking || selected_preview)
+        project_build_changed || translating || inspection_changed)
     {
-        if (frame)
-        {
-            impl_->focus_owner = frame->focus_owner();
-        }
-
-        impl_->rebuild(bounds, density);
-        if (frame)
-        {
-            frame->rollback(checkpoint);
-            frame->focus_owner(impl_->focus_owner);
-            (void)impl_->chrome->begin_input({});
-            frame->route(impl_->chrome->input());
-            frame->capture(impl_->chrome->input(), impl_->accessible_text);
-            (void)impl_->chrome->finish_input();
-        }
+        impl_->rebuild_after_input(bounds, density, frame, checkpoint);
     }
 
     if (frame)

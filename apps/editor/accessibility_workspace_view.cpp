@@ -64,18 +64,14 @@ std::size_t scroll_rows(panel_plan& plan, ui::layout_rect area, std::size_t coun
     return std::min(count - offset, rows);
 }
 
-/// @brief Show the resolved value and the authored text source together.
-std::string provenance(std::string_view field, std::string_view value, std::string_view key,
-                       std::string_view origin)
+/// @brief Name the parts of one displayed semantic text value at the call site.
+struct semantic_text
 {
-    auto label = std::string{field} + " | " + (value.empty() ? "Empty" : std::string{value});
-    if (!key.empty())
-    {
-        return label + " | Key " + std::string{key};
-    }
-
-    return label + " | " + std::string{origin};
-}
+    std::string_view field;  ///< Inspector field name.
+    std::string_view value;  ///< Resolved text for the current preview.
+    std::string_view key;    ///< Authored localization key, if present.
+    std::string_view origin; ///< Literal or inferred source for unkeyed values.
+};
 } // namespace
 
 /// @brief Place the workspace commands above the widget preview.
@@ -321,13 +317,18 @@ void accessibility_workspace::append_summary(panel_plan& plan, ui::layout_rect a
     {
         const auto& node = found->node;
         const auto* metadata = authored->accessible ? &*authored->accessible : nullptr;
-        const auto describe = [&](std::string_view field, std::string_view value,
-                                  std::string_view key, std::string_view origin)
+        const auto describe = [&](semantic_text text)
         {
-            auto label = provenance(field, value, key, origin);
-            if (!key.empty())
+            auto label = std::string{text.field} + " | " +
+                         (text.value.empty() ? "Empty" : std::string{text.value});
+            if (text.key.empty())
             {
-                const auto locale = locales_.find(key);
+                label += " | " + std::string{text.origin};
+            }
+            else
+            {
+                label += " | Key " + std::string{text.key};
+                const auto locale = locales_.find(text.key);
                 label += locale == locales_.end() ? " | Unresolved"
                          : locale->second.empty() ? " | Host resolver"
                                                   : " | Translation from " + locale->second;
@@ -335,10 +336,15 @@ void accessibility_workspace::append_summary(panel_plan& plan, ui::layout_rect a
 
             add(std::move(label));
         };
-        describe("Name", node.name, metadata ? metadata->name_key : "",
-                 metadata ? "Literal" : "Inferred from caption");
-        describe("Description", node.description, metadata ? metadata->description_key : "",
-                 metadata ? "Literal" : "Inferred");
+        describe({.field = "Name",
+                  .value = node.name,
+                  .key = metadata ? std::string_view{metadata->name_key} : std::string_view{},
+                  .origin = metadata ? "Literal" : "Inferred from caption"});
+        describe(
+            {.field = "Description",
+             .value = node.description,
+             .key = metadata ? std::string_view{metadata->description_key} : std::string_view{},
+             .origin = metadata ? "Literal" : "Inferred"});
         add(std::string{role_name(node.kind)} + (node.focusable ? " | Focusable" : " | No focus") +
             (node.enabled ? " | Enabled" : " | Disabled") + (node.offscreen ? " | Offscreen" : ""));
         add(std::string{"Actions"} + (node.invoke ? " | Invoke" : "") +

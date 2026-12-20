@@ -261,28 +261,8 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
 
             return false;
         case control_kind::accessibility_workspace:
-            if (state.active != workspace_mode::accessibility)
-            {
-                return false;
-            }
-
-            if (semantic_workspace.execute(action.target, session(), sinks))
-            {
-                if (auto target = semantic_workspace.take_focus())
-                {
-                    if (target->kind == control_kind::accessibility &&
-                        target->target.starts_with("field:"))
-                    {
-                        workspace_accessibility_fields.reveal(target->target.substr(6));
-                    }
-
-                    restored_focus = std::move(target);
-                }
-
-                return true;
-            }
-
-            return false;
+            return state.active == workspace_mode::accessibility &&
+                   execute_accessibility_workspace(action);
         case control_kind::unavailable:
             throw std::invalid_argument("The command's capability owner is unavailable");
         case control_kind::workspace_shell:
@@ -291,6 +271,27 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
         default:
             return false;
     }
+}
+
+/// @brief Apply a semantic command and reveal its staged field when the chrome is rebuilt.
+bool editor_view::impl::execute_accessibility_workspace(const control_action& action)
+{
+    if (!semantic_workspace.execute(action.target, session(), sinks))
+    {
+        return false;
+    }
+
+    if (auto target = semantic_workspace.take_focus())
+    {
+        if (target->kind == control_kind::accessibility && target->target.starts_with("field:"))
+        {
+            workspace_accessibility_fields.reveal(target->target.substr(6));
+        }
+
+        restored_focus = std::move(target);
+    }
+
+    return true;
 }
 
 /// @brief Route project actions to the prompt or to the active project owner.

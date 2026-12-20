@@ -145,6 +145,7 @@ class editor_view::impl
     /// @brief Publish the authored dock panels and their shared geometry.
     void compose_designer_docks(panel_plan& plan, panel_plan& panels, bool inspector_has_header);
     void compose_dock_splitters(panel_plan& plan); ///< Shared interactive dock dividers.
+    bool execute_accessibility_workspace(const control_action& action); ///< Route semantic tools.
     bool
     execute_workspace_shell(const control_action& action);     ///< Validate and route shell intent.
     void execute_ribbon_command(const control_action& action); ///< Change ribbon or dock state.
@@ -178,6 +179,12 @@ class editor_view::impl
     bool route_localization_input(std::span<const input::event>& events,
                                   std::vector<input::event>& forwarded);
     bool select_preview(std::span<const input::event> events); ///< Pick through shared paint.
+    /// @brief Route walkthrough input or pick the authored element in the preview.
+    bool route_inspection_input(std::span<const input::event>& events,
+                                std::vector<input::event>& forwarded);
+    /// @brief Rebuild the chrome and replace its stale semantic contribution.
+    void rebuild_after_input(ui::layout_rect bounds, float scale, ui::accessibility_frame* frame,
+                             std::size_t checkpoint);
     /// @brief Append the picker or naming controls immediately below their trigger.
     float compose_layout_menu(panel_plan& plan, ui::layout_rect bounds, float top);
     workspace_preferences& active_workspace_preferences(); ///< Require an enabled shell.
