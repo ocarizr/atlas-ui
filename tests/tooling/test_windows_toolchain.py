@@ -23,11 +23,25 @@ def run_powershell(command, environment):
     )
 
 
-def test_initializer_selects_and_exports_the_vs2022_default(tmp_path):
-    """Older side-by-side tools must not override the installed v143 default."""
+@pytest.mark.parametrize("older_stl", [False, True], ids=["extra-search-paths", "older-stl"])
+def test_initializer_validates_and_exports_the_vs2022_default(tmp_path, older_stl):
+    """Accept additional SDK paths and keep the selected compiler and STL coherent."""
     environment_file = tmp_path / "github_env"
     path_file = tmp_path / "github_path"
+    (tmp_path / "link.exe").touch()
     result = run_powershell(
+        "$task_real_cmd = $env:ComSpec; "
+        "function Invoke-TestDevCmd { try { $env:ComSpec = $task_real_cmd; "
+        "& $task_real_cmd @args | ForEach-Object { "
+        "if ($_ -match '^INCLUDE=(.*)$') { "
+        "$task_prefix = if ($env:ATLAS_TEST_OLDER_STL -eq '1') { "
+        "Join-Path $env:ATLAS_TEST_PATH 'MSVC/14.38.33130/include' "
+        "} else { $env:ATLAS_TEST_PATH }; "
+        '"INCLUDE=$task_prefix;$($Matches[1])" '
+        "} elseif ($_ -match '^PATH=(.*)$') { "
+        '"PATH=$env:ATLAS_TEST_PATH;$($Matches[1])" '
+        "} else { $_ } } } finally { $env:ComSpec = 'Invoke-TestDevCmd' } }; "
+        "$env:ComSpec = 'Invoke-TestDevCmd'; "
         ". ./scripts/initialize_toolchain.ps1 -ExportForGitHub; "
         "$selected = Split-Path $env:VCToolsInstallDir.TrimEnd('\\') -Leaf; "
         "$expected = (Get-Content -Raw (Join-Path $env:VCPKG_VISUAL_STUDIO_PATH "
@@ -35,8 +49,20 @@ def test_initializer_selects_and_exports_the_vs2022_default(tmp_path):
         'if ($selected -ne $expected) { throw "Selected $selected, expected $expected" }; '
         "if ((Get-Command cl.exe).Source -ne "
         "(Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe')) { throw 'Unexpected cl.exe' }",
-        dict(os.environ, GITHUB_ENV=str(environment_file), GITHUB_PATH=str(path_file)),
+        dict(
+            os.environ,
+            ATLAS_TEST_PATH=str(tmp_path),
+            ATLAS_TEST_OLDER_STL=str(int(older_stl)),
+            GITHUB_ENV=str(environment_file),
+            GITHUB_PATH=str(path_file),
+        ),
     )
+    if older_stl:
+        assert result.returncode != 0
+        assert "Unexpected MSVC include directory" in result.stderr
+        assert not environment_file.exists()
+        assert not path_file.exists()
+        return
     assert result.returncode == 0, result.stdout + result.stderr
     exported = dict(
         line.split("=", 1) for line in environment_file.read_text("utf-8-sig").splitlines()
@@ -44,9 +70,9 @@ def test_initializer_selects_and_exports_the_vs2022_default(tmp_path):
     assert exported["ATLAS_MSVC_VERSION"] == Path(exported["VCToolsInstallDir"]).name
     vs_root = Path(exported["VCPKG_VISUAL_STUDIO_PATH"])
     # Actions prepends each line, so the last entry has the highest priority.
-    assert (
-        Path(path_file.read_text("utf-8-sig").splitlines()[-1]) == vs_root / "VC/tools/Llvm/x64/bin"
-    )
+    paths = path_file.read_text("utf-8-sig").splitlines()
+    assert Path(paths[-1]) == Path(exported["VCToolsInstallDir"]) / "bin/Hostx64/x64"
+    assert Path(paths[-2]) == vs_root / "VC/tools/Llvm/x64/bin"
 
 
 @pytest.mark.parametrize("metadata", [None, "14.00.00000/10.0.00000.0"], ids=["missing", "stale"])

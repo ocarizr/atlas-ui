@@ -29,23 +29,45 @@ foreach ($task_line in $task_environment) {
     }
 }
 
+$task_msvc_root = Join-Path $task_vs_root "VC/Tools/MSVC/$task_msvc"
+$task_msvc_bin = Join-Path $task_msvc_root 'bin/Hostx64/x64'
 $task_tool_directories = @(
+    $task_msvc_bin,
     (Join-Path $task_vs_root 'VC/tools/Llvm/x64/bin'),
     (Join-Path $task_vs_root 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin'),
     (Join-Path $task_vs_root 'Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja')
 )
 $env:Path = ($task_tool_directories -join ';') + ';' + $env:Path
-$task_msvc_root = Join-Path $task_vs_root "VC/Tools/MSVC/$task_msvc"
 $task_sdk = ([string]$env:WindowsSDKVersion).TrimEnd('\', '/')
-$task_stl_lib = $env:LIB.Split(';') | Where-Object { $_ -match '[/\\]MSVC[/\\][\d.]+[/\\]lib[/\\]x64[/\\]?$' } | Select-Object -First 1
-if ($env:VCToolsInstallDir.TrimEnd('\', '/') -ine $task_msvc_root -or
-    $env:VCToolsVersion -ne $task_msvc -or $task_sdk -notmatch '^10\.\d+\.\d+\.\d+$' -or
-    (Get-Command cl.exe -CommandType Application).Source -ine (Join-Path $task_msvc_root 'bin/Hostx64/x64/cl.exe') -or
-    (Get-Command link.exe -CommandType Application).Source -ine (Join-Path $task_msvc_root 'bin/Hostx64/x64/link.exe') -or
-    $env:INCLUDE.Split(';')[0].TrimEnd('\', '/') -ine (Join-Path $task_msvc_root 'include') -or
-    -not $task_stl_lib -or $task_stl_lib.TrimEnd('\', '/') -ine (Join-Path $task_msvc_root 'lib/x64')) {
-    throw "Developer environment does not match MSVC $task_msvc and an x64 Windows SDK. Use a fresh PowerShell session."
+if ($env:VCToolsVersion -ne $task_msvc) {
+    throw "Unexpected VCToolsVersion '$env:VCToolsVersion'. Expected MSVC $task_msvc."
 }
+if ($task_sdk -notmatch '^10\.\d+\.\d+\.\d+$') {
+    throw "Unexpected WindowsSDKVersion '$env:WindowsSDKVersion'. Expected an x64 Windows SDK version."
+}
+
+function Assert-AtlasToolPath([string]$Name, [string]$Actual, [string]$Expected) {
+    $task_path = $Actual.Trim().Trim('"')
+    if (-not $task_path -or
+        [IO.Path]::GetFullPath($task_path).TrimEnd('\', '/') -ine [IO.Path]::GetFullPath($Expected)) {
+        throw "Unexpected $Name '$Actual'. Expected '$Expected'."
+    }
+}
+
+# SDK and ATL entries can precede the STL. Check the first MSVC entry in each search list.
+$task_stl_include = $env:INCLUDE -split ';' |
+    Where-Object { $_.Trim().Trim('"') -match '[/\\]MSVC[/\\][\d.]+[/\\]include[/\\]?$' } |
+    Select-Object -First 1
+$task_stl_lib = $env:LIB -split ';' |
+    Where-Object { $_.Trim().Trim('"') -match '[/\\]MSVC[/\\][\d.]+[/\\]lib[/\\]x64[/\\]?$' } |
+    Select-Object -First 1
+Assert-AtlasToolPath 'VCToolsInstallDir' $env:VCToolsInstallDir $task_msvc_root
+Assert-AtlasToolPath 'MSVC include directory' $task_stl_include (Join-Path $task_msvc_root 'include')
+Assert-AtlasToolPath 'MSVC library directory' $task_stl_lib (Join-Path $task_msvc_root 'lib/x64')
+$task_cl = Get-Command cl.exe -CommandType Application | Select-Object -First 1
+$task_link = Get-Command link.exe -CommandType Application | Select-Object -First 1
+Assert-AtlasToolPath 'cl.exe' $task_cl.Source (Join-Path $task_msvc_bin 'cl.exe')
+Assert-AtlasToolPath 'link.exe' $task_link.Source (Join-Path $task_msvc_bin 'link.exe')
 $env:ATLAS_MSVC_VERSION = $task_msvc
 $env:ATLAS_WINDOWS_SDK_VERSION = $task_sdk
 $task_llvm = & clang-cl --version | Select-Object -First 1
