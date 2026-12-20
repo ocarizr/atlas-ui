@@ -138,7 +138,8 @@ struct panel_plan
     ui::layout_rect preview; ///< Clip and viewport for the isolated runtime tree.
     std::optional<ui::layout_extent> fitted_preview{}; ///< Read-only canvas fitted into its dock.
     std::optional<localized_preview_caption> localized_caption{}; ///< Preview-only text.
-    ui::element_handle preview_selection{}; ///< Selected authored element in the Designer.
+    ui::element_handle preview_selection{};         ///< Selected authored element in the Designer.
+    std::vector<ui::layout_rect> semantic_outlines; ///< Clipped semantic bounds in the preview.
     ui::paint_snapshot shell;               ///< Authored editor background, panels and controls.
     std::optional<ui::paint_snapshot> tool; ///< Active authored contribution in the center.
     std::optional<std::vector<ui::paint_quad>>

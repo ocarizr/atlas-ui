@@ -163,43 +163,50 @@ void accessibility_workspace::append_findings(panel_plan& plan, ui::layout_rect 
     }
 }
 
-/// @brief Project semantic labels and replay focus onto the design preview.
-void accessibility_workspace::append_preview(panel_plan& plan,
+/// @brief Outline semantic bounds and place the selected node's label in the preview header.
+void accessibility_workspace::append_preview(panel_plan& plan, ui::layout_rect annotation,
                                              const document_session& document) const
 {
-    const auto& area = plan.preview;
+    const auto focus = walking_ ? widget_->authored_id(focused_) : std::string{document.selected()};
+    if (walking_)
+    {
+        plan.preview_selection = document.preview_element(focus);
+    }
+
     if (overlay_)
     {
+        const auto logical = [](accessibility::rectangle bounds)
+        {
+            return ui::layout_rect{static_cast<float>(bounds.x), static_cast<float>(bounds.y),
+                                   static_cast<float>(bounds.width),
+                                   static_cast<float>(bounds.height)};
+        };
+        const semantic_row* selected = nullptr;
         for (const auto& item : semantics_)
         {
             const auto& node = item.node;
-            if (node.offscreen)
+            if (!selected && item.element == focus)
             {
-                continue;
+                selected = &item;
             }
 
-            const auto x = static_cast<float>(std::max(node.bounds.x, node.clip.x));
-            const auto y = static_cast<float>(std::max(node.bounds.y, node.clip.y));
-            const auto right = static_cast<float>(
-                std::min(node.bounds.x + node.bounds.width, node.clip.x + node.clip.width));
-            const auto label = std::string{role_name(node.kind)} + " | " + node.name +
-                               (node.focusable ? " | Focusable" : "");
-            if (right - x >= 32.F && y + 22.F <= area.y + area.height)
+            if (!node.offscreen)
             {
-                plan.controls.push_back({.bounds = {x, y, right - x, 22},
-                                         .color = button,
-                                         .label = label,
-                                         .ellipsis = true});
+                plan.semantic_outlines.push_back(
+                    ui::intersect_clip(logical(node.bounds), logical(node.clip)));
             }
         }
-    }
 
-    if (!walking_)
-    {
-        return;
+        if (selected && annotation.width >= 80.F)
+        {
+            const auto& node = selected->node;
+            row(plan, annotation,
+                std::string{role_name(node.kind)} + " | " +
+                    (node.name.empty() ? "No name" : node.name) +
+                    (node.focusable ? " | Focusable" : " | No focus"));
+            plan.controls.back().ellipsis = true;
+        }
     }
-
-    plan.preview_selection = document.preview_element(widget_->authored_id(focused_));
 }
 
 /// @brief Keep focus history and replay controls clear of the widget content.

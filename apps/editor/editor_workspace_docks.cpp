@@ -244,7 +244,10 @@ void editor_view::impl::compose_accessibility(panel_plan& plan)
     semantic_workspace.append_tree(plan, inset(regions.hierarchy, 29), document.selected());
     if (plan.preview.width > 0.F && plan.preview.height > 0.F)
     {
-        semantic_workspace.append_preview(plan, document);
+        const auto& preview = regions.preview;
+        const ui::layout_rect annotation{preview.x + 171.F, preview.y + 2.F,
+                                         std::max(0.F, preview.width - 177.F), 22.F};
+        semantic_workspace.append_preview(plan, annotation, document);
     }
 
     plan.inspector = regions.inspector;

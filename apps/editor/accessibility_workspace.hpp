@@ -29,7 +29,8 @@ class accessibility_workspace
     /// @brief Show the current check scope, results and selected correction.
     void append_findings(panel_plan& plan, ui::layout_rect area);
     /// @brief Draw optional labels and follow the walkthrough's focus.
-    void append_preview(panel_plan& plan, const document_session& document) const;
+    void append_preview(panel_plan& plan, ui::layout_rect annotation,
+                        const document_session& document) const;
     /// @brief Render the focus history and supported semantic replay commands.
     void append_walkthrough(panel_plan& plan, ui::layout_rect area,
                             const document_session& document) const;

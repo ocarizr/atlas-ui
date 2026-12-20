@@ -16,7 +16,8 @@ before returning to **Accessibility**. The workspace uses that preview collectio
 the `other` form. Apply commits a validated descriptor to widget history. Rejected
 descriptors stay in the Inspector and the last accepted widget remains in use.
 
-**Show overlays** labels semantic nodes in the preview. **Run Checks** lists missing
+**Show overlays** outlines exposed nodes and labels the selected node above the widget.
+**Run Checks** lists missing
 names on exposed nodes, unresolved name and description keys, a missing keyboard
 Tab entry, and explicit focus links to unavailable destinations. Selecting a finding
 selects the owning element and displays a correction. Findings with an editable

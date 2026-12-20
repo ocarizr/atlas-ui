@@ -322,30 +322,47 @@ ui::paint_quad flat_quad(ui::layout_rect bounds, ui::layout_rect clip, ui::rgba 
     return {{}, bounds, clip, 0, {a, b, c, c, b, d}};
 }
 
-/// @brief Draw a selection outline around the resolved layout rectangle.
-void append_preview_outline(editor_frame& result, const panel_plan& plan,
-                            const ui::layout_snapshot& preview_geometry)
+/// @brief Draw an outline inside the clipped preview without covering its caption.
+void append_outline(editor_frame& result, const panel_plan& plan, ui::layout_rect bounds,
+                    ui::rgba color, float edge)
 {
-    if (plan.preview_selection != ui::element_handle{} && plan.palette)
+    const auto box = ui::intersect_clip(bounds, plan.preview);
+    if (box.width <= edge || box.height <= edge)
     {
-        const auto geometry = preview_geometry.find(plan.preview_selection);
-        if (geometry)
+        return;
+    }
+
+    for (const auto side : {ui::layout_rect{box.x, box.y, box.width, edge},
+                            ui::layout_rect{box.x, box.y + box.height - edge, box.width, edge},
+                            ui::layout_rect{box.x, box.y, edge, box.height},
+                            ui::layout_rect{box.x + box.width - edge, box.y, edge, box.height}})
+    {
+        result.quads.push_back(flat_quad(side, plan.preview, color));
+    }
+}
+
+/// @brief Mark exposed semantic regions and then emphasize the active selection.
+void append_preview_outlines(editor_frame& result, const panel_plan& plan,
+                             const ui::layout_snapshot& preview_geometry)
+{
+    if (!plan.palette)
+    {
+        return;
+    }
+
+    if (!plan.semantic_outlines.empty())
+    {
+        const auto color = plan.palette->color(plan.palette->find("muted_text"));
+        for (const auto bounds : plan.semantic_outlines)
         {
-            const auto box = ui::intersect_clip(geometry->bounds, plan.preview);
-            const auto color = plan.palette->color(plan.palette->find("accent"));
-            constexpr float edge = 1.5F;
-            if (box.width > edge && box.height > edge)
-            {
-                for (const auto bounds :
-                     {ui::layout_rect{box.x, box.y, box.width, edge},
-                      ui::layout_rect{box.x, box.y + box.height - edge, box.width, edge},
-                      ui::layout_rect{box.x, box.y, edge, box.height},
-                      ui::layout_rect{box.x + box.width - edge, box.y, edge, box.height}})
-                {
-                    result.quads.push_back(flat_quad(bounds, plan.preview, color));
-                }
-            }
+            append_outline(result, plan, bounds, color, 1.F);
         }
+    }
+
+    if (const auto geometry = preview_geometry.find(plan.preview_selection); geometry)
+    {
+        append_outline(result, plan, geometry->bounds,
+                       plan.palette->color(plan.palette->find("accent")), 1.5F);
     }
 }
 } // namespace
@@ -513,7 +530,7 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
         collect_captions(captions, preview, source, preview_geometry, plan.preview);
         result->quads.insert(result->quads.end(), preview_paint_.quads().begin(),
                              preview_paint_.quads().end());
-        append_preview_outline(*result, plan, preview_geometry);
+        append_preview_outlines(*result, plan, preview_geometry);
     }
 
     for (auto index = tool_begin_; index < result->quads.size(); ++index)

@@ -185,9 +185,9 @@ TEST_F(workspace_shell_test, AccessibilityWalkthroughReplaysFocusAndDiscardsItOn
 /// @brief The default window can present semantic context and reach the editable fields.
 TEST_F(workspace_shell_test, AccessibilityInspectorFitsOverviewAndFindingsAtInitialSize)
 {
-    ASSERT_TRUE(documents.active().set_accessibility(
-        ui::accessible_element{.role = accessibility::role::image, .description = "Account badge"},
-        false));
+    ui::accessible_element expected{.role = accessibility::role::image,
+                                    .description = "Account badge"};
+    ASSERT_TRUE(documents.active().set_accessibility(expected, false));
     state.width = 960;
     state.height = 540;
     frame();
@@ -206,7 +206,7 @@ TEST_F(workspace_shell_test, AccessibilityInspectorFitsOverviewAndFindingsAtInit
     const std::array text{input::event{.kind = input::event_kind::text_input, .control = U'A'}};
     frame(text);
     key(input::key::enter);
-    EXPECT_EQ(documents.active().document().elements.front().accessible->name, "");
+    EXPECT_EQ(documents.active().document().elements.front().accessible, std::optional{expected});
     key(input::key::tab);
     key(input::key::tab);
     key(input::key::tab);
@@ -218,6 +218,32 @@ TEST_F(workspace_shell_test, AccessibilityInspectorFitsOverviewAndFindingsAtInit
 
     ASSERT_TRUE(node("Apply semantics").focused);
     key(input::key::enter);
-    EXPECT_EQ(documents.active().document().elements.front().accessible->name, "A");
+    expected.name = "A";
+    EXPECT_EQ(documents.active().document().elements.front().accessible, std::optional{expected});
+}
+
+/// @brief Keep overlay text above the widget painting while showing the selected semantics.
+TEST_F(workspace_shell_test, AccessibilityOverlayLabelsTheSelectionOutsideTheWidget)
+{
+    auto& session = documents.active();
+    ASSERT_TRUE(session.edit_element(
+        "element_0",
+        [](auto& element)
+        {
+            element.accessible =
+                ui::accessible_element{.role = accessibility::role::image, .name = "Account badge"};
+            element.interaction = ui::interaction_options{.focusable = true};
+        }));
+    frame();
+    invoke("Workspace");
+    invoke("Accessibility");
+    invoke("element_0 | Image | Account badge");
+    invoke("Show overlays");
+    const auto label = node("Image | Account badge | Focusable");
+    const auto preview = view->snapshot(state, {});
+    const auto target = session.preview_element("element_0");
+    const auto painted = std::ranges::find(preview->quads, target, &ui::paint_quad::target);
+    ASSERT_NE(painted, preview->quads.end());
+    EXPECT_LE(label.bounds.y + label.bounds.height, painted->bounds.y);
 }
 } // namespace atlas::editor::tests
