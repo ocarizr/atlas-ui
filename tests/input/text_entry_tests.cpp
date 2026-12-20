@@ -3,6 +3,7 @@
 #include <atlas/input/text_entry.hpp>
 #include <gtest/gtest.h>
 
+/// @brief Accept multiline paste without splitting UTF-8 scalars during editing.
 TEST(multiline_text_entry, accepts_line_breaks_and_preserves_scalar_editing)
 {
     atlas::input::text_entry draft{128, atlas::input::text_lines::multiple};

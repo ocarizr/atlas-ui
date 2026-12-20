@@ -16,7 +16,9 @@ Click a cell or use arrows while the matrix has focus. Press **Enter** or select
 is intentionally empty. **Mark missing** removes the target message and lets the
 runtime resolve its parent or fallback language. The fallback language defines
 the key schema. Add keys in the Inspector and choose **Add plural key** for
-cardinal forms. Every authored plural requires an **other** form.
+cardinal forms. Author a target's **other** form before adding optional forms.
+Missing plural entries continue to resolve through the runtime fallback until
+the target has its own **other** value.
 
 The Inspector shows authored text and the resolved value with its actual language
 and direction. Form buttons inspect explicit cardinal categories. The context
@@ -24,7 +26,11 @@ preview finds accessible name and description keys in the active widget, shapes
 the resolved value inside the referenced element, and reports whether it fits its
 arranged bounds. In a short window, choose **Context** beside **Entry**. Switch
 widget tabs to inspect another source. The preview leaves
-both the widget document and editor chrome untouched.
+both the widget document and editor chrome untouched. Set the key in the
+widget's **Accessibility** Inspector to reference its accessible name or
+description. Visual captions still use the widget's literal text. Native
+composition can use the [localized label API](localization.md#ui-integration)
+to resolve and render visible text in a host.
 
 Save publishes a new catalog revision without replacing previous source bytes.
 Undo and redo move through the active collection's draft history independently

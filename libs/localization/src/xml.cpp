@@ -10,6 +10,7 @@ namespace atlas::localization
 {
 namespace
 {
+/// @brief Canonical XML tokens in cardinal category order.
 constexpr std::array category_names{"zero", "one", "two", "few", "many", "other"};
 
 /// @brief Reject unrecognized attributes instead of silently losing authored metadata.

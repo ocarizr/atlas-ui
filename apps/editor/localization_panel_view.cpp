@@ -42,16 +42,17 @@ std::string matrix_value(const localization::message* value)
         return "Missing";
     }
 
-    const auto& text = value->text ? *value->text : value->forms.back().value();
+    const auto& text = value->text ? value->text : value->forms.back();
     if (!value->text)
     {
-        return text.empty() ? "Plural · Empty other" : "Plural · " + text;
+        return text && !text->empty() ? "Plural · " + *text : "Plural · Empty other";
     }
 
-    return text.empty() ? "Empty" : text;
+    return text && !text->empty() ? *text : "Empty";
 }
 } // namespace
 
+/// @brief Register a visible action using the shared editor control plan.
 void localization_panel::command(panel_plan& plan, ui::layout_rect area, std::string label,
                                  std::string id, operation action, bool enabled, bool selected)
 {
@@ -65,7 +66,18 @@ void localization_panel::command(panel_plan& plan, ui::layout_rect area, std::st
                              .selected = selected});
 }
 
+/// @brief Keep collection paging independent of target-language paging.
 void localization_panel::outline(panel_plan& plan, ui::layout_rect area)
+{
+    const auto start = collection_outline(plan, area) + 7.F;
+    if (current())
+    {
+        language_outline(plan, {area.x, start, area.width, area.y + area.height - start});
+    }
+}
+
+/// @brief Compose saved collections and open drafts in the same outline.
+float localization_panel::collection_outline(panel_plan& plan, ui::layout_rect area)
 {
     const auto x = area.x + 6.F;
     const auto width = area.width - 12.F;
@@ -123,6 +135,7 @@ void localization_panel::outline(panel_plan& plan, ui::layout_rect area)
     {
         collection_page_ = std::min(collection_page_, (collections.size() - 1) / collection_count);
     }
+
     for (auto index = collection_page_ * collection_count;
          index < std::min(collections.size(), (collection_page_ + 1) * collection_count); ++index)
     {
@@ -153,12 +166,21 @@ void localization_panel::outline(panel_plan& plan, ui::layout_rect area)
             (collection_page_ + 1) * collection_count < collections.size());
     }
 
-    if (!current())
-    {
-        return;
-    }
+    return y;
+}
 
-    y += 7.F;
+/// @brief Keep visibility controls attached to the current collection.
+void localization_panel::language_outline(panel_plan& plan, ui::layout_rect area)
+{
+    const auto x = area.x + 6.F;
+    const auto width = area.width - 12.F;
+    auto y = area.y;
+    const auto row = [&]()
+    {
+        const auto top = y;
+        y += row_height;
+        return ui::layout_rect{x, top, width, 23.F};
+    };
     plan.controls.push_back(
         {.bounds = row(), .color = clear, .label = "Languages", .heading = true});
     const auto& source = current()->document.source();
@@ -240,6 +262,7 @@ void localization_panel::outline(panel_plan& plan, ui::layout_rect area)
     }
 }
 
+/// @brief Build filtered row order and keep the selected identity reachable.
 void localization_panel::refresh_matrix(std::size_t capacity, std::size_t target_capacity)
 {
     const auto& document = current()->document;
@@ -260,8 +283,8 @@ void localization_panel::refresh_matrix(std::size_t capacity, std::size_t target
             (!missing_only_ || std::ranges::any_of(columns_ | std::views::drop(1),
                                                    [&](const auto& locale)
                                                    {
-                                                       return !document.authored(locale,
-                                                                                 message.key);
+                                                       return !document.authored(
+                                                           {locale, message.key});
                                                    })))
         {
             keys_.push_back(message.key);
@@ -272,7 +295,8 @@ void localization_panel::refresh_matrix(std::size_t capacity, std::size_t target
     {
         selection_.locale = columns_.front();
     }
-    if (selection_.key.empty() || !document.authored(source.fallback, selection_.key))
+
+    if (selection_.key.empty() || !document.authored({source.fallback, selection_.key}))
     {
         selection_.key = keys_.empty() ? "" : keys_.front();
         reference_.clear();
@@ -295,6 +319,7 @@ void localization_panel::refresh_matrix(std::size_t capacity, std::size_t target
             first_row_ =
                 reveal(first_row_, static_cast<std::size_t>(row - keys_.begin()), capacity);
         }
+
         if (target != columns_.begin() && target != columns_.end())
         {
             first_target_ =
@@ -306,12 +331,12 @@ void localization_panel::refresh_matrix(std::size_t capacity, std::size_t target
     ensure_visible_ = false;
 }
 
+/// @brief Keep source columns fixed while target locales and keys page independently.
 void localization_panel::matrix(panel_plan& plan, ui::layout_rect area)
 {
     const auto x = area.x + 6.F;
     const auto width = area.width - 12.F;
     auto y = area.y + 32.F;
-    const auto& document = current()->document;
     const auto clear_width = search_.value().empty() ? 0.F : 30.F;
     const auto search_width = width - 136.F - clear_width;
     command(plan, {x, y, search_width, 24.F}, "Search keys or source text", "search",
@@ -332,6 +357,7 @@ void localization_panel::matrix(panel_plan& plan, ui::layout_rect area)
                 });
         plan.controls.back().authored_caption = "×";
     }
+
     command(
         plan, {x + search_width + clear_width + 4.F, y, 132.F, 24.F},
         missing_only_ ? "Missing only ✓" : "Missing only", "missing",
@@ -349,57 +375,9 @@ void localization_panel::matrix(panel_plan& plan, ui::layout_rect area)
         std::max(1.F, (area.y + area.height - y - 2.F * row_height - 8.F) / row_height));
     refresh_matrix(capacity, targets);
     const auto count = std::min(targets, columns_.size() - 1 - first_target_);
-    const auto value_width = (width - key_width) / static_cast<float>(count + 1);
-    plan.controls.push_back({{x, y, key_width, 23.F}, surface, "Key"});
-    for (std::size_t column = 0; column <= count; ++column)
-    {
-        const auto& locale = columns_[column == 0 ? 0 : first_target_ + column];
-        plan.controls.push_back(
-            {{x + key_width + static_cast<float>(column) * value_width, y, value_width, 23.F},
-             surface,
-             locale + (column == 0 ? " · Source" : "")});
-    }
-    y += row_height;
-    for (auto index = first_row_; index < std::min(first_row_ + capacity, keys_.size()); ++index)
-    {
-        const auto& key = keys_[index];
-        plan.controls.push_back({{x, y, key_width, 23.F}, surface, key});
-        plan.controls.back().ellipsis = true;
-        for (std::size_t column = 0; column <= count; ++column)
-        {
-            const auto& locale = columns_[column == 0 ? 0 : first_target_ + column];
-            const auto* raw = document.authored(locale, key);
-            auto caption = path_excerpt(matrix_value(raw), 384);
-            std::ranges::replace(caption, '\n', ' ');
-            command(
-                plan,
-                {x + key_width + static_cast<float>(column) * value_width, y, value_width - 2.F,
-                 23.F},
-                locale + " | " + key + " | " + caption, cell_id(key, locale),
-                [this, key, locale]
-                {
-                    (void)select({key, locale});
-                },
-                true, selection_.key == key && selection_.locale == locale);
-            auto& item = plan.controls.back();
-            item.authored_caption = std::move(caption);
-            item.right_to_left =
-                raw && raw->text && !raw->text->empty() &&
-                document.language(locale).direction == localization::text_direction::right_to_left;
-            item.locale = locale;
-            item.ellipsis = true;
-        }
+    matrix_rows(plan, {x, y, width, area.height},
+                {.key_width = key_width, .capacity = capacity, .targets = count});
 
-        y += row_height;
-    }
-
-    if (keys_.empty())
-    {
-        plan.controls.push_back(
-            {{x, y, width, 24.F},
-             clear,
-             missing_only_ ? "No missing translations in visible locales" : "No matching keys"});
-    }
     y = area.y + area.height - row_height;
     const auto page_width = std::min(90.F, width / 4.F - 2.F);
     command(
@@ -433,6 +411,71 @@ void localization_panel::matrix(panel_plan& plan, ui::layout_rect area)
         first_target_ + count + 1 < columns_.size());
 }
 
+/// @brief Compose the source and target cells with stable identities and frozen columns.
+void localization_panel::matrix_rows(panel_plan& plan, ui::layout_rect area, matrix_page page)
+{
+    const auto& document = current()->document;
+    const auto x = area.x;
+    const auto width = area.width;
+    auto y = area.y;
+    const auto [key_width, capacity, count] = page;
+    const auto value_width = (width - key_width) / static_cast<float>(count + 1);
+    plan.controls.push_back({{x, y, key_width, 23.F}, surface, "Key"});
+    for (std::size_t column = 0; column <= count; ++column)
+    {
+        const auto& locale = columns_[column == 0 ? 0 : first_target_ + column];
+        plan.controls.push_back(
+            {{x + key_width + static_cast<float>(column) * value_width, y, value_width, 23.F},
+             surface,
+             locale + (column == 0 ? " · Source" : "")});
+    }
+
+    y += row_height;
+    for (auto index = first_row_; index < std::min(first_row_ + capacity, keys_.size()); ++index)
+    {
+        const auto& key = keys_[index];
+        plan.controls.push_back({{x, y, key_width, 23.F}, surface, key});
+        plan.controls.back().ellipsis = true;
+        for (std::size_t column = 0; column <= count; ++column)
+        {
+            const auto& locale = columns_[column == 0 ? 0 : first_target_ + column];
+            const auto* raw = document.authored({locale, key});
+            auto caption = path_excerpt(matrix_value(raw), 384);
+            std::ranges::replace(caption, '\n', ' ');
+            auto label = locale;
+            label.append(" | ").append(key).append(" | ").append(caption);
+            command(
+                plan,
+                {x + key_width + static_cast<float>(column) * value_width, y, value_width - 2.F,
+                 23.F},
+                std::move(label), cell_id({locale, key}),
+                [this, picked = cell{key, locale}]
+                {
+                    (void)select(picked);
+                },
+                true, selection_.key == key && selection_.locale == locale);
+            auto& item = plan.controls.back();
+            item.authored_caption = std::move(caption);
+            item.right_to_left =
+                raw && raw->text && !raw->text->empty() &&
+                document.language(locale).direction == localization::text_direction::right_to_left;
+            item.locale = locale;
+            item.ellipsis = true;
+        }
+
+        y += row_height;
+    }
+
+    if (keys_.empty())
+    {
+        plan.controls.push_back(
+            {{x, y, width, 24.F},
+             clear,
+             missing_only_ ? "No missing translations in visible locales" : "No matching keys"});
+    }
+}
+
+/// @brief Arrange the outline, matrix and Inspector for the current viewport.
 void localization_panel::append(panel_plan& plan, ui::layout_rect area, document_session& widget,
                                 ui::layout_engine& layout)
 {
@@ -497,6 +540,7 @@ void localization_panel::append(panel_plan& plan, ui::layout_rect area, document
     {
         inspector(plan, details);
     }
+
     if (preview)
     {
         panel(plan, *preview, "Context preview");

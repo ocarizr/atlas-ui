@@ -422,6 +422,7 @@ jobs:
     - application
     - vendor-graphics
     - renderer-jobs
+    - localization
     - editor-flow
     - ui-content
     - mvvm-content

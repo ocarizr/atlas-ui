@@ -6,9 +6,11 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Own an isolated project and native editor frame for translation walkthroughs.
 class native_localization_workspace : public workspace_shell_test
 {
   protected:
+    /// @brief Register a small catalog and open it through the workspace shell.
     void SetUp() override
     {
         workspace_shell_test::SetUp();
@@ -26,6 +28,7 @@ class native_localization_workspace : public workspace_shell_test
         invoke("strings.xml");
     }
 
+    /// @brief Retire the bound window before releasing its catalog.
     void TearDown() override
     {
         view.reset();
@@ -36,6 +39,7 @@ class native_localization_workspace : public workspace_shell_test
     assets::asset_ref reference; ///< Stable collection identity across publication.
 };
 
+/// @brief Save the selected target after navigating and entering multiline Unicode.
 TEST_F(native_localization_workspace, MovesBetweenCellsAndSavesMultilineTranslation)
 {
     invoke("ar | accept | Missing");
@@ -55,11 +59,12 @@ TEST_F(native_localization_workspace, MovesBetweenCellsAndSavesMultilineTranslat
     EXPECT_EQ(records.front().reference, reference);
     const localization_document reopened{
         read_registered_source(*repository, records.front(), jobs, {})};
-    ASSERT_NE(reopened.authored("ar", "settings"), nullptr);
-    EXPECT_EQ(reopened.authored("ar", "settings")->text, "\u0646\n\u0635");
-    EXPECT_EQ(reopened.authored("ar", "accept"), nullptr);
+    ASSERT_NE(reopened.authored({"ar", "settings"}), nullptr);
+    EXPECT_EQ(reopened.authored({"ar", "settings"})->text, "\u0646\n\u0635");
+    EXPECT_EQ(reopened.authored({"ar", "accept"}), nullptr);
 }
 
+/// @brief Keep the referenced element reachable at the default native window size.
 TEST_F(native_localization_workspace, ContextRemainsReachableInTheInitialWindow)
 {
     const auto id = documents.active().document().elements.front().id;
@@ -79,12 +84,13 @@ TEST_F(native_localization_workspace, ContextRemainsReachableInTheInitialWindow)
     EXPECT_EQ(node("Resolved · en fallback · LTR").name, "Resolved · en fallback · LTR");
 }
 
+/// @brief Roll back a rejected source publication while retaining the draft.
 TEST_F(native_localization_workspace, FailedPublicationKeepsTheAcceptedSourceAndDraft)
 {
     const auto before = repository->snapshot();
     const auto accepted = before.document().records.front();
     localization_document draft{read_registered_source(*repository, accepted, jobs, {})};
-    draft.edit("ar", "accept", {}, "\u0646\u0639\u0645");
+    draft.edit({"ar", "accept"}, {}, "\u0646\u0639\u0645");
     std::filesystem::path rejected_path;
     EXPECT_THROW((void)save_localization_asset(
                      *repository, "strings.xml", draft.xml(), reference,
@@ -98,9 +104,9 @@ TEST_F(native_localization_workspace, FailedPublicationKeepsTheAcceptedSourceAnd
     EXPECT_EQ(repository->snapshot().document(), before.document());
     EXPECT_FALSE(std::filesystem::is_regular_file(rejected_path));
     EXPECT_TRUE(draft.dirty());
-    EXPECT_EQ(draft.resolve("ar", "accept", localization::plural_category::other).text,
+    EXPECT_EQ(draft.resolve({"ar", "accept"}, localization::plural_category::other).text,
               "\u0646\u0639\u0645");
     const localization_document reopened{read_registered_source(*repository, accepted, jobs, {})};
-    EXPECT_EQ(reopened.authored("ar", "accept"), nullptr);
+    EXPECT_EQ(reopened.authored({"ar", "accept"}), nullptr);
 }
 } // namespace atlas::editor::tests

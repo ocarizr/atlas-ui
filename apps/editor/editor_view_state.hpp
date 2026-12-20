@@ -128,6 +128,8 @@ class editor_view::impl
     void arrange_workspace_docks(ui::layout_rect area);
     /// @brief Route schema commands independently of widget editing commands.
     bool execute_view_model_action(const control_action& action);
+    /// @brief Route translation commands to the active collection in its workspace.
+    bool execute_localization_action(const control_action& action);
     /// @brief Route project and widget code actions by their owning document.
     bool execute_code_action(const control_action& action);
     /// @brief Reveal the contextual Inspector when starting material authoring.
@@ -170,6 +172,9 @@ class editor_view::impl
     /// @brief Route layout input while forwarding ordinary navigation and pointer events.
     bool route_layout_input(std::span<const input::event> events,
                             std::vector<input::event>& forwarded);
+    /// @brief Capture localization input and restore focus to an authored control.
+    bool route_localization_input(std::span<const input::event>& events,
+                                  std::vector<input::event>& forwarded);
     /// @brief Append the picker or naming controls immediately below their trigger.
     float compose_layout_menu(panel_plan& plan, ui::layout_rect bounds, float top);
     workspace_preferences& active_workspace_preferences(); ///< Require an enabled shell.

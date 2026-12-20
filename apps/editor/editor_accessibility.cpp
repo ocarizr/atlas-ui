@@ -48,6 +48,25 @@ void editor_view::impl::prepare_snapshot(ui::layout_rect bounds, float scale)
     refresh_theme();
 }
 
+/// @brief Forward pointer and shared navigation events while localization handles its own keys.
+bool editor_view::impl::route_localization_input(std::span<const input::event>& events,
+                                                 std::vector<input::event>& forwarded)
+{
+    if (!translations ||
+        !translations->route(events, chrome->focused_action(), clipboard, forwarded))
+    {
+        return false;
+    }
+
+    events = forwarded;
+    if (auto target = translations->take_focus())
+    {
+        restored_focus = std::move(target);
+    }
+
+    return true;
+}
+
 /// @brief Update layout for window changes, then route input and publish any resulting changes.
 std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_state& state,
                                                           std::span<const input::event> events)
@@ -68,7 +87,7 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     const auto& preferences = impl_->workspace_shell;
     const auto mode = preferences ? preferences->active : workspace_mode::designer;
     const bool designer = mode == workspace_mode::designer;
-    std::vector<input::event> layout_events;
+    std::vector<input::event> layout_events, designer_events;
     const bool project_build_changed = impl_->poll_project_build();
     const bool prompting = impl_->project_modal();
     const bool prompt_changed = prompting && impl_->route_project_prompt(events, layout_events);
@@ -79,7 +98,6 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
         events = layout_events;
     }
 
-    std::vector<input::event> designer_events;
     const bool designer_changed =
         !isolated && designer && preferences && impl_->designer_input(events, designer_events);
     if (!isolated && designer && preferences)
@@ -98,19 +116,10 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
                        impl_->accessibility_fields.input(events, impl_->session()))) ||
          (mode == workspace_mode::accessibility &&
           impl_->workspace_accessibility_fields.input(events, impl_->session())));
-    const auto focus = impl_->chrome->focused_action();
     std::vector<input::event> translation_events;
-    const bool translating =
-        !isolated && mode == workspace_mode::localization && impl_->translations &&
-        impl_->translations->route(events, focus, impl_->clipboard, translation_events);
-    if (translating)
-    {
-        events = translation_events;
-        if (auto target = impl_->translations->take_focus())
-        {
-            impl_->restored_focus = std::move(target);
-        }
-    }
+    const bool translating = !isolated && mode == workspace_mode::localization &&
+                             impl_->route_localization_input(events, translation_events);
+    const auto focus = impl_->chrome->focused_action();
     const bool searching = impl_->workspace_shell && impl_->assets && focus &&
                            focus->kind == control_kind::assets_search &&
                            impl_->assets->search_input(events, focus->target);

@@ -278,6 +278,24 @@ void editor_view::impl::execute_element_action(const control_action& action)
     }
 }
 
+/// @brief Keep translation commands and focus scoped to their owning workspace.
+bool editor_view::impl::execute_localization_action(const control_action& action)
+{
+    if (action.kind != control_kind::localization || !translations || !workspace_shell ||
+        workspace_shell->active != workspace_mode::localization)
+    {
+        return false;
+    }
+
+    translations->execute(action.target);
+    if (auto focus = translations->take_focus())
+    {
+        restored_focus = std::move(focus);
+    }
+
+    return true;
+}
+
 /// @brief Dispatch editor operations and preserve active state when persistence or editing fails.
 void editor_view::impl::execute(const control_action& action)
 {
@@ -290,19 +308,8 @@ void editor_view::impl::execute(const control_action& action)
             return;
         }
 
-        if (execute_view_model_action(action))
+        if (execute_view_model_action(action) || execute_localization_action(action))
         {
-            return;
-        }
-
-        if (action.kind == control_kind::localization && translations && workspace_shell &&
-            workspace_shell->active == workspace_mode::localization)
-        {
-            translations->execute(action.target);
-            if (auto focus = translations->take_focus())
-            {
-                restored_focus = std::move(focus);
-            }
             return;
         }
 

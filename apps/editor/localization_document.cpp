@@ -44,34 +44,40 @@ std::shared_ptr<const definition> read_source(std::string_view xml)
     return std::make_shared<const definition>(std::move(source));
 }
 
+/// @brief Index of the cardinal form required by every plural message.
 constexpr auto other = static_cast<std::size_t>(plural_category::other);
 } // namespace
 
-localization_document::localization_document(std::string_view xml) : history_{read_source(xml)}
+/// @brief Open a validated collection and record its first source checkpoint.
+localization_document::localization_document(std::string_view xml)
 {
+    history_.push_back(read_source(xml));
     mark_saved();
 }
 
+/// @brief Borrow the current authored snapshot.
 const localization::definition& localization_document::source() const noexcept
 {
     return *history_[position_];
 }
 
+/// @brief Reject unknown table identities during authoring.
 const localization::language& localization_document::language(std::string_view locale) const
 {
     return table_for(source(), locale);
 }
 
-const localization::message* localization_document::authored(std::string_view locale,
-                                                             std::string_view key) const
+/// @brief Find a key in one language without consulting parent or fallback values.
+const localization::message* localization_document::authored(localization_cell cell) const
 {
+    const auto [locale, key] = cell;
     const auto& table = language(locale);
     const auto found = key_position(table, key);
     return found == table.messages.end() || found->key != key ? nullptr : &*found;
 }
 
-localization::resolved_text localization_document::resolve(std::string_view locale,
-                                                           std::string_view key,
+/// @brief Use the runtime resolver with an explicit cardinal category for inspection.
+localization::resolved_text localization_document::resolve(localization_cell cell,
                                                            localization::plural_category category)
 {
     if (!preview_)
@@ -84,10 +90,11 @@ localization::resolved_text localization_document::resolve(std::string_view loca
                                              });
     }
 
-    preview_->select(locale);
-    return preview_->resolve(preview_->key(key), static_cast<double>(category));
+    preview_->select(cell.locale);
+    return preview_->resolve(preview_->key(cell.key), static_cast<double>(category));
 }
 
+/// @brief Validate the canonical locale and its direction before adding it to history.
 void localization_document::add_locale(std::string_view locale, text_direction direction)
 {
     auto candidate = source();
@@ -95,6 +102,7 @@ void localization_document::add_locale(std::string_view locale, text_direction d
     commit(std::move(candidate));
 }
 
+/// @brief Add a literal or plural declaration to the fallback schema.
 void localization_document::add_key(std::string_view key, bool plural)
 {
     auto candidate = source();
@@ -105,11 +113,12 @@ void localization_document::add_key(std::string_view key, bool plural)
     commit(std::move(candidate));
 }
 
-void localization_document::edit(std::string_view locale, std::string_view key,
-                                 std::optional<plural_category> form, std::string_view text)
+/// @brief Apply one field atomically and preserve the previous draft on validation failure.
+void localization_document::edit(localization_cell cell, std::optional<plural_category> form,
+                                 std::string_view text)
 {
-    const auto* schema = authored(source().fallback, key);
-    if (!schema)
+    const auto [locale, key] = cell;
+    if (!authored({source().fallback, key}))
     {
         throw std::invalid_argument("Unknown localization key: " + std::string{key});
     }
@@ -120,13 +129,12 @@ void localization_document::edit(std::string_view locale, std::string_view key,
     const bool created = entry == table.messages.end() || entry->key != key;
     if (created)
     {
-        message value{std::string{key}, {}};
-        if (form)
+        if (form && *form != plural_category::other)
         {
-            value.forms[other] = schema->text ? schema->text : schema->forms[other];
+            throw std::invalid_argument("Author the other form before optional plural forms");
         }
 
-        entry = table.messages.insert(entry, std::move(value));
+        entry = table.messages.insert(entry, message{std::string{key}, {}});
     }
 
     auto& field = form ? entry->forms.at(static_cast<std::size_t>(*form)) : entry->text;
@@ -137,9 +145,10 @@ void localization_document::edit(std::string_view locale, std::string_view key,
     }
 }
 
-void localization_document::clear(std::string_view locale, std::string_view key,
-                                  std::optional<plural_category> form)
+/// @brief Remove a target entry or optional plural form without removing the source key.
+void localization_document::clear(localization_cell cell, std::optional<plural_category> form)
 {
+    const auto [locale, key] = cell;
     if (!form && locale == source().fallback)
     {
         throw std::invalid_argument("The source language owns the key");
@@ -171,11 +180,13 @@ void localization_document::clear(std::string_view locale, std::string_view key,
     commit(std::move(candidate));
 }
 
+/// @brief Serialize the draft through the shared catalog validator.
 std::string localization_document::xml() const
 {
     return write_xml(source());
 }
 
+/// @brief Prepare a valid replacement before exchanging clean source history.
 void localization_document::replace_source(std::string_view xml)
 {
     auto candidate = read_source(xml);
@@ -190,26 +201,31 @@ void localization_document::replace_source(std::string_view xml)
     preview_.reset();
 }
 
+/// @brief Advance the checkpoint only after the catalog publication succeeds.
 void localization_document::mark_saved() noexcept
 {
     saved_ = history_[position_];
 }
 
+/// @brief Compare the current authored snapshot with the accepted source.
 bool localization_document::dirty() const noexcept
 {
     return saved_ != history_[position_];
 }
 
+/// @brief Report whether an older draft remains available.
 bool localization_document::can_undo() const noexcept
 {
     return position_ > 0;
 }
 
+/// @brief Report whether a newer draft remains available.
 bool localization_document::can_redo() const noexcept
 {
     return position_ + 1 < history_.size();
 }
 
+/// @brief Restore an earlier draft and rebuild preview resolution lazily.
 void localization_document::undo()
 {
     if (can_undo())
@@ -219,6 +235,7 @@ void localization_document::undo()
     }
 }
 
+/// @brief Restore a later draft and rebuild preview resolution lazily.
 void localization_document::redo()
 {
     if (can_redo())
@@ -228,6 +245,7 @@ void localization_document::redo()
     }
 }
 
+/// @brief Reserve history storage and validate the next snapshot before publication.
 void localization_document::commit(localization::definition candidate)
 {
     (void)write_xml(candidate);

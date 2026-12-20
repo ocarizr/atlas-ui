@@ -14,12 +14,14 @@ std::size_t adjacent(std::size_t index, std::size_t count, bool forward)
 }
 } // namespace
 
-std::string localization_panel::cell_id(std::string_view key, std::string_view locale) const
+/// @brief Encode the canonical locale and key without ambiguous separators.
+std::string localization_panel::cell_id(localization_cell target) const
 {
-    return "cell/" + std::string{locale} + "/" + std::string{key};
+    return std::string{"cell/"}.append(target.locale).append("/").append(target.key);
 }
 
-bool localization_panel::select(cell value)
+/// @brief Associate the Inspector and logical keyboard focus with one cell.
+bool localization_panel::select(const cell& value)
 {
     if (field_)
     {
@@ -32,12 +34,14 @@ bool localization_panel::select(cell value)
         reference_.clear();
     }
 
-    selection_ = std::move(value);
+    selection_ = value;
     ensure_visible_ = true;
-    focus_ = control_action{control_kind::localization, cell_id(selection_.key, selection_.locale)};
+    focus_ =
+        control_action{control_kind::localization, cell_id({selection_.locale, selection_.key})};
     return true;
 }
 
+/// @brief Move relative to the selected cell across visible matrix pages.
 void localization_panel::navigate(input::key direction)
 {
     if (keys_.empty() || columns_.empty())
@@ -61,19 +65,22 @@ void localization_panel::navigate(input::key direction)
     (void)select({keys_[y], columns_[x]});
 }
 
+/// @brief Look up raw authored content without resolving inherited text.
 const localization::message* localization_panel::selected_message() const
 {
-    return current()->document.authored(selection_.locale, selection_.key);
+    return current()->document.authored({selection_.locale, selection_.key});
 }
 
+/// @brief Use the target message variant or the source schema for an absent target.
 std::optional<localization::plural_category> localization_panel::selected_form() const
 {
     const auto& document = current()->document;
     const auto* raw = selected_message();
-    const auto* source = document.authored(document.source().fallback, selection_.key);
+    const auto* source = document.authored({document.source().fallback, selection_.key});
     return (raw ? raw : source)->text ? std::nullopt : std::optional{category_};
 }
 
+/// @brief Start a private edit with the authored field value.
 void localization_panel::begin_edit()
 {
     if (!current() || selection_.key.empty())
@@ -84,6 +91,12 @@ void localization_panel::begin_edit()
     compact_context_ = false;
     const auto form = selected_form();
     const auto* message = selected_message();
+    if (!message && form && *form != localization::plural_category::other)
+    {
+        status_ = "Author the other form first";
+        return;
+    }
+
     std::string_view value;
     if (message)
     {
@@ -99,11 +112,12 @@ void localization_panel::begin_edit()
         "Translation text", value, 16384,
         [this, selection = selection_, form](std::string_view text)
         {
-            current()->document.edit(selection.locale, selection.key, form, text);
+            current()->document.edit({selection.locale, selection.key}, form, text);
         },
         true);
 }
 
+/// @brief Validate the initial text before replacing the focused draft field.
 void localization_panel::begin_field(std::string label, std::string_view value, std::size_t limit,
                                      edit apply, bool multiline)
 {
@@ -114,6 +128,7 @@ void localization_panel::begin_field(std::string label, std::string_view value, 
     focus_ = control_action{control_kind::localization, "field"};
 }
 
+/// @brief Publish a valid field to the draft and return focus to its command.
 void localization_panel::apply_field()
 {
     if (field_)
@@ -125,6 +140,7 @@ void localization_panel::apply_field()
     }
 }
 
+/// @brief Leave ordinary workspace focus traversal to the shared shell.
 bool localization_panel::keyboard(const input::event& event, bool matrix_focus, bool search_focus,
                                   bool field_focus, const editor_clipboard& clipboard)
 {
@@ -175,13 +191,49 @@ bool localization_panel::keyboard(const input::event& event, bool matrix_focus, 
         return true;
     }
 
+    if (field_key(key, text, search_focus, clipboard))
+    {
+        return true;
+    }
+
+    if (control_ && (key == input::key::s || key == input::key::z || key == input::key::y))
+    {
+        execute(key == input::key::s ? "save" : key == input::key::z ? "undo" : "redo");
+        return true;
+    }
+
+    if (!matrix_focus)
+    {
+        return false;
+    }
+
+    if (key == input::key::enter)
+    {
+        execute("edit");
+        return true;
+    }
+
+    if (key == input::key::left || key == input::key::right || key == input::key::up ||
+        key == input::key::down)
+    {
+        navigate(key);
+        return true;
+    }
+
+    return false;
+}
+
+/// @brief Keep private clipboard and caret behavior in the focused authoring field.
+bool localization_panel::field_key(input::key key, input::text_entry* text, bool search_focus,
+                                   const editor_clipboard& clipboard)
+{
     if (field_ && key == input::key::escape)
     {
         execute("cancel");
         return true;
     }
 
-    if (field_ && field_focus && key == input::key::enter)
+    if (field_ && text && key == input::key::enter)
     {
         if (field_->multiline && !control_)
         {
@@ -217,33 +269,10 @@ bool localization_panel::keyboard(const input::event& event, bool matrix_focus, 
         return true;
     }
 
-    if (control_ && (key == input::key::s || key == input::key::z || key == input::key::y))
-    {
-        execute(key == input::key::s ? "save" : key == input::key::z ? "undo" : "redo");
-        return true;
-    }
-
-    if (!matrix_focus)
-    {
-        return false;
-    }
-
-    if (key == input::key::enter)
-    {
-        execute("edit");
-        return true;
-    }
-
-    if (key == input::key::left || key == input::key::right || key == input::key::up ||
-        key == input::key::down)
-    {
-        navigate(key);
-        return true;
-    }
-
     return false;
 }
 
+/// @brief Route matrix navigation and committed text before the shared window input phase.
 bool localization_panel::route(std::span<const input::event> events,
                                const std::optional<control_action>& focus,
                                const editor_clipboard& clipboard,
@@ -253,7 +282,7 @@ bool localization_panel::route(std::span<const input::event> events,
     const bool matrix_focus = own_focus && focus->target.starts_with("cell/");
     const bool search_focus = own_focus && focus->target == "search";
     const bool field_focus = own_focus && focus->target == "field";
-    if (!field_ && matrix_focus && focus->target != cell_id(selection_.key, selection_.locale) &&
+    if (!field_ && matrix_focus && focus->target != cell_id({selection_.locale, selection_.key}) &&
         std::ranges::any_of(events,
                             [](const auto& event)
                             {

@@ -3,6 +3,7 @@
 #include <atlas/ui_text/text_layout.hpp>
 #include <gtest/gtest.h>
 
+/// @brief Trim a long one-line caption within the requested cell width.
 TEST(ui_text_layout, ellipsizes_one_line_at_the_requested_width)
 {
     atlas::ui_text::text_request request{

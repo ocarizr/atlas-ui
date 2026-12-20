@@ -96,7 +96,7 @@ assets::asset_ref save_revision(asset_repository& repository, assets::source_loc
         for (unsigned suffix = 0; suffix < 32 && document_exists(repository.locate(locator));
              ++suffix)
         {
-            locator.path = prefix + "_" + std::to_string(suffix) + ending;
+            locator.path.assign(prefix).append("_").append(std::to_string(suffix)).append(ending);
         }
     }
 

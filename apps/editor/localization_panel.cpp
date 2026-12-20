@@ -16,47 +16,56 @@ std::string collection_name(std::string_view path)
 }
 } // namespace
 
+/// @brief Bind the workspace to its project storage and owner job pool.
 localization_panel::localization_panel(asset_repository& repository, jobs::job_system& jobs,
                                        diagnostics::services sinks)
     : repository_{repository}, jobs_{jobs}, sinks_{std::move(sinks)}
 {
 }
 
+/// @brief Borrow an active draft when the outline has one open.
 localization_panel::draft* localization_panel::current() noexcept
 {
     return drafts_.empty() ? nullptr : &drafts_[active_];
 }
 
+/// @brief Read the selected draft from const composition queries.
 const localization_panel::draft* localization_panel::current() const noexcept
 {
     return drafts_.empty() ? nullptr : &drafts_[active_];
 }
 
+/// @brief Show the selected collection name in the shared command strip.
 std::string localization_panel::owner() const
 {
     return current() ? collection_name(current()->destination) : "Translations";
 }
 
+/// @brief Track unsaved edits and collections that lack a catalog identity.
 bool localization_panel::dirty() const
 {
     return current() && (!current()->source || current()->document.dirty());
 }
 
+/// @brief Only publish completed fields.
 bool localization_panel::can_save() const
 {
     return dirty() && !field_;
 }
 
+/// @brief Enable local history when no staged field is active.
 bool localization_panel::can_undo() const
 {
     return current() && !field_ && current()->document.can_undo();
 }
 
+/// @brief Enable forward history when no staged field is active.
 bool localization_panel::can_redo() const
 {
     return current() && !field_ && current()->document.can_redo();
 }
 
+/// @brief Validate that the stable collection identity is still registered.
 const assets::asset_record& localization_panel::record(assets::asset_ref reference) const
 {
     const auto& records = repository_.snapshot().document().records;
@@ -69,6 +78,7 @@ const assets::asset_record& localization_panel::record(assets::asset_ref referen
     return *found;
 }
 
+/// @brief Acquire the accepted source without replacing an existing working draft.
 void localization_panel::open(assets::asset_ref reference)
 {
     const auto found = std::ranges::find(drafts_, std::optional{reference}, &draft::source);
@@ -93,6 +103,7 @@ void localization_panel::open(assets::asset_ref reference)
     reset_selection();
 }
 
+/// @brief Stage a named empty collection and its default source language.
 void localization_panel::create(std::string_view name)
 {
     if (drafts_.size() >= 16)
@@ -113,6 +124,7 @@ void localization_panel::create(std::string_view name)
     reset_selection();
 }
 
+/// @brief Compare source revisions before atomic catalog publication.
 void localization_panel::save()
 {
     auto* active = current();
@@ -152,6 +164,7 @@ void localization_panel::save()
     status_ = "Collection saved";
 }
 
+/// @brief Allow a clean draft to accept a newly validated source revision.
 void localization_panel::reload()
 {
     auto* active = current();
@@ -167,6 +180,7 @@ void localization_panel::reload()
     }
 }
 
+/// @brief Clear collection-local filters and focus when changing owners.
 void localization_panel::reset_selection()
 {
     hidden_.clear();
@@ -180,6 +194,7 @@ void localization_panel::reset_selection()
     ensure_visible_ = true;
 }
 
+/// @brief Dispatch the current command and preserve fields after rejection.
 void localization_panel::execute(std::string_view command)
 {
     try
@@ -215,6 +230,7 @@ void localization_panel::execute(std::string_view command)
     }
 }
 
+/// @brief Return the pending focus identity at most once.
 std::optional<control_action> localization_panel::take_focus()
 {
     return std::exchange(focus_, std::nullopt);
