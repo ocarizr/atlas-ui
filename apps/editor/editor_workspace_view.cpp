@@ -423,6 +423,17 @@ void editor_view::impl::arrange_workspace_docks(ui::layout_rect area)
 {
     const auto& state = active_workspace_preferences();
     auto docks = state.docks[static_cast<std::size_t>(state.active)];
+    if (state.active == workspace_mode::accessibility)
+    {
+        for (auto unused : {workspace_dock::library, workspace_dock::animations})
+        {
+            if (!docks.collapsed(unused))
+            {
+                docks.toggle(unused);
+            }
+        }
+    }
+
     if (state.active == workspace_mode::designer && view_models && view_models->docked)
     {
         for (auto dock : {workspace_dock::animations, workspace_dock::library})
@@ -537,10 +548,13 @@ panel_plan editor_view::impl::compose_workspace_shell(ui::layout_rect bounds)
         plan.preview = area;
         flow->append(plan, layout, paint, session(), false);
     }
-    else if (state.active == workspace_mode::designer ||
-             state.active == workspace_mode::accessibility)
+    else if (state.active == workspace_mode::designer)
     {
         compose_designer(plan);
+    }
+    else if (state.active == workspace_mode::accessibility)
+    {
+        compose_accessibility(plan);
     }
     else if (state.active == workspace_mode::view_models && view_models)
     {

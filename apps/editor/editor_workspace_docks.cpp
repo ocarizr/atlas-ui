@@ -92,18 +92,8 @@ void arrange_inspector_launchers(panel_plan& plan)
 void editor_view::impl::compose_designer(panel_plan& plan)
 {
     const auto& regions = workspace_geometry;
-    const auto mode = active_workspace_preferences().active;
-    const auto index = static_cast<std::size_t>(mode);
-    const bool accessibility = mode == workspace_mode::accessibility;
-    auto& hierarchy_page = workspace_pages[index];
-    const auto rows = static_cast<std::size_t>(std::clamp((regions.hierarchy.height - 60) / 25, 1.F,
-                                                          static_cast<float>(hierarchy_page_size)));
-    hierarchy_page = std::min(hierarchy_page, (session().document().elements.size() - 1) / rows);
-    const shell_areas areas{regions.hierarchy, regions.inspector, regions.preview, true, rows};
-    auto panels =
-        accessibility ? make_panels(session(), {}, hierarchy_page, {}, &areas) : panel_plan{};
+    panel_plan panels;
     bool asset_inspector = false;
-    if (!accessibility)
     {
         designer.observe(session());
         panels.inspector = regions.inspector;
@@ -131,12 +121,8 @@ void editor_view::impl::compose_designer(panel_plan& plan)
     bool inspector_has_header = asset_inspector;
     if (panels.inspector.width >= 148 && panels.inspector.height >= 200)
     {
-        if (accessibility)
-        {
-            workspace_accessibility_fields.append(panels, session(), true);
-        }
-        else if (!asset_inspector && (!view_models || !view_models->settings) &&
-                 !designer.has_binding_picker())
+        if (!asset_inspector && (!view_models || !view_models->settings) &&
+            !designer.has_binding_picker())
         {
             compose_inspectors(panels);
             if (project_palettes && !generation_fields.visible && !accessibility_fields.visible &&
@@ -158,18 +144,17 @@ void editor_view::impl::compose_designer(panel_plan& plan)
         }
     }
 
-    compose_designer_docks(plan, panels, accessibility, inspector_has_header);
+    compose_designer_docks(plan, panels, inspector_has_header);
 }
 
 /// @brief Add Designer dock chrome and transfer the preview and Inspector controls.
 void editor_view::impl::compose_designer_docks(panel_plan& plan, panel_plan& panels,
-                                               bool accessibility, bool inspector_has_header)
+                                               bool inspector_has_header)
 {
     const auto& regions = workspace_geometry;
     dock_header(plan, regions.library, "Element Library");
     dock_header(plan, regions.hierarchy, "Hierarchy");
-    if (!accessibility && view_models && regions.hierarchy.width >= 132.F &&
-        regions.hierarchy.height >= 110.F)
+    if (view_models && regions.hierarchy.width >= 132.F && regions.hierarchy.height >= 110.F)
     {
         plan.controls.push_back({.bounds = {regions.hierarchy.x + 8.F, regions.hierarchy.y + 28.F,
                                             regions.hierarchy.width - 16.F, 24.F},
@@ -179,22 +164,19 @@ void editor_view::impl::compose_designer_docks(panel_plan& plan, panel_plan& pan
                                  .selected = view_models->settings});
     }
 
-    dock_header(plan, regions.preview, accessibility ? "Accessibility preview" : "Design Preview");
+    dock_header(plan, regions.preview, "Design Preview");
     dock_header(plan, regions.inspector, inspector_has_header ? "" : "Inspector");
-    const bool models_docked = view_models && view_models->docked && !accessibility;
+    const bool models_docked = view_models && view_models->docked;
     if (!models_docked)
     {
         dock_header(plan, regions.content, "Content Browser");
     }
 
     dock_header(plan, regions.animations, "Animations | " + path().stem().string());
-    if (!accessibility)
-    {
-        designer.append_library(plan, regions.library, session(),
-                                assets ? assets->catalog_records()
-                                       : std::span<const atlas::assets::asset_record>{});
-        animations.append(plan, regions.animations, session());
-    }
+    designer.append_library(plan, regions.library, session(),
+                            assets ? assets->catalog_records()
+                                   : std::span<const atlas::assets::asset_record>{});
+    animations.append(plan, regions.animations, session());
 
     if (models_docked)
     {
@@ -220,6 +202,79 @@ void editor_view::impl::compose_designer_docks(panel_plan& plan, panel_plan& pan
 
     plan.controls.insert(plan.controls.end(), std::make_move_iterator(panels.controls.begin()),
                          std::make_move_iterator(panels.controls.end()));
+    compose_dock_splitters(plan);
+}
+
+/// @brief Use the same dock surfaces, resizing and typography as the Designer.
+void editor_view::impl::compose_accessibility(panel_plan& plan)
+{
+    const auto& regions = workspace_geometry;
+    auto& document = session();
+    dock_header(plan, regions.hierarchy, "Semantic Tree");
+    dock_header(plan, regions.preview, "Accessibility Preview");
+    dock_header(plan, regions.inspector, "Semantic Inspector");
+    dock_header(plan, regions.content, "Findings");
+
+    const auto inset = [](ui::layout_rect bounds, float top)
+    {
+        return ui::layout_rect{bounds.x + 6.F, bounds.y + top, std::max(0.F, bounds.width - 12.F),
+                               std::max(0.F, bounds.height - top)};
+    };
+    plan.preview = inset(regions.preview, 59);
+    plan.preview_selection = document.preview_element(document.selected());
+    semantic_workspace.capture(
+        document, layout, plan.preview,
+        [this](std::string_view key) -> std::optional<localization::resolved_text>
+        {
+            if (custom_accessible_text && accessible_text)
+            {
+                auto text = accessible_text(key);
+                if (!text.empty())
+                {
+                    return localization::resolved_text{std::move(text), {}};
+                }
+
+                return std::nullopt;
+            }
+
+            return translations ? translations->inspection_text(key) : std::nullopt;
+        });
+    semantic_workspace.append_toolbar(plan, inset(regions.preview, 29));
+    semantic_workspace.append_tree(plan, inset(regions.hierarchy, 29), document.selected());
+    if (plan.preview.width > 0.F && plan.preview.height > 0.F)
+    {
+        semantic_workspace.append_preview(plan, document);
+    }
+
+    plan.inspector = regions.inspector;
+    if (plan.inspector.width >= 148.F && plan.inspector.height >= 200.F)
+    {
+        const auto height =
+            semantic_workspace.append_summary(plan, inset(plan.inspector, 28), document);
+        const auto area = plan.inspector;
+        plan.inspector.y += height + 8.F;
+        plan.inspector.height -= height + 8.F;
+        panel_plan fields;
+        fields.inspector = plan.inspector;
+        workspace_accessibility_fields.append(fields, document, true);
+        plan.controls.insert(plan.controls.end(), std::make_move_iterator(fields.controls.begin()),
+                             std::make_move_iterator(fields.controls.end()));
+        plan.inspector = area;
+    }
+
+    semantic_workspace.append_findings(plan, inset(regions.content, 28));
+    if (assets)
+    {
+        assets->append_document_images(plan, document);
+    }
+
+    compose_dock_splitters(plan);
+}
+
+/// @brief Add keyboard-focusable resizing targets to the shared workspace geometry.
+void editor_view::impl::compose_dock_splitters(panel_plan& plan)
+{
+    const auto& regions = workspace_geometry;
     for (std::size_t dock = 0; dock < regions.splitters.size(); ++dock)
     {
         const auto& rect = regions.splitters[dock];

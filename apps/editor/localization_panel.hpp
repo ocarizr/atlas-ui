@@ -29,6 +29,9 @@ class localization_panel
     bool can_undo() const;                      ///< Enable the collection's shared history action.
     bool can_redo() const;                      ///< Enable the collection's shared history action.
 
+    /// @brief Resolve through the explicitly selected collection and locale.
+    std::optional<localization::resolved_text> inspection_text(std::string_view key);
+
   private:
     /// @brief Working collection and its most recently published identity.
     struct draft

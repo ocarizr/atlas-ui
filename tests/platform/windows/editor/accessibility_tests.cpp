@@ -1,5 +1,6 @@
 /** @file @brief Accessible editor controls use the real owner routes and persisted semantics. */
 #include "panel_scene.hpp"
+#include "workspace_shell_test.hpp"
 #include <algorithm>
 #include <gtest/gtest.h>
 
@@ -94,5 +95,90 @@ TEST_F(editor_accessibility_test, FocusSurvivesAnEditingRebuild)
     const auto stable = channel->read();
     (void)view.snapshot(state, {});
     EXPECT_EQ(stable, channel->read());
+}
+
+/// @brief Follow a finding to its authored element, then leave a private focus walkthrough.
+TEST_F(workspace_shell_test, AccessibilityFindingsSelectTheAuthoredElement)
+{
+    auto& session = documents.active();
+    ASSERT_TRUE(session.apply(edit_kind::add_child));
+    const auto target = std::string{session.selected()};
+    ASSERT_TRUE(session.set_accessibility(
+        ui::accessible_element{.role = accessibility::role::image}, false));
+    session.select(session.document().elements.front().id);
+    frame();
+    invoke("Workspace");
+    invoke("Accessibility");
+    invoke("Run Checks");
+    invoke(target + " | Missing accessible name");
+    EXPECT_EQ(session.selected(), target);
+    const auto revision = session.revision_id();
+    invoke("Start Walkthrough");
+    EXPECT_TRUE(node("End Walkthrough").invoke);
+    key(input::key::escape);
+    EXPECT_TRUE(node("Start Walkthrough").invoke);
+    EXPECT_EQ(session.revision_id(), revision);
+}
+
+/// @brief Decorative parents do not hide localized descendants from the runtime semantic tree.
+TEST_F(workspace_shell_test, AccessibilityTreeExposesLocalizedDescendantsAndRetiresStaleFindings)
+{
+    auto& session = documents.active();
+    auto source = session.document();
+    source.elements.front().decorative = true;
+    source.elements.back().accessible = ui::accessible_element{
+        .role = accessibility::role::image, .name_key = "confirm", .description_key = "missing"};
+    session.replace(std::move(source), true);
+    view->bind_accessibility(channel,
+                             [](std::string_view key)
+                             {
+                                 return key == "confirm" ? std::string{"Confirm"} : std::string{};
+                             });
+    frame();
+    invoke("Workspace");
+    invoke("Accessibility");
+    invoke("element_0 | Image | Confirm");
+    EXPECT_EQ(session.selected(), "element_0");
+    EXPECT_EQ(node("Name | Confirm | Key confirm | Host resolver").kind, accessibility::role::text);
+    invoke("Run Checks");
+    const auto stale = node("element_0 | Unresolved description key");
+    ASSERT_TRUE(channel->request({stale.id, accessibility::action::invoke}));
+    ASSERT_TRUE(session.set_accessibility(
+        ui::accessible_element{.role = accessibility::role::image, .name = "Confirm"}, false));
+    frame();
+    EXPECT_THROW((void)node("element_0 | Unresolved description key"), std::runtime_error);
+    EXPECT_FALSE(channel->request({stale.id, accessibility::action::invoke}));
+}
+
+/// @brief Ordered keyboard and semantic gamepad actions use the same private widget focus route.
+TEST_F(workspace_shell_test, AccessibilityWalkthroughReplaysFocusAndDiscardsItOnDocumentChange)
+{
+    auto& session = documents.active();
+    auto source = session.document();
+    auto& first_control = source.elements.back();
+    first_control.caption = "First command";
+    first_control.interaction = ui::interaction_options{.focusable = true};
+    auto second_control = first_control;
+    second_control.id = "second_command";
+    second_control.caption = "Second command";
+    source.elements.push_back(std::move(second_control));
+    source.focus_input = ui_content::navigation_input{.actions = {.next = 27}};
+    session.replace(std::move(source), true);
+    const auto revision = session.revision_id();
+    frame();
+    invoke("Workspace");
+    invoke("Accessibility");
+    invoke("Start Walkthrough");
+    key(input::key::tab);
+    EXPECT_EQ(node("Focus path > element_0 | Esc ends walkthrough").kind,
+              accessibility::role::text);
+    invoke("Replay Next");
+    EXPECT_EQ(node("Focus path > element_0 > second_command | Esc ends walkthrough").kind,
+              accessibility::role::text);
+    EXPECT_EQ(session.revision_id(), revision);
+    EXPECT_EQ(session.selected(), "root");
+    invoke("first.xml *");
+    EXPECT_TRUE(node("Start Walkthrough").invoke);
+    EXPECT_THROW((void)node("Replay Next"), std::runtime_error);
 }
 } // namespace atlas::editor::tests

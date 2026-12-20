@@ -11,10 +11,12 @@ void editor_view::bind_accessibility(std::shared_ptr<accessibility::channel> sou
 {
     impl_->accessibility_channel = std::move(source);
     impl_->focus_owner = 0;
+    impl_->custom_accessible_text = static_cast<bool>(resolve);
     impl_->accessible_text = resolve ? std::move(resolve) : [](std::string_view key)
     {
         return std::string{key};
     };
+    impl_->chrome.reset();
 }
 
 /// @brief Refresh physical screen origin and scale independently of viewport resizing.
@@ -40,7 +42,10 @@ void editor_view::impl::prepare_snapshot(ui::layout_rect bounds, float scale)
                                   workspace_shell->active == workspace_mode::designer &&
                                   workspace_geometry.animations.height > 0.F && !project_modal();
     const bool animation_changed = animations.tick(session(), timeline_visible);
-    if (!chrome || bounds != viewport || scale != density || animation_changed)
+    const bool semantics_changed = workspace_shell &&
+                                   workspace_shell->active == workspace_mode::accessibility &&
+                                   semantic_workspace.observe(session());
+    if (!chrome || bounds != viewport || scale != density || animation_changed || semantics_changed)
     {
         rebuild(bounds, scale);
     }
@@ -87,6 +92,7 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     const auto& preferences = impl_->workspace_shell;
     const auto mode = preferences ? preferences->active : workspace_mode::designer;
     const bool designer = mode == workspace_mode::designer;
+    const bool inspecting = mode == workspace_mode::accessibility;
     std::vector<input::event> layout_events, designer_events;
     const bool project_build_changed = impl_->poll_project_build();
     const bool prompting = impl_->project_modal();
@@ -105,6 +111,17 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
         events = designer_events;
     }
 
+    std::vector<input::event> inspection_events;
+    const bool walking =
+        !isolated && inspecting && impl_->semantic_workspace.route(events, inspection_events);
+    if (walking)
+    {
+        events = inspection_events;
+    }
+
+    const bool selected_preview = !isolated && inspecting && !impl_->semantic_workspace.walking() &&
+                                  impl_->select_preview(events);
+
     const bool editing =
         !isolated &&
         ((impl_->view_models &&
@@ -114,7 +131,7 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
          (designer && ((impl_->project_palettes && impl_->project_palettes->input(events)) ||
                        impl_->theme_fields.input(events) ||
                        impl_->accessibility_fields.input(events, impl_->session()))) ||
-         (mode == workspace_mode::accessibility &&
+         (inspecting && !impl_->semantic_workspace.walking() &&
           impl_->workspace_accessibility_fields.input(events, impl_->session())));
     std::vector<input::event> translation_events;
     const bool translating = !isolated && mode == workspace_mode::localization &&
@@ -144,7 +161,7 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     // A runtime frame must not retire a chrome control between press and release.
     if (changed || (preview_changed && !impl_->chrome->input().captured().generation) || editing ||
         searching || layout_editing || prompt_changed || designer_changed ||
-        project_build_changed || translating)
+        project_build_changed || translating || walking || selected_preview)
     {
         if (frame)
         {

@@ -172,10 +172,17 @@ bool editor_view::impl::designer_input(std::span<const input::event> events,
     std::vector<input::event> remainder;
     const bool timeline_changed =
         animations.input(events, remainder, session(), density, clipboard);
-    bool changed = designer.input(remainder, forwarded, session(), workspace_geometry.hierarchy,
-                                  density, status) ||
-                   timeline_changed;
-    for (const auto& event : forwarded)
+    const bool changed = designer.input(remainder, forwarded, session(),
+                                        workspace_geometry.hierarchy, density, status) ||
+                         timeline_changed;
+    return select_preview(forwarded) || changed;
+}
+
+/// @brief Map a completed preview click to its authored owner.
+bool editor_view::impl::select_preview(std::span<const input::event> events)
+{
+    bool changed = false;
+    for (const auto& event : events)
     {
         if (event.kind == input::event_kind::focus_lost ||
             event.kind == input::event_kind::source_reset ||

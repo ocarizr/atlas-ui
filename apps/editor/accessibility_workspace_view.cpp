@@ -1,0 +1,321 @@
+/** @file @brief Semantic tree, findings, overlays and Inspector context in native chrome. */
+#include "accessibility_workspace.hpp"
+#include <algorithm>
+
+namespace atlas::editor
+{
+namespace
+{
+constexpr std::array<float, 4> transparent{0, 0, 0, 0};
+constexpr std::array<float, 4> button{0.14F, 0.21F, 0.30F, 1};
+constexpr float pitch = 25.F;
+
+std::string_view role_name(accessibility::role value)
+{
+    constexpr std::array names{"Group", "Text",      "Image",    "Button", "Tab group",       "Tab",
+                               "List",  "List item", "Checkbox", "Slider", "Scroll container"};
+    return names.at(static_cast<std::size_t>(value));
+}
+
+void row(panel_plan& plan, ui::layout_rect rect, std::string label, std::string command = {},
+         std::string help = {}, bool selected = false)
+{
+    const bool interactive = !command.empty();
+    plan.controls.push_back(
+        {.bounds = rect,
+         .color = interactive ? button : transparent,
+         .label = std::move(label),
+         .action = {interactive ? control_kind::accessibility_workspace : control_kind::none,
+                    std::move(command)},
+         .color_key = selected ? "accent" : "",
+         .help = std::move(help),
+         .role = interactive ? accessibility::role::button : accessibility::role::text});
+}
+
+std::size_t scroll_rows(panel_plan& plan, ui::layout_rect area, std::size_t count,
+                        std::size_t& offset, std::string_view kind)
+{
+    const auto available = static_cast<std::size_t>(std::max(0.F, area.height / pitch));
+    const auto rows = count <= available || available <= 1 ? available : available - 1;
+    offset = std::min(offset, count > rows ? count - rows : 0);
+    if (rows && rows < count && available > 1)
+    {
+        const float width = (area.width - 4.F) * 0.5F;
+        const auto y = area.y + static_cast<float>(rows) * pitch;
+        if (offset)
+        {
+            row(plan, {area.x, y, width, 22}, "Previous " + std::string{kind},
+                std::string{kind} + "-previous");
+        }
+
+        if (offset + rows < count)
+        {
+            row(plan, {area.x + width + 4.F, y, width, 22}, "More " + std::string{kind},
+                std::string{kind} + "-next");
+        }
+    }
+
+    return std::min(count - offset, rows);
+}
+
+std::string provenance(std::string_view field, std::string_view value, std::string_view key,
+                       std::string_view origin)
+{
+    auto label = std::string{field} + " | " + (value.empty() ? "Empty" : std::string{value});
+    if (!key.empty())
+    {
+        return label + " | Key " + std::string{key};
+    }
+
+    return label + " | " + std::string{origin};
+}
+} // namespace
+
+void accessibility_workspace::append_toolbar(panel_plan& plan, ui::layout_rect area) const
+{
+    const auto width = (area.width - 8.F) / 3.F;
+    if (width < 40.F || area.height < 24.F)
+    {
+        return;
+    }
+
+    row(plan, {area.x, area.y, width, 24}, "Run Checks", walking_ ? "" : "checks");
+    row(plan, {area.x + width + 4.F, area.y, width, 24},
+        walking_ ? "End Walkthrough" : "Start Walkthrough", "walkthrough");
+    row(plan, {area.x + (width + 4.F) * 2.F, area.y, width, 24},
+        overlay_ ? "Hide overlays" : "Show overlays", "overlay");
+}
+
+void accessibility_workspace::append_tree(panel_plan& plan, ui::layout_rect area,
+                                          std::string_view selection)
+{
+    if (area.width < 60.F)
+    {
+        return;
+    }
+
+    if (semantics_.empty() && area.height >= pitch)
+    {
+        row(plan, {area.x, area.y, area.width, 22}, "No exposed semantic nodes");
+    }
+
+    const auto count = scroll_rows(plan, area, semantics_.size(), tree_offset_, "tree");
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const auto& item = semantics_[tree_offset_ + i];
+        const auto indent = std::min(static_cast<float>(item.depth) * 12.F, area.width * 0.4F);
+        auto label = item.element + " | " + std::string{role_name(item.node.kind)};
+        if (!item.node.name.empty())
+        {
+            label += " | " + item.node.name;
+        }
+
+        row(plan,
+            {area.x + indent, area.y + static_cast<float>(i) * pitch, area.width - indent, 22},
+            std::move(label), "select:" + item.element, item.node.description,
+            item.element == selection);
+    }
+}
+
+void accessibility_workspace::append_findings(panel_plan& plan, ui::layout_rect area)
+{
+    if (area.width < 80.F || area.height < pitch)
+    {
+        return;
+    }
+
+    constexpr auto scope =
+        "Checks cover exposed names and text keys, keyboard Tab entry, and "
+        "explicit focus targets. Test with a screen reader and check contrast manually.";
+    const std::string status = checked_ ? std::to_string(findings_.size()) + " findings. " : "";
+    row(plan, {area.x, area.y, area.width, 22}, status + scope);
+    area.y += pitch;
+    area.height -= pitch;
+    if (selected_finding_ && area.height >= pitch)
+    {
+        row(plan, {area.x, area.y, area.width, 22}, findings_[*selected_finding_].correction);
+        area.y += pitch;
+        area.height -= pitch;
+    }
+
+    const auto count = scroll_rows(plan, area, findings_.size(), findings_offset_, "finding");
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const auto index = findings_offset_ + i;
+        const auto& item = findings_[index];
+        row(plan, {area.x, area.y + static_cast<float>(i) * pitch, area.width, 22},
+            item.element + " | " + item.issue, "finding:" + std::to_string(index), item.correction,
+            index == selected_finding_);
+    }
+}
+
+void accessibility_workspace::append_preview(panel_plan& plan,
+                                             const document_session& document) const
+{
+    const auto& area = plan.preview;
+    if (overlay_)
+    {
+        for (const auto& item : semantics_)
+        {
+            const auto& node = item.node;
+            if (node.offscreen)
+            {
+                continue;
+            }
+
+            const auto x = static_cast<float>(std::max(node.bounds.x, node.clip.x));
+            const auto y = static_cast<float>(std::max(node.bounds.y, node.clip.y));
+            const auto right = static_cast<float>(
+                std::min(node.bounds.x + node.bounds.width, node.clip.x + node.clip.width));
+            const auto label = std::string{role_name(node.kind)} + " | " + node.name +
+                               (node.focusable ? " | Focusable" : "");
+            if (right - x >= 32.F && y + 22.F <= area.y + area.height)
+            {
+                plan.controls.push_back({.bounds = {x, y, right - x, 22},
+                                         .color = button,
+                                         .label = label,
+                                         .ellipsis = true});
+            }
+        }
+    }
+
+    if (!walking_)
+    {
+        return;
+    }
+
+    if (const auto id = widget_->authored_id(focused_); !id.empty())
+    {
+        plan.preview_selection = document.preview_element(id);
+    }
+
+    auto caption = std::string{"Focus path"};
+    for (const auto& visited : path_)
+    {
+        caption += " > " + visited;
+    }
+
+    if (path_.empty())
+    {
+        caption += " | Tab or arrow keys to begin";
+    }
+
+    row(plan, {area.x + 4, area.y + area.height - 24, area.width - 8, 22},
+        caption + " | Esc ends walkthrough");
+
+    const auto& source = document.document();
+    // The replay buttons enqueue the exact authored action ID, including group-scoped routes.
+    auto append_actions =
+        [&](ui::focus_navigation_actions actions, std::string_view scope, float& x, float& y)
+    {
+        const std::array ids{actions.left, actions.right, actions.up,
+                             actions.down, actions.next,  actions.previous};
+        const std::array names{"Left", "Right", "Up", "Down", "Next", "Previous"};
+        for (std::size_t i = 0; i < ids.size(); ++i)
+        {
+            if (!ids[i])
+            {
+                continue;
+            }
+
+            constexpr float width = 110;
+            if (x + width > area.x + area.width)
+            {
+                x = area.x + 4;
+                y += pitch;
+            }
+
+            if (y + 48.F > area.y + area.height || width > area.width - 4.F)
+            {
+                return;
+            }
+
+            const auto name = "Replay " + std::string{names[i]};
+            const auto label = scope.empty() ? name : name + " | " + std::string{scope};
+            row(plan, {x, y, width, 22}, label, "replay:" + std::to_string(ids[i]),
+                "Replay semantic gamepad navigation action " + std::to_string(ids[i]));
+            x += width + 4;
+        }
+    };
+    auto x = area.x + 4.F;
+    auto y = area.y + 4.F;
+    if (source.focus_input)
+    {
+        append_actions(source.focus_input->actions, {}, x, y);
+    }
+
+    for (const auto& element : source.elements)
+    {
+        if (element.focus_scope)
+        {
+            append_actions(element.focus_scope->actions, element.id, x, y);
+        }
+    }
+}
+
+float accessibility_workspace::append_summary(panel_plan& plan, ui::layout_rect area,
+                                              const document_session& document) const
+{
+    const auto selected = document.selected();
+    const auto& elements = document.document().elements;
+    const auto authored = std::ranges::find(elements, selected, &ui_content::element::id);
+    const auto found = std::ranges::find(semantics_, selected, &semantic_row::element);
+    auto offset = 0.F;
+    const auto add = [&](std::string text)
+    {
+        if (offset + pitch <= area.height - 200.F)
+        {
+            row(plan, {area.x + 8, area.y + offset, area.width - 16, 22}, std::move(text));
+            offset += pitch;
+        }
+    };
+    add("Authored element | " + std::string{selected});
+    if (authored->decorative)
+    {
+        add("Decorative | Omitted from the semantic tree");
+    }
+    else if (found == semantics_.end())
+    {
+        add("This element has no exposed semantic node");
+    }
+    else
+    {
+        const auto& node = found->node;
+        const auto* metadata = authored->accessible ? &*authored->accessible : nullptr;
+        const auto describe = [&](std::string_view field, std::string_view value,
+                                  std::string_view key, std::string_view origin)
+        {
+            auto label = provenance(field, value, key, origin);
+            if (!key.empty())
+            {
+                const auto locale = locales_.find(key);
+                label += locale == locales_.end() ? " | Unresolved"
+                         : locale->second.empty() ? " | Host resolver"
+                                                  : " | Translation from " + locale->second;
+            }
+
+            add(std::move(label));
+        };
+        describe("Name", node.name, metadata ? metadata->name_key : "",
+                 metadata ? "Literal" : "Inferred from caption");
+        describe("Description", node.description, metadata ? metadata->description_key : "",
+                 metadata ? "Literal" : "Inferred");
+        add(std::string{role_name(node.kind)} + (node.focusable ? " | Focusable" : " | No focus") +
+            (node.enabled ? " | Enabled" : " | Disabled") + (node.offscreen ? " | Offscreen" : ""));
+        add(std::string{"Actions"} + (node.invoke ? " | Invoke" : "") +
+            (node.select ? " | Select" : "") + (node.reveal ? " | Reveal" : "") +
+            (node.focusable ? " | Focus" : ""));
+        if (node.kind == accessibility::role::checkbox)
+        {
+            add(node.checked ? "State | Checked" : "State | Unchecked");
+        }
+        else if (node.kind == accessibility::role::tab ||
+                 node.kind == accessibility::role::list_item)
+        {
+            add(node.selected ? "State | Selected" : "State | Unselected");
+        }
+    }
+
+    return offset;
+}
+} // namespace atlas::editor

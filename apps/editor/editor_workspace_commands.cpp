@@ -68,6 +68,13 @@ void editor_view::impl::change_workspace(workspace_preferences next)
 
     if (current.active != next.active)
     {
+        if (current.active == workspace_mode::accessibility)
+        {
+            semantic_workspace.clear();
+            workspace_accessibility_fields = {};
+            preview_press.reset();
+        }
+
         const auto previous = static_cast<std::size_t>(current.active);
         const auto following = static_cast<std::size_t>(next.active);
         const auto focused = chrome ? chrome->focused_action() : std::nullopt;
@@ -253,6 +260,9 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
             }
 
             return false;
+        case control_kind::accessibility_workspace:
+            return state.active == workspace_mode::accessibility &&
+                   semantic_workspace.execute(action.target, session(), sinks);
         case control_kind::unavailable:
             throw std::invalid_argument("The command's capability owner is unavailable");
         case control_kind::workspace_shell:

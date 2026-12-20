@@ -749,6 +749,12 @@ TEST_F(workspace_shell_test, DesignerTestsTextAndValidatesLuaRoutesWithoutRunnin
 /// @brief A workspace round trip restores a logical focus target after the chrome is rebuilt.
 TEST_F(workspace_shell_test, RestoresWorkspaceFocusAcrossAWorkspaceRoundTrip)
 {
+    ASSERT_TRUE(documents.active().edit_element("element_0",
+                                                [](auto& element)
+                                                {
+                                                    element.caption = "Focusable example";
+                                                }));
+    frame();
     invoke("Workspace");
     const auto root = node("root [Vertical]");
     ASSERT_TRUE(channel->request({root.id, accessibility::action::focus}));
@@ -757,7 +763,7 @@ TEST_F(workspace_shell_test, RestoresWorkspaceFocusAcrossAWorkspaceRoundTrip)
     invoke("root [Vertical]");
     invoke("Accessibility");
     EXPECT_TRUE(node("Accessibility").selected);
-    invoke("element_0 [Visual]");
+    invoke("element_0 | Text | Focusable example");
     EXPECT_EQ(documents.active().selected(), "element_0");
     invoke("UI Designer");
     EXPECT_TRUE(node("root [Vertical]").focused);

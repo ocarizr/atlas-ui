@@ -65,6 +65,20 @@ bool localization_panel::can_redo() const
     return current() && !field_ && current()->document.can_redo();
 }
 
+/// @brief Borrow the Localization preview selection without changing its selected cell.
+std::optional<localization::resolved_text> localization_panel::inspection_text(std::string_view key)
+{
+    auto* draft = current();
+    if (!draft || !draft->document.authored({draft->document.source().fallback, key}))
+    {
+        return std::nullopt;
+    }
+
+    const auto& locale =
+        selection_.locale.empty() ? draft->document.source().fallback : selection_.locale;
+    return draft->document.resolve({locale, key}, localization::plural_category::other);
+}
+
 /// @brief Validate that the stable collection identity is still registered.
 const assets::asset_record& localization_panel::record(assets::asset_ref reference) const
 {

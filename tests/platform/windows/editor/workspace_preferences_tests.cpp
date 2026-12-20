@@ -56,12 +56,19 @@ TEST_F(workspace_shell_test, RestoresSelectedDocumentAndElementAfterRestart)
 /// @brief Each authoring workspace can return to its own most recent tab and element.
 TEST_F(workspace_shell_test, RestoresIndependentBookmarkForEachAuthoringWorkspace)
 {
+    ASSERT_TRUE(documents.active().edit_element("element_0",
+                                                [](auto& element)
+                                                {
+                                                    element.caption = "Saved label";
+                                                }));
+    frame();
+    invoke("Save second.xml");
     invoke("first.xml *");
     invoke("Save first.xml");
     invoke("Workspace");
     invoke("Accessibility");
     invoke("second.xml");
-    invoke("element_0 [Visual]");
+    invoke("element_0 | Text | Saved label");
     ASSERT_TRUE(view->preserve());
 
     document_workspace reopened{{storage},

@@ -4,6 +4,7 @@ set(atlas_flow_panel_sources apps/editor/flow_panel.cpp apps/editor/flow_panel_v
     apps/editor/flow_panel_inspector.cpp apps/editor/flow_panel_conditions.cpp apps/editor/flow_panel_events.cpp
     apps/editor/flow_preview.cpp)
 set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/editor_workspace_view.cpp
+    apps/editor/accessibility_workspace.cpp apps/editor/accessibility_workspace_view.cpp
     apps/editor/localization_panel.cpp apps/editor/localization_panel_input.cpp
     apps/editor/localization_panel_view.cpp apps/editor/localization_inspector.cpp
     apps/editor/animation_panel.cpp apps/editor/animation_panel_input.cpp

@@ -186,6 +186,7 @@ class document_session
     references_asset(assets::asset_ref reference) const; ///< Include retained undo/redo states.
 
   private:
+    friend class accessibility_workspace; ///< Build and inspect an isolated design instance.
     friend class document_workspace; ///< Workspace-wide palette changes preflight every document.
 
     /// @brief Scoped values carried from one isolated design preview to its replacement.
@@ -209,7 +210,7 @@ class document_session
     make_preview(const ui_content::document& source,
                  const std::shared_ptr<streaming::catalog_streamer>& mount = {},
                  std::shared_ptr<ui::palette_context> palette = {},
-                 std::span<const preview_override> overrides = {});
+                 std::span<const preview_override> overrides = {}, bool inspection = false);
     [[nodiscard]] std::uint64_t allocate_revision(); ///< Allocate a fresh persistence identity.
     /// @brief Allocate a new element ID within the current session.
     std::string allocate_element_id(const ui_content::document& source);
