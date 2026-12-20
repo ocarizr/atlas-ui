@@ -318,7 +318,7 @@ float editor_view::impl::compose_workspace_identity(panel_plan& plan, float widt
     if (active_workspace_preferences().active == workspace_mode::localization && translations)
     {
         const auto command = control_kind::localization;
-        identity.add(66, "Save " + owner, command, "save", translations->dirty(), false, owner,
+        identity.add(66, "Save " + owner, command, "save", translations->can_save(), false, owner,
                      button, "\u2193", "Save");
         identity.add(66, "Undo " + owner, command, "undo", translations->can_undo(), false, owner,
                      button, "\u21B6", "Undo");

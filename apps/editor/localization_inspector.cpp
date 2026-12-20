@@ -31,6 +31,39 @@ bool references(const ui_content::element& node, std::string_view key)
     return node.accessible &&
            (node.accessible->name_key == key || node.accessible->description_key == key);
 }
+
+/// @brief Keep the caret visible in long drafts without limiting authored text.
+std::string field_caption(const input::text_entry& text)
+{
+    auto caption = editor_field_caption(text);
+    const auto caret = text.caret();
+    auto start = caret > 100 ? caret - 100 : 0U;
+    if (caret != 0)
+    {
+        auto line = caption.rfind('\n', caret - 1);
+        for (unsigned index = 0; index < 2 && line != caption.npos && line != 0; ++index)
+        {
+            line = caption.rfind('\n', line - 1);
+        }
+
+        if (line != caption.npos)
+        {
+            start = std::max(start, line + 1);
+        }
+    }
+    while (start < caret && (static_cast<unsigned char>(caption[start]) & 0xc0U) == 0x80U)
+    {
+        ++start;
+    }
+
+    auto end = std::min(caption.size(), caret + 804);
+    while (end < caption.size() && (static_cast<unsigned char>(caption[end]) & 0xc0U) == 0x80U)
+    {
+        ++end;
+    }
+
+    return caption.substr(start, end - start);
+}
 } // namespace
 
 void localization_panel::inspector(panel_plan& plan, ui::layout_rect area)
@@ -53,16 +86,10 @@ void localization_panel::inspector(panel_plan& plan, ui::layout_rect area)
     };
     if (current())
     {
-        auto save_row = row();
-        save_row.width = width * 0.49F;
-        auto reload_row = save_row;
-        reload_row.x = x + width - reload_row.width;
-        command(
-            plan, save_row, "Save collection", "save-collection",
-            []
-            {
-            },
-            dirty() && !field_);
+        auto revision = row();
+        const ui::layout_rect reload_row{revision.x + revision.width - 112.F, revision.y, 112.F,
+                                         revision.height};
+        revision.width -= 116.F;
         command(
             plan, reload_row, "Reload source", "reload",
             [this]
@@ -70,9 +97,13 @@ void localization_panel::inspector(panel_plan& plan, ui::layout_rect area)
                 reload();
             },
             current()->source.has_value() && !field_);
-        label(current()->source ? "Source revision " + std::to_string(current()->revision) +
-                                      (dirty() ? " · Unsaved edits" : " · Saved")
-                                : "New collection · Unsaved");
+        plan.controls.push_back({.bounds = revision,
+                                 .color = transparent,
+                                 .label = current()->source
+                                              ? "Revision " + std::to_string(current()->revision) +
+                                                    (dirty() ? " · Unsaved" : " · Saved")
+                                              : "New collection",
+                                 .role = accessibility::role::text});
     }
 
     if (field_)
@@ -85,7 +116,8 @@ void localization_panel::inspector(panel_plan& plan, ui::layout_rect area)
             },
             true, true);
         auto& field_control = plan.controls.back();
-        field_control.authored_caption = editor_field_caption(field_->text);
+        field_control.color_key = "control";
+        field_control.authored_caption = field_caption(field_->text);
         field_control.wrap = field_->multiline;
         if (field_->multiline)
         {
@@ -93,6 +125,34 @@ void localization_panel::inspector(panel_plan& plan, ui::layout_rect area)
             field_control.right_to_left =
                 current()->document.language(selection_.locale).direction ==
                 localization::text_direction::right_to_left;
+        }
+
+        if (field_->locale_tag)
+        {
+            auto left = row();
+            left.width = width * 0.5F - 2.F;
+            auto right = left;
+            right.x += left.width + 4.F;
+            using enum localization::text_direction;
+            const auto choose = [this](localization::text_direction direction)
+            {
+                new_direction_ = direction;
+                focus_ = control_action{control_kind::localization, "field"};
+            };
+            command(
+                plan, left, "Left to right", "direction-ltr",
+                [choose]
+                {
+                    choose(left_to_right);
+                },
+                true, new_direction_ == left_to_right);
+            command(
+                plan, right, "Right to left", "direction-rtl",
+                [choose]
+                {
+                    choose(right_to_left);
+                },
+                true, new_direction_ == right_to_left);
         }
 
         auto apply = row();
@@ -207,8 +267,18 @@ void localization_panel::inspector(panel_plan& plan, ui::layout_rect area)
             const auto available = area.y + area.height - y - 84.F;
             if (available > 30.F && value && !value->empty())
             {
-                localized_text(plan, row(std::min(available * 0.46F, 114.F)), *value, locale.tag,
+                localized_text(plan, row(std::min(available * 0.35F, 75.F)), *value, locale.tag,
                                locale.direction);
+            }
+
+            const auto& source = document.language(document.source().fallback);
+            if (target && area.y + area.height - y >= 150.F)
+            {
+                const auto* authored = document.authored(source.tag, selection_.key);
+                const auto& original = authored->text ? authored->text : authored->forms.back();
+                label("Source · " + source.tag);
+                localized_text(plan, row(24.F), original->empty() ? "Empty" : *original, source.tag,
+                               source.direction);
             }
 
             if (area.y + area.height - y >= 52.F)
@@ -282,7 +352,7 @@ void localization_panel::context(panel_plan& plan, ui::layout_rect area, documen
     const auto next = found + 1 == referenced.end() ? referenced.begin() : found + 1;
     const auto kind = element->accessible->name_key == selection_.key ? " · Accessible name"
                                                                       : " · Accessible description";
-    const auto control_width = std::min(width, 290.F);
+    const auto control_width = std::min(width, 310.F);
     if (referenced.size() > 1)
     {
         command(plan, {x, y, control_width, 24.F}, element->id + kind + "  ›", "reference-next",
@@ -293,7 +363,10 @@ void localization_panel::context(panel_plan& plan, ui::layout_rect area, documen
     }
     else
     {
-        plan.controls.push_back({{x, y, control_width, 24.F}, transparent, element->id + kind});
+        plan.controls.push_back({.bounds = {x, y, control_width, 24.F},
+                                 .color = transparent,
+                                 .label = element->id + kind,
+                                 .role = accessibility::role::text});
     }
 
     auto& document = current()->document;
@@ -320,7 +393,10 @@ void localization_panel::context(panel_plan& plan, ui::layout_rect area, documen
                   : "Exceeds element bounds";
     }
 
-    plan.controls.push_back({{x, y + 26.F, width, 22.F}, transparent, std::move(fit)});
+    plan.controls.push_back({.bounds = {x, y + 26.F, width, 22.F},
+                             .color = transparent,
+                             .label = std::move(fit),
+                             .role = accessibility::role::text});
     plan.tool.reset();
     plan.preview = {x, y + 52.F, width, area.height - 89.F};
     plan.fitted_preview = canvas;

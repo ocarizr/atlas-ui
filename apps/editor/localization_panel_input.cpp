@@ -81,6 +81,7 @@ void localization_panel::begin_edit()
         return;
     }
 
+    compact_context_ = false;
     const auto form = selected_form();
     const auto* message = selected_message();
     std::string_view value;
@@ -165,6 +166,13 @@ bool localization_panel::keyboard(const input::event& event, bool matrix_focus, 
     if (key == input::key::tab || event.value.x == 0)
     {
         return false;
+    }
+
+    if (!field_ && current() && control_ && key == input::key::f)
+    {
+        focus_ = control_action{control_kind::localization, "search"};
+        search_.select_all();
+        return true;
     }
 
     if (field_ && key == input::key::escape)

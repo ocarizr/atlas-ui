@@ -99,6 +99,15 @@ text_layout shape_native(const text_request& request)
     check(source.CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format.Get(),
                                   request.width, 32768.f, layout.GetAddressOf()),
           "shape UI text");
+    if (request.ellipsis)
+    {
+        const DWRITE_TRIMMING options{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        ComPtr<IDWriteInlineObject> sign;
+        check(source.CreateEllipsisTrimmingSign(format.Get(), sign.GetAddressOf()),
+              "create ellipsis");
+        check(layout->SetTrimming(&options, sign.Get()), "trim UI text");
+    }
+
     DWRITE_TEXT_METRICS metrics{};
     check(layout->GetMetrics(&metrics), "measure UI text");
     result.size = {metrics.widthIncludingTrailingWhitespace, metrics.height};

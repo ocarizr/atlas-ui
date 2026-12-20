@@ -49,7 +49,7 @@ TEST_F(native_localization_workspace, MovesBetweenCellsAndSavesMultilineTranslat
         input::event{.kind = input::event_kind::text_input, .control = U'\u0635'}};
     frame(translation);
     invoke("Apply text");
-    invoke("Save collection");
+    invoke("Save strings.xml");
     const auto& records = repository->snapshot().document().records;
     ASSERT_EQ(records.size(), 1U);
     EXPECT_EQ(records.front().reference, reference);
@@ -58,6 +58,25 @@ TEST_F(native_localization_workspace, MovesBetweenCellsAndSavesMultilineTranslat
     ASSERT_NE(reopened.authored("ar", "settings"), nullptr);
     EXPECT_EQ(reopened.authored("ar", "settings")->text, "\u0646\n\u0635");
     EXPECT_EQ(reopened.authored("ar", "accept"), nullptr);
+}
+
+TEST_F(native_localization_workspace, ContextRemainsReachableInTheInitialWindow)
+{
+    const auto id = documents.active().document().elements.front().id;
+    ASSERT_TRUE(documents.active().edit_element(id,
+                                                [](auto& root)
+                                                {
+                                                    root.accessible = ui::accessible_element{
+                                                        .name_key = "accept"};
+                                                }));
+    state.width = 960;
+    state.height = 540;
+    frame();
+    invoke("ar | accept | Missing");
+    invoke("Context");
+    EXPECT_EQ(node(id + " · Accessible name").name, id + " · Accessible name");
+    invoke("Entry");
+    EXPECT_EQ(node("Resolved · en fallback · LTR").name, "Resolved · en fallback · LTR");
 }
 
 TEST_F(native_localization_workspace, FailedPublicationKeepsTheAcceptedSourceAndDraft)

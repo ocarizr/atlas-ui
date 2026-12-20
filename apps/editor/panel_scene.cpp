@@ -128,14 +128,15 @@ constexpr unsigned char last_hint_char = 126; ///< Last printable ASCII characte
 /// @brief Snapshot label and clip for authored preview text.
 struct preview_caption
 {
-    std::string text;             ///< UTF-8 caption copied from the runtime tree.
-    ui::element_handle target;    ///< Runtime element that supplied the caption.
-    ui::layout_rect bounds;       ///< Arranged element in editor coordinates.
-    ui::layout_rect clip;         ///< Intersection of the element and inherited clips.
-    float size;                   ///< Font size fitted to the preview scale.
-    float opacity;                ///< Combined element and ancestor opacity.
-    std::string locale = "en-US"; ///< Locale used for shaping and fallback font selection.
-    bool right_to_left = false;   ///< Paragraph direction of the resolved value.
+    std::string text;                     ///< UTF-8 caption copied from the runtime tree.
+    ui::element_handle target;            ///< Runtime element that supplied the caption.
+    ui::layout_rect bounds;               ///< Arranged element in editor coordinates.
+    ui::layout_rect clip;                 ///< Intersection of the element and inherited clips.
+    float size;                           ///< Font size fitted to the preview scale.
+    float opacity;                        ///< Combined element and ancestor opacity.
+    std::string locale = "en-US";         ///< Locale used for shaping and fallback font selection.
+    bool right_to_left = false;           ///< Paragraph direction of the resolved value.
+    std::optional<ui::rgba> foreground{}; ///< Context sample against a known project fill.
 };
 
 /// @brief Use committed text from the same tree and layout as the preview.
@@ -168,12 +169,29 @@ void collect_captions(std::vector<preview_caption>& captions, const ui::element_
         const auto bounds = transform(item->bounds);
         auto clip = ui::intersect_clip(bounds, target);
         float opacity = 1.F;
+        std::optional<ui::rgba> foreground;
         for (auto node = element.target; node.generation; node = tree.parent(node))
         {
             const auto requested = tree.requested(node);
+            const auto appearance = tree.paint(node);
             opacity *= requested.visible ? requested.opacity : 0.F;
-            if (tree.paint(node).clip ||
-                std::holds_alternative<ui::scroll_layout>(tree.panel(node)))
+            if (translation && !foreground && appearance.fill && !appearance.texture &&
+                !appearance.material && appearance.color[3] == 1.F && requested.opacity == 1.F)
+            {
+                const auto& fill = appearance.color;
+                const auto display_luminance = [](float channel)
+                {
+                    return channel <= 0.04045F ? channel / 12.92F
+                                               : std::pow((channel + 0.055F) / 1.055F, 2.4F);
+                };
+                const auto luminance = 0.2126F * display_luminance(fill[0]) +
+                                       0.7152F * display_luminance(fill[1]) +
+                                       0.0722F * display_luminance(fill[2]);
+                // Black and white meet at this display luminance.
+                foreground = luminance > 0.179F ? ui::rgba{0, 0, 0, 1} : ui::rgba{1, 1, 1, 1};
+            }
+
+            if (appearance.clip || std::holds_alternative<ui::scroll_layout>(tree.panel(node)))
             {
                 if (const auto ancestor = geometry.find(node))
                 {
@@ -187,7 +205,8 @@ void collect_captions(std::vector<preview_caption>& captions, const ui::element_
             captions.push_back(
                 {*text, element.target, bounds, clip, 14.F * scale, opacity,
                  resolved ? resolved->locale : "en-US",
-                 resolved && resolved->direction == localization::text_direction::right_to_left});
+                 resolved && resolved->direction == localization::text_direction::right_to_left,
+                 foreground});
         }
     }
 }
@@ -227,7 +246,8 @@ std::size_t append_labels(editor_frame& packet, const panel_plan& plan, float sc
                                          .width = std::max(1.f, item.bounds.width - 12),
                                          .dpi = 96.f * scale,
                                          .wrap = item.wrap,
-                                         .right_to_left = item.right_to_left},
+                                         .right_to_left = item.right_to_left,
+                                         .ellipsis = item.ellipsis},
                                         sinks));
     }
 
@@ -253,8 +273,8 @@ std::size_t append_labels(editor_frame& packet, const panel_plan& plan, float sc
     for (std::size_t index = 0; index < captions.size(); ++index)
     {
         const auto& caption = captions[index];
-        auto color =
-            plan.palette ? plan.palette->color(plan.palette->find("text")) : ui::rgba{1, 1, 1, 1};
+        auto color = caption.foreground.value_or(
+            plan.palette ? plan.palette->color(plan.palette->find("text")) : ui::rgba{1, 1, 1, 1});
         color[3] *= caption.opacity;
         auto glyphs =
             ui_text::glyph_quads(*packet.atlas, {.label = plan.controls.size() + index,

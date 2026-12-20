@@ -1,4 +1,5 @@
 /** @file @brief Project collection outline and the horizontally paged translation matrix. */
+#include "editor_text_field.hpp"
 #include "localization_panel.hpp"
 #include <algorithm>
 #include <ranges>
@@ -17,7 +18,7 @@ void panel(panel_plan& plan, ui::layout_rect area, std::string title)
     plan.controls.push_back({area, surface, {}});
     plan.stone_frames.push_back(area);
     plan.controls.push_back({.bounds = {area.x + 6.F, area.y + 3.F, area.width - 12.F, 24.F},
-                             .color = clear,
+                             .color = surface,
                              .label = std::move(title),
                              .heading = true});
 }
@@ -162,28 +163,17 @@ void localization_panel::outline(panel_plan& plan, ui::layout_rect area)
         {.bounds = row(), .color = clear, .label = "Languages", .heading = true});
     const auto& source = current()->document.source();
     plan.controls.push_back({row(), clear, source.fallback + " · Source"});
-    auto ltr = row();
-    ltr.width = width * 0.5F - 1.F;
-    auto rtl = ltr;
-    rtl.x += ltr.width + 2.F;
-    const auto add = [this](localization::text_direction direction)
-    {
-        begin_field("Locale tag", {}, 63,
-                    [this, direction](std::string_view text)
-                    {
-                        current()->document.add_locale(text, direction);
-                        ensure_visible_ = true;
-                    });
-    };
-    command(plan, ltr, "Add LTR", "add-ltr",
-            [add]
+    command(plan, row(), "Add language", "add-locale",
+            [this]
             {
-                add(localization::text_direction::left_to_right);
-            });
-    command(plan, rtl, "Add RTL", "add-rtl",
-            [add]
-            {
-                add(localization::text_direction::right_to_left);
+                new_direction_ = localization::text_direction::left_to_right;
+                begin_field("Locale tag", {}, 63,
+                            [this](std::string_view text)
+                            {
+                                current()->document.add_locale(text, new_direction_);
+                                ensure_visible_ = true;
+                            });
+                field_->locale_tag = true;
             });
     std::vector<const localization::language*> targets;
     for (const auto& language : source.languages)
@@ -204,9 +194,7 @@ void localization_panel::outline(panel_plan& plan, ui::layout_rect area)
         const bool visible = !hidden_.contains(language.tag);
         const bool rtl_locale = language.direction == localization::text_direction::right_to_left;
         command(
-            plan, row(),
-            std::string{visible ? "Hide " : "Show "} + language.tag +
-                (rtl_locale ? " · RTL" : " · LTR"),
+            plan, row(), std::string{"Show "} + language.tag + (rtl_locale ? " · RTL" : " · LTR"),
             "visibility/" + language.tag,
             [this, tag = language.tag, visible]
             {
@@ -222,6 +210,11 @@ void localization_panel::outline(panel_plan& plan, ui::layout_rect area)
                 ensure_visible_ = true;
             },
             true, visible);
+        auto& checkbox = plan.controls.back();
+        checkbox.role = accessibility::role::checkbox;
+        checkbox.color_key = "control";
+        checkbox.authored_caption =
+            std::string{visible ? "☑ " : "☐ "} + language.tag + (rtl_locale ? " · RTL" : " · LTR");
     }
 
     if (targets.size() > capacity)
@@ -279,7 +272,7 @@ void localization_panel::refresh_matrix(std::size_t capacity, std::size_t target
     {
         selection_.locale = columns_.front();
     }
-    if (std::ranges::find(keys_, selection_.key) == keys_.end() && !field_)
+    if (selection_.key.empty() || !document.authored(source.fallback, selection_.key))
     {
         selection_.key = keys_.empty() ? "" : keys_.front();
         reference_.clear();
@@ -319,7 +312,8 @@ void localization_panel::matrix(panel_plan& plan, ui::layout_rect area)
     const auto width = area.width - 12.F;
     auto y = area.y + 32.F;
     const auto& document = current()->document;
-    const auto search_width = width - 136.F;
+    const auto clear_width = search_.value().empty() ? 0.F : 30.F;
+    const auto search_width = width - 136.F - clear_width;
     command(plan, {x, y, search_width, 24.F}, "Search keys or source text", "search",
             [this]
             {
@@ -328,9 +322,18 @@ void localization_panel::matrix(panel_plan& plan, ui::layout_rect area)
     if (!search_.value().empty())
     {
         plan.controls.back().label = "Search  " + std::string{search_.value()};
+        command(plan, {x + search_width + 2.F, y, clear_width - 2.F, 24.F}, "Clear search",
+                "search-clear",
+                [this]
+                {
+                    search_.begin({});
+                    ensure_visible_ = true;
+                    focus_ = control_action{control_kind::localization, "search"};
+                });
+        plan.controls.back().authored_caption = "×";
     }
     command(
-        plan, {x + search_width + 4.F, y, 132.F, 24.F},
+        plan, {x + search_width + clear_width + 4.F, y, 132.F, 24.F},
         missing_only_ ? "Missing only ✓" : "Missing only", "missing",
         [this]
         {
@@ -340,7 +343,7 @@ void localization_panel::matrix(panel_plan& plan, ui::layout_rect area)
         true, missing_only_);
     y += row_height + 5.F;
     const auto key_width = std::clamp(width * 0.29F, 95.F, 225.F);
-    const auto available = static_cast<std::size_t>(std::max(1.F, (width - key_width) / 122.F));
+    const auto available = static_cast<std::size_t>(std::max(1.F, (width - key_width) / 109.F));
     const auto targets = std::max<std::size_t>(1, available - 1);
     const auto capacity = static_cast<std::size_t>(
         std::max(1.F, (area.y + area.height - y - 2.F * row_height - 8.F) / row_height));
@@ -361,10 +364,12 @@ void localization_panel::matrix(panel_plan& plan, ui::layout_rect area)
     {
         const auto& key = keys_[index];
         plan.controls.push_back({{x, y, key_width, 23.F}, surface, key});
+        plan.controls.back().ellipsis = true;
         for (std::size_t column = 0; column <= count; ++column)
         {
             const auto& locale = columns_[column == 0 ? 0 : first_target_ + column];
-            auto caption = matrix_value(document.authored(locale, key));
+            const auto* raw = document.authored(locale, key);
+            auto caption = path_excerpt(matrix_value(raw), 384);
             std::ranges::replace(caption, '\n', ' ');
             command(
                 plan,
@@ -379,8 +384,10 @@ void localization_panel::matrix(panel_plan& plan, ui::layout_rect area)
             auto& item = plan.controls.back();
             item.authored_caption = std::move(caption);
             item.right_to_left =
+                raw && raw->text && !raw->text->empty() &&
                 document.language(locale).direction == localization::text_direction::right_to_left;
             item.locale = locale;
+            item.ellipsis = true;
         }
 
         y += row_height;
@@ -460,7 +467,36 @@ void localization_panel::append(panel_plan& plan, ui::layout_rect area, document
         matrix(plan, table);
     }
 
-    inspector(plan, entry);
+    auto details = entry;
+    if (current() && !preview)
+    {
+        const auto tab_width = (entry.width - 16.F) * 0.5F;
+        const auto add_tab = [&](float x, std::string label, bool context_tab)
+        {
+            command(
+                plan, {x, entry.y + 31.F, tab_width, 23.F}, std::move(label),
+                context_tab ? "context-tab" : "entry-tab",
+                [this, context_tab]
+                {
+                    compact_context_ = context_tab;
+                },
+                !field_, compact_context_ == context_tab);
+            plan.controls.back().role = accessibility::role::tab;
+        };
+        add_tab(entry.x + 6.F, "Entry", false);
+        add_tab(entry.x + 10.F + tab_width, "Context", true);
+        details.y += 27.F;
+        details.height -= 27.F;
+    }
+
+    if (!preview && current() && compact_context_ && !field_)
+    {
+        context(plan, details, widget, layout);
+    }
+    else
+    {
+        inspector(plan, details);
+    }
     if (preview)
     {
         panel(plan, *preview, "Context preview");

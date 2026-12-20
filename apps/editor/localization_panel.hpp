@@ -25,6 +25,7 @@ class localization_panel
     std::optional<control_action> take_focus(); ///< Move logical matrix focus after a command.
     std::string owner() const;                  ///< Report the active collection for shared chrome.
     bool dirty() const;                         ///< Report active collection changes.
+    bool can_save() const;                      ///< Save applied changes only.
     bool can_undo() const;                      ///< Enable the collection's shared history action.
     bool can_redo() const;                      ///< Enable the collection's shared history action.
 
@@ -49,10 +50,11 @@ class localization_panel
 
     struct field
     {
-        std::string label;      ///< Current applicable field.
-        input::text_entry text; ///< Private committed Unicode and selection.
-        edit apply;             ///< Validate before admitting the field to the collection.
-        bool multiline;         ///< Enter inserts LF while Ctrl+Enter applies.
+        std::string label;       ///< Current applicable field.
+        input::text_entry text;  ///< Private committed Unicode and selection.
+        edit apply;              ///< Validate before admitting the field to the collection.
+        bool multiline;          ///< Enter inserts LF while Ctrl+Enter applies.
+        bool locale_tag = false; ///< Expose direction while adding a language.
     };
 
     void command(panel_plan& plan, ui::layout_rect area, std::string label, std::string id,
@@ -107,6 +109,9 @@ class localization_panel
     std::string reference_;         ///< Selected element ID in the current widget.
     std::optional<control_action> focus_; ///< One-shot logical focus request.
     bool missing_only_ = false, control_ = false, shift_ = false; ///< Local input and view state.
+    bool compact_context_ = false; ///< Show context in the Inspector on shorter viewports.
+    localization::text_direction new_direction_ = localization::text_direction::left_to_right;
+    ///< Explicit choice for the pending language.
     bool ensure_visible_ = true; ///< Reveal newly selected rows after filtering/navigation.
 };
 } // namespace atlas::editor

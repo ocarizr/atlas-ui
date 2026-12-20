@@ -42,6 +42,11 @@ bool localization_panel::dirty() const
     return current() && (!current()->source || current()->document.dirty());
 }
 
+bool localization_panel::can_save() const
+{
+    return dirty() && !field_;
+}
+
 bool localization_panel::can_undo() const
 {
     return current() && !field_ && current()->document.can_undo();
@@ -167,6 +172,7 @@ void localization_panel::reset_selection()
     hidden_.clear();
     search_.begin({});
     missing_only_ = false;
+    compact_context_ = false;
     locale_page_ = first_row_ = first_target_ = 0;
     selection_ = {};
     reference_.clear();
@@ -179,11 +185,12 @@ void localization_panel::execute(std::string_view command)
     try
     {
         status_.clear();
-        if (field_ && command != "apply" && command != "cancel" && command != "field")
+        if (field_ && command != "apply" && command != "cancel" && command != "field" &&
+            command != "direction-ltr" && command != "direction-rtl")
         {
             status_ = "Apply or cancel the current field first";
         }
-        else if (command == "save" || command == "save-collection")
+        else if (command == "save")
         {
             save();
         }

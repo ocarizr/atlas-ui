@@ -109,6 +109,7 @@ struct control
     std::optional<std::string_view> display_label{}; ///< Compact text for a fully named action.
     std::optional<std::string> authored_caption{};   ///< Owned display value when semantics differ.
     bool right_to_left = false; ///< Use RTL base direction when shaping authored text.
+    bool ellipsis = false;      ///< Mark clipped single-line labels.
     std::string locale{};       ///< Explicit locale for authored text.
 };
 
