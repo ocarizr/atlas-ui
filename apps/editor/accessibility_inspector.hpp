@@ -17,7 +17,9 @@ class accessibility_inspector
     bool input(std::span<const input::event> events, document_session& session);
     ///< Consume text editing input before ordinary shortcuts; Enter commits, Escape cancels.
     bool editing() const noexcept; ///< Suppress navigation while a field draft owns keyboard input.
+    void reveal(std::string_view field); ///< Show the field addressed by the selected finding.
   private:
+    void append_dedicated(panel_plan& plan); ///< Compose the workspace's staged editor.
     void
     synchronize(const document_session& session); ///< Retire drafts on selection/revision change.
     std::string value(std::string_view field) const; ///< Present one supported scalar value.
@@ -36,6 +38,7 @@ class accessibility_inspector
     std::uint64_t owner_ = 0;      ///< Revisions and element IDs may recur in different owners.
     unsigned mode_ = 0;            ///< Zero inferred, one explicit, two decorative.
     std::size_t page_ = 0;         ///< Bounded field page.
+    std::string reveal_;           ///< One-shot field to bring into view after selection.
     std::string field_;            ///< Active staged text field; empty outside editing.
     input::text_entry text_;       ///< Bounded UTF-8 temporary edit.
     std::string status_;           ///< Last field/apply diagnostic.

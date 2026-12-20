@@ -1,6 +1,7 @@
 /** @file @brief Private owner state shared by editor presentation and document commands. */
 #pragma once
 #include "accessibility_inspector.hpp"
+#include "accessibility_workspace.hpp"
 #include "animation_panel.hpp"
 #include "asset_panel.hpp"
 #include "designer_authoring.hpp"
@@ -139,10 +140,12 @@ class editor_view::impl
     /// @brief Append the document strip and return the top of the authoring surface.
     float compose_document_tabs(panel_plan& plan, ui::layout_rect strip, const std::string& owner,
                                 bool viewing_flow);
-    void compose_designer(panel_plan& plan); ///< Contextual Designer and Accessibility docks.
+    void compose_designer(panel_plan& plan);      ///< Contextual Designer docks.
+    void compose_accessibility(panel_plan& plan); ///< Semantic tree, preview and findings.
     /// @brief Publish the authored dock panels and their shared geometry.
-    void compose_designer_docks(panel_plan& plan, panel_plan& panels, bool accessibility,
-                                bool inspector_has_header);
+    void compose_designer_docks(panel_plan& plan, panel_plan& panels, bool inspector_has_header);
+    void compose_dock_splitters(panel_plan& plan); ///< Shared interactive dock dividers.
+    bool execute_accessibility_workspace(const control_action& action); ///< Route semantic tools.
     bool
     execute_workspace_shell(const control_action& action);     ///< Validate and route shell intent.
     void execute_ribbon_command(const control_action& action); ///< Change ribbon or dock state.
@@ -175,6 +178,13 @@ class editor_view::impl
     /// @brief Capture localization input and restore focus to an authored control.
     bool route_localization_input(std::span<const input::event>& events,
                                   std::vector<input::event>& forwarded);
+    bool select_preview(std::span<const input::event> events); ///< Pick through shared paint.
+    /// @brief Route walkthrough input or pick the authored element in the preview.
+    bool route_inspection_input(std::span<const input::event>& events,
+                                std::vector<input::event>& forwarded);
+    /// @brief Rebuild the chrome and replace its stale semantic contribution.
+    void rebuild_after_input(ui::layout_rect bounds, float scale, ui::accessibility_frame* frame,
+                             std::size_t checkpoint);
     /// @brief Append the picker or naming controls immediately below their trigger.
     float compose_layout_menu(panel_plan& plan, ui::layout_rect bounds, float top);
     workspace_preferences& active_workspace_preferences(); ///< Require an enabled shell.
@@ -200,6 +210,7 @@ class editor_view::impl
     std::optional<input::device_identity> preview_press; ///< Pointer gesture inside the Designer.
     accessibility_inspector accessibility_fields;        ///< Private staged inspector transaction.
     accessibility_inspector workspace_accessibility_fields; ///< Dedicated workspace draft.
+    accessibility_workspace semantic_workspace;             ///< Revision-scoped private preview.
     theme_panel theme_fields; ///< Chrome preferences, independent from the selected UI document.
     std::unique_ptr<palette_panel>
         project_palettes;                          ///< Project-owned assets and preview selection.
@@ -209,6 +220,7 @@ class editor_view::impl
         accessibility_channel;                          ///< Active window endpoint, not native UI.
     ui::accessibility_view accessibility_coordinates{}; ///< Captured client-to-screen transform.
     ui::accessible_text accessible_text; ///< Optional owner-local localization resolver.
+    bool custom_accessible_text = false; ///< Explicit lookup rather than key display fallback.
     std::uint64_t focus_owner = 0; ///< Exclusive accessible/input tree across panel lifetimes.
 
     /// @brief Resolve the active owner only after pending UI routes finish.

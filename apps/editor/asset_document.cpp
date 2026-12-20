@@ -51,9 +51,11 @@ bool register_reference(Entries& entries, assets::asset_ref reference, std::stri
 } // namespace
 
 /// @brief A retained catalog snapshot provides source bytes throughout preview and history edits.
-std::unique_ptr<ui_content::instance> document_session::make_preview(
-    const ui_content::document& source, const std::shared_ptr<streaming::catalog_streamer>& mount,
-    std::shared_ptr<ui::palette_context> palette, std::span<const preview_override> overrides)
+std::unique_ptr<ui_content::instance>
+document_session::make_preview(const ui_content::document& source,
+                               const std::shared_ptr<streaming::catalog_streamer>& mount,
+                               std::shared_ptr<ui::palette_context> palette,
+                               std::span<const preview_override> overrides, bool inspection)
 {
     const diagnostics::operation_scope scope{options_.diagnostics,
                                              {"editor.preview.build", "editor"}};
@@ -63,25 +65,33 @@ std::unique_ptr<ui_content::instance> document_session::make_preview(
     }
 
     const auto& selected = mount ? mount : asset_mount_;
-    const ui_content::construction effective{selected ? *selected : options_.storage,
-                                             options_.factories,
-                                             options_.memory,
-                                             options_.diagnostics,
-                                             options_.reads,
-                                             options_.script_diagnostics,
-                                             options_.services,
-                                             options_.materials,
-                                             options_.model_schemas,
-                                             options_.staged,
-                                             options_.navigation,
-                                             options_.navigate,
-                                             options_.dispatch_event,
-                                             palette ? std::move(palette) : options_.palette,
-                                             options_.widgets,
-                                             options_.generation,
-                                             options_.dispatch_entry_event,
-                                             options_.immutable_collections,
-                                             false};
+    ui_content::construction effective{selected ? *selected : options_.storage,
+                                       options_.factories,
+                                       options_.memory,
+                                       options_.diagnostics,
+                                       options_.reads,
+                                       options_.script_diagnostics,
+                                       options_.services,
+                                       options_.materials,
+                                       options_.model_schemas,
+                                       options_.staged,
+                                       options_.navigation,
+                                       options_.navigate,
+                                       options_.dispatch_event,
+                                       palette ? std::move(palette) : options_.palette,
+                                       options_.widgets,
+                                       options_.generation,
+                                       options_.dispatch_entry_event,
+                                       options_.immutable_collections,
+                                       false};
+    if (inspection)
+    {
+        effective.navigate = {};
+        effective.dispatch_event = {};
+        effective.dispatch_entry_event = {};
+        effective.services = {};
+    }
+
     try
     {
         auto preview = ui_content::instance::build(widget_preview(source), effective);
@@ -130,7 +140,7 @@ std::unique_ptr<ui_content::instance> document_session::make_preview(
                            "Preview placeholder: referenced assets are unavailable");
         auto placeholder = new_document();
         placeholder.elements.back().paint.color = {0.7F, 0.15F, 0.2F, 1};
-        return ui_content::instance::build(placeholder, options_);
+        return ui_content::instance::build(placeholder, effective);
     }
 }
 

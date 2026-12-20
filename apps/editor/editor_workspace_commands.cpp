@@ -68,6 +68,13 @@ void editor_view::impl::change_workspace(workspace_preferences next)
 
     if (current.active != next.active)
     {
+        if (current.active == workspace_mode::accessibility)
+        {
+            semantic_workspace.clear();
+            workspace_accessibility_fields = {};
+            preview_press.reset();
+        }
+
         const auto previous = static_cast<std::size_t>(current.active);
         const auto following = static_cast<std::size_t>(next.active);
         const auto focused = chrome ? chrome->focused_action() : std::nullopt;
@@ -253,6 +260,9 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
             }
 
             return false;
+        case control_kind::accessibility_workspace:
+            return state.active == workspace_mode::accessibility &&
+                   execute_accessibility_workspace(action);
         case control_kind::unavailable:
             throw std::invalid_argument("The command's capability owner is unavailable");
         case control_kind::workspace_shell:
@@ -261,6 +271,27 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
         default:
             return false;
     }
+}
+
+/// @brief Apply a semantic command and reveal its staged field when the chrome is rebuilt.
+bool editor_view::impl::execute_accessibility_workspace(const control_action& action)
+{
+    if (!semantic_workspace.execute(action.target, session(), sinks))
+    {
+        return false;
+    }
+
+    if (auto target = semantic_workspace.take_focus())
+    {
+        if (target->kind == control_kind::accessibility && target->target.starts_with("field:"))
+        {
+            workspace_accessibility_fields.reveal(target->target.substr(6));
+        }
+
+        restored_focus = std::move(target);
+    }
+
+    return true;
 }
 
 /// @brief Route project actions to the prompt or to the active project owner.
