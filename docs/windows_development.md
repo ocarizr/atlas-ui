@@ -16,7 +16,12 @@ Source formatting uses the pinned clang-format/Ruff tools installed with those
 requirements, independently of the compiler's bundled formatter. Follow the
 [style/documentation commands and IDE setup](source_style.md).
 
-Use a Developer PowerShell x64 with CMake/Ninja/LLVM on PATH, especially for Ninja profiles. Keep the matching ASan runtime DLL discoverable when executing instrumented binaries outside the debugger.
+Run the Atlas initializer in the PowerShell session used for configure, build and
+test. It selects the installed VS 2022 default MSVC toolset explicitly, initializes
+the x64 compiler, headers and libraries together, and prints the selected MSVC,
+Windows SDK and clang-cl versions. VS preset builds use the same VS instance,
+toolset and SDK. Keep the matching ASan runtime DLL discoverable when executing
+instrumented binaries outside the debugger.
 
 ## Build profiles
 
@@ -42,7 +47,16 @@ ctest --preset windows-debug
 
 Builds live under `build/<preset>`. Local overrides use untracked `CMakeUserPresets.json`. Owned targets call `atlas_configure_target(name)` and tests use `atlas_configure_test(name)`; each library also declares public requirements and dependencies. Do not impose project warnings on third parties.
 
-Owned test targets have component CTest labels. CTest fails if a selected component has no tests. Game/editor display generic clipped UI panels and textured rows; no authoring editor service is implemented. If upgrading a build directory created before vcpkg integration, configure once with `cmake --fresh --preset windows-msvc`. The first dependency build downloads/builds Debug and Release packages; later profiles reuse the binary cache.
+Owned test targets have component CTest labels. CTest fails if a selected component has no tests. Game/editor display generic clipped UI panels and textured rows; no authoring editor service is implemented. When the MSVC toolset or SDK changes, use a new build directory or reconfigure with `cmake --fresh --preset windows-msvc` in the initialized session. The first dependency build downloads/builds Debug and Release packages. Later profiles reuse compatible archives from the binary cache.
+
+Atlas Windows presets and the CI dependency producer use an overlay for
+`x64-windows` that selects the same MSVC and SDK versions as the initializer.
+Normal manifest installation can rebuild stale packages. With manifest
+installation disabled, configure requires matching `atlas-toolchain.txt`
+metadata from the dependency install. To reuse a local prefix offline, point
+`VCPKG_INSTALLED_DIR` at an Atlas manifest installation already produced with
+that toolchain. An older or unversioned prefix must go through manifest
+installation before offline reuse.
 
 ## Style and analysis
 
@@ -101,7 +115,10 @@ The native suites cover jobs, streamer memory/file/bundle ranges and lifecycle, 
 
 PR validation splits clang-tidy and MSVC analysis by affected component and
 groups other functional builds by profile. Each selected CTest label runs
-separately. Use `-DATLAS_BUILD_BENCHMARKS=OFF` to omit benchmark targets and
+separately. When the renderer is affected, a focused clang-cl Release job
+builds its dependencies and runs the renderer label with `ATLAS_PROFILING=off`.
+The default `ATLAS_PROFILING=auto` enables instrumentation in Debug and disables
+it in Release. Use `-DATLAS_BUILD_BENCHMARKS=OFF` to omit benchmark targets and
 probes locally. Delivery validates separate component products. Both workflows
 restore version/ABI-keyed vendor products. Consumer CMake uses
 the bundled vcpkg helpers with manifest installation disabled. Main packaging

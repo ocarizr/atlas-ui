@@ -13,7 +13,15 @@ from pathlib import Path
 import yaml
 
 from scripts.ci.config import read_yaml
-from scripts.ci.vendor_products import fingerprint, prepare_manifest, toolchain_identity
+from scripts.ci.vendor_products import (
+    OVERLAY_TRIPLETS,
+    TOOLCHAIN_METADATA,
+    fingerprint,
+    prepare_manifest,
+    toolchain_identity,
+    verify_installed_toolchain,
+    windows_abi,
+)
 
 
 def native_progress(buildtrees):
@@ -96,7 +104,10 @@ def main():
     parser.add_argument("--key")
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()
+    abi = "/".join(windows_abi(os.environ)) if args.triplet == "x64-windows" else None
     if args.group:
+        if abi is None:
+            raise ValueError("Prepared dependency products require the x64-windows triplet")
         product = Path("build/vendor") / args.group
         expected = fingerprint(Path.cwd(), args.group, toolchain_identity())
         if args.key != expected:
@@ -105,6 +116,7 @@ def main():
             metadata = read_yaml(product / "product.yaml")
             if metadata != {"group": args.group, "key": expected}:
                 raise ValueError("Dependency product identity mismatch")
+            verify_installed_toolchain(product / "installed", abi)
             return
         manifest = Path("build/vendor_manifests") / args.group
         prepare_manifest(Path.cwd(), args.group, manifest)
@@ -121,11 +133,15 @@ def main():
     ]
     if args.group:
         command.append(f"--x-manifest-root={manifest.resolve()}")
+    elif abi is not None:
+        command.append(f"--overlay-triplets={Path(OVERLAY_TRIPLETS).resolve()}")
     print(
         "Preparing manifest dependencies (Debug and Release); first uncached builds can be lengthy.",
         flush=True,
     )
     result = run_logged(command, "reports/dependencies/install.log", ".tools/vcpkg/buildtrees")
+    if result == 0 and abi is not None:
+        (Path(args.install_root) / TOOLCHAIN_METADATA).write_text(f"{abi}\n", encoding="utf-8")
     if result == 0 and args.group:
         tooling = product / "toolchain"
         for directory in ("scripts", "triplets"):

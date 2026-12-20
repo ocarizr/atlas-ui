@@ -10,6 +10,7 @@ import pytest
 
 from scripts.ci import build_component, impact
 from scripts.ci.config import read_yaml
+from scripts.ci.configure import configure_command
 from scripts.ci.parallel_plan import plan_components
 
 
@@ -79,6 +80,29 @@ def test_native_only_change_skips_portable(config):
     rows = impact.pr_profiles(config, {"windows"})["include"]
     assert len(rows) == len(config["profiles"]) - 1
     assert all(row["configure"] != "windows-portable" for row in rows)
+
+
+def test_clang_release_validates_only_renderer_and_builds_its_prerequisites(config):
+    """The targeted profiling-off build must enter the actual PR validation matrix."""
+    rows = impact.pr_profiles(config, {"renderer", "window", "editor", "ipc"})["include"]
+    [probe] = [row for row in rows if row["configure"] == "windows-clang"]
+    assert probe["configuration"] == "Release"
+    assert probe["components"] == ["renderer"]
+    assert set(probe["build_only"]) == set(
+        plan_components(config, {"renderer"})["prerequisites"]["renderer"]
+    )
+    assert not probe["prerequisites"]
+    assert not any(
+        row["configure"] == "windows-clang"
+        for row in impact.pr_profiles(config, {"ipc"})["include"]
+    )
+    command = configure_command(
+        probe["configure"],
+        environment={"ATLAS_BUILD_CONFIGURATION": probe["configuration"]},
+        components=probe["components"],
+        pr=True,
+    )
+    assert "-DATLAS_PROFILING=off" in command
 
 
 @pytest.fixture

@@ -3,10 +3,14 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
 from scripts.ci.config import read_yaml
+
+TOOLCHAIN_METADATA = "atlas-toolchain.txt"
+OVERLAY_TRIPLETS = "dependencies/vcpkg_triplets"
 
 
 def manifest_for(root, group):
@@ -27,15 +31,32 @@ def manifest_for(root, group):
     }
 
 
+def windows_abi(environment):
+    """Read the MSVC and Windows SDK versions selected by the initializer."""
+    msvc = environment.get("ATLAS_MSVC_VERSION", "")
+    sdk = environment.get("ATLAS_WINDOWS_SDK_VERSION", "")
+    if not re.fullmatch(r"14\.\d+\.\d+", msvc) or not re.fullmatch(r"10\.\d+\.\d+\.\d+", sdk):
+        raise ValueError("Initialize the Windows toolchain before identifying dependency products")
+    return msvc, sdk
+
+
+def verify_installed_toolchain(installed, expected):
+    """Reject unversioned or mismatched installed products before configuring CMake."""
+    metadata = installed / TOOLCHAIN_METADATA
+    actual = metadata.read_text(encoding="utf-8").strip() if metadata.is_file() else "missing"
+    if actual != expected:
+        raise ValueError(
+            f"Incompatible vcpkg toolchain metadata in {installed}: expected {expected}, found {actual}"
+        )
+    return actual
+
+
 def toolchain_identity():
     """Capture compiler/SDK/build-tool versions that affect binary compatibility."""
-    installation = os.environ.get("VCToolsInstallDir", "").rstrip("\\/")
-    sdk = os.environ.get("WindowsSDKVersion", "").strip("\\/")
-    if not installation or not sdk:
-        raise ValueError("Initialize the Windows toolchain before identifying dependency products")
+    msvc, sdk = windows_abi(os.environ)
     llvm = subprocess.run(["clang-cl", "--version"], check=True, capture_output=True, text=True)
     return {
-        "msvc": Path(installation).name,
+        "msvc": msvc,
         "sdk": sdk,
         "llvm": llvm.stdout.splitlines()[0],
         "triplet": "x64-windows",
@@ -48,10 +69,11 @@ def fingerprint(root, group, toolchain):
     manifest = manifest_for(root, group)
     digest = hashlib.sha256(
         json.dumps(
-            {"schema": 2, "manifest": manifest, "toolchain": toolchain}, sort_keys=True
+            {"schema": 3, "manifest": manifest, "toolchain": toolchain}, sort_keys=True
         ).encode()
     )
     digest.update((root / "vcpkg-configuration.json").read_bytes())
+    digest.update((root / OVERLAY_TRIPLETS / "x64-windows.cmake").read_bytes())
     for item in manifest["dependencies"]:
         name = item if isinstance(item, str) else item["name"]
         for path in sorted((root / "dependencies/vcpkg-ports" / name).rglob("*")):
@@ -70,6 +92,7 @@ def prepare_manifest(root, group, destination):
     configuration["overlay-ports"] = [
         str((root / path).resolve()) for path in configuration.get("overlay-ports", [])
     ]
+    configuration["overlay-triplets"] = [str((root / OVERLAY_TRIPLETS).resolve())]
     (destination / "vcpkg-configuration.json").write_text(
         json.dumps(configuration), encoding="utf-8"
     )

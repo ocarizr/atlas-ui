@@ -867,3 +867,7 @@ profiles:
   configuration: Debug
   exclude_components:
   - windows
+pr_targeted_profiles:
+- configure: windows-clang
+  configuration: Release
+  component: renderer

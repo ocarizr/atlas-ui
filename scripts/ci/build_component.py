@@ -30,10 +30,17 @@ def main():
     if args.export_products and len(args.component) != 1:
         raise ValueError("A compiled product must represent exactly one component")
     config = read_yaml(".ci/components.yaml")
+    profiles = config["profiles"]
+    if args.pr:
+        profiles = profiles + [
+            item
+            for item in config.get("pr_targeted_profiles", [])
+            if args.component == [item["component"]]
+        ]
     profile = next(
         (
             item
-            for item in config["profiles"]
+            for item in profiles
             if item["configure"] == args.configure and item["configuration"] == args.configuration
         ),
         None,

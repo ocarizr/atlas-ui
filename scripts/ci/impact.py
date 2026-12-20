@@ -136,6 +136,21 @@ def pr_profiles(config, selected):
                     "prerequisites": sorted(parents - affected),
                 }
             )
+    for profile in config.get("pr_targeted_profiles", []):
+        owner = profile["component"]
+        if owner not in selected:
+            continue
+        parents = plan_components(config, {owner})["prerequisites"][owner]
+        rows.append(
+            {
+                "configure": profile["configure"],
+                "configuration": profile["configuration"],
+                "suffix": "",
+                "components": [owner],
+                "build_only": parents,
+                "prerequisites": [],
+            }
+        )
     return {"include": rows}
 
 

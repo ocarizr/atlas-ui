@@ -8,6 +8,29 @@ import pytest
 from scripts.ci.prepared_dependencies import merge_installed, prepared_environment
 
 
+@pytest.fixture
+def vendor_environment(tmp_path, monkeypatch):
+    """Create a versioned vendor input with its bundled CMake toolchain."""
+    monkeypatch.chdir(tmp_path)
+    vendor = tmp_path / "vendor/testing"
+    toolchain = vendor / "toolchain/scripts/buildsystems/vcpkg.cmake"
+    toolchain.parent.mkdir(parents=True)
+    toolchain.write_text("# fixture", encoding="utf-8")
+    installed = vendor / "installed"
+    header = installed / "x64-windows/include/header.h"
+    header.parent.mkdir(parents=True)
+    header.write_text("unchanged source", encoding="utf-8")
+    (installed / "atlas-toolchain.txt").write_text("14.44.35207/10.0.26100.0\n", encoding="utf-8")
+    environment = {
+        "ATLAS_CI_ARTIFACTS": "1",
+        "ATLAS_VENDOR_ROOT": str(vendor.parent),
+        "ATLAS_MSVC_VERSION": "14.44.35207",
+        "ATLAS_WINDOWS_SDK_VERSION": "10.0.26100.0",
+    }
+    config = {"components": {"jobs": {"vendors": ["testing"]}}}
+    return environment, config, installed
+
+
 def test_combines_disjoint_vendor_packages_and_identical_helpers(tmp_path):
     """Verify combines disjoint vendor packages and identical helpers."""
     roots = [tmp_path / name for name in ("testing", "ipc")]
@@ -86,27 +109,35 @@ def test_conflicting_vcpkg_cmake_helpers_are_still_rejected(tmp_path):
 
 @pytest.mark.parametrize("configuration,first", [("Debug", "debug/bin"), ("Release", "bin")])
 def test_runtime_search_order_matches_configuration_and_cleanup_runs_on_error(
-    tmp_path, monkeypatch, configuration, first
+    vendor_environment, configuration, first
 ):
     """Verify runtime search order matches configuration and cleanup runs on error."""
-    monkeypatch.chdir(tmp_path)
-    vendor = tmp_path / "vendor/testing"
-    toolchain = vendor / "toolchain/scripts/buildsystems/vcpkg.cmake"
-    toolchain.parent.mkdir(parents=True)
-    toolchain.write_text("# fixture")
-    header = vendor / "installed/x64-windows/include/header.h"
-    header.parent.mkdir(parents=True)
-    header.write_text("unchanged source")
-    environment = {
-        "ATLAS_CI_ARTIFACTS": "1",
-        "ATLAS_VENDOR_ROOT": str(tmp_path / "vendor"),
-        "ATLAS_BUILD_CONFIGURATION": configuration,
-    }
-    config = {"components": {"jobs": {"vendors": ["testing"]}}}
+    environment, config, source = vendor_environment
+    environment["ATLAS_BUILD_CONFIGURATION"] = configuration
     with pytest.raises(RuntimeError, match="build failure"):
         with prepared_environment(environment, config, ["jobs"]) as prepared:
             installed = Path(prepared["ATLAS_CI_INSTALLED_DIR"])
             assert prepared["PATH"].split(os.pathsep)[0] == str(installed / "x64-windows" / first)
+            assert (installed / "atlas-toolchain.txt").read_bytes() == (
+                source / "atlas-toolchain.txt"
+            ).read_bytes()
             raise RuntimeError("build failure")
     assert not installed.parent.exists()
-    assert header.read_text() == "unchanged source"
+    assert (source / "x64-windows/include/header.h").read_text(
+        encoding="utf-8"
+    ) == "unchanged source"
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("ATLAS_MSVC_VERSION", "14.38.33130"), ("ATLAS_WINDOWS_SDK_VERSION", "10.0.22621.0")],
+    ids=["different-msvc", "different-sdk"],
+)
+def test_incompatible_product_is_rejected_before_assembly(vendor_environment, field, value):
+    """A prepared product cannot cross MSVC or SDK boundaries."""
+    environment, config, _ = vendor_environment
+    environment[field] = value
+    with pytest.raises(ValueError, match="Incompatible vcpkg toolchain metadata"):
+        with prepared_environment(environment, config, ["jobs"]):
+            pytest.fail("An incompatible product reached the consumer")
+    assert not Path("build").exists()

@@ -30,6 +30,12 @@ def configure_command(preset, version=None, environment=None, components=None, *
     command = ["cmake", "--preset", preset]
     if components:
         command.append("-DATLAS_COMPONENTS=" + ";".join(components))
+    if (
+        pr
+        and preset == "windows-clang"
+        and environment.get("ATLAS_BUILD_CONFIGURATION") == "Release"
+    ):
+        command.append("-DATLAS_PROFILING=off")
     if environment.get("ATLAS_CI_ARTIFACTS") == "1":
         command.extend(prepared_options(environment))
         if (

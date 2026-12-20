@@ -14,7 +14,11 @@
       "inherits": "windows-base",
       "displayName": "Windows x64 / Visual Studio 2022",
       "generator": "Visual Studio 17 2022",
-      "architecture": "x64"
+      "architecture": "x64",
+      "cacheVariables": {
+        "CMAKE_GENERATOR_INSTANCE": "$env{VCPKG_VISUAL_STUDIO_PATH}",
+        "CMAKE_GENERATOR_TOOLSET": "v143,version=$env{ATLAS_MSVC_VERSION},host=x64"
+      }
     },
     {
       "name": "windows-asan",
