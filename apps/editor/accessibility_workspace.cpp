@@ -7,25 +7,30 @@ namespace atlas::editor
 {
 namespace
 {
+/// @brief Use the runtime role vocabulary for name checks.
 using role = accessibility::role;
 
+/// @brief Keep the runtime session and generation when converting a semantic identity.
 ui::element_handle handle(accessibility::identity id)
 {
     return {id.index, id.generation, id.session};
 }
 
+/// @brief Exclude passive grouping roles unless they can receive focus.
 bool name_required(const accessibility::node& node)
 {
     return node.focusable || (node.kind != role::group && node.kind != role::tab_group &&
                               node.kind != role::list && node.kind != role::scroll_container);
 }
 
+/// @brief Treat empty or whitespace-only authored text as lacking a value.
 bool blank(std::string_view value)
 {
     return value.find_first_not_of(" \r\n\t") == std::string_view::npos;
 }
 } // namespace
 
+/// @brief Invalidate observations on both authored revisions and preview replacement.
 bool accessibility_workspace::observe(document_session& document)
 {
     const auto root = document.preview_element(document.document().elements.front().id);
@@ -42,6 +47,7 @@ bool accessibility_workspace::observe(document_session& document)
     return true;
 }
 
+/// @brief Keep the overlay preference while retiring document-owned observations.
 void accessibility_workspace::clear() noexcept
 {
     const auto overlays = overlay_;
@@ -49,21 +55,25 @@ void accessibility_workspace::clear() noexcept
     overlay_ = overlays;
 }
 
+/// @brief Report which owner receives focus navigation.
 bool accessibility_workspace::walking() const noexcept
 {
     return walking_;
 }
 
+/// @brief Report whether the selected semantics are shown as staged fields.
 bool accessibility_workspace::editing() const noexcept
 {
     return editing_;
 }
 
+/// @brief Transfer the requested focus target to the rebuilt chrome.
 std::optional<control_action> accessibility_workspace::take_focus()
 {
     return std::exchange(focus_, std::nullopt);
 }
 
+/// @brief Discard pending navigation and recorded focus before returning to editing.
 void accessibility_workspace::end_walkthrough() noexcept
 {
     walking_ = false;
@@ -72,6 +82,7 @@ void accessibility_workspace::end_walkthrough() noexcept
     packets_.clear();
 }
 
+/// @brief Append a distinct transition to the bounded visible history.
 void accessibility_workspace::record_focus(ui::element_handle focused)
 {
     if (focused == focused_)
@@ -90,6 +101,7 @@ void accessibility_workspace::record_focus(ui::element_handle focused)
                                : std::move(id));
 }
 
+/// @brief Route queued packets and record focus after each one.
 void accessibility_workspace::replay(ui::input_session& input)
 {
     record_focus(input.focused());
@@ -102,6 +114,7 @@ void accessibility_workspace::replay(ui::input_session& input)
     packets_.clear();
 }
 
+/// @brief Capture runtime semantics and measure supported navigation in a private widget.
 void accessibility_workspace::capture(
     document_session& document, ui::layout_engine& layout, ui::layout_rect viewport,
     const std::function<std::optional<localization::resolved_text>(std::string_view)>& resolve)
@@ -203,6 +216,7 @@ void accessibility_workspace::capture(
     tree.apply(tree.commands().seal());
 }
 
+/// @brief Build actionable findings from the current private widget observation.
 void accessibility_workspace::check(const document_session& document,
                                     const diagnostics::services& diagnostics)
 {
@@ -265,6 +279,7 @@ void accessibility_workspace::check(const document_session& document,
     }
 }
 
+/// @brief Accept a workspace intent while its document and preview are current.
 bool accessibility_workspace::execute(std::string_view command, document_session& document,
                                       const diagnostics::services& diagnostics)
 {
@@ -370,6 +385,7 @@ bool accessibility_workspace::execute(std::string_view command, document_session
     return true;
 }
 
+/// @brief Capture navigation without delivering activation keys to the widget.
 bool accessibility_workspace::route(std::span<const input::event> events,
                                     std::vector<input::event>& forwarded)
 {

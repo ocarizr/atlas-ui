@@ -276,6 +276,7 @@ void editor_view::impl::compose_accessibility(panel_plan& plan)
     {
         semantic_workspace.append_findings(plan, bottom);
     }
+
     if (assets)
     {
         assets->append_document_images(plan, document);

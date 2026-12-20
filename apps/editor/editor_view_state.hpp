@@ -144,7 +144,7 @@ class editor_view::impl
     void compose_accessibility(panel_plan& plan); ///< Semantic tree, preview and findings.
     /// @brief Publish the authored dock panels and their shared geometry.
     void compose_designer_docks(panel_plan& plan, panel_plan& panels, bool inspector_has_header);
-    void compose_dock_splitters(panel_plan& plan);
+    void compose_dock_splitters(panel_plan& plan); ///< Shared interactive dock dividers.
     bool
     execute_workspace_shell(const control_action& action);     ///< Validate and route shell intent.
     void execute_ribbon_command(const control_action& action); ///< Change ribbon or dock state.

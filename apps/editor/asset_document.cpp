@@ -91,6 +91,7 @@ document_session::make_preview(const ui_content::document& source,
         effective.dispatch_entry_event = {};
         effective.services = {};
     }
+
     try
     {
         auto preview = ui_content::instance::build(widget_preview(source), effective);

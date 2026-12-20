@@ -6,10 +6,14 @@ namespace atlas::editor
 {
 namespace
 {
+/// @brief Use the dock surface for passive labels.
 constexpr std::array<float, 4> transparent{0, 0, 0, 0};
+/// @brief Use the standard command fill.
 constexpr std::array<float, 4> button{0.14F, 0.21F, 0.30F, 1};
+/// @brief Reserve a small gutter between rows.
 constexpr float pitch = 25.F;
 
+/// @brief Render the readable spelling of a runtime role.
 std::string_view role_name(accessibility::role value)
 {
     constexpr std::array names{"Group", "Text",      "Image",    "Button", "Tab group",       "Tab",
@@ -17,6 +21,7 @@ std::string_view role_name(accessibility::role value)
     return names.at(static_cast<std::size_t>(value));
 }
 
+/// @brief Compose a row with the shell palette and workspace command owner.
 void row(panel_plan& plan, ui::layout_rect rect, std::string label, std::string command = {},
          std::string help = {}, bool selected = false)
 {
@@ -32,6 +37,7 @@ void row(panel_plan& plan, ui::layout_rect rect, std::string label, std::string 
          .role = interactive ? accessibility::role::button : accessibility::role::text});
 }
 
+/// @brief Keep a bounded range visible with reachable pagination controls.
 std::size_t scroll_rows(panel_plan& plan, ui::layout_rect area, std::size_t count,
                         std::size_t& offset, std::string_view kind)
 {
@@ -58,6 +64,7 @@ std::size_t scroll_rows(panel_plan& plan, ui::layout_rect area, std::size_t coun
     return std::min(count - offset, rows);
 }
 
+/// @brief Show the resolved value and the authored text source together.
 std::string provenance(std::string_view field, std::string_view value, std::string_view key,
                        std::string_view origin)
 {
@@ -71,6 +78,7 @@ std::string provenance(std::string_view field, std::string_view value, std::stri
 }
 } // namespace
 
+/// @brief Place the workspace commands above the widget preview.
 void accessibility_workspace::append_toolbar(panel_plan& plan, ui::layout_rect area) const
 {
     const auto width = (area.width - 8.F) / 3.F;
@@ -86,6 +94,7 @@ void accessibility_workspace::append_toolbar(panel_plan& plan, ui::layout_rect a
         overlay_ ? "Hide overlays" : "Show overlays", "overlay");
 }
 
+/// @brief Indent by semantic ancestry and highlight the selected authored owner.
 void accessibility_workspace::append_tree(panel_plan& plan, ui::layout_rect area,
                                           std::string_view selection)
 {
@@ -117,6 +126,7 @@ void accessibility_workspace::append_tree(panel_plan& plan, ui::layout_rect area
     }
 }
 
+/// @brief Show bounded results and a correction for the selected finding.
 void accessibility_workspace::append_findings(panel_plan& plan, ui::layout_rect area)
 {
     if (area.width < 80.F || area.height < pitch)
@@ -157,6 +167,7 @@ void accessibility_workspace::append_findings(panel_plan& plan, ui::layout_rect 
     }
 }
 
+/// @brief Project semantic labels and replay focus onto the design preview.
 void accessibility_workspace::append_preview(panel_plan& plan,
                                              const document_session& document) const
 {
@@ -195,6 +206,7 @@ void accessibility_workspace::append_preview(panel_plan& plan,
     plan.preview_selection = document.preview_element(widget_->authored_id(focused_));
 }
 
+/// @brief Keep focus history and replay controls clear of the widget content.
 void accessibility_workspace::append_walkthrough(panel_plan& plan, ui::layout_rect area,
                                                  const document_session& document) const
 {
@@ -266,6 +278,7 @@ void accessibility_workspace::append_walkthrough(panel_plan& plan, ui::layout_re
     }
 }
 
+/// @brief Switch between read-only runtime semantics and staged authoring.
 void accessibility_workspace::append_inspector_tabs(panel_plan& plan, ui::layout_rect area) const
 {
     if (area.width < 100.F || area.height < pitch)
@@ -278,6 +291,7 @@ void accessibility_workspace::append_inspector_tabs(panel_plan& plan, ui::layout
     row(plan, {area.x + width + 4.F, area.y, width, 22}, "Edit semantics", "edit", {}, editing_);
 }
 
+/// @brief Present provenance and capabilities for the current authored selection.
 void accessibility_workspace::append_summary(panel_plan& plan, ui::layout_rect area,
                                              const document_session& document) const
 {
