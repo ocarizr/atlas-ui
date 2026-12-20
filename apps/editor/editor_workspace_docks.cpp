@@ -213,7 +213,8 @@ void editor_view::impl::compose_accessibility(panel_plan& plan)
     dock_header(plan, regions.hierarchy, "Semantic Tree");
     dock_header(plan, regions.preview, "Accessibility Preview");
     dock_header(plan, regions.inspector, "Semantic Inspector");
-    dock_header(plan, regions.content, "Findings");
+    dock_header(plan, regions.content,
+                semantic_workspace.walking() ? "Focus Walkthrough" : "Findings");
 
     const auto inset = [](ui::layout_rect bounds, float top)
     {
@@ -247,22 +248,34 @@ void editor_view::impl::compose_accessibility(panel_plan& plan)
     }
 
     plan.inspector = regions.inspector;
-    if (plan.inspector.width >= 148.F && plan.inspector.height >= 200.F)
+    if (plan.inspector.width >= 148.F)
     {
-        const auto height =
-            semantic_workspace.append_summary(plan, inset(plan.inspector, 28), document);
-        const auto area = plan.inspector;
-        plan.inspector.y += height + 8.F;
-        plan.inspector.height -= height + 8.F;
-        panel_plan fields;
-        fields.inspector = plan.inspector;
-        workspace_accessibility_fields.append(fields, document, true);
-        plan.controls.insert(plan.controls.end(), std::make_move_iterator(fields.controls.begin()),
-                             std::make_move_iterator(fields.controls.end()));
-        plan.inspector = area;
+        semantic_workspace.append_inspector_tabs(plan, inset(plan.inspector, 29));
+        const auto area = inset(plan.inspector, 54);
+        if (semantic_workspace.editing() && area.height >= 145.F)
+        {
+            panel_plan fields;
+            fields.inspector = area;
+            workspace_accessibility_fields.append(fields, document, true);
+            plan.controls.insert(plan.controls.end(),
+                                 std::make_move_iterator(fields.controls.begin()),
+                                 std::make_move_iterator(fields.controls.end()));
+        }
+        else if (!semantic_workspace.editing())
+        {
+            semantic_workspace.append_summary(plan, area, document);
+        }
     }
 
-    semantic_workspace.append_findings(plan, inset(regions.content, 28));
+    const auto bottom = inset(regions.content, 28);
+    if (semantic_workspace.walking())
+    {
+        semantic_workspace.append_walkthrough(plan, bottom, document);
+    }
+    else
+    {
+        semantic_workspace.append_findings(plan, bottom);
+    }
     if (assets)
     {
         assets->append_document_images(plan, document);

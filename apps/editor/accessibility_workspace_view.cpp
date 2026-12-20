@@ -124,11 +124,13 @@ void accessibility_workspace::append_findings(panel_plan& plan, ui::layout_rect 
         return;
     }
 
-    constexpr auto scope =
-        "Checks cover exposed names and text keys, keyboard Tab entry, and "
-        "explicit focus targets. Test with a screen reader and check contrast manually.";
-    const std::string status = checked_ ? std::to_string(findings_.size()) + " findings. " : "";
-    row(plan, {area.x, area.y, area.width, 22}, status + scope);
+    const std::string status = !checked_           ? "Run Checks to inspect this widget."
+                               : findings_.empty() ? "No findings"
+                               : findings_.size() == 1
+                                   ? "1 finding"
+                                   : std::to_string(findings_.size()) + " findings";
+    row(plan, {area.x, area.y, area.width, 22},
+        status + " | Names, localization keys, Tab entry and focus links");
     area.y += pitch;
     area.height -= pitch;
     if (selected_finding_ && area.height >= pitch)
@@ -136,6 +138,12 @@ void accessibility_workspace::append_findings(panel_plan& plan, ui::layout_rect 
         row(plan, {area.x, area.y, area.width, 22}, findings_[*selected_finding_].correction);
         area.y += pitch;
         area.height -= pitch;
+    }
+
+    if (findings_.empty() && area.height >= pitch)
+    {
+        row(plan, {area.x, area.y, area.width, 22},
+            "Test with a screen reader and check contrast manually.");
     }
 
     const auto count = scroll_rows(plan, area, findings_.size(), findings_offset_, "finding");
@@ -184,9 +192,15 @@ void accessibility_workspace::append_preview(panel_plan& plan,
         return;
     }
 
-    if (const auto id = widget_->authored_id(focused_); !id.empty())
+    plan.preview_selection = document.preview_element(widget_->authored_id(focused_));
+}
+
+void accessibility_workspace::append_walkthrough(panel_plan& plan, ui::layout_rect area,
+                                                 const document_session& document) const
+{
+    if (area.height < pitch || area.width < 80.F)
     {
-        plan.preview_selection = document.preview_element(id);
+        return;
     }
 
     auto caption = std::string{"Focus path"};
@@ -200,8 +214,7 @@ void accessibility_workspace::append_preview(panel_plan& plan,
         caption += " | Tab or arrow keys to begin";
     }
 
-    row(plan, {area.x + 4, area.y + area.height - 24, area.width - 8, 22},
-        caption + " | Esc ends walkthrough");
+    row(plan, {area.x, area.y, area.width, 22}, caption + " | Esc ends walkthrough");
 
     const auto& source = document.document();
     // The replay buttons enqueue the exact authored action ID, including group-scoped routes.
@@ -225,7 +238,7 @@ void accessibility_workspace::append_preview(panel_plan& plan,
                 y += pitch;
             }
 
-            if (y + 48.F > area.y + area.height || width > area.width - 4.F)
+            if (y + 22.F > area.y + area.height || width > area.width - 4.F)
             {
                 return;
             }
@@ -238,7 +251,7 @@ void accessibility_workspace::append_preview(panel_plan& plan,
         }
     };
     auto x = area.x + 4.F;
-    auto y = area.y + 4.F;
+    auto y = area.y + pitch;
     if (source.focus_input)
     {
         append_actions(source.focus_input->actions, {}, x, y);
@@ -253,8 +266,20 @@ void accessibility_workspace::append_preview(panel_plan& plan,
     }
 }
 
-float accessibility_workspace::append_summary(panel_plan& plan, ui::layout_rect area,
-                                              const document_session& document) const
+void accessibility_workspace::append_inspector_tabs(panel_plan& plan, ui::layout_rect area) const
+{
+    if (area.width < 100.F || area.height < pitch)
+    {
+        return;
+    }
+
+    const auto width = (area.width - 4.F) * 0.5F;
+    row(plan, {area.x, area.y, width, 22}, "Overview", "overview", {}, !editing_);
+    row(plan, {area.x + width + 4.F, area.y, width, 22}, "Edit semantics", "edit", {}, editing_);
+}
+
+void accessibility_workspace::append_summary(panel_plan& plan, ui::layout_rect area,
+                                             const document_session& document) const
 {
     const auto selected = document.selected();
     const auto& elements = document.document().elements;
@@ -263,9 +288,9 @@ float accessibility_workspace::append_summary(panel_plan& plan, ui::layout_rect 
     auto offset = 0.F;
     const auto add = [&](std::string text)
     {
-        if (offset + pitch <= area.height - 200.F)
+        if (offset + pitch <= area.height)
         {
-            row(plan, {area.x + 8, area.y + offset, area.width - 16, 22}, std::move(text));
+            row(plan, {area.x, area.y + offset, area.width, 22}, std::move(text));
             offset += pitch;
         }
     };
@@ -315,7 +340,5 @@ float accessibility_workspace::append_summary(panel_plan& plan, ui::layout_rect 
             add(node.selected ? "State | Selected" : "State | Unselected");
         }
     }
-
-    return offset;
 }
 } // namespace atlas::editor

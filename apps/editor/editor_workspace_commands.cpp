@@ -261,8 +261,28 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
 
             return false;
         case control_kind::accessibility_workspace:
-            return state.active == workspace_mode::accessibility &&
-                   semantic_workspace.execute(action.target, session(), sinks);
+            if (state.active != workspace_mode::accessibility)
+            {
+                return false;
+            }
+
+            if (semantic_workspace.execute(action.target, session(), sinks))
+            {
+                if (auto target = semantic_workspace.take_focus())
+                {
+                    if (target->kind == control_kind::accessibility &&
+                        target->target.starts_with("field:"))
+                    {
+                        workspace_accessibility_fields.reveal(target->target.substr(6));
+                    }
+
+                    restored_focus = std::move(target);
+                }
+
+                return true;
+            }
+
+            return false;
         case control_kind::unavailable:
             throw std::invalid_argument("The command's capability owner is unavailable");
         case control_kind::workspace_shell:

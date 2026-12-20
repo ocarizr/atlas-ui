@@ -54,6 +54,16 @@ bool accessibility_workspace::walking() const noexcept
     return walking_;
 }
 
+bool accessibility_workspace::editing() const noexcept
+{
+    return editing_;
+}
+
+std::optional<control_action> accessibility_workspace::take_focus()
+{
+    return std::exchange(focus_, std::nullopt);
+}
+
 void accessibility_workspace::end_walkthrough() noexcept
 {
     walking_ = false;
@@ -212,23 +222,25 @@ void accessibility_workspace::check(const document_session& document,
         const auto* descriptor = authored->accessible ? &*authored->accessible : nullptr;
         if (name_required(node) && blank(node.name))
         {
-            findings_.push_back(
-                {row.element, "Missing accessible name",
-                 "Set an accessible name or resolve its name key in the Inspector."});
+            findings_.push_back({row.element, "Missing accessible name",
+                                 "Set an accessible name or resolve its name key in the Inspector.",
+                                 "name"});
         }
 
         if (descriptor && !descriptor->name_key.empty() && blank(node.name))
         {
             findings_.push_back(
                 {row.element, "Unresolved name key",
-                 "Add a translation for " + descriptor->name_key + " or choose a valid name key."});
+                 "Add a translation for " + descriptor->name_key + " or choose a valid name key.",
+                 "name-key"});
         }
 
         if (descriptor && !descriptor->description_key.empty() && blank(node.description))
         {
             findings_.push_back({row.element, "Unresolved description key",
                                  "Add a translation for " + descriptor->description_key +
-                                     " or choose a valid description key."});
+                                     " or choose a valid description key.",
+                                 "description-key"});
         }
     }
 
@@ -266,6 +278,10 @@ bool accessibility_workspace::execute(std::string_view command, document_session
         if (!walking_)
         {
             check(document, diagnostics);
+            if (!findings_.empty())
+            {
+                focus_ = control_action{control_kind::accessibility_workspace, "finding:0"};
+            }
         }
     }
     else if (command == "walkthrough")
@@ -283,6 +299,10 @@ bool accessibility_workspace::execute(std::string_view command, document_session
     {
         overlay_ = !overlay_;
     }
+    else if (command == "overview" || command == "edit")
+    {
+        editing_ = command == "edit";
+    }
     else if (command.starts_with("select:"))
     {
         document.select(command.substr(7));
@@ -296,7 +316,17 @@ bool accessibility_workspace::execute(std::string_view command, document_session
             index < findings_.size())
         {
             selected_finding_ = index;
-            document.select(findings_[index].element);
+            const auto& finding = findings_[index];
+            document.select(finding.element);
+            if (!finding.field.empty())
+            {
+                editing_ = true;
+                const auto& elements = document.document().elements;
+                const auto authored =
+                    std::ranges::find(elements, finding.element, &ui_content::element::id);
+                focus_ = control_action{control_kind::accessibility,
+                                        authored->accessible ? "field:" + finding.field : "mode"};
+            }
         }
     }
     else if (command.starts_with("replay:") && walking_)

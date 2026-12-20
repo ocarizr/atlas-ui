@@ -181,4 +181,43 @@ TEST_F(workspace_shell_test, AccessibilityWalkthroughReplaysFocusAndDiscardsItOn
     EXPECT_TRUE(node("Start Walkthrough").invoke);
     EXPECT_THROW((void)node("Replay Next"), std::runtime_error);
 }
+
+/// @brief The default window can present semantic context and reach the editable fields.
+TEST_F(workspace_shell_test, AccessibilityInspectorFitsOverviewAndFindingsAtInitialSize)
+{
+    ASSERT_TRUE(documents.active().set_accessibility(
+        ui::accessible_element{.role = accessibility::role::image, .description = "Account badge"},
+        false));
+    state.width = 960;
+    state.height = 540;
+    frame();
+    invoke("Workspace");
+    invoke("Accessibility");
+    EXPECT_EQ(node("Description | Account badge | Literal").kind, accessibility::role::text);
+    invoke("Run Checks");
+    EXPECT_TRUE(node("root | Missing accessible name").focused);
+    key(input::key::enter);
+    const auto name = node("name:");
+    const auto description = node("description: Account badge");
+    EXPECT_LE(name.bounds.y + name.bounds.height, description.bounds.y);
+    EXPECT_LT(description.bounds.y + description.bounds.height, node("Apply semantics").bounds.y);
+    EXPECT_TRUE(name.focused);
+    key(input::key::enter);
+    const std::array text{input::event{.kind = input::event_kind::text_input, .control = U'A'}};
+    frame(text);
+    key(input::key::enter);
+    EXPECT_EQ(documents.active().document().elements.front().accessible->name, "");
+    key(input::key::tab);
+    key(input::key::tab);
+    key(input::key::tab);
+    key(input::key::tab);
+    if (!node("Apply semantics").focused)
+    {
+        key(input::key::tab);
+    }
+
+    ASSERT_TRUE(node("Apply semantics").focused);
+    key(input::key::enter);
+    EXPECT_EQ(documents.active().document().elements.front().accessible->name, "A");
+}
 } // namespace atlas::editor::tests

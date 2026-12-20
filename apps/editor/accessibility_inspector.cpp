@@ -16,6 +16,12 @@ constexpr std::array roles{
     "list",  "list-item", "checkbox", "slider", "scroll-container"}; ///< Role labels.
 } // namespace
 
+/// @brief Defer pagination until the Inspector knows the space available for the new selection.
+void accessibility_inspector::reveal(std::string_view field)
+{
+    reveal_ = field;
+}
+
 /// @brief Retire stale drafts when the selected asset or its revision changes.
 void accessibility_inspector::synchronize(const document_session& session)
 {
@@ -69,6 +75,59 @@ void accessibility_inspector::append(panel_plan& plan, const document_session& s
     }
 
     const std::array modes{"Inferred", "Explicit", "Decorative"};
+    if (dedicated)
+    {
+        const auto top = area.y + 4.F;
+        const auto bottom = area.y + area.height;
+        add(top, std::string{"Mode: "} + modes[mode_], "mode");
+        if (mode_ == 1)
+        {
+            add(top + 28.F, std::string{"Role: "} + roles[static_cast<std::size_t>(draft_.role)],
+                "role");
+            const bool checked = draft_.role == accessibility::role::checkbox;
+            const bool selectable = draft_.role == accessibility::role::tab ||
+                                    draft_.role == accessibility::role::list_item;
+            const auto rows = static_cast<std::size_t>(
+                std::max(1.F, (area.height - (checked || selectable ? 144.F : 116.F)) / 28.F));
+            const auto pages = (fields.size() + rows - 1) / rows;
+            if (const auto found = std::ranges::find(fields, reveal_); found != fields.end())
+            {
+                page_ = static_cast<std::size_t>(found - fields.begin()) / rows;
+            }
+
+            reveal_.clear();
+            page_ %= pages;
+            for (std::size_t i = page_ * rows; i < std::min(fields.size(), (page_ + 1) * rows); ++i)
+            {
+                const std::string field{fields[i]};
+                const auto text =
+                    field_ == field ? std::string{text_.value()} + " |" : value(field);
+                add(top + 56.F + static_cast<float>(i % rows) * 28.F,
+                    field + ":" + (text.empty() ? "" : " " + text), "field:" + field);
+            }
+
+            if (checked)
+            {
+                add(bottom - 84.F, draft_.checked ? "Checked: yes" : "Checked: no", "checked");
+            }
+            else if (selectable)
+            {
+                add(bottom - 84.F, draft_.selected ? "Selected: yes" : "Selected: no", "selected");
+            }
+
+            if (pages > 1)
+            {
+                add(bottom - 56.F,
+                    "Next fields (" + std::to_string(page_ + 1) + "/" + std::to_string(pages) + ")",
+                    "next");
+            }
+        }
+
+        add(bottom - 28.F, field_.empty() ? "Apply semantics" : "Enter confirms · Esc cancels",
+            "apply");
+        return;
+    }
+
     add(area.y + 32, std::string{"Mode: "} + modes[mode_], "mode");
     const std::size_t rows = static_cast<std::size_t>(std::max(1.f, (area.height - 180) / 28));
     const auto pages = (fields.size() + rows - 1) / rows;

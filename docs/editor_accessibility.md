@@ -6,8 +6,9 @@ so a decorative container can disappear while its meaningful descendants remain.
 Select a row or click the preview to inspect the corresponding authored element.
 Designer retains the authored hierarchy and its Accessibility Inspector.
 
-The Semantic Inspector shows the selected element's runtime role, focusability,
-available actions and state, alongside the staged descriptor fields. Names and
+The Semantic Inspector's **Overview** shows the selected element's runtime role,
+focusability, available actions and state. **Edit semantics** opens the staged
+descriptor fields. Names and
 descriptions identify authored literals, inferred captions, localization keys and the
 locale that supplied the resolved translation where available. To choose the
 translation context, open a collection and select a target locale in **Localization**
@@ -18,7 +19,8 @@ descriptors stay in the Inspector and the last accepted widget remains in use.
 **Show overlays** labels semantic nodes in the preview. **Run Checks** lists missing
 names on exposed nodes, unresolved name and description keys, a missing keyboard
 Tab entry, and explicit focus links to unavailable destinations. Selecting a finding
-selects the owning element and displays a correction. Rerun the checks after changes.
+selects the owning element and displays a correction. Findings with an editable
+descriptor field move keyboard focus to that field. Rerun the checks after changes.
 The check list is cleared when the document or accepted revision changes.
 
 **Start Walkthrough** opens a private widget preview for navigation. Use Tab,
