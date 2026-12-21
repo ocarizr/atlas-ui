@@ -1,6 +1,7 @@
 """Exercise Windows tool selection and the configure-time vendor ABI guard."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -21,6 +22,40 @@ def run_powershell(command, environment):
         text=True,
         timeout=90,
     )
+
+
+def test_github_path_export_allows_initialization_in_the_next_step(tmp_path):
+    """The runner's prepend operation must leave room for another VsDevCmd invocation."""
+    windows = Path(os.environ["SystemRoot"])
+    original = [windows / "System32", windows, Path(shutil.which("pwsh")).parent]
+    while len(";".join(map(str, original))) < 5000:
+        original.append(tmp_path / f"host-tool-{len(original)}")
+    inherited_path = ";".join(map(str, original))
+    environment_file = tmp_path / "github_env"
+    path_file = tmp_path / "github_path"
+    environment = dict(
+        os.environ,
+        PATH=inherited_path,
+        ATLAS_TEST_HOST_TOOL=str(original[-1]),
+        GITHUB_ENV=str(environment_file),
+        GITHUB_PATH=str(path_file),
+    )
+    setup = run_powershell(". ./scripts/initialize_toolchain.ps1 -ExportForGitHub", environment)
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+
+    for line in environment_file.read_text("utf-8-sig").splitlines():
+        name, value = line.split("=", 1)
+        environment[name.upper()] = value
+    exported = path_file.read_text("utf-8-sig").splitlines()
+    environment["PATH"] = ";".join([*reversed(exported), inherited_path])
+    next_step = run_powershell(
+        ". ./scripts/initialize_toolchain.ps1; "
+        "if ($env:ATLAS_TEST_HOST_TOOL -notin ($env:Path -split ';')) "
+        "{ throw 'The initialized PATH lost an inherited tool directory' }",
+        environment,
+    )
+    assert next_step.returncode == 0, next_step.stdout + next_step.stderr
+    assert str(original[-1]) not in exported
 
 
 @pytest.mark.parametrize("older_stl", [False, True], ids=["extra-search-paths", "older-stl"])
