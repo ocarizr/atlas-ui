@@ -8,6 +8,14 @@ starts after those checks succeed. The stable **PR validation** gate requires
 every selected job to succeed, including the vendor and native matrices.
 Documentation-only plans can omit both matrices.
 
+Repository quality compares C++ migration sites with the PR base SHA, including
+changes outside the native build matrix. Each component build also produces a
+[configured target inventory](windows_development.md#cpp-migration). Compatibility
+labels run separately with nonempty discovery. LLVM collects profiles and discovers
+executables separately for each group. Atlas behavior writes `coverage/report.txt`
+and compatibility checks write `coverage/compatibility/report.txt`. A smoke-only
+job produces just the latter. CI retains both when present.
+
 Each native job owns one compiler preset and configuration. It configures CMake
 once and builds the `atlas_validation` target once with up to four parallel build
 workers. CMake schedules shared link prerequisites inside that build tree.

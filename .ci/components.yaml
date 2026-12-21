@@ -48,6 +48,7 @@ components:
   scripting:
     paths:
     - libs/scripting/**
+    - cmake/director_source.hpp.in
     - tests/scripting/**
     - benchmarks/scripting/**
     - tools/lua_debug_host/**
@@ -56,7 +57,7 @@ components:
     - tests/platform/windows/scripting/**
     depends_on: [mvvm]
     build_targets: [atlas_scripting, atlas_scripting_tests, atlas_scripting_debug_tests, atlas_lua_debug_host, atlas_lua_behavior_tests, atlas_scripting_benchmark]
-    test_labels: [scripting]
+    test_labels: [scripting, compatibility-lua]
     build_requires: [mvvm]
     vendors: [testing, content]
   ui-scripting:
@@ -384,6 +385,7 @@ components:
     - atlas_protocol_tests
     test_labels:
     - ipc
+    - compatibility-ipc
     build_requires: []
     vendors:
     - testing
@@ -575,7 +577,7 @@ components:
     build_targets:
     - atlas_dependency_tests
     test_labels:
-    - dependencies
+    - compatibility-dependencies
     build_requires: []
     vendors:
     - testing

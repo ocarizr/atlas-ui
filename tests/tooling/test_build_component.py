@@ -82,3 +82,65 @@ def test_delivery_version_reaches_component_configuration(selected_build, monkey
     monkeypatch.setenv("ATLAS_BUILD_VERSION", "1.2.3")
     build_component.main()
     assert "-DATLAS_VERSION=1.2.3" in selected_build[0]
+
+
+def test_component_inventory_and_smokes(selected_build):
+    """Run the configured report and require every compatibility label separately."""
+    build_component.read_yaml(None)["components"]["jobs"]["test_labels"].append(
+        "compatibility-jobs"
+    )
+    build_component.main()
+    assert any("scripts.ci.cpp_inventory" in command for command in selected_build)
+    assert [cmd[-1] for cmd in selected_build if cmd[0] == "ctest"] == [
+        r"^(compatibility\-jobs)$",
+        "^(jobs)$",
+        r"^(ui\.behavior)$",
+    ]
+
+
+@pytest.mark.parametrize("behavior", [True, False], ids=["mixed", "compatibility-only"])
+def test_coverage_isolation(selected_build, monkeypatch, tmp_path, behavior):
+    """Shared executables must contribute separate profiles and filtered inventories."""
+    monkeypatch.chdir(tmp_path)
+    config = build_component.read_yaml(None)
+    config["pr_build_target"] = "atlas_validation"
+    config["profiles"][0]["configure"] = "windows-coverage"
+    labels = ["compatibility-ipc"]
+    if behavior:
+        labels.append("ipc")
+    config["components"]["jobs"]["test_labels"] = labels
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build_component",
+            "--component",
+            "jobs",
+            "--configure",
+            "windows-coverage",
+            "--configuration",
+            "Debug",
+            "--pr",
+        ],
+    )
+    runs = {}
+    reports = {}
+
+    def run(command, **kwargs):
+        """Capture the profile destination during each invocation."""
+        if command[0] == "ctest":
+            runs[command[-1]] = kwargs["env"]["LLVM_PROFILE_FILE"]
+
+    monkeypatch.setattr(build_component.subprocess, "run", run)
+    monkeypatch.setattr(
+        build_component,
+        "collect_coverage",
+        lambda build, config, pattern, profiles: reports.update({pattern: profiles.resolve()}),
+    )
+    build_component.main()
+    assert len(reports) == len(labels)
+    assert set(reports) == set(runs)
+    assert len(set(runs.values())) == len(labels)
+    for pattern, path in reports.items():
+        assert str(path / "run-%m-%p.profraw") == runs[pattern]
+        assert (path.name == "compatibility") == ("compatibility" in pattern)

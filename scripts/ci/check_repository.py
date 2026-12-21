@@ -1,11 +1,13 @@
 """Check documentation links, configuration syntax and workflow references."""
 
 import json
+import os
 import re
 from pathlib import Path
 
 from scripts.ci.architecture import validate_architecture
 from scripts.ci.config import read_yaml
+from scripts.ci.cpp_migration import validate_migration
 from scripts.ci.impact import repository_files, validate_components
 
 
@@ -14,6 +16,7 @@ def main():
     root = Path.cwd()
     validate_architecture(root)
     validate_components(read_yaml(root / ".ci/components.yaml"))
+    validate_migration(root, os.getenv("ATLAS_MIGRATION_BASE"))
     errors = []
     for relative in repository_files(root):
         path = root / relative
