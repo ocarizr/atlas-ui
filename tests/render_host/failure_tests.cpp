@@ -14,8 +14,15 @@ enum class failure_phase : std::uint8_t
     shutdown ///< Fail while draining an otherwise successful session.
 };
 
+/// @brief CPU payload storage may have independent ownership after its source facade disappears.
+class payload final
+{
+};
+
+using frames = frame_channel<payload>; ///< Failure cases use one typed queue.
+
 /// @brief Throw only at the selected boundary, recording destruction after the original failure.
-class failing_handler final : public frame_handler
+class failing_handler final : public frames::handler
 {
   public:
     failing_handler(failure_phase phase, bool& destroyed) : phase_(phase), destroyed_(destroyed)
@@ -27,7 +34,7 @@ class failing_handler final : public frame_handler
         destroyed_ = true;
     } ///< Main observes only after join.
 
-    void render(const frame_snapshot&) override
+    void render(const frames::snapshot&) override
     {
         if (phase_ == failure_phase::render)
         {
@@ -56,10 +63,10 @@ class failure_test : public ::testing::TestWithParam<failure_phase>
 TEST_P(failure_test, propagates_original_cause_after_destruction)
 {
     bool destroyed = false;
-    render_loop loop{[&]
-                     {
-                         return std::make_unique<failing_handler>(GetParam(), destroyed);
-                     }};
+    frames::loop loop{[&]
+                      {
+                          return std::make_unique<failing_handler>(GetParam(), destroyed);
+                      }};
     ASSERT_TRUE(loop.try_submit({1, {}}));
     try
     {
@@ -106,11 +113,11 @@ TEST(render_failure, rejects_null_handler)
 TEST(render_failure, validates_frame_identity_and_main_thread_admission)
 {
     bool destroyed = false;
-    render_loop loop{[&]
-                     {
-                         return std::make_unique<failing_handler>(failure_phase::shutdown,
-                                                                  destroyed);
-                     }};
+    frames::loop loop{[&]
+                      {
+                          return std::make_unique<failing_handler>(failure_phase::shutdown,
+                                                                   destroyed);
+                      }};
     EXPECT_THROW(loop.try_submit({0, {}}), std::invalid_argument);
     ASSERT_TRUE(loop.try_submit({1, {}}));
     EXPECT_THROW(loop.try_submit({1, {}}), std::invalid_argument);
@@ -130,22 +137,17 @@ TEST(render_failure, validates_frame_identity_and_main_thread_admission)
     EXPECT_TRUE(destroyed);
 }
 
-/// @brief CPU payload storage may have independent ownership after its source facade disappears.
-class payload final : public frame_payload
-{
-};
-
 /// @brief Completed frame slots release CPU packets before loop destruction or slot reuse.
 TEST(render_failure, completed_snapshots_release_payloads_after_join)
 {
     bool destroyed = false;
-    render_loop loop{[&]
-                     {
-                         return std::make_unique<failing_handler>(failure_phase::shutdown,
-                                                                  destroyed);
-                     }};
+    frames::loop loop{[&]
+                      {
+                          return std::make_unique<failing_handler>(failure_phase::shutdown,
+                                                                   destroyed);
+                      }};
     auto data = std::make_shared<payload>();
-    const std::weak_ptr<const frame_payload> lifetime{data};
+    const std::weak_ptr<const payload> lifetime{data};
     ASSERT_TRUE(loop.try_submit({1, {}, data}));
     data.reset();
     EXPECT_THROW(loop.stop_and_join(
@@ -158,14 +160,14 @@ TEST(render_failure, completed_snapshots_release_payloads_after_join)
 }
 
 /// @brief Discarded packet cleanup may query host observations without reentering a held lock.
-class observed_payload final : public frame_payload
+class observed_payload final
 {
   public:
     explicit observed_payload(std::function<void()> released) : released_(std::move(released))
     {
     } ///< Retain test-only cleanup observation.
 
-    ~observed_payload() override
+    ~observed_payload()
     {
         released_();
     } ///< Execute only after queue locks have released.
@@ -212,15 +214,16 @@ TEST(render_failure, discards_payloads_outside_queue_lock)
     std::promise<void> release;
     std::atomic<bool> released{false};
     const auto gate = release.get_future().share();
-    render_loop loop{[&]() -> std::unique_ptr<frame_handler>
-                     {
-                         if (gate.wait_for(std::chrono::seconds{5}) != std::future_status::ready)
-                         {
-                             throw std::runtime_error("factory gate timed out");
-                         }
+    using channel = frame_channel<observed_payload>; ///< Reentrant packet cleanup probe.
+    channel::loop loop{[&]() -> std::unique_ptr<channel::handler>
+                       {
+                           if (gate.wait_for(std::chrono::seconds{5}) != std::future_status::ready)
+                           {
+                               throw std::runtime_error("factory gate timed out");
+                           }
 
-                         throw std::runtime_error("controlled factory failure");
-                     }};
+                           throw std::runtime_error("controlled factory failure");
+                       }};
     promise_release cleanup{release};
     auto data = std::make_shared<observed_payload>(
         [&]
@@ -238,6 +241,11 @@ TEST(render_failure, discards_payloads_outside_queue_lock)
                      }),
                  std::runtime_error);
     EXPECT_TRUE(released.load());
-    EXPECT_EQ(loop.statistics().discarded, 2U);
+    const auto counts = loop.statistics();
+    EXPECT_EQ(counts.accepted, 2U);
+    EXPECT_EQ(counts.queued, 0U);
+    EXPECT_EQ(counts.completed, 0U);
+    EXPECT_EQ(counts.failed, 0U);
+    EXPECT_EQ(counts.discarded, 2U);
 }
 } // namespace atlas::render_host::tests

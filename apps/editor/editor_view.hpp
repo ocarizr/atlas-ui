@@ -50,7 +50,7 @@ struct project_actions
 };
 
 /// @brief A retained render packet contains only portable CPU values.
-struct editor_frame final : render_host::frame_payload
+struct editor_frame final
 {
     ui::layout_rect viewport;          ///< Full editor viewport in DIPs.
     std::vector<ui::paint_quad> quads; ///< Ordered chrome, preview, and label draws.

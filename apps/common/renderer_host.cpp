@@ -162,7 +162,7 @@ mount_runtime_project(const renderer_options& launch, jobs::job_system& workers,
 
 /// @brief Keep dispatching window messages during full queues, initialization and render teardown.
 template <typename View>
-void run_frames(window::window& target, render_host::render_loop& loop, bool smoke,
+void run_frames(window::window& target, game_frames::loop& loop, bool smoke,
                 const presentation_feedback& presented, const diagnostics::services& destinations,
                 View& ui)
 {
@@ -275,14 +275,14 @@ void present_runtime_view(const renderer_options& launch, jobs::job_system& work
     window::window target{{std::move(title), 960, 540, !smoke}};
     const auto lease = target.share_presentation();
     presentation_feedback presented;
-    render_host::render_loop loop{[&]
-                                  {
-                                      return std::make_unique<graphics_handler>(
-                                          workers, lease, smoke || launch.warp, memory, sinks,
-                                          presented, require_image);
-                                  },
-                                  {},
-                                  sinks};
+    game_frames::loop loop{[&]
+                           {
+                               return std::make_unique<graphics_handler>(
+                                   workers, lease, smoke || launch.warp, memory, sinks, presented,
+                                   require_image);
+                           },
+                           {},
+                           sinks};
     run_frames(target, loop, smoke, presented, sinks, ui);
 }
 

@@ -8,7 +8,7 @@
 
 namespace atlas::ui_images
 {
-class frame_payload final : public render_host::frame_payload
+class frame_payload final
 {
   public:
     frame_payload(ui::paint_snapshot paint, image_frame images)

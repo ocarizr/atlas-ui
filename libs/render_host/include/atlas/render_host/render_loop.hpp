@@ -6,41 +6,12 @@
 #include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/window/window.hpp>
 #include <functional>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace atlas::render_host
 {
-/// @brief Type-erased immutable CPU packet; destruction must be safe on either handoff thread.
-class frame_payload
-{
-  public:
-    virtual ~frame_payload() = default; ///< Never own thread-affine graphics/window objects here.
-};
-
-/// @brief Main-thread value snapshot; consumers never access mutable application state implicitly.
-struct frame_snapshot
-{
-    std::uint64_t id = 0;        ///< Positive increasing identity assigned before admission.
-    window::window_state window; ///< Published dimensions, visibility and close state.
-    std::shared_ptr<const frame_payload>
-        content{}; ///< Optional immutable UI/world packet, retained through consumption.
-};
-
-/// @brief Render-thread object created, called and destroyed on that same coordinator.
-class frame_handler
-{
-  public:
-    virtual ~frame_handler() = default; ///< Release graphics before the native window owner exits.
-    virtual void
-    render(const frame_snapshot& frame) = 0; ///< Consume one immutable snapshot in FIFO order.
-
-    virtual void shutdown()
-    {
-    } ///< Drain/validate graphics before handler destruction; may report failure.
-};
-
-using frame_factory =
-    std::function<std::unique_ptr<frame_handler>()>; ///< Runs on the render thread.
-
 /// @brief Explicit frame lead and shutdown diagnostics; executing work is additional to queue
 /// capacity.
 struct loop_options
@@ -61,28 +32,169 @@ struct loop_statistics
     std::size_t peak_queued = 0; ///< Highest observed pending count.
 };
 
-/// @brief Composition-owned persistent thread; no scheduler pool or global render singleton.
-class render_loop
+/// @brief One immutable CPU packet type per queue, factory and handler.
+template <class packet> struct frame_channel;
+
+namespace detail
 {
-  public:
-    explicit render_loop(
-        frame_factory factory, loop_options options = {},
-        diagnostics::services destinations =
-            {});    ///< Validate limits before starting a persistent dedicated coordinator.
-    ~render_loop(); ///< Stop/join fallback; DXGI consumers must first stop_and_join with their
-                    ///< message pump.
-    render_loop(const render_loop&) = delete;            ///< One main-thread lifecycle owner.
-    render_loop& operator=(const render_loop&) = delete; ///< No implicit thread ownership transfer.
-    bool try_submit(
-        frame_snapshot frame); ///< Nonblocking backpressure; never hold a lock across rendering.
-    void request_stop();       ///< Close admission and drain already accepted frames.
-    bool finished()
-        const noexcept; ///< True only after handler/graphics destruction on the render thread.
-    void stop_and_join(const std::function<void()>& pump); ///< Keep pumping until completion, join,
-                                                           ///< then rethrow original failure.
-    loop_statistics statistics() const; ///< Observe queue bounds and processing outcomes.
-  private:
-    class impl;                  ///< Exclusive thread plus shared bounded queue and failure state.
-    std::unique_ptr<impl> impl_; ///< Lifetime extends through cooperative worker drain.
+/// @brief Shared thread lifecycle and ring indices. Only a matching channel can start or feed it.
+class coordinator
+{
+    template <class> friend struct render_host::frame_channel;
+
+    /// @brief Worker operations on typed storage. No packet crosses this interface.
+    struct transport
+    {
+        virtual bool initialize() = 0;                     ///< Construct the handler on the worker.
+        virtual void take(std::size_t index) noexcept = 0; ///< Move out under the queue lock.
+        virtual void render() = 0;   ///< Consume and release the current frame outside the lock.
+        virtual void shutdown() = 0; ///< Finish graphics work on the worker.
+        virtual void clear() noexcept = 0; ///< Destroy handler and abandoned packets before done.
+      protected:
+        ~transport() = default; ///< Owned directly by the typed loop.
+    };
+
+    coordinator(bool factory, loop_options options,
+                diagnostics::services destinations); ///< Validate before allocating slots.
+    ~coordinator();                ///< Join before the typed storage can be destroyed.
+    void start(transport& frames); ///< Called after bounded slot allocation.
+    bool try_submit(std::uint64_t id,
+                    const std::function<void(std::size_t)>& store); ///< Commit one slot under lock.
+    void request_stop();                                            ///< Close admission.
+    bool finished() const noexcept;                                 ///< Observe worker cleanup.
+    void stop_and_join(const std::function<void()>& pump);          ///< Drain with native events.
+    loop_statistics statistics() const;                             ///< Snapshot counters.
+
+    class impl;                  ///< Private synchronization, thread and failure state.
+    std::unique_ptr<impl> impl_; ///< Stable through joined shutdown.
 };
+} // namespace detail
+
+/// @brief Producers and consumers agree on the packet before any frame is admitted.
+template <class packet> struct frame_channel
+{
+    /// @brief Main-thread values with optional content safe to destroy on either handoff thread.
+    struct snapshot
+    {
+        std::uint64_t id = 0;                    ///< Positive increasing identity.
+        window::window_state window;             ///< Dimensions, visibility and close state.
+        std::shared_ptr<const packet> content{}; ///< Immutable through consumption or discard.
+    };
+
+    /// @brief Created, called and destroyed on the dedicated render thread.
+    class handler
+    {
+      public:
+        virtual ~handler() = default; ///< Release graphics before the native window owner exits.
+        virtual void render(const snapshot& frame) = 0; ///< Consume one immutable snapshot.
+
+        virtual void shutdown()
+        {
+        } ///< Drain and validate graphics before handler destruction.
+    };
+
+    using factory = std::function<std::unique_ptr<handler>()>; ///< Runs on the render thread.
+
+    /// @brief Main-owned bounded FIFO with one persistent render thread.
+    class loop
+    {
+      public:
+        explicit loop(factory create, loop_options options = {},
+                      diagnostics::services destinations = {})
+            : frames_(std::move(create)),
+              control_(bool(frames_.create), options, std::move(destinations))
+        {
+            frames_.queue.resize(options.capacity);
+            control_.start(frames_);
+        } ///< Validate limits and allocate all slots before starting the worker.
+
+        loop(const loop&) = delete;            ///< One main-thread lifecycle owner.
+        loop& operator=(const loop&) = delete; ///< Storage must stay at a stable address.
+
+        bool try_submit(snapshot frame)
+        {
+            auto store = [&](std::size_t index) noexcept
+            {
+                frames_.queue[index] = std::move(frame);
+            };
+            return control_.try_submit(frame.id, std::ref(store));
+        } ///< Store synchronously without allocating or retaining a callback on rejection.
+
+        void request_stop()
+        {
+            control_.request_stop();
+        } ///< Close admission and drain accepted frames.
+
+        bool finished() const noexcept
+        {
+            return control_.finished();
+        } ///< Published after worker cleanup.
+
+        void stop_and_join(const std::function<void()>& pump)
+        {
+            control_.stop_and_join(pump);
+        } ///< Keep pumping native events, join and propagate the original failure.
+
+        loop_statistics statistics() const
+        {
+            return control_.statistics();
+        } ///< Observe queue bounds and processing outcomes.
+
+      private:
+        /// @brief The only storage shared with the worker is the fixed ring of typed snapshots.
+        struct storage final : detail::coordinator::transport
+        {
+            explicit storage(factory make) : create(std::move(make))
+            {
+            } ///< Bind the matching handler factory.
+
+            bool initialize() override
+            {
+                consumer = create();
+                return bool(consumer);
+            } ///< Retain factory captures through handler destruction.
+
+            void take(std::size_t index) noexcept override
+            {
+                current = std::move(queue[index]);
+            } ///< Free the slot before rendering.
+
+            void render() override
+            {
+                const auto frame = std::move(current);
+                consumer->render(frame);
+            } ///< Release the packet on return or unwinding.
+
+            void shutdown() override
+            {
+                consumer->shutdown();
+            } ///< Drain thread-affine work.
+
+            void clear() noexcept override
+            {
+                consumer.reset();
+                queue.clear();
+                create = nullptr;
+            } ///< Called only after admission closes, outside all queue locks.
+
+            factory create;                    ///< Invoked once.
+            std::unique_ptr<handler> consumer; ///< Worker owned.
+            std::vector<snapshot> queue;       ///< Access slots only under the queue lock.
+            snapshot current;                  ///< Worker-owned executing frame.
+        };
+
+        storage frames_;              ///< Outlives the worker even during fallback destruction.
+        detail::coordinator control_; ///< Destroyed first to stop and join.
+    };
+};
+
+/// @brief Window-only users need no application payload.
+struct empty_packet final
+{
+};
+
+using frame_snapshot = frame_channel<empty_packet>::snapshot; ///< Window-only snapshot.
+using frame_handler = frame_channel<empty_packet>::handler;   ///< Window-only handler.
+using frame_factory = frame_channel<empty_packet>::factory;   ///< Window-only factory.
+using render_loop = frame_channel<empty_packet>::loop;        ///< Window-only coordinator.
 } // namespace atlas::render_host

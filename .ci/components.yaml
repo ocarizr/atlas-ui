@@ -394,6 +394,7 @@ components:
     paths:
     - apps/game/**
     - tests/game/**
+    - tests/platform/windows/game/**
     - apps/common/**
     depends_on:
     - accessibility-host
@@ -409,6 +410,7 @@ components:
     build_targets:
     - atlas_game
     - atlas_game_content
+    - atlas_game_tests
     test_labels:
     - game
     build_requires:
@@ -423,6 +425,7 @@ components:
     - streaming
     - ui-content
     vendors:
+    - testing
     - memory
     - ipc
     - content
@@ -452,6 +455,7 @@ components:
     - accessibility-host
     - application
     - renderer-jobs
+    - render-host
     - editor-flow
     - localization
     - ui-content
@@ -472,6 +476,7 @@ components:
     - accessibility-host
     - application
     - renderer-jobs
+    - render-host
     - editor-flow
     - localization
     - ui-content

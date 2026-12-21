@@ -389,6 +389,7 @@ jobs:
   game:
     needs:
     - accessibility-host
+    - vendor-testing
     - ui-content
     - ui-images
     - ui-renderer
@@ -422,6 +423,7 @@ jobs:
     - application
     - vendor-graphics
     - renderer-jobs
+    - render-host
     - localization
     - editor-flow
     - ui-content

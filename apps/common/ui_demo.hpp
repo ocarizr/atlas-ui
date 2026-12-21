@@ -91,7 +91,7 @@ class ui_demo
         input_.configure_navigation();
     } ///< Author clipped panels and textured rows using shared runtime contracts.
 
-    std::shared_ptr<const render_host::frame_payload>
+    std::shared_ptr<const ui_images::frame_payload>
     snapshot(const window::window_state& window, std::span<const input::event> events,
              ui::accessibility_frame* accessible = nullptr)
     {

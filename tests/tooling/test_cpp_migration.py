@@ -25,6 +25,7 @@ def test_smoke_selection(component, label, path):
     "code,token",
     [
         ("dynamic_cast<child*>(base)", "dynamic_cast"),
+        ("std::dynamic_pointer_cast<const child>(base)", "dynamic_pointer_cast"),
         ("typeid(value)", "typeid"),
         ("throw error();", "throw"),
         ("try {}", "try"),

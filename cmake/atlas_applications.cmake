@@ -110,7 +110,7 @@ function(atlas_add_application target source output label argument)
         target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common"
             "${PROJECT_SOURCE_DIR}/apps/editor")
         target_sources(${target} PRIVATE apps/editor/localization_document.cpp)
-        target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::ui_text atlas::ui_images atlas::renderer_jobs atlas::memory atlas::localization)
+        target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::ui_text atlas::ui_images atlas::renderer_jobs atlas::render_host atlas::memory atlas::localization)
         set(editor_assets "${PROJECT_SOURCE_DIR}/assets/editor_tools")
         set(editor_sources "${editor_assets}/commands.xml" "${editor_assets}/commands.lua"
             "${editor_assets}/shell.xml" "${editor_assets}/width.xml")
@@ -237,6 +237,20 @@ if(BUILD_TESTING AND tools IN_LIST atlas_requested_components)
         -P "${PROJECT_SOURCE_DIR}/tests/content_tools/cli.cmake")
     set_tests_properties(atlas_content_tools.cli PROPERTIES LABELS tools TIMEOUT 30)
 endif()
+if(BUILD_TESTING AND game IN_LIST atlas_requested_components)
+    add_executable(atlas_game_tests tests/game/frame_tests.cpp)
+    target_include_directories(atlas_game_tests PRIVATE apps/common)
+    target_link_libraries(atlas_game_tests PRIVATE atlas::render_host atlas::ui_images
+        atlas::renderer_jobs atlas::memory GTest::gtest_main)
+    if(ATLAS_BUILD_WINDOWS_INTEGRATION)
+        target_sources(atlas_game_tests PRIVATE tests/platform/windows/game/graphics_tests.cpp)
+        add_custom_command(TARGET atlas_game_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_game_tests>")
+    endif()
+    atlas_configure_test(atlas_game_tests)
+    gtest_discover_tests(atlas_game_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
+        PROPERTIES LABELS game TIMEOUT 60)
+endif()
 if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
     add_executable(atlas_editor_accessibility_walkthrough
         tests/editor/virtual_accessibility_walkthrough.cpp)
@@ -307,7 +321,12 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
             apps/editor/editor_theme_view.cpp apps/editor/color_inspector.cpp tests/platform/windows/editor/theme_tests.cpp)
         target_link_libraries(atlas_editor_tests PRIVATE bcrypt comdlg32 shell32 ole32)
         add_dependencies(atlas_editor_tests atlas_editor_tools)
-        target_link_libraries(atlas_editor_tests PRIVATE atlas::ui_text atlas::ui_renderer)
+        target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/graphics_tests.cpp
+            apps/editor/editor_graphics.cpp)
+        target_link_libraries(atlas_editor_tests PRIVATE atlas::ui_text atlas::ui_renderer
+            atlas::render_host atlas::renderer_jobs)
+        add_custom_command(TARGET atlas_editor_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_editor_tests>")
         target_compile_definitions(atlas_editor_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
     endif()
     atlas_configure_test(atlas_editor_tests)

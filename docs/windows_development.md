@@ -160,7 +160,7 @@ when reproducing a PR. Each merged reduction lowers the next baseline.
 
 The check compares owned source and header lines, including untracked inputs
 and C++ templates such as `cmake/director_source.hpp.in`. It rejects added
-`dynamic_cast`, `typeid`, exception syntax, exception transport and GoogleTest
+`dynamic_cast`, `dynamic_pointer_cast`, `typeid`, exception syntax, exception transport and GoogleTest
 throw assertions even when another site disappears. It also compares counts
 per token for each matching owner in [.ci/components.yaml](../.ci/components.yaml),
 including changes to path ownership. A shared file counts once per owner.

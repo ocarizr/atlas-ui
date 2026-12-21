@@ -15,8 +15,11 @@ struct presentation_feedback
         renderer::frame_result::suspended}; ///< Visibility hint.
 };
 
+using game_frames =
+    render_host::frame_channel<ui_images::frame_payload>; ///< Typed presentation channel.
+
 /// @brief Own all thread-affine graphics and streamer lifetime on the dedicated coordinator.
-class graphics_handler final : public render_host::frame_handler
+class graphics_handler final : public game_frames::handler
 {
   public:
     graphics_handler(jobs::job_system& workers, const window::presentation_target& target,
@@ -35,7 +38,7 @@ class graphics_handler final : public render_host::frame_handler
                                                     : "; debug layer unavailable or disabled"));
     } ///< Construct only on the render thread; main retains window/events and the one worker pool.
 
-    void render(const render_host::frame_snapshot& frame) override
+    void render(const game_frames::snapshot& frame) override
     {
         if (frame.window.close_requested)
         {
@@ -49,8 +52,8 @@ class graphics_handler final : public render_host::frame_handler
         surface_.resize(extent);
         if (extent.width != 0 && extent.height != 0)
         {
-            const auto* packet = dynamic_cast<const ui_images::frame_payload*>(frame.content.get());
-            const auto result = scene_.render(surface_, extent, frame.id, packet, require_image_);
+            const auto result =
+                scene_.render(surface_, extent, frame.id, frame.content.get(), require_image_);
             presented_.result.store(result, std::memory_order_relaxed);
             if (result == renderer::frame_result::presented && scene_.content_presented())
             {

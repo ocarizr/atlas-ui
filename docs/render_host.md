@@ -9,7 +9,7 @@ and the [job-system backlog](https://github.com/ocarizr/atlas-ui/issues/24).
 
 ## Main and render ownership
 
-Game and editor create an application-owned `render_host::render_loop`.
+Game and editor each own a `render_host::frame_channel<packet>::loop`.
 Main owns the native window, message dispatch, the shared job pool and publication
 of frame snapshots. The dedicated render coordinator creates and destroys the
 device, surface, resource store, streamer, content loader and scene. CPU recording
@@ -31,12 +31,37 @@ snapshot. This bounds frame lead by count, not total payload bytes or latency.
 Capacity is configurable in [1, 64]. Native waits and workload duration still affect
 latency; the host does not promise a real-time deadline.
 
-`frame_payload` carries an optional shared immutable CPU packet without coupling
-the host to UI/world rendering types. Producers must finish constructing the
-snapshot and stop mutating aliases before admission. A const shared pointer does
-not freeze external mutable aliases. Packets must not own thread-affine window or
-graphics objects; destruction can occur on either handoff thread. Completed and
-discarded packets are released before host completion, outside queue locks.
+## Typed packets
+
+Select the packet once at the composition root. For example, the game uses
+`using game_frames = render_host::frame_channel<ui_images::frame_payload>`.
+Its factory creates a `game_frames::handler`, which receives a
+`const game_frames::snapshot&`. The matching `game_frames::loop` accepts
+`{id, window_state, content}` with optional `std::shared_ptr<const ui_images::frame_payload>`
+content. The ring stores these same typed snapshots. The shared coordinator
+manages indices and lifecycle without inspecting packets. A paint-only packet,
+editor snapshot or factory for another channel fails to compile here.
+
+An absent game packet still allows a visible surface to present its clear color.
+Closing skips rendering. Minimizing suspends the surface and a zero extent skips
+presentation. The editor skips absent, minimized, closing and zero-extent frames.
+It can retain an overlay's base after the overlay is released. The host delivers
+window state unchanged and counts a normal handler return as completed even
+when the handler skips presentation.
+
+The old polymorphic `render_host::frame_payload` base is removed. Rebuild
+consumers and use the channel's `snapshot`, `handler`, `factory` and `loop` for
+content-bearing frames. Window-only code can keep using `frame_snapshot`,
+`frame_handler`, `frame_factory` and `render_loop`, aliases for the
+`empty_packet` channel. Paint-only consumers can use `ui_renderer::paint_frames`.
+
+Producers must finish constructing the snapshot and stop mutating aliases
+before admission. A shared pointer to const data cannot freeze external
+mutable aliases. Packets must not own thread-affine window or
+graphics objects. Destruction can occur on either handoff thread. Backpressure
+or closed admission releases the submitted copy on the caller. The worker
+releases consumed and discarded queue references before host completion.
+All these releases occur outside queue locks. Other owners may retain a packet.
 
 Required CPU work for a frame must finish before its packet is submitted. Any
 overlap with subsequent frames is explicit through the bounded queue. Job

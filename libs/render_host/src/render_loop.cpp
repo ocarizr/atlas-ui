@@ -2,11 +2,10 @@
 #include "loop_state.hpp"
 #include <algorithm>
 
-namespace atlas::render_host
+namespace atlas::render_host::detail
 {
 /// @brief Validate before starting the persistent thread or publishing any borrowed state.
-render_loop::render_loop(frame_factory factory, loop_options options,
-                         diagnostics::services destinations)
+coordinator::coordinator(bool factory, loop_options options, diagnostics::services destinations)
 {
     if (!factory || options.capacity == 0 || options.capacity > 64 || options.drain_timeout_ms == 0)
     {
@@ -14,14 +13,19 @@ render_loop::render_loop(frame_factory factory, loop_options options,
     }
 
     impl_ = std::make_unique<impl>(options, std::move(destinations));
-    impl_->thread = std::jthread{[state = impl_.get(), factory = std::move(factory)]() mutable
+}
+
+/// @brief Borrow the typed ring until joined shutdown.
+void coordinator::start(transport& frames)
+{
+    impl_->thread = std::jthread{[state = impl_.get(), &frames]
                                  {
-                                     state->run(factory);
+                                     state->run(frames);
                                  }};
 }
 
 /// @brief Explicit message-pumping drain must precede destruction for native presentation users.
-render_loop::~render_loop()
+coordinator::~coordinator()
 {
     if (impl_->owner != std::this_thread::get_id())
     {
@@ -43,7 +47,7 @@ render_loop::~render_loop()
 }
 
 /// @brief Never block the message owner or overwrite/drop an accepted snapshot on saturation.
-bool render_loop::try_submit(frame_snapshot frame)
+bool coordinator::try_submit(std::uint64_t id, const std::function<void(std::size_t)>& store)
 {
     impl_->check_owner();
     const diagnostics::operation_scope scope{impl_->destinations,
@@ -54,19 +58,19 @@ bool render_loop::try_submit(frame_snapshot frame)
         return false;
     }
 
-    if (frame.id == 0 || frame.id <= impl_->last_id)
+    if (id == 0 || id <= impl_->last_id)
     {
         throw std::invalid_argument("frame IDs must increase");
     }
 
-    if (impl_->counts.queued == impl_->queue.size())
+    if (impl_->counts.queued == impl_->options.capacity)
     {
         return false;
     }
 
-    impl_->last_id = frame.id;
-    impl_->queue[impl_->tail] = std::move(frame);
-    impl_->tail = (impl_->tail + 1) % impl_->queue.size();
+    impl_->last_id = id;
+    store(impl_->tail);
+    impl_->tail = (impl_->tail + 1) % impl_->options.capacity;
     ++impl_->counts.accepted;
     ++impl_->counts.queued;
     impl_->counts.peak_queued = std::max(impl_->counts.peak_queued, impl_->counts.queued);
@@ -75,7 +79,7 @@ bool render_loop::try_submit(frame_snapshot frame)
 }
 
 /// @brief Close admission while preserving already accepted FIFO order.
-void render_loop::request_stop()
+void coordinator::request_stop()
 {
     impl_->check_owner();
     const std::lock_guard lock{impl_->mutex};
@@ -84,13 +88,13 @@ void render_loop::request_stop()
 }
 
 /// @brief Observing completion is safe without acquiring the handoff mutex.
-bool render_loop::finished() const noexcept
+bool coordinator::finished() const noexcept
 {
     return impl_->done.load(std::memory_order_acquire);
 }
 
 /// @brief Pump outside all locks, then join only after graphics destruction has finished.
-void render_loop::stop_and_join(const std::function<void()>& pump)
+void coordinator::stop_and_join(const std::function<void()>& pump)
 {
     impl_->check_owner();
     if (!pump)
@@ -128,9 +132,9 @@ void render_loop::stop_and_join(const std::function<void()>& pump)
 }
 
 /// @brief Statistics are snapshots rather than synchronization guarantees for admission.
-loop_statistics render_loop::statistics() const
+loop_statistics coordinator::statistics() const
 {
     const std::lock_guard lock{impl_->mutex};
     return impl_->counts;
 }
-} // namespace atlas::render_host
+} // namespace atlas::render_host::detail
