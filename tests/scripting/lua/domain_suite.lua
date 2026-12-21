@@ -17,19 +17,6 @@ local function with_counter(test)
     end)
 end
 
-local pure = {}
-local cases = {
-    { "negative", -5, 0 },
-    { "inside", 4, 4 },
-    { "above_limit", 12, 10 },
-}
-for _, case in ipairs(cases) do
-    pure["test_" .. case[1]] = function()
-        local clamp_value = assert(load(clamp, "@clamp.lua", "t"))()
-        unit.assertEquals(clamp_value(case[2], 10), case[3])
-    end
-end
-
 local domain = {}
 
 function domain.test_director_routes_in_registration_order()
@@ -101,4 +88,4 @@ function domain.test_messages_admit_only_owned_values_in_the_current_frame()
     end)
 end
 
-return { { "TestClamp", pure }, { "TestDomain", domain } }
+return { { "TestDomain", domain } }

@@ -16,10 +16,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: ./.github/actions/setup_ci
         with:
           toolchain: ${{ inputs.configure }}
       - name: Validate repository configuration and documentation
+        env:
+          ATLAS_MIGRATION_BASE: ${{ github.event.pull_request.base.sha }}
         run: python -m scripts.ci.check_repository
       - name: Validate mapped assets and XML
         run: python -m scripts.ci.validate_assets

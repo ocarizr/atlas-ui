@@ -4,6 +4,7 @@ import argparse
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from scripts.ci.config import read_yaml
@@ -99,41 +100,24 @@ def execute_build(args, config, targets, labels, environment):
         targets = [config["pr_build_target"]]
     subprocess.run(configure, check=True, env=environment)
     subprocess.run(
+        [sys.executable, "-m", "scripts.ci.cpp_inventory", str(build), args.configuration],
+        check=True,
+        env=environment,
+    )
+    subprocess.run(
         ["cmake", "--build", str(build), "--config", args.configuration, "--target", *targets],
         check=True,
         env=environment,
     )
     profiles = build / "coverage"
+    compatibility = profiles / "compatibility"
     if args.configure == "windows-coverage":
-        profiles.mkdir(parents=True, exist_ok=True)
-        for previous in profiles.glob("run-*.profraw"):
-            previous.unlink()
-        environment["LLVM_PROFILE_FILE"] = str(profiles.resolve() / "run-%m-%p.profraw")
-
-    def expression(names):
-        """Anchor labels so overlapping names never execute another component's suite."""
-        return "^(" + "|".join(re.escape(label) for label in names) + ")$"
-
-    suites = [[label] for label in labels] if args.pr else [labels]
-    for suite in suites:
-        subprocess.run(
-            [
-                "ctest",
-                "--test-dir",
-                str(build),
-                "-C",
-                args.configuration,
-                "--output-on-failure",
-                "--no-tests=error",
-                *(["--stop-on-failure"] if args.pr else []),
-                "-L",
-                expression(suite),
-            ],
-            check=True,
-            env=environment,
-        )
-    if args.configure == "windows-coverage":
-        collect_coverage(build, args.configuration, expression(labels), profiles)
+        for directory in (profiles, compatibility):
+            (directory / "report.txt").unlink(missing_ok=True)
+    smoke = [label for label in labels if label.startswith("compatibility-")]
+    behavior = [label for label in labels if label not in smoke]
+    run_suites(args, build, smoke, compatibility, environment, separate=True)
+    run_suites(args, build, behavior, profiles, environment, separate=args.pr or bool(smoke))
     if args.export_products:
         component = args.component[0]
         destination = Path(environment.get("ATLAS_PRODUCTS_ROOT", "build/products")) / component
@@ -158,6 +142,44 @@ def execute_build(args, config, targets, labels, environment):
             environment["GITHUB_SHA"],
             environment["GITHUB_RUN_ID"],
         )
+
+
+def run_suites(args, build, labels, profiles, environment, *, separate):
+    """Keep discovery, profiles and reports independent even for shared executables."""
+    if not labels:
+        return
+    if args.configure == "windows-coverage":
+        profiles.mkdir(parents=True, exist_ok=True)
+        for previous in profiles.glob("run-*.profraw"):
+            previous.unlink()
+        environment = dict(
+            environment, LLVM_PROFILE_FILE=str(profiles.resolve() / "run-%m-%p.profraw")
+        )
+
+    def expression(names):
+        """Anchor labels so overlapping names never execute another component's suite."""
+        return "^(" + "|".join(re.escape(label) for label in names) + ")$"
+
+    suites = [[label] for label in labels] if separate else [labels]
+    for suite in suites:
+        subprocess.run(
+            [
+                "ctest",
+                "--test-dir",
+                str(build),
+                "-C",
+                args.configuration,
+                "--output-on-failure",
+                "--no-tests=error",
+                *(["--stop-on-failure"] if args.pr else []),
+                "-L",
+                expression(suite),
+            ],
+            check=True,
+            env=environment,
+        )
+    if args.configure == "windows-coverage":
+        collect_coverage(build, args.configuration, expression(labels), profiles)
 
 
 if __name__ == "__main__":

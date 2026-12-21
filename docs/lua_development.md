@@ -216,9 +216,10 @@ ctest --preset windows-debug -R '^lua_behavior_suites$' --output-on-failure --no
 ```
 
 The `scripting` CI component installs the pinned framework, builds the host and
-runs the CTest registration. LuaUnit writes individual case results to
-`build/<preset>/reports/lua-behavior-<configuration>.xml`. CI retains that JUnit
-report, including case failures when the runner can produce it. Missing tooling,
+runs two CTest entries. Domain and failure suites write
+`build/<preset>/reports/lua-behavior-<configuration>.xml`. Three clamp fixture
+checks run in `lua_fixture_smoke` under `compatibility-lua` and write
+`lua-compatibility-<configuration>.xml` in the same directory. CI retains both reports. Missing tooling,
 no executed cases and failed assertions cause a nonzero exit. Shipping builds
 omit the host.
 

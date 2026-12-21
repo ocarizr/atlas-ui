@@ -150,3 +150,66 @@ Literal obfuscation makes a static string scan less revealing. A debugger can
 still recover strings while the process runs. Windows import and export names,
 C++ RTTI and vendor-provided resources may remain visible. Protected bundle
 payloads use the separate [authenticated encryption profile](asset_bundle_encryption.md).
+
+## C++ migration
+
+Run `python -m scripts.ci.check_repository` with a current `origin/main`.
+The baseline is its merge base with HEAD. PR quality supplies the exact base
+commit through `ATLAS_MIGRATION_BASE`. Set that variable to a fetched commit
+when reproducing a PR. Each merged reduction lowers the next baseline.
+
+The check compares owned source and header lines, including untracked inputs
+and C++ templates such as `cmake/director_source.hpp.in`. It rejects added
+`dynamic_cast`, `typeid`, exception syntax, exception transport and GoogleTest
+throw assertions even when another site disappears. It also compares counts
+per token for each matching owner in [.ci/components.yaml](../.ci/components.yaml),
+including changes to path ownership. A shared file counts once per owner.
+An edited line retaining debt can require conversion. Comments, quoted text
+and raw literals do not introduce sites. This lexical check sees inactive
+branches and identifiers, cannot expand macros or infer implicit throws, and
+cannot distinguish identical lines preserved by a diff. Compiler flags stay unchanged.
+
+After configuring, inspect the same inventory that component CI generates.
+
+```powershell
+python -m scripts.ci.cpp_inventory build/windows-msvc Debug
+python -m scripts.ci.cpp_inventory build/windows-portable Debug
+```
+
+Open `cpp_inventory_Debug.json` in each build directory. Look up a target under
+`targets` for its category, component, direct sources, reachable owned files,
+public headers and token counts. CMake supplies resolved sources and include
+paths. Literal includes are followed recursively, including conditional ones.
+The report lists generated sources, vendor inputs, imports and directly included
+installed headers separately. Installed copies carry no extra debt. Use
+`file_debt` and `owners` to find the original header or platform implementation and every
+responsible component. Helper targets inherit their CMake directory owner
+when absent from the CI entry points. Review `outside_configuration` for other
+profiles, templates and missing registrations. The source check covers these
+files independently. Embedded projects retain their own build policy.
+
+| Target or owner | Why existing sites remain | Removal step |
+| --- | --- | --- |
+| Game and UI renderer tests | Frame consumers check the packet type at runtime | Type the handoff and verify ownership before removing casts |
+| Asset catalog, diagnostics and memory | Validation, allocation and vendor failures cross APIs | Establish typed errors and allocation policy first |
+| Jobs and jobs diagnostics | Workers transport failure to waiters | Preserve completion, ordering and cleanup with explicit results |
+| Streaming, bundles and asset crypto | Partial reads and rejected content require rollback | Propagate read and validation results through consumers |
+| Window, render host and renderer family | Native calls can fail during frame or device transitions | Prove resource release and frame recovery on each failure |
+| MVVM, scripting, input, accessibility, localization and UI | Callbacks and updates can reject state | Convert boundaries before composition, content and editor flows |
+| Application, editor, game, tools and benchmarks | Clients report upstream failures | Convert after their dependencies and verify exit behavior |
+| Tests and compatibility hosts | Assertions and fixtures exercise throwing contracts | Replace alongside each contract with cause, state and cleanup assertions |
+
+### Compatibility checks
+
+After building the selected components, use separate filters. CI runs each
+selected label with empty discovery treated as an error.
+
+```powershell
+ctest --preset windows-debug -L '^compatibility-' --no-tests=error
+ctest --preset windows-debug -L '^(ipc|scripting)$' --no-tests=error
+```
+
+The dependencies component owns four vendor checks under
+`compatibility-dependencies`. IPC retains its protocol checks and isolates stub
+creation under `compatibility-ipc`. Scripting runs the three Lua fixture cases
+under `compatibility-lua` in a separate [JUnit report](lua_development.md).
