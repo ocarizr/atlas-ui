@@ -91,7 +91,8 @@ success logs. Profiling follows `ATLAS_PROFILING=auto|on|off`.
 
 `atlas::ui_renderer` depends on UI, renderer and render-host; core UI depends on
 none of those graphics/native libraries. `ui_renderer::frame_payload` retains a
-CPU snapshot for the existing immutable main/render-thread handoff.
+CPU snapshot for the [typed handoff](render_host.md#typed-packets) through
+`ui_renderer::paint_frames`. Image-aware frames have a separate packet type.
 `paint_renderer` is created, submitted and destroyed on the GPU coordinator.
 
 The consumer resolves positive texture keys to resident store-local descriptors.

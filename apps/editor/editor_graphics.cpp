@@ -149,11 +149,11 @@ void editor_graphics::update_material_textures()
 }
 
 /// @brief Consume a CPU packet and submit its full UI with painter order intact.
-void editor_graphics::render(const render_host::frame_snapshot& frame)
+void editor_graphics::render(const editor_frames::snapshot& frame)
 {
     const diagnostics::operation_scope scope{sinks_, {"editor.present", "editor"}};
     const renderer::surface_extent extent{frame.window.width, frame.window.height};
-    const auto packet = std::dynamic_pointer_cast<const editor_frame>(frame.content);
+    const auto& packet = frame.content;
     if (!packet || frame.window.minimized || frame.window.close_requested || extent.width == 0 ||
         extent.height == 0)
     {

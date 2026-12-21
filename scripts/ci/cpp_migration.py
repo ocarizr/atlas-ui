@@ -36,7 +36,7 @@ TOKEN = re.compile(
     re.S,
 )
 DEBT = re.compile(
-    r"dynamic_cast|typeid|throw|try|catch|exception_ptr|current_exception|"
+    r"dynamic_cast|dynamic_pointer_cast|typeid|throw|try|catch|exception_ptr|current_exception|"
     r"make_exception_ptr|rethrow_exception|throw_with_nested|rethrow_if_nested|"
     r"nested_exception|rethrow_nested|uncaught_exceptions?|set_exception(?:_at_thread_exit)?|"
     r"(?:ASSERT|EXPECT)_(?:ANY_|NO_)?THROW"

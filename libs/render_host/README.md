@@ -8,7 +8,9 @@ renderer, streaming, application or editor implementations.
 
 Use `window::share_presentation()` for a synchronized native presentation endpoint.
 Keep the native window alive and pumping until `stop_and_join(pump)` returns,
-including exception paths. Optional immutable `frame_payload` objects carry CPU
-packets through the queue; their destructors must be safe on either handoff thread.
+including exception paths. Bind `frame_channel<packet>` to an immutable CPU type
+and use its `snapshot`, `handler`, `factory` and `loop` together. Optional content
+is a `std::shared_ptr<const packet>` and must be safe to destroy on either thread.
+Window-only consumers can continue using `render_loop` and `frame_handler`.
 See [renderer readiness](../../docs/render_host.md) for the complete
 ownership, failure, backpressure and diagnostics contracts.

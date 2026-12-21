@@ -8,7 +8,8 @@ Create `paint_renderer` on the graphics coordinator with existing resource/pass
 services. Supply an output texture, physical extent and resident texture-key
 bindings to `submit`. Consumers own texture lifetime until submission; renderer
 fences retain submitted resources afterward. Borrowed services must outlive the
-adapter. `frame_payload` carries only immutable CPU data between threads.
+adapter. `paint_frames` binds the render host to `frame_payload` and carries
+only immutable CPU data between threads.
 
 See [painting and clipping](../../docs/ui_paint.md) for stacking, PMR, jobs,
 adjacent batching, clip precision, diagnostics and validation. Installed consumers

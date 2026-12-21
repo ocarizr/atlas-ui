@@ -31,9 +31,9 @@ class project_view
     }
 
     /// @brief Route input and publish immutable authored geometry for the render coordinator.
-    std::shared_ptr<const render_host::frame_payload> snapshot(const window::window_state& window,
-                                                               std::span<const input::event> events,
-                                                               ui::accessibility_frame* semantics)
+    std::shared_ptr<const ui_images::frame_payload> snapshot(const window::window_state& window,
+                                                             std::span<const input::event> events,
+                                                             ui::accessibility_frame* semantics)
     {
         const float density = window.dpi_scale;
         const ui::layout_rect viewport{0, 0, static_cast<float>(window.width) / density,

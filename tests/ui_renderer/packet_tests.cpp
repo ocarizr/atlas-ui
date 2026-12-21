@@ -1,16 +1,32 @@
 /** @file @brief Renderer handoff packets retain immutable UI data without graphics ownership. */
 #include <atlas/jobs/job_system.hpp>
+#include <atlas/render_host/render_loop.hpp>
 #include <atlas/ui/element_tree.hpp>
 #include <atlas/ui_renderer/paint_renderer.hpp>
 #include <gtest/gtest.h>
-#include <thread>
+
+namespace
+{
+/// @brief Consume immutable paint through the same bounded channel used by application handlers.
+class paint_consumer final : public atlas::ui_renderer::paint_frames::handler
+{
+  public:
+    void render(const atlas::ui_renderer::paint_frames::snapshot& frame) override
+    {
+        ASSERT_NE(frame.content, nullptr);
+        const auto quads = frame.content->paint.quads();
+        ASSERT_EQ(quads.size(), 1);
+        EXPECT_EQ(quads[0].bounds, (atlas::ui::layout_rect{0, 0, 100, 80}));
+    } ///< No authoring tree or job pool survives admission.
+};
+} // namespace
 
 /// @brief Verify empty payload is an immutable render host packet.
 TEST(UiFramePayload, EmptyPayloadIsAnImmutableRenderHostPacket)
 {
     const auto payload =
         std::make_shared<const atlas::ui_renderer::frame_payload>(atlas::ui::paint_snapshot{});
-    atlas::render_host::frame_snapshot frame;
+    atlas::ui_renderer::paint_frames::snapshot frame;
     frame.content = payload;
     EXPECT_TRUE(payload->paint.quads().empty());
     EXPECT_EQ(frame.content.get(), payload.get());
@@ -19,7 +35,7 @@ TEST(UiFramePayload, EmptyPayloadIsAnImmutableRenderHostPacket)
 /// @brief CPU packet lifetime is independent from authoring state, workers and handoff thread.
 TEST(UiFramePayload, RetainsGeometryAfterAuthoringAndWorkerShutdown)
 {
-    atlas::render_host::frame_snapshot frame;
+    atlas::ui_renderer::paint_frames::snapshot frame;
     frame.content = []
     {
         atlas::jobs::job_system workers{1};
@@ -35,12 +51,15 @@ TEST(UiFramePayload, RetainsGeometryAfterAuthoringAndWorkerShutdown)
         return std::make_shared<const atlas::ui_renderer::frame_payload>(
             paint.calculate(source, layout.calculate(source)));
     }();
-    std::jthread consumer{
-        [packet = std::move(frame.content)]
+    atlas::ui_renderer::paint_frames::loop loop{[]
+                                                {
+                                                    return std::make_unique<paint_consumer>();
+                                                }};
+    frame.id = 1;
+    ASSERT_TRUE(loop.try_submit(std::move(frame)));
+    loop.stop_and_join(
+        []
         {
-            const auto* ui = dynamic_cast<const atlas::ui_renderer::frame_payload*>(packet.get());
-            ASSERT_NE(ui, nullptr);
-            ASSERT_EQ(ui->paint.quads().size(), 1);
-            EXPECT_EQ(ui->paint.quads()[0].bounds, (atlas::ui::layout_rect{0, 0, 100, 80}));
-        }};
+        });
+    EXPECT_EQ(loop.statistics().completed, 1U);
 }

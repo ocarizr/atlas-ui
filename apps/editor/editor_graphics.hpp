@@ -1,22 +1,24 @@
 /** @file @brief Dedicated render owner for immutable Atlas editor packets. */
 #pragma once
 #include "editor_view.hpp"
+#include <atlas/render_host/render_loop.hpp>
 #include <atlas/renderer_jobs/executor.hpp>
 #include <atomic>
 #include <map>
 
 namespace atlas::editor
 {
+using editor_frames = render_host::frame_channel<editor_frame>; ///< Typed presentation channel.
+
 /// @brief Own the native surface and atlas revisions on the render coordinator.
-class editor_graphics final : public render_host::frame_handler
+class editor_graphics final : public editor_frames::handler
 {
   public:
     /// @brief Initialize WARP or hardware with the application job dispatcher.
     editor_graphics(const window::presentation_target& target, jobs::job_system& jobs,
                     bool software, const diagnostics::services& sinks,
                     std::atomic<std::uint64_t>& presented);
-    void
-    render(const render_host::frame_snapshot& frame) override; ///< Consume one immutable frame.
+    void render(const editor_frames::snapshot& frame) override; ///< Consume one immutable frame.
     void shutdown() override; ///< Drain GPU use and check native validation.
 
   private:

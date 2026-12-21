@@ -146,7 +146,7 @@ void resolve_launch_paths(launch_options& options, const application::project_de
 }
 
 /// @brief Keep pumping native messages during rendering and shutdown.
-void render_frames(window::window& window, editor_view& view, render_host::render_loop& loop,
+void render_frames(window::window& window, editor_view& view, editor_frames::loop& loop,
                    const std::atomic<std::uint64_t>& presented, bool smoke,
                    const diagnostics::services& sinks,
                    application::accessibility_window& accessible)
@@ -249,14 +249,14 @@ void present_editor(editor_view& view, jobs::job_system& workers, const launch_o
     view.bind_accessibility(accessible.source());
     const auto target = window.share_presentation();
     std::atomic<std::uint64_t> presented{0};
-    render_host::render_loop loop{[&]
-                                  {
-                                      return std::make_unique<editor_graphics>(
-                                          target, workers, options.warp || options.smoke, sinks,
-                                          presented);
-                                  },
-                                  {},
-                                  sinks};
+    editor_frames::loop loop{[&]
+                             {
+                                 return std::make_unique<editor_graphics>(
+                                     target, workers, options.warp || options.smoke, sinks,
+                                     presented);
+                             },
+                             {},
+                             sinks};
     render_frames(window, view, loop, presented, options.smoke, sinks, accessible);
 }
 

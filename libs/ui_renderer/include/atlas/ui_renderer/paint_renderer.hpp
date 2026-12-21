@@ -9,7 +9,7 @@
 
 namespace atlas::ui_renderer
 {
-class frame_payload final : public render_host::frame_payload
+class frame_payload final
 {
   public:
     explicit frame_payload(ui::paint_snapshot value) : paint(std::move(value))
@@ -18,6 +18,8 @@ class frame_payload final : public render_host::frame_payload
 
     const ui::paint_snapshot paint; ///< Owns no thread-affine graphics objects.
 }; ///< Both handoff threads may safely destroy this packet.
+
+using paint_frames = render_host::frame_channel<frame_payload>; ///< Immutable paint handoff.
 
 struct texture_binding
 {
