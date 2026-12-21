@@ -7,6 +7,8 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from scripts.ci.vendor_products import TOOLCHAIN_METADATA, verify_installed_toolchain, windows_abi
+
 
 def digest(path):
     """Hash an installed vendor file to distinguish identical helpers from conflicting outputs."""
@@ -57,10 +59,15 @@ def prepared_environment(environment, config, components):
     toolchain = vendor / groups[0] / "toolchain/scripts/buildsystems/vcpkg.cmake"
     if not toolchain.is_file():
         raise ValueError("Dependency product is missing its pinned CMake toolchain")
+    abi = "/".join(windows_abi(environment))
+    roots = [vendor / group / "installed" for group in groups]
+    # Every origin must supply the same ABI record before the temporary prefix exists.
+    records = [verify_installed_toolchain(root, abi) for root in roots]
     Path("build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ci_dependencies_", dir="build") as temporary:
         installed = Path(temporary) / "installed"
-        merge_installed([vendor / group / "installed" for group in groups], installed)
+        merge_installed(roots, installed)
+        (installed / TOOLCHAIN_METADATA).write_text(f"{records[0]}\n", encoding="utf-8")
         result = environment.copy()
         result["ATLAS_CI_INSTALLED_DIR"] = str(installed.resolve())
         result["ATLAS_CI_TOOLCHAIN"] = str(toolchain.resolve())

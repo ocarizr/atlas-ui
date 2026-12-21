@@ -7,7 +7,7 @@ from pathlib import Path
 
 from scripts.ci.config import read_yaml, write_outputs
 from scripts.ci.parallel_plan import plan_components
-from scripts.ci.vendor_products import fingerprint, toolchain_identity
+from scripts.ci.vendor_products import fingerprint, toolchain_identity, verify_installed_toolchain
 
 
 def main():
@@ -36,6 +36,7 @@ def main():
         return
     keys = json.loads(os.environ["KEYS"])
     toolchain = toolchain_identity()
+    abi = f"{toolchain['msvc']}/{toolchain['sdk']}"
     for group in groups:
         root = Path("build/vendor") / group
         actual = read_yaml(root / "product.yaml")
@@ -44,6 +45,7 @@ def main():
             raise ValueError(f"Incompatible dependency product: {group}")
         if not (root / "installed/x64-windows").is_dir():
             raise ValueError(f"Missing installed dependency product: {group}")
+        verify_installed_toolchain(root / "installed", abi)
 
 
 if __name__ == "__main__":

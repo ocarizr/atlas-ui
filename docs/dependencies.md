@@ -4,6 +4,12 @@
 
 `vcpkg.json` pins the public registry and tool checkout to a specific baseline. For normal local builds, run `scripts/bootstrap_dependencies.ps1` once, then configure CMake; installed packages and binary archives are reused. Hosted CI instead restores version/ABI-keyed compiled products, partitioned by `.ci/dependencies.yaml`. Component consumers use their bundled CMake helpers with manifest installation disabled. See the [CI product contracts](ci_and_delivery.md). No machine-specific paths or downloaded SDK sources belong in Git.
 
+The Atlas Windows presets and dependency preparation use the toolset and SDK
+selected by `scripts/initialize_toolchain.ps1`. CI includes the triplet overlay
+and tool versions in vendor product keys. Each restored install supplies its
+toolchain metadata before it can be merged into the consumer prefix. See
+[Windows build profiles](windows_development.md#build-profiles).
+
 The bootstrap requires Python and `scripts/ci/requirements.txt`. The Windows x64
 tool's release, byte size and SHA-256 are pinned in `.ci/vcpkg_tool.yaml`; its
 release must match the checked-out registry's `vcpkg-tool-metadata.txt`. Updating

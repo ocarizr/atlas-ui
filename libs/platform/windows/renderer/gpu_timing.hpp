@@ -28,7 +28,9 @@ class gpu_frame_timer
   private:
     com_ptr<ID3D12QueryHeap> queries_; ///< Fixed frame and pass query pairs.
     com_ptr<ID3D12Resource> readback_; ///< Fixed bounded native readback payload.
-    std::uint64_t frequency_ = 0;      ///< Queue ticks per second.
+#if ATLAS_PROFILING_ENABLED
+    std::uint64_t frequency_ = 0; ///< Queue ticks per second.
+#endif
     std::uint64_t frame_ = 0;  ///< Process-local renderer provenance for CPU/GPU correlation.
     std::uint32_t scopes_ = 0; ///< Admitted frame and pass intervals.
     diagnostics::profiler::clock::time_point submitted_; ///< CPU source of the queue/GPU flow.
