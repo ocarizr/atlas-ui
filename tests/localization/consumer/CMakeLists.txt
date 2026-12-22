@@ -1,0 +1,45 @@
+cmake_minimum_required(VERSION 3.25)
+project(catalog_consumer LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+include("${kit}/share/atlas/result.cmake")
+include("${kit}/share/atlas/diagnostics.cmake" OPTIONAL)
+include("${kit}/share/atlas/localization.cmake")
+enable_testing()
+add_executable(consumer main.cpp)
+target_link_libraries(consumer PRIVATE atlas::catalog_validation)
+add_test(NAME installed_catalog COMMAND consumer)
+
+if(MSVC)
+    string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    set(options /EHs-c- /GR- /D_HAS_EXCEPTIONS=0 /WX)
+else()
+    set(options -fno-exceptions -fno-rtti -Werror)
+endif()
+target_compile_options(consumer PRIVATE ${options})
+
+# Test the class attribute independently of the factories' declarations.
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+foreach(value int void)
+    foreach(mode use discard)
+        set(statement "return compute().has_value();")
+        if(mode STREQUAL "discard")
+            set(statement "compute(); return false;")
+        endif()
+        set(source "
+            #include <atlas/result/result.hpp>
+            atlas::result<${value}, int> compute();
+            bool probe() { ${statement} }")
+        try_compile(compiled SOURCE_FROM_CONTENT probe.cpp "${source}"
+            CXX_STANDARD 20 COMPILE_DEFINITIONS ${options}
+            LINK_LIBRARIES atlas::result NO_CACHE OUTPUT_VARIABLE log)
+        if(mode STREQUAL "use")
+            if(NOT compiled)
+                message(FATAL_ERROR "Result control failed: ${log}")
+            endif()
+        elseif(compiled OR NOT log MATCHES "C4834|unused-result|nodiscard")
+            message(FATAL_ERROR "Expected ignored result diagnostic: ${log}")
+        endif()
+    endforeach()
+endforeach()

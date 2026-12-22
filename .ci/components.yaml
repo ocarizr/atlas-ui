@@ -15,12 +15,19 @@ components:
     test_labels: [accessibility]
     build_requires: [diagnostics]
     vendors: [testing, content]
+  result:
+    paths: [libs/result/**, tests/result/**]
+    depends_on: []
+    build_targets: [atlas_result_tests]
+    test_labels: [result]
+    build_requires: []
+    vendors: [testing]
   localization:
     paths: [libs/localization/**, tests/localization/**, benchmarks/localization/**, libs/platform/windows/localization/**, tests/platform/windows/localization/**]
-    depends_on: [diagnostics]
-    build_targets: [atlas_localization, atlas_localization_tests, atlas_localization_benchmark]
+    depends_on: [diagnostics, result]
+    build_targets: [atlas_catalog_validation, atlas_localization, atlas_localization_tests, atlas_localization_benchmark]
     test_labels: [localization]
-    build_requires: [diagnostics]
+    build_requires: [diagnostics, result]
     vendors: [testing, content]
   asset-crypto:
     paths: [libs/asset_crypto/**, tests/asset_crypto/**, docs/asset_bundle_encryption.md]

@@ -88,6 +88,7 @@ on each PR/main workflow run. Formatting and asset validation run globally.
 | [Accessibility host](libs/accessibility_host/CMakeLists.txt) | Yes | Yes | Yes | Yes | Yes | Yes | Unavailable backend |
 | [UI](libs/ui/CMakeLists.txt) | Yes | Yes | Yes | Yes | Yes | Yes | Tree/frame contracts |
 | [UI images](libs/ui_images/CMakeLists.txt) | Yes | Yes | Yes | Yes | Yes | Yes | Injected decode contracts |
+| [Result](libs/result/CMakeLists.txt) | Yes | Yes | Yes | Yes | Yes | Yes | C++20 header |
 | [Localization](libs/localization/CMakeLists.txt) | Yes | Yes | Yes | Yes | Yes | Yes | Tables and injected rules |
 | [UI text](libs/ui_text/CMakeLists.txt) | Yes | Yes | Yes | Yes | Yes | Yes | Atlas and paint contracts |
 | [UI renderer](libs/ui_renderer/CMakeLists.txt) | Yes | Yes | Yes | Yes | Yes | Yes | Packet contracts |

@@ -204,7 +204,9 @@ def main():
         "has-build": bool(matrix["include"] if args.all else profiles["include"]),
         "profiles": json.dumps(profiles, separators=(",", ":")),
         "configure": bool(selected) or args.all,
-        "tooling": args.all or any(matches(path, config["global_paths"]) for path in paths),
+        "tooling": args.all
+        or "localization" in selected
+        or any(matches(path, config["global_paths"]) for path in paths),
         "components": json.dumps(plan["components"]),
         "matrices": json.dumps(plan["matrices"] if args.all else {}),
         "groups": json.dumps(plan["groups"]),

@@ -99,16 +99,37 @@ TEST_F(context_fixture, token_reset_and_move_cancel_the_correct_registration)
     EXPECT_EQ(calls, 1U);
 }
 
+/// @brief Exercise schema drift and typed rejection through the same publication boundary.
+class rejected_reload : public context_fixture, public ::testing::WithParamInterface<bool>
+{
+};
+
 /// @brief A rejected schema/definition or cancelled reload leaves revisions and prior outputs
 /// intact.
-TEST_F(context_fixture, reload_is_atomic_and_stable_across_source_reordering)
+TEST_P(rejected_reload, reload_is_atomic_and_stable_across_source_reordering)
 {
     auto key = source.key("title");
     auto retained = source.resolve(key);
+    unsigned notifications = 0;
+    auto observer = source.observe(
+        [&](auto)
+        {
+            ++notifications;
+        });
     auto invalid = fixture();
-    invalid.languages[0].messages.pop_back();
+    if (GetParam())
+    {
+        invalid.languages[1].messages.front().key = "unknown";
+    }
+    else
+    {
+        invalid.languages[0].messages.pop_back();
+    }
+
     EXPECT_THROW(source.reload(std::move(invalid)), std::invalid_argument);
     EXPECT_EQ(source.revision(), 1U);
+    EXPECT_EQ(notifications, 0U);
+    EXPECT_EQ(source.resolve(key).text, "Settings");
     std::stop_source stop;
     stop.request_stop();
     EXPECT_THROW(source.reload(fixture(), stop.get_token()), std::runtime_error);
@@ -116,9 +137,12 @@ TEST_F(context_fixture, reload_is_atomic_and_stable_across_source_reordering)
     std::reverse(changed.languages.begin(), changed.languages.end());
     changed.languages.back().messages[0].text = "New settings";
     source.reload(std::move(changed));
+    EXPECT_EQ(notifications, 1U);
     EXPECT_EQ(source.resolve(key).text, "New settings");
     EXPECT_EQ(retained.text, "Settings");
 }
+
+INSTANTIATE_TEST_SUITE_P(publication, rejected_reload, ::testing::Bool());
 
 /// @brief Keys cannot cross contexts and native owner state cannot be read from a worker.
 TEST_F(context_fixture, rejects_foreign_keys_and_worker_access)

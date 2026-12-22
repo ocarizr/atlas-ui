@@ -1,6 +1,7 @@
 /** @file @brief Change-driven localization latency and separate allocation-request observations. */
 #include "../jobs/allocation_counter.hpp"
 #include <atlas/localization/context.hpp>
+#include <atlas/localization/validation.hpp>
 #include <chrono>
 #include <cstdio>
 #include <iostream>
@@ -30,6 +31,25 @@ definition make_table(unsigned keys)
     }
 
     return source;
+}
+
+/// @brief Census covers full index preparation and a late, typed rejection without formatting.
+bool validates_without_allocating()
+{
+    auto data = make_table(1024);
+    std::array<validation_slot, 1024> slots{};
+    jobs::workloads::begin_allocation_counting();
+    const auto valid = validate_catalog(data, slots);
+    const auto accepted = jobs::workloads::end_allocation_counting();
+
+    data.languages.back().messages.back().key = "unknown-translation-key";
+    jobs::workloads::begin_allocation_counting();
+    const auto rejected = validate_catalog(data, slots);
+    const auto failed = jobs::workloads::end_allocation_counting();
+    const auto* error = rejected.error_if();
+    return valid.has_value() && accepted.calls == 0 && failed.calls == 0 && error &&
+           error->code == catalog_errc::unknown_key && error->language_index == 3 &&
+           error->message_index == 1023;
 }
 
 /// @brief One owner context with pre-bound handles and no-op change listeners.
@@ -84,6 +104,12 @@ struct probe
 int run(bool smoke)
 {
     jobs::workloads::verify_allocation_counter();
+    if (!validates_without_allocating())
+    {
+        std::fputs("Catalog validation failed its allocation or error contract.\n", stderr);
+        return 1;
+    }
+
     std::cout << "<localization_benchmark profiling_compiled=\""
               << diagnostics::instrumentation_enabled << "\">\n";
     for (unsigned keys : {16U, 1024U})
