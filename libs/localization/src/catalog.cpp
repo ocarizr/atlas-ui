@@ -1,230 +1,177 @@
-/** @file @brief Deterministic schema validation and immutable lookup preparation. */
+/** @file @brief Legacy exceptions, canonicalization and immutable lookup preparation. */
+#include "../validation/fields.hpp"
 #include "state.hpp"
 #include <algorithm>
-#include <cctype>
-#include <set>
 #include <stdexcept>
 
 namespace atlas::localization
 {
-/// @brief Validate a bounded ASCII language tag before normalizing casing.
-std::string normalize_tag(std::string_view tag)
+namespace
 {
-    if (tag.size() < 2 || tag.size() > 63)
-    {
-        throw std::invalid_argument("invalid localization language tag");
-    }
-
-    std::string result;
-    unsigned segment = 0;
-    bool first = true;
-    for (unsigned char ch : tag)
-    {
-        if (ch == '-')
-        {
-            if (!segment || (first && segment < 2))
-            {
-                throw std::invalid_argument("invalid language subtag");
-            }
-
-            segment = 0;
-            first = false;
-        }
-        else
-        {
-            const bool letter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-            if ((!letter && (first || ch < '0' || ch > '9')) || ++segment > 8)
-            {
-                throw std::invalid_argument("invalid language subtag");
-            }
-        }
-
-        result.push_back(static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch));
-    }
-
-    if (!segment)
-    {
-        throw std::invalid_argument("empty language subtag");
-    }
-
-    return result;
-}
-} // namespace atlas::localization
-
-namespace atlas::localization::detail
+/// @brief Preserve legacy diagnostics at the throwing API boundary only.
+void require_valid_fields(catalog_errc code)
 {
-/// @brief Reject malformed scalar encodings before XML or schema publication.
-void validate_text(std::string_view value, std::size_t limit)
-{
-    if (value.size() > limit)
+    switch (code)
     {
-        throw std::invalid_argument("localization text budget exceeded");
-    }
-
-    for (std::size_t i = 0; i < value.size();)
-    {
-        const auto first = static_cast<unsigned char>(value[i++]);
-        if (first > 0 && first < 128)
+        case catalog_errc::tag_length:
         {
-            continue;
+            throw std::invalid_argument("invalid localization language tag");
         }
-
-        unsigned extra = 0;
-        std::uint32_t code = 0, minimum = 0;
-        if (first >= 0xc2 && first <= 0xdf)
+        case catalog_errc::invalid_subtag:
         {
-            extra = 1;
-            code = first & 31U;
-            minimum = 128;
+            throw std::invalid_argument("invalid language subtag");
         }
-        else if (first >= 0xe0 && first <= 0xef)
+        case catalog_errc::empty_subtag:
         {
-            extra = 2;
-            code = first & 15U;
-            minimum = 2048;
+            throw std::invalid_argument("empty language subtag");
         }
-        else if (first >= 0xf0 && first <= 0xf4)
+        case catalog_errc::text_limit:
         {
-            extra = 3;
-            code = first & 7U;
-            minimum = 65536;
+            throw std::invalid_argument("localization text budget exceeded");
         }
-        else
+        case catalog_errc::invalid_utf8:
         {
             throw std::invalid_argument("invalid localization UTF-8");
         }
-
-        if (extra > value.size() - i)
+        case catalog_errc::truncated_utf8:
         {
             throw std::invalid_argument("truncated localization UTF-8");
         }
-
-        for (unsigned part = 0; part < extra; ++part)
+        case catalog_errc::invalid_continuation:
         {
-            const auto next = static_cast<unsigned char>(value[i++]);
-            if ((next & 0xc0U) != 0x80U)
-            {
-                throw std::invalid_argument("invalid UTF-8 continuation");
-            }
-
-            code = (code << 6U) | (next & 63U);
+            throw std::invalid_argument("invalid UTF-8 continuation");
         }
-
-        if (code < minimum || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
+        case catalog_errc::invalid_scalar:
         {
             throw std::invalid_argument("invalid UTF-8 scalar");
         }
-    }
-}
-
-namespace
-{
-/// @brief Validate message variants and accumulate a total decoded byte budget.
-void validate_message(const message& value, std::size_t& bytes)
-{
-    validate_text(value.key, 128);
-    if (value.key.empty())
-    {
-        throw std::invalid_argument("empty localization key");
-    }
-
-    bool plural = false;
-    for (const auto& form : value.forms)
-    {
-        if (form)
+        case catalog_errc::empty_key:
         {
-            plural = true;
-            validate_text(*form, 16384);
-            bytes += form->size();
+            throw std::invalid_argument("empty localization key");
         }
-    }
-
-    if (value.text)
-    {
-        validate_text(*value.text, 16384);
-        bytes += value.text->size();
-    }
-
-    if (value.text.has_value() == plural || (plural && !value.forms[5]))
-    {
-        throw std::invalid_argument("message requires literal or plural with other");
-    }
-
-    bytes += value.key.size();
-    if (bytes > std::size_t{8} * 1024 * 1024)
-    {
-        throw std::invalid_argument("localization decoded byte budget exceeded");
+        case catalog_errc::invalid_message:
+        {
+            throw std::invalid_argument("message requires literal or plural with other");
+        }
+        case catalog_errc::decoded_limit:
+        {
+            throw std::invalid_argument("localization decoded byte budget exceeded");
+        }
+        default:
+            return;
     }
 }
-} // namespace
 
-/// @brief Validate every message before building immutable indexed key slots.
-std::shared_ptr<const catalog> prepare(definition source)
+/// @brief Check field diagnostics before catalog-wide rejection reasons.
+void require_valid(const validation_result& checked)
 {
-    if (source.languages.empty() || source.languages.size() > 128)
+    const auto* error = checked.error_if();
+    if (!error)
+    {
+        return;
+    }
+
+    require_valid_fields(error->code);
+    if (error->code == catalog_errc::language_count)
     {
         throw std::invalid_argument("localization language budget exceeded");
     }
 
-    source.fallback = normalize_tag(source.fallback);
-    std::set<std::string> tags;
-    std::size_t bytes = 0;
-    const language* fallback = nullptr;
-    for (auto& table : source.languages)
+    if (error->code == catalog_errc::duplicate_language ||
+        error->code == catalog_errc::message_count ||
+        error->code == catalog_errc::invalid_direction ||
+        error->code == catalog_errc::insufficient_space)
     {
-        table.tag = normalize_tag(table.tag);
-        if (!tags.insert(table.tag).second || table.messages.size() > 65536 ||
-            table.direction > text_direction::right_to_left)
-        {
-            throw std::invalid_argument("duplicate language or invalid table");
-        }
-
-        std::set<std::string> keys;
-        for (const auto& entry : table.messages)
-        {
-            validate_message(entry, bytes);
-            if (!keys.insert(entry.key).second)
-            {
-                throw std::invalid_argument("duplicate localization key");
-            }
-        }
-
-        if (table.tag == source.fallback)
-        {
-            fallback = &table;
-        }
+        throw std::invalid_argument("duplicate language or invalid table");
     }
 
-    if (!fallback)
+    if (error->code == catalog_errc::duplicate_key)
+    {
+        throw std::invalid_argument("duplicate localization key");
+    }
+
+    if (error->code == catalog_errc::missing_fallback)
     {
         throw std::invalid_argument("fallback language is missing");
     }
 
-    auto result = std::make_shared<catalog>();
-    for (const auto& entry : fallback->messages)
-    {
-        result->keys.push_back(entry.key);
-    }
+    // Only an unknown translation remains. Future codes must also fail closed.
+    throw std::invalid_argument("translation key absent from fallback schema");
+}
 
-    std::sort(result->keys.begin(), result->keys.end());
-    result->data = std::move(source);
-    for (const auto& table : result->data.languages)
+/// @brief Input has already passed the bounded tag check.
+void canonicalize(std::string& tag)
+{
+    std::transform(tag.begin(), tag.end(), tag.begin(), detail::fold);
+}
+} // namespace
+
+namespace detail
+{
+/// @brief Only validated, bounded table metadata can request index storage.
+std::shared_ptr<const catalog> prepare(definition source)
+{
+    const auto admission = validate_catalog(source, {});
+    std::vector<validation_slot> slots;
+    if (const auto* error = admission.error_if())
     {
-        std::vector<const message*> indexed(result->keys.size());
-        for (const auto& entry : table.messages)
+        if (error->code != catalog_errc::insufficient_space)
         {
-            auto found = std::lower_bound(result->keys.begin(), result->keys.end(), entry.key);
-            if (found == result->keys.end() || *found != entry.key)
-            {
-                throw std::invalid_argument("translation key absent from fallback schema");
-            }
-
-            indexed[static_cast<std::size_t>(found - result->keys.begin())] = &entry;
+            require_valid(admission);
         }
 
-        result->entries.push_back(std::move(indexed));
+        slots.resize(error->required_slots);
+        require_valid(validate_catalog(source, slots));
     }
 
-    return result;
+    canonicalize(source.fallback);
+    for (auto& table : source.languages)
+    {
+        canonicalize(table.tag);
+    }
+
+    const auto fallback = std::find_if(source.languages.begin(), source.languages.end(),
+                                       [&](const language& table)
+                                       {
+                                           return table.tag == source.fallback;
+                                       });
+    auto prepared = std::make_shared<catalog>();
+    prepared->keys.reserve(slots.size());
+    for (const auto& slot : slots)
+    {
+        prepared->keys.push_back(fallback->messages[slot.index].key);
+    }
+
+    prepared->data = std::move(source);
+    for (const auto& table : prepared->data.languages)
+    {
+        auto& indexed = prepared->entries.emplace_back(prepared->keys.size());
+        for (const auto& entry : table.messages)
+        {
+            const auto found =
+                std::lower_bound(prepared->keys.begin(), prepared->keys.end(), entry.key);
+            indexed[static_cast<std::size_t>(found - prepared->keys.begin())] = &entry;
+        }
+    }
+
+    return prepared;
 }
-} // namespace atlas::localization::detail
+
+/// @brief Preserve the XML adapter's throwing UTF-8 check.
+void validate_text(std::string_view value, std::size_t limit)
+{
+    require_valid(check_text(value, limit, catalog_operation::catalog));
+}
+
+} // namespace detail
+
+/// @brief Validate before allocating the canonical tag.
+std::string normalize_tag(std::string_view tag)
+{
+    require_valid(detail::check_tag(tag, catalog_operation::language));
+    std::string normalized{tag};
+    canonicalize(normalized);
+    return normalized;
+}
+
+} // namespace atlas::localization

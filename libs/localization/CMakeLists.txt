@@ -1,9 +1,10 @@
+add_subdirectory(validation)
 add_library(atlas_localization STATIC src/catalog.cpp src/context.cpp src/publication.cpp src/xml.cpp)
 add_library(atlas::localization ALIAS atlas_localization)
 target_include_directories(atlas_localization PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 target_compile_features(atlas_localization PUBLIC cxx_std_20)
-target_link_libraries(atlas_localization PUBLIC atlas::diagnostics PRIVATE pugixml::pugixml)
+target_link_libraries(atlas_localization PUBLIC atlas::diagnostics atlas::catalog_validation PRIVATE pugixml::pugixml)
 atlas_configure_target(atlas_localization)
 if(ATLAS_TARGET_PLATFORM STREQUAL "windows" AND ATLAS_BUILD_WINDOWS_INTEGRATION)
     target_sources(atlas_localization PRIVATE ../platform/windows/localization/plural.cpp)

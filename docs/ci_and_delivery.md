@@ -19,7 +19,11 @@ job produces just the latter. CI retains both when present.
 Native configuration [checks RTTI](windows_development.md#runtime-type-information)
 with the selected compiler. Each owned C++ compilation checks the final macro
 state. Tooling tests also install the standalone jobs library and run clients
-with both default and disabled RTTI.
+with both default and disabled RTTI. When localization is selected, quality
+also runs the installed [catalog validation](localization.md#read-only-validation)
+test. It builds the isolated validator and C++20 consumer with exceptions and
+RTTI disabled on MSVC and clang-cl. Positive compile controls accompany
+discarded-result probes for value and void returns.
 
 Each native job owns one compiler preset and configuration. It configures CMake
 once and builds the `atlas_validation` target once with up to four parallel build
@@ -32,8 +36,8 @@ CTest labels separately with `--no-tests=error` and `--stop-on-failure`.
 A failed matrix job cancels its remaining siblings. The native job timeout is
 150 minutes, including up to 30 minutes to restore vendor inputs.
 
-For a global change the current map schedules 35 jobs for each static analyzer
-and five grouped builds, for 75 native jobs. Independent runners can repeat
+For a global change the current map schedules 38 jobs for each static analyzer,
+five grouped builds and the targeted renderer build, for 82 native jobs. Independent runners can repeat
 compilation of shared link dependencies. Measure elapsed time on hosted runners,
 including vendor preparation, queueing and the slowest job.
 
@@ -68,6 +72,10 @@ flowchart LR
   allocator --> memory[PMR memory library]
   testing --> memory
   testing --> jobs
+  testing --> result
+  result --> localization
+  localization --> ui_text[UI text]
+  ui_text --> editor
   jobs --> streaming
   media --> streaming
   testing --> ipc

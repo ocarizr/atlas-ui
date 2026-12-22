@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from scripts.ci.config import read_yaml
+from scripts.ci.impact import select_components
 from scripts.ci.parallel_plan import plan_components
 
 
@@ -84,6 +85,7 @@ def test_editor_requires_link_inputs_without_selecting_game(configuration):
         "renderer",
         "renderer-content",
         "renderer-jobs",
+        "result",
         "scripting",
         "streaming",
         "input",
@@ -111,6 +113,7 @@ def test_editor_requires_link_inputs_without_selecting_game(configuration):
         "renderer",
         "renderer-content",
         "renderer-jobs",
+        "result",
         "scripting",
         "streaming",
         "ui",
@@ -121,6 +124,23 @@ def test_editor_requires_link_inputs_without_selecting_game(configuration):
         "ui-scripting",
         "ui-text",
         "window",
+    ]
+
+
+def test_result_is_independent_and_selects_catalog_consumers(configuration):
+    """Keep the transport standalone and propagate header changes through both consumer levels."""
+    plan = plan_components(configuration, {"result"})
+    assert plan["components"] == ["result"]
+    assert plan["vendors"]["result"] == ["testing"]
+    assert select_components(configuration, ["libs/result/include/atlas/result/result.hpp"]) == {
+        "result",
+        "localization",
+        "ui-text",
+        "editor",
+    }
+    assert plan_components(configuration, {"localization"})["prerequisites"]["localization"] == [
+        "diagnostics",
+        "result",
     ]
 
 

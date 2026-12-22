@@ -2,7 +2,8 @@ include_guard(GLOBAL)
 
 function(atlas_export_library target component public_name)
     set_target_properties(${target} PROPERTIES EXPORT_NAME ${public_name})
-    if(MSVC)
+    get_target_property(kind ${target} TYPE)
+    if(MSVC AND NOT kind STREQUAL "INTERFACE_LIBRARY")
         set_target_properties(${target} PROPERTIES COMPILE_PDB_NAME ${target}
             COMPILE_PDB_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/symbols/$<CONFIG>")
         install(FILES "${CMAKE_CURRENT_BINARY_DIR}/symbols/$<CONFIG>/${target}.pdb"

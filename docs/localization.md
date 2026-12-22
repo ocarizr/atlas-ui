@@ -5,6 +5,66 @@ It has no UI, editor, filesystem, scheduler or native SDK types in its public AP
 Applications obtain XML bytes through the streamer and call `parse_xml`; native
 factories can construct the same `definition` and use identical validation.
 
+## Read-only validation
+
+Include `<atlas/localization/validation.hpp>` and link `atlas::catalog_validation`
+to check an existing `definition` without XML, ICU, callbacks or publication.
+The C++20 validator takes a const reference and a writable span of disposable
+`validation_slot` objects. It allocates no storage and never changes the input.
+The caller owns the definition and scratch for the duration of the call.
+Use separate scratch for overlapping calls.
+
+```cpp
+std::array<atlas::localization::validation_slot, 256> scratch{};
+const auto checked = atlas::localization::validate_catalog(candidate, scratch);
+if (const auto* error = checked.error_if())
+{
+    // Copy the fixed-size error before checked goes out of scope.
+    return report(*error);
+}
+```
+
+Supply one slot per fallback message, at most 65,536.
+An empty span works for an empty schema. For a sizing pass, pass an empty span and retry only on
+`catalog_errc::insufficient_space` with `required_slots` entries. Table counts,
+tags, direction and fallback existence are checked before the size request.
+Scratch contents are unspecified to callers after either outcome.
+
+The fallback is checked first, even when declared last. Only the scratch
+index is sorted. Translation tables follow in declaration order, using
+binary search for membership and one marker per key to detect duplicates.
+The fixed `catalog_error` carries an explicit numeric `catalog_errc`, a
+`catalog_operation` and zero-based language, message, form and byte positions.
+Unused positions are `catalog_error::absent`. Invalid continuations point to the
+offending byte. Truncation and invalid scalars point to the sequence start.
+Length errors identify the first excess byte or the end of short input.
+Errors have no borrowed strings. Format or translate them at the caller boundary.
+
+Existing catalog, XML and context entry points keep their signatures and
+throwing contracts. They can allocate during preparation. The adapter maps
+validation failures to `std::invalid_argument` before publication. Inputs with
+multiple faults can report a different first fault under fallback-first validation.
+The public API addition is compatible with existing source. Rebuild and
+redistribute the matching result, diagnostics and localization products together.
+Installed CMake clients load `share/atlas/result.cmake` and `diagnostics.cmake`
+before `localization.cmake`. The latter exports both localization targets.
+
+## Shared result contract
+
+The independent `atlas::result` interface target provides `<atlas/result/result.hpp>`.
+Construct a `[[nodiscard]] atlas::result<T, E>` with `success(args...)` or
+`failure(args...)`. Use `result<void, E>::success()` for completion.
+Both payloads can have the same type. Objects must support nonthrowing move
+construction and destruction. Each factory requires nonthrowing construction
+from the supplied arguments. Callers remain responsible for evaluating arguments
+and for any allocation internal to their payload types.
+
+`has_value()` checks the active branch. On an lvalue, `value_if()` for non-void
+values and `error_if()` return borrowed pointers, null on the inactive branch.
+Move construction keeps the source branch active with its moved-from payload.
+Copy and assignment are disabled. The transport owns exactly one alternative
+and does not allocate separate storage or impose compiler flags on clients.
+
 ## Tables and lookup
 
 ```xml
@@ -112,8 +172,11 @@ language settings UI is supplied by the library.
 ## Measurement
 
 `atlas_localization_benchmark` measures warmed owner language swaps plus resolution
-of every pre-bound key for 16/1,024 keys, four languages and 32 observers. It verifies
-fallback provenance and performs a separate untimed C++ allocation-request census.
+of every pre-bound key for 16/1,024 keys, four languages and 32 observers.
+It verifies fallback provenance and performs a separate untimed C++ allocation-request
+census. The smoke check counts allocation requests during validation of 1,024 keys,
+including rejection of an unknown key in the final translation. Both validation
+windows must record zero calls.
 One thousand unchanged selections must neither publish nor allocate. `--smoke`
 checks the same contract with fewer samples and no timing threshold. It excludes
 startup, XML loading, plural-rule selection, native shaping, GPU work and storage.

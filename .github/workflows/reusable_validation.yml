@@ -596,8 +596,18 @@ jobs:
       matrix: ${{ toJSON(fromJSON(needs.plan.outputs.matrices)['ui-renderer']) }}
       keys: ${{ needs.plan.outputs.keys }}
       upstream: ${{ toJSON(needs) }}
+  result:
+    needs: [plan, vendor-testing]
+    if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'result') }}
+    uses: ./.github/workflows/reusable_build.yml
+    with:
+      component: result
+      version: ${{ inputs.version }}
+      matrix: ${{ toJSON(fromJSON(needs.plan.outputs.matrices)['result']) }}
+      keys: ${{ needs.plan.outputs.keys }}
+      upstream: ${{ toJSON(needs) }}
   localization:
-    needs: [plan, vendor-testing, vendor-content, diagnostics]
+    needs: [plan, vendor-testing, vendor-content, diagnostics, result]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'localization') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
@@ -684,6 +694,7 @@ jobs:
     - ui-images
     - ui-text
     - localization
+    - result
     runs-on: windows-2022
     timeout-minutes: 5
     steps:
