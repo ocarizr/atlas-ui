@@ -12,6 +12,22 @@
 
 namespace atlas::jobs::tests
 {
+/// @brief Inline notifications must restore the outer restriction before returning to their caller.
+TEST(execution_context_tests, nested_notification_scopes_restore_coordinator_permission)
+{
+    ASSERT_TRUE(is_coordinator_thread());
+    {
+        const nonblocking_scope outer;
+        EXPECT_FALSE(is_coordinator_thread());
+        {
+            const nonblocking_scope inner;
+            EXPECT_FALSE(is_coordinator_thread());
+        }
+        EXPECT_FALSE(is_coordinator_thread());
+    }
+    EXPECT_TRUE(is_coordinator_thread());
+}
+
 /// @brief Adapters can validate a coordinator before accepting borrowed work that requires a join.
 TEST(execution_context_tests, preflight_rejects_workers_and_accepts_coordinators)
 {

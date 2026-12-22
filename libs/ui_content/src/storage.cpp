@@ -2,6 +2,7 @@
 #include "storage.hpp"
 #include "document_validation.hpp"
 #include <algorithm>
+#include <atlas/jobs/execution.hpp>
 
 namespace atlas::ui_content::detail
 {
@@ -39,6 +40,7 @@ std::string acquire(assets::asset_info asset, std::size_t maximum, const constru
         return {reinterpret_cast<const char*>(found->bytes->data()), found->bytes->size()};
     }
 
+    jobs::require_coordinator_thread();
     std::optional<streaming::read_result> result;
     streaming::read_stamp stamp{};
     options.storage
@@ -62,9 +64,9 @@ std::string acquire(assets::asset_info asset, std::size_t maximum, const constru
                                  assets::format_id(asset.reference.id));
     }
 
-    if (const auto* failure = std::get_if<std::exception_ptr>(&*result))
+    if (const auto* failure = std::get_if<streaming::read_failure>(&*result))
     {
-        std::rethrow_exception(*failure);
+        failure->rethrow();
     }
 
     const auto& bytes = *std::get<std::shared_ptr<const streaming::asset_bytes>>(*result);

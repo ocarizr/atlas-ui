@@ -83,6 +83,7 @@ flowchart LR
   testing --> ipc
   transport --> ipc
   jobs --> application
+  streaming --> application
   ipc --> application
   content --> application
   memory --> application

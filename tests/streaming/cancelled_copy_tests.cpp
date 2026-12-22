@@ -60,9 +60,8 @@ TEST_P(cancelled_copy_tests, reports_cancellation_and_releases_every_copy_claim)
         .read({"data", 0, input->size()},
               [](const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               jobs::job_cancelled);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::cancelled);
               },
               {jobs::job_priority::background, stop.get_token()})
         .get();

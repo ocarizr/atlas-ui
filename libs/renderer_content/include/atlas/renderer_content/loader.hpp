@@ -5,21 +5,23 @@
 #pragma once
 #include <atlas/jobs/execution.hpp>
 #include <atlas/renderer_content/images.hpp>
+#include <optional>
 
 namespace atlas::renderer_content
 {
 /// @brief Callback-owned result survives loader/request destruction while accepted work drains.
 template <class T> struct content_result
 {
-    std::stop_source cancellation; ///< Shared cooperative cancellation signal.
-    T value{}; ///< Published before the streamer's completion future becomes ready.
+    std::stop_source cancellation;                  ///< Shared cooperative cancellation signal.
+    std::optional<streaming::read_failure> failure; ///< Translate only at the coordinator boundary.
+    T value{}; ///< Published before the streamer's completion ticket becomes ready.
 };
 
 /// @brief Move-only asynchronous request; destroying it neither waits nor cancels accepted work.
 template <class T> class content_request
 {
   public:
-    content_request(std::shared_ptr<content_result<T>> state, std::future<void> completion)
+    content_request(std::shared_ptr<content_result<T>> state, streaming::read_ticket completion)
         : state_(std::move(state)), completion_(std::move(completion))
     {
     } ///< Retain result and callback-completion lifetime.
@@ -31,9 +33,14 @@ template <class T> class content_request
 
     bool ready() const
     {
-        return valid() &&
-               completion_.wait_for(std::chrono::seconds{0}) == std::future_status::ready;
+        return completion_.ready();
     } ///< Nonblocking observation; a ready request may still have failed.
+
+    /// @brief Poll acquisition and decode independently without joining the callback.
+    [[nodiscard]] std::optional<streaming::read_outcome> outcome() const
+    {
+        return completion_.poll();
+    }
 
     void cancel() noexcept
     {
@@ -46,17 +53,28 @@ template <class T> class content_request
     T get()
     {
         jobs::require_coordinator_thread();
+        if (!valid())
+        {
+            return {};
+        }
+
         completion_.get();
+        if (const auto& failure = state_->failure)
+        {
+            failure->rethrow();
+        }
+
         if (state_->cancellation.stop_requested())
         {
             throw jobs::job_cancelled{};
         }
 
         return std::move(state_->value);
-    } ///< Join and consume once on a coordinator; preserves the original failure.
+    } ///< Consume once on a coordinator. Empty or moved-from requests return an empty value.
   private:
     std::shared_ptr<content_result<T>> state_; ///< Worker-written until completion publication.
-    std::future<void> completion_; ///< Observes callback and dispatch errors as well as success.
+    streaming::read_ticket
+        completion_; ///< Observes callback and dispatch errors as well as success.
 };
 
 using image_request = content_request<std::shared_ptr<const image_data>>; ///< Decoded image result.

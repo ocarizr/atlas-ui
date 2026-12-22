@@ -2,7 +2,7 @@
 
 `atlas::streaming` is the exclusive running-application storage boundary. Consumers
 request logical asset ranges and receive immutable owned bytes or an acquisition
-exception. Typed mounts support memory, registered loose files and asset bundles.
+failure. Typed mounts support memory, registered loose files and asset bundles.
 
 ```cpp
 atlas::jobs::job_system pool{4};
@@ -13,34 +13,79 @@ atlas::streaming::asset_streamer streamer{
 
 auto finished = streamer.read({"menu", 1, 2}, [](atlas::streaming::read_result result)
 {
-    // Runs on a CPU job. Consume bytes or inspect the original exception here.
+    // Consume the immutable bytes or inspect read_failure::code on this CPU job.
     // Do not wait on storage, another job, or this streamer's shutdown.
 });
-finished.get(); // Only coordinator threads wait.
+const auto outcome = finished.wait(); // Coordinator-only observation.
+if (outcome.delivered() && !outcome.failure)
+{
+    // The callback handled a complete range.
+}
 streamer.shutdown();
 ```
 
-The shared job pool must outlive streamer draining. Stop external producers before
-destruction; shutdown/destruction belongs to the creating coordinator. `read` and
-`statistics` support concurrent producers/observers. The completion future reports
-callback completion or callback/dispatch failure. Acquisition/cancellation errors
-are delivered through `read_result`; they do not independently fail that future.
-Callbacks may enqueue another read without waiting, while admission remains open.
-Observe exceptions from rejected reads as well as callback futures. Shutdown closes
-admission, joins storage and drains accepted delivery; it does not evict consumer
-buffers or aggregate callback exceptions.
+## Read tickets
+
+Create and drain the streamer on the same coordinator. Stop external producers
+before destruction and keep the shared pool alive through shutdown. Producers can
+call `read` concurrently, including from CPU jobs. A synchronous rejection leaves
+the caller without a ticket. Each accepted operation returns a move-only
+`read_ticket`. Dropping it leaves the operation and any registered notification alive.
+
+`read_result` gives the consumer a shared immutable buffer or a `read_failure`.
+The ticket records acquisition and delivery independently. The table shows one
+isolated request, with final byte counts after internal cleanup. Each accepted
+operation increments `pending` at admission and decrements it before publication.
+Every row ends with zero pending requests and zero bundle temporary bytes.
+
+| Event | Consumer calls | Coordinator observation | Completed / failed increments | Resident bytes |
+| --- | ---: | --- | ---: | ---: |
+| Invalid request, budget refusal or closed admission | 0 | Synchronous rejection | 0 / 0 | 0 |
+| Stale expected revision | 0 | Synchronous invalid argument | 0 / 0 | 0 |
+| Complete range | 1 | `delivered`, no acquisition failure | 1 / 0 | Bytes still held by the consumer |
+| Missing source, I/O error or damaged payload | 1 | `delivered` with the acquisition code | 1 / 1 | 0 |
+| Changed registered generation | 1 | `delivered` with `source_changed` | 1 / 1 | 0 |
+| Stop observed before delivery | 1 | `delivered` with `cancelled` | 1 / 1 | 0 |
+| Stop after successful delivery began | 1 | Original delivery outcome | 1 / 0 | Bytes still held by the consumer |
+| Callback reports failure or throws | 1 | `callback_failed`, preserving any acquisition code | 1 / 1 | Bytes still held by the consumer |
+| Ready dispatch rejected | 0 | `dispatch_rejected` with any known acquisition error | 1 / 1 | 0 |
+
+Consumers may return `void` or return `jobs::job_result` from a `noexcept` callback.
+The latter preserves its numeric cause in `delivery_error`. Legacy callback exceptions
+report `legacy_exception`. The streamer releases callback captures before signaling.
+Capture owned state when the caller can disappear before completion. A coordinator
+borrowing local state must check `jobs::require_coordinator_thread()` before submission
+and keep the state alive through completion.
+
+- `ready()` and `poll()` observe completion from any thread. An empty or pending
+  ticket has no snapshot. Completed snapshots own neither the bytes nor a mount.
+- `then(observer)` registers one nonblocking `noexcept` observer of `read_outcome`.
+  A registered observer runs outside internal locks on the publishing thread,
+  which can be the storage thread on dispatch rejection. Late registration invokes
+  it inline. Empty, invalid and duplicate registrations return false. Ticket
+  readiness publishes consumer effects before the notification runs. Shutdown
+  drains notifications registered before publication. A late observer belongs
+  to its registering caller.
+- `wait()` returns a repeatable snapshot. `wait_for(timeout)` reports readiness.
+  Both reject calls by workers, job callbacks and observers, even for a ready
+  ticket. Maintain a single owner when moving, consuming or destroying the ticket.
+- Legacy `get()` consumes a ticket on a coordinator and rethrows any original
+  callback or dispatch exception. An explicit callback failure is recorded in
+  its returned outcome. `read_failure::rethrow()` preserves the backend exception
+  for consumers still translating acquisition failures through exceptions.
+
+Shutdown closes admission, joins storage and drains accepted deliveries.
+Retained buffers stay valid. Use `catalog_streamer::accepts(stamp)` on the current
+mount before publication, even when the old ticket succeeded.
 
 ## Jobs and cancellation
 
 The shared pool's [job record limit](../../docs/job_admission.md) is independent
-of streamer request and output-byte quotas. If the ready root cannot be admitted,
-the read future fails with `jobs::job_capacity_exceeded`, the delivery callback
-is not invoked and the read reservation is retired. If an accepted memory-copy
-root exhausts capacity during child fan-out, accepted copy bodies finish their
-byte accesses before an error `read_result` is delivered; no partial buffer is
-published. That acquisition error alone does not fail the callback future.
-Future readiness does not guarantee all scheduler records have been released;
-pool idle/shutdown draining and retained job owners govern that lifetime.
+of streamer request and output-byte quotas. A rejected root yields
+`dispatch_rejected` and releases its reservation. A memory-copy root that runs
+out of child capacity joins the accepted copies and delivers `capacity_exceeded`
+without publishing partial bytes. Scheduler records can outlive ticket readiness
+until pool draining and release of retained job owners.
 
 The implementation uses the current `job_dispatcher` and executor-created
 `job_context`, explicit retained payloads and capture-free job functions. It creates
@@ -74,16 +119,15 @@ reads per configuration observed these coordinator round-trip medians in microse
 | 1 MiB | 292.7 | 282.5 |
 | 4 MiB | 1132.6 | 1246.1 |
 
-This probe includes fresh output allocation/initialization, copy, callback and future
+This probe includes fresh output allocation/initialization, copy, callback and ticket
 notification; it is not a disk benchmark, a hardware-independent baseline or a
 statistical speedup claim. The observed 4 MiB regression motivates the conservative
 default. Calibrate on representative assets and hardware before enabling splitting.
 
 `read_options` selects weighted CPU priority (background by default) and an optional
 `std::stop_token`. Cancellation is checked before acquisition, by memory-copy
-chunks and before callback delivery. A cancelled read delivers `jobs::job_cancelled`
-as an exception result; required completion/cleanup jobs are never suppressed by
-passing that token to scheduler admission. Queued cancelled file reads retire without
+chunks and before callback delivery. A cancelled read delivers `read_errc::cancelled`.
+Required completion and cleanup jobs receive no scheduler cancellation token. Queued cancelled file reads retire without
 opening storage, even while all native slots are occupied. Active Windows reads
 receive `CancelIoEx` on their specific `OVERLAPPED`; cancellation is best-effort and
 can race with successful completion. The buffer, handle and native request remain
@@ -146,8 +190,9 @@ counters plus completed/failed deliveries. `io_in_flight` and `peak_io_in_flight
 observe storage slots including metadata/submission. Native cancellation counters
 report API attempts, `ERROR_NOT_FOUND` completion races and other API errors;
 attempts do not mean confirmed aborted transfers. Counters are observational rather than
-one globally atomic snapshot. Failed includes acquisition, cancellation and callback
-failures; it excludes reads rejected before admission.
+one globally atomic snapshot. Failed counts each accepted operation with an
+acquisition, cancellation, callback or dispatch failure once. It excludes reads
+rejected before admission.
 
 Fragmentation is a valid allocator/lifetime concern. The streamer controls admission,
 buffer ownership, granularity and release timing; reusable pools/arenas/slabs belong

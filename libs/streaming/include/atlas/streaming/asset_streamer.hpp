@@ -8,11 +8,11 @@
 
 #include <atlas/jobs/job_system.hpp>
 
+#include <atlas/streaming/read_ticket.hpp>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <functional>
-#include <future>
 #include <memory>
 #include <memory_resource>
 #include <optional>
@@ -47,7 +47,9 @@ namespace detail
 {
 /// @brief Private backend access to the registered file version.
 struct snapshot_access;
-struct bundle_chunk; ///< Private checked chunk route.
+struct backend_access; ///< Private legacy adapter for acquisition results.
+struct streamer_state; ///< Publication owner.
+struct bundle_chunk;   ///< Private checked chunk route.
 } // namespace detail
 
 /// @brief A versioned read found a different generation at its registered path.
@@ -169,10 +171,33 @@ struct streamer_statistics
     std::size_t peak_bundle_temporary_bytes{};
 };
 
-/// @brief Owned immutable exact bytes or the original acquisition failure.
-using read_result = std::variant<std::shared_ptr<const asset_bytes>, std::exception_ptr>;
+/// @brief Typed acquisition failure with a private compatibility cause for legacy consumers.
+class read_failure
+{
+  public:
+    read_errc code; ///< Acquisition category.
+    /// @brief Preserve the original error for callers still translating via exceptions.
+    [[noreturn]] void rethrow() const;
+
+  private:
+    friend struct detail::backend_access;
+    friend struct detail::streamer_state;
+    /// @brief Internal backend transport, inaccessible to consumers.
+    using read_result = std::variant<std::shared_ptr<const asset_bytes>, std::exception_ptr>;
+
+    /// @brief Construct only on the failed acquisition path.
+    read_failure(read_errc category, read_result result) noexcept
+        : code{category}, cause_{std::move(result)}
+    {
+    }
+
+    read_result cause_; ///< Legacy cause, never retained by typed ticket snapshots.
+};
+
+/// @brief Owned immutable exact bytes or the acquisition failure.
+using read_result = std::variant<std::shared_ptr<const asset_bytes>, read_failure>;
 /// @brief Ready-result callback executed as CPU work; it must not block on another read.
-using read_completion = std::function<void(read_result)>;
+using read_completion = completion_callback<read_result>;
 
 /// Callbacks run on CPU jobs and must not block. Only the creating coordinator
 /// may call shutdown/destruct; keep the job_system alive until shutdown finishes.
@@ -206,10 +231,8 @@ class asset_streamer
     /// @brief Disable move construction/assignment to preserve unique lifecycle ownership.
     asset_streamer& operator=(asset_streamer&&) = delete;
 
-    /// The future observes callback completion/errors; wait only on coordinators.
-    /// Accepted source/read failures reach the callback as exception_ptr.
-    std::future<void> read(read_request request, read_completion completion,
-                           read_options options = {});
+    /// @brief Return a ticket after admission. The callback receives bytes or a typed failure.
+    read_ticket read(read_request request, read_completion completion, read_options options = {});
     /// @brief Return thread-safe observational admission, allocation and scheduling counters.
     [[nodiscard]] streamer_statistics statistics() const;
     /// @brief On the creating coordinator, reject new reads, drain accepted callbacks and join I/O
@@ -219,12 +242,11 @@ class asset_streamer
   private:
     friend class catalog_streamer;
     /// @brief Admit a logical read with the small window of checked physical routes it intersects.
-    std::future<void> read_bundle(read_request request,
-                                  std::span<const detail::bundle_chunk> chunks,
-                                  read_completion completion, read_options options);
+    read_ticket read_bundle(read_request request, std::span<const detail::bundle_chunk> chunks,
+                            read_completion completion, read_options options);
     /// @brief Share logical admission and shutdown accounting across backing types.
-    std::future<void> submit(read_request request, read_completion completion, read_options options,
-                             std::optional<std::span<const detail::bundle_chunk>> chunks);
+    read_ticket submit(read_request request, read_completion completion, read_options options,
+                       std::optional<std::span<const detail::bundle_chunk>> chunks);
     /// @brief Private implementation state; callers interact through the enclosing public API.
     struct impl;
     /// @brief Owned private implementation storage; destruction follows the enclosing lifecycle

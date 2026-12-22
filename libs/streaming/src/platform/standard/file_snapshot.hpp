@@ -8,8 +8,8 @@ namespace atlas::streaming::detail
 struct snapshot_access
 {
     /// @brief Validate the complete generation before publishing a requested range.
-    static read_result read(const file_snapshot& snapshot, const read_request& request,
+    static acquisition read(const file_snapshot& snapshot, const read_request& request,
                             const std::shared_ptr<buffer_reservation>& reservation,
-                            std::stop_token cancellation);
+                            std::stop_token cancellation, read_errc& code);
 };
 } // namespace atlas::streaming::detail

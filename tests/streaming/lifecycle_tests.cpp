@@ -54,18 +54,16 @@ TEST(streamer_lifecycle_tests, reports_unknown_and_unbacked_memory_assets)
         .read({"unknown", 0, 0},
               [](const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               std::out_of_range);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::not_found);
               })
         .get();
     streamer
         .read({"unbacked", 0, 0},
               [](const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               std::invalid_argument);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::invalid_data);
               })
         .get();
 }

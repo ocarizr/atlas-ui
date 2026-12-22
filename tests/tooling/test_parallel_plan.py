@@ -23,6 +23,13 @@ def test_jobs_producer_needs_testing_but_not_grpc(configuration):
     assert plan["prerequisites"]["jobs"] == ["result"]
 
 
+def test_application_restores_bootstrap_storage_without_a_reverse_dependency(configuration):
+    """Bootstrap storage is available before the application constructs a catalog."""
+    plan = plan_components(configuration, {"application"})
+    assert "streaming" in plan["prerequisites"]["application"]
+    assert "application" not in plan["prerequisites"]["streaming"]
+
+
 def test_renderer_jobs_profile_includes_streaming_and_causal_capture(configuration):
     """The adapter validates streaming and causal capture without adding renderer dependencies."""
     renderer = plan_components(configuration, {"renderer"})

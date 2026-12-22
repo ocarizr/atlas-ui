@@ -50,7 +50,7 @@ class iocp_backend final : public file_io
     /// @brief Emergency drain precedes request and port destruction.
     ~iocp_backend() override;
     /// @brief Validate/open/allocate before submitting any OS-owned request.
-    std::optional<read_result> start(const std::shared_ptr<read_operation>& operation,
+    std::optional<acquisition> start(const std::shared_ptr<read_operation>& operation,
                                      const asset_source& source) override;
     /// @brief Advance chunks or return one terminal request after OS acknowledgment.
     std::optional<file_completion> poll(bool block) noexcept override;

@@ -2,7 +2,31 @@
 
 ## Storage boundary and priority
 
-Streaming infrastructure is the sole application-managed filesystem boundary: content, configuration, catalogs, codecs and rendering/audio consumers do not independently open files. Composition roots register sources and asset IDs. Build tools and isolated test-fixture setup are outside this running-application contract. The API exposes reads only; no storage write adapter is implemented.
+Composition roots authorize paths and register sources and asset IDs. The streamer
+owns runtime acquisition. Content, configuration, catalog, codec and rendering
+consumers receive bytes. Repository validation checks for direct file reads in
+application and library C++ sources, including native consumers. It recognizes
+common standard stream, C, Windows and parser APIs. Code review is still needed
+for new wrappers.
+
+| Operation | Owner and permitted phase | Limits and failure behavior |
+| --- | --- | --- |
+| Launch manifest | Startup coordinator via `read_bootstrap` | 8 KiB, required |
+| Project descriptor | Application after project path authorization via `read_bootstrap` | 64 KiB, required |
+| Bundle policy | Application after sidecar authorization via `read_bootstrap` | 4 KiB, only a missing file selects defaults |
+| Catalog, bundle headers and editor document | Coordinator via `read_for_setup` on an existing streamer | Normal read, generation and resident-byte budgets apply |
+| Runtime profile | Host after rendering drains via `export_profile` | Serialize the bounded capture before opening the destination, check cancellation before opening and report close failures |
+| Editor saves and recovery | Editor persistence on explicit save or recovery | The editor owns staging and replacement of authoring files |
+| Cook, package and icon import | Offline tools and the editor packaging command | Generation inputs and the selected ICO are bounded. Staged files belong to the packaging operation |
+| Lua debug host fixture | Development tool at startup | A local test input outside runtime asset delivery |
+
+The bootstrap reader rejects empty, oversized, non-regular or inaccessible files.
+Its caller chooses an authorized path and owns parsing. The application links
+streaming privately, so the storage layer has no knowledge of project or YAML
+semantics. Blocking entry points reject worker and notification contexts before
+borrowing a destination. A stop after trace writing begins does not interrupt the
+write. A device error can leave a partial output. This one-shot export makes no
+durability, retention or rotation guarantee.
 
 Consumers receive owned immutable bytes or an error. Typed mounts support
 metadata lookup, exact ranges and bounded full-asset reads by stable asset ID
@@ -13,14 +37,14 @@ across memory, loose files and plain asset bundles.
 `atlas::streaming` provides `asset_streamer`, an immutable `asset_catalog` and configurable `streamer_limits`:
 
 - `memory_asset` pins shared immutable bytes; callers must not mutate them through another alias. `loose_file_asset` registers an authorized local path that media consumers never receive.
-- `read(request, completion)` is thread-safe. The returned future observes callback completion/errors; only coordinators may wait. Worker consumers chain ready continuations.
+- `read(request, completion)` is thread-safe. The returned `read_ticket` supports nonblocking `poll()` and a one-shot `then()` notification. Only coordinators may wait.
 - Memory copies and accepted read completions use the current direct job API with explicit payload ownership. Small/single-worker/busy-pool copies use one root; substantial memory copies may use disjoint attached children with a bounded grain policy. One persistent dedicated I/O thread acquires file bytes before dispatching ready CPU work. No thread is created per request and CPU workers never wait on disk.
 - Default limits are 4 MiB per read, 32 pending operations and 64 MiB of requested output bytes, including retained consumer results. Oversized requests and exhausted admission budgets fail before callback/I/O dispatch. Split larger assets into ranges.
-- Exact ranges must fit the source; empty reads at EOF are valid. Unknown IDs, null memory backing, missing files and invalid ranges return an exception through `read_result`. Partial bytes are never published.
-- Callback exceptions reach the future. If the scheduler has stopped, the future reports dispatch failure and no callback runs on the wrong thread.
+- Exact ranges must fit the source; empty reads at EOF are valid. Unknown IDs, null memory backing, missing files and invalid ranges deliver a typed `read_failure` through `read_result`. Partial bytes are never published.
+- A handled acquisition failure still counts as delivered. Callback failure and rejected dispatch have separate codes. See the [outcome and budget table](../libs/streaming/README.md#read-tickets).
 - Creating-coordinator `shutdown()` rejects new requests, drains accepted reads/callbacks, joins I/O and is idempotent. Destroy on that same coordinator and keep the Job System alive until draining finishes. Completion jobs must not shut down their streamer or wait for another read.
 
-Retained output buffers belong to consumers and remain charged until their final owner releases them. A shared PMR resource can replace default payload allocation without changing storage logic; outputs retain allocator ownership beyond streamer destruction. The quota excludes metadata, source bytes, alignment overhead, allocator cache retention and OS caches. It is not a process-wide memory bound or a guarantee against fragmentation. Shutdown does not aggregate callback exceptions: observe futures or explicitly route errors through consumer diagnostics.
+Retained output buffers belong to consumers and remain charged until their final owner releases them. A shared PMR resource can replace default payload allocation without changing storage logic; outputs retain allocator ownership beyond streamer destruction. The quota excludes metadata, source bytes, alignment overhead, allocator cache retention and OS caches. It is not a process-wide memory bound or a guarantee against fragmentation. Observe each ticket or route errors through consumer diagnostics before shutdown.
 
 CMake selects one platform implementation behind a fixed private file interface.
 `ATLAS_TARGET_PLATFORM=windows` is supported; other enumerated targets are reserved
@@ -45,8 +69,10 @@ storage waits. SDK-free validation uses a serial reference file backend.
 Request, active-operation and retained-output quotas have separate meanings.
 Retained payload bytes stay charged until their final owner releases them. PMR
 selection does not guarantee zero fragmentation or bound metadata, third-party
-heaps, allocator retention or OS caches. Raw read futures remain ordinary future
-objects; coordinators must avoid consuming them twice.
+heaps, allocator retention or OS caches. Migrate stored futures to `read_ticket` and
+zero-duration waits to `ready()`. Use `wait()` for repeatable observation.
+The compatibility `get()` consumes the ticket and can rethrow a callback or
+dispatch error. Rebuild consumers with matching headers and libraries.
 
 ## Source generations
 

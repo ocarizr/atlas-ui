@@ -28,8 +28,9 @@ caller choice and is unsuitable for CPU-worker or audio-device callbacks.
 
 Diagnostics accepts injected output/storage objects and streams. Physical paths,
 archive naming and persistence stay with the application's storage infrastructure.
-The current streamer exposes reads only: file-backed diagnostics storage needs a
-future write adapter under that boundary. Console logging, structured output hooks,
+The [storage coordinator](streaming.md#storage-boundary-and-priority) exports one
+completed trace at shutdown. Continuous log persistence and archive retention
+remain separate from that operation. Console logging, structured output hooks,
 delegated archive rotation and stream-based trace export are implemented.
 
 Read the [logging/capture contract](../libs/diagnostics/README.md) and

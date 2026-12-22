@@ -30,6 +30,22 @@ class palette_storage_test : public testing::Test
     } ///< No codec or palette consumer probes a file path.
 };
 
+/// @brief Refuse synchronous acquisition before a single worker can strand a callback.
+TEST_F(palette_storage_test, WorkerCannotAdmitAnUnstagedRead)
+{
+    const auto task = jobs.submit(
+        [this]
+        {
+            (void)load_palette(reference, {*storage});
+        });
+    const auto outcome = jobs.wait_result(task);
+    ASSERT_NE(outcome.error_if(), nullptr);
+    EXPECT_EQ(outcome.error_if()->code, jobs::job_errc::legacy_exception);
+    EXPECT_EQ(storage->statistics().pending, 0U);
+    EXPECT_EQ(storage->statistics().completed, 0U);
+    EXPECT_EQ(storage->statistics().peak_resident_bytes, 0U);
+}
+
 /// @brief A candidate from another mount cannot overwrite the currently selected colors.
 TEST_F(palette_storage_test, LoadsAndRejectsForeignGenerationBeforePublication)
 {

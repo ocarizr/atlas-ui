@@ -294,6 +294,12 @@ still allocate or throw.
 
 ## Build, install and reuse
 
+Version 1.1 adds `is_coordinator_thread()` and `nonblocking_scope` in
+`<atlas/jobs/execution.hpp>`. Use the scope when invoking an inline notification
+that must obey worker wait restrictions even on an idle coordinator. Nested
+scopes restore the previous permission when they return. The streamer uses this
+guard for ticket notifications and checks the same permission before startup I/O.
+
 Keep `libs/result` beside `libs/jobs` when building from source. A standalone
 installation exports both libraries. Version 1.0 changes callback types, handles
 and event layouts. Rebuild all consumers and the diagnostics adapter together
@@ -308,7 +314,7 @@ cmake --install build/jobs --config Debug --prefix build/jobs-install
 In the consuming project's CMake:
 
 ```cmake
-find_package(atlas_jobs 1.0.0 CONFIG REQUIRED)
+find_package(atlas_jobs 1.1.0 CONFIG REQUIRED)
 target_link_libraries(my_application PRIVATE atlas::jobs)
 ```
 

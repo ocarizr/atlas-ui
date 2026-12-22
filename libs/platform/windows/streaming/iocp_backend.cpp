@@ -52,9 +52,9 @@ file_completion iocp_backend::complete(OVERLAPPED* identity, std::exception_ptr 
 {
     auto node = active_.extract(identity);
     auto& request = *node.mapped();
-    read_result result =
-        error ? read_result{std::move(error)}
-              : read_result{std::shared_ptr<const asset_bytes>{std::move(request.output)}};
+    acquisition result =
+        error ? acquisition{std::move(error)}
+              : acquisition{std::shared_ptr<const asset_bytes>{std::move(request.output)}};
     return {std::move(request.operation), std::move(result)};
 }
 
@@ -107,6 +107,7 @@ std::optional<file_completion> iocp_backend::poll(bool block) noexcept
     if (request.operation->options.cancellation.stop_requested() ||
         packet.error == ERROR_OPERATION_ABORTED)
     {
+        request.operation->failure_code = read_errc::cancelled;
         try
         {
             throw jobs::job_cancelled{};

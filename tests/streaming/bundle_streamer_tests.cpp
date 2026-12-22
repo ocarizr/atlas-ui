@@ -117,9 +117,8 @@ TEST(bundle_streaming, defers_payload_integrity_until_access)
         .read({reference, 14, 3},
               [](read_stamp, const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               std::invalid_argument);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::invalid_data);
               })
         .get();
 }
@@ -210,9 +209,8 @@ TEST(bundle_streaming, cancels_between_chunks_and_reuses_admission)
         .read_full({reference, 19},
                    [](read_stamp, const read_result& result)
                    {
-                       ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                       EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                                    jobs::job_cancelled);
+                       ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                       EXPECT_EQ(std::get<read_failure>(result).code, read_errc::cancelled);
                    },
                    {.cancellation = buffers->cancellation.get_token()})
         .get();
@@ -239,9 +237,8 @@ TEST(bundle_streaming, rejects_truncated_member_after_mount)
         .read({fixture_reference(), 14, 5},
               [](read_stamp, const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               source_changed);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::source_changed);
               })
         .get();
 }

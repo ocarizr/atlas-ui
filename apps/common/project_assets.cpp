@@ -1,5 +1,7 @@
 /** @file @brief Project catalog acquisition and typed source preflight. */
 #include "project_assets.hpp"
+#include <atlas/jobs/execution.hpp>
+#include <atlas/streaming/bootstrap.hpp>
 #include <set>
 
 namespace atlas::application
@@ -8,6 +10,7 @@ namespace atlas::application
 assets::catalog read_project_catalog(const project_descriptor& project, jobs::job_system& jobs,
                                      const diagnostics::services& sinks)
 {
+    jobs::require_coordinator_thread();
     const streaming::file_snapshot source{project.catalog()};
     const streaming::streamer_limits limits;
     if (!source.size() || source.size() > limits.max_read_bytes)
@@ -16,21 +19,9 @@ assets::catalog read_project_catalog(const project_descriptor& project, jobs::jo
     }
 
     streaming::asset_streamer storage{jobs, {{"project_catalog", source}}, limits, {}, sinks};
-    std::string xml;
-    storage
-        .read({"project_catalog", 0, static_cast<std::size_t>(source.size())},
-              [&](streaming::read_result result)
-              {
-                  if (const auto* error = std::get_if<std::exception_ptr>(&result))
-                  {
-                      std::rethrow_exception(*error);
-                  }
-
-                  const auto& bytes =
-                      *std::get<std::shared_ptr<const streaming::asset_bytes>>(result);
-                  xml.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-              })
-        .get();
+    const auto bytes = streaming::read_for_setup(
+        storage, {"project_catalog", 0, static_cast<std::size_t>(source.size())});
+    const std::string_view xml{reinterpret_cast<const char*>(bytes->data()), bytes->size()};
     return assets::read_xml({xml}, sinks);
 }
 

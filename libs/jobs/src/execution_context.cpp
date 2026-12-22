@@ -25,7 +25,7 @@ thread_local task_state* current_task = nullptr;
 /// observers.
 void require_coordinator()
 {
-    if (worker_thread || current_task || observing_job)
+    if (!is_coordinator_thread())
     {
         throw std::logic_error{
             "Job and completion callbacks must not wait, pump callbacks, or shut down the runtime"};
@@ -35,6 +35,24 @@ void require_coordinator()
 
 namespace atlas::jobs
 {
+/// @brief Restrict callback execution even when invoked inline on an otherwise idle coordinator.
+nonblocking_scope::nonblocking_scope() noexcept : previous_{detail::observing_job}
+{
+    detail::observing_job = true;
+}
+
+/// @brief Restore the previous observer context.
+nonblocking_scope::~nonblocking_scope()
+{
+    detail::observing_job = previous_;
+}
+
+/// @brief Share the wait precondition with adapters that report typed refusals.
+bool is_coordinator_thread() noexcept
+{
+    return !detail::worker_thread && !detail::current_task && !detail::observing_job;
+}
+
 /// @brief Reuse the wait restriction as an admission precondition for joined adapters.
 void require_coordinator_thread()
 {

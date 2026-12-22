@@ -1,6 +1,8 @@
 /** @file @brief Windows editor file metadata and durable sibling-temp replacement. */
 #include "document_file.hpp"
 #include <Windows.h>
+#include <atlas/jobs/execution.hpp>
+#include <atlas/streaming/bootstrap.hpp>
 #include <atomic>
 #include <limits>
 #include <optional>
@@ -170,6 +172,7 @@ bool document_exists(const std::filesystem::path& path)
 std::string read_editor_source(const std::filesystem::path& path, jobs::job_system& jobs,
                                const diagnostics::services& sinks)
 {
+    jobs::require_coordinator_thread();
     const diagnostics::operation_scope scope{sinks, {"editor.open", "editor"}};
     const auto size = file_length(path);
     if (!size || *size == 0 || *size > std::uint64_t{4} * 1024 * 1024)
@@ -183,22 +186,9 @@ std::string read_editor_source(const std::filesystem::path& path, jobs::job_syst
         {},
         {},
         sinks};
-    std::string bytes;
-    storage
-        .read({"source", 0, static_cast<std::size_t>(*size)},
-              [&](streaming::read_result result)
-              {
-                  if (const auto* failure = std::get_if<std::exception_ptr>(&result))
-                  {
-                      std::rethrow_exception(*failure);
-                  }
-
-                  const auto& buffer =
-                      *std::get<std::shared_ptr<const streaming::asset_bytes>>(result);
-                  bytes.assign(reinterpret_cast<const char*>(buffer.data()), buffer.size());
-              })
-        .get();
-    return bytes;
+    const auto bytes =
+        streaming::read_for_setup(storage, {"source", 0, static_cast<std::size_t>(*size)});
+    return {reinterpret_cast<const char*>(bytes->data()), bytes->size()};
 }
 
 /// @brief Parse authoring bytes with the source filename in validation errors.

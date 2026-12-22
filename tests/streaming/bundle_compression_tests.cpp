@@ -150,9 +150,8 @@ TEST_F(compressed_bundle, cancels_during_decode_and_reuses_temporary_budget)
         .read({source, 4095, 2},
               [](read_stamp, const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               jobs::job_cancelled);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::cancelled);
               },
               {.cancellation = buffers->cancellation.get_token()})
         .get();
@@ -220,9 +219,8 @@ TEST_F(compressed_bundle, rejects_corruption_and_false_decoded_length_without_pa
             .read({source, 4095, 2},
                   [](read_stamp, const read_result& result)
                   {
-                      ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                      EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                                   std::invalid_argument);
+                      ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                      EXPECT_EQ(std::get<read_failure>(result).code, read_errc::invalid_data);
                   })
             .get();
         EXPECT_EQ(mounted.statistics().resident_bytes, 0U);

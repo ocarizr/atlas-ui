@@ -20,7 +20,8 @@ struct file_version
 
 /// @brief Copy the requested interval from the very bytes used to validate the generation.
 file_version scan(const std::filesystem::path& path, std::uint64_t offset,
-                  std::span<std::uint8_t> output, std::stop_token cancellation)
+                  std::span<std::uint8_t> output, std::stop_token cancellation,
+                  read_errc* failure = nullptr)
 {
     file_version version{std::filesystem::last_write_time(path)};
     std::ifstream file{path, std::ios::binary};
@@ -67,6 +68,11 @@ file_version scan(const std::filesystem::path& path, std::uint64_t offset,
 
     if (version.modified != std::filesystem::last_write_time(path))
     {
+        if (failure)
+        {
+            *failure = read_errc::source_changed;
+        }
+
         throw source_changed{};
     }
 
@@ -105,16 +111,19 @@ void file_snapshot::validate() const
 }
 
 /// @brief Release the private buffer if cancellation, I/O or version validation fails.
-read_result detail::snapshot_access::read(const file_snapshot& snapshot,
-                                          const read_request& request,
-                                          const std::shared_ptr<buffer_reservation>& reservation,
-                                          std::stop_token cancellation)
+detail::acquisition
+detail::snapshot_access::read(const file_snapshot& snapshot, const read_request& request,
+                              const std::shared_ptr<buffer_reservation>& reservation,
+                              std::stop_token cancellation, read_errc& code)
 {
-    validate_range(snapshot.size(), request);
+    validate_range(snapshot.size(), request, code);
+    code = read_errc::out_of_memory;
     auto output = allocate_buffer(reservation, request.size);
-    if (scan(snapshot.state_->path, request.offset, *output, cancellation) !=
+    code = read_errc::io_error;
+    if (scan(snapshot.state_->path, request.offset, *output, cancellation, &code) !=
         snapshot.state_->version)
     {
+        code = read_errc::source_changed;
         throw source_changed{};
     }
 

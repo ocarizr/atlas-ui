@@ -3,7 +3,7 @@
 #include "asset_analysis.hpp"
 #include <Windows.h>
 #include <bcrypt.h>
-#include <chrono>
+#include <optional>
 
 namespace atlas::editor
 {
@@ -34,10 +34,11 @@ std::string asset_source_hash(std::span<const std::uint8_t> bytes)
 
 namespace
 {
-/// @brief Future completion is the publication barrier for this mailbox.
+/// @brief Ticket completion is the publication barrier for this mailbox.
 struct prepared_source
 {
-    asset_payload payload; ///< No owner-thread objects or callbacks.
+    std::optional<streaming::read_failure> failure; ///< Acquisition failed before inspection.
+    asset_payload payload;                          ///< No owner-thread objects or callbacks.
 };
 
 /// @brief Both the streamer and its result remain owned until cancellation has drained.
@@ -59,16 +60,17 @@ class source_read final : public asset_read
         limits.max_read_bytes = std::size_t{16} * 1024 * 1024;
         reader_ = std::make_unique<streaming::asset_streamer>(
             jobs, streaming::asset_catalog{{"source", source_}}, limits, nullptr, sinks);
-        future_ = reader_->read(
+        ticket_ = reader_->read(
             {"source", 0, static_cast<std::size_t>(size)},
             [output = output_, type, token = stop_.get_token(),
              sinks](streaming::read_result result)
             {
                 const diagnostics::operation_scope scope{
                     sinks, {"editor.assets.inspect", "editor.assets"}};
-                if (const auto* error = std::get_if<std::exception_ptr>(&result))
+                if (const auto* error = std::get_if<streaming::read_failure>(&result))
                 {
-                    std::rethrow_exception(*error);
+                    output->failure.emplace(*error);
+                    return;
                 }
 
                 if (token.stop_requested())
@@ -95,12 +97,17 @@ class source_read final : public asset_read
 
     bool ready() const override
     {
-        return future_.wait_for(std::chrono::seconds{0}) == std::future_status::ready;
+        return ticket_.ready();
     } ///< Never wait on the editor owner during polling.
 
     asset_payload take() override
     {
-        future_.get();
+        ticket_.get();
+        if (const auto& failure = output_->failure)
+        {
+            failure->rethrow();
+        }
+
         verify_source();
         return std::move(output_->payload);
     } ///< Propagate ready-job failure without publishing partial metadata.
@@ -119,7 +126,7 @@ class source_read final : public asset_read
     std::stop_source stop_;           ///< Shared with I/O and CPU inspection.
     std::shared_ptr<prepared_source> output_ = std::make_shared<prepared_source>(); ///< Mailbox.
     std::unique_ptr<streaming::asset_streamer> reader_; ///< Persistent I/O for one accepted input.
-    std::future<void> future_; ///< Release/acquire synchronization for prepared bytes.
+    streaming::read_ticket ticket_; ///< Release/acquire synchronization for prepared bytes.
 };
 } // namespace
 

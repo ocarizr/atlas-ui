@@ -79,17 +79,21 @@ TEST(typed_catalog_streaming, PreparedLooseGenerationRejectsReplacementAndTrunca
     catalog_streamer current{pool, updated, prepare_loose_mount(updated, roots)};
     const auto expect_stale = [](const read_result& result)
     {
-        ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-        EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)), source_changed);
+        ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+        EXPECT_EQ(std::get<read_failure>(result).code, read_errc::source_changed);
     };
-    previous
-        .read({reference, 0, 1},
-              [&](read_stamp stamp, const read_result& result)
-              {
-                  EXPECT_FALSE(current.accepts(stamp));
-                  expect_stale(result);
-              })
-        .get();
+    const auto stale = previous
+                           .read({reference, 0, 1},
+                                 [&](read_stamp stamp, const read_result& result)
+                                 {
+                                     EXPECT_FALSE(current.accepts(stamp));
+                                     expect_stale(result);
+                                 })
+                           .wait();
+    EXPECT_EQ(stale.failure, read_errc::source_changed);
+    EXPECT_TRUE(stale.delivered());
+    EXPECT_EQ(previous.statistics().resident_bytes, 0U);
+    EXPECT_EQ(previous.statistics().failed, 1U);
     std::shared_ptr<const asset_bytes> retained;
     current
         .read({reference, 1, 2},
@@ -192,6 +196,15 @@ TEST(typed_catalog_streaming, RejectsInvalidFullReadsBeforeAdmission)
     small.shutdown();
     EXPECT_THROW(mount.read_full({reference, 4}, callback), std::logic_error);
     EXPECT_FALSE(called.load());
+    for (const auto* storage : {&mount, &small})
+    {
+        const auto counters = storage->statistics();
+        EXPECT_EQ(counters.completed, 0U);
+        EXPECT_EQ(counters.failed, 0U);
+        EXPECT_EQ(counters.pending, 0U);
+        EXPECT_EQ(counters.resident_bytes, 0U);
+        EXPECT_EQ(counters.peak_resident_bytes, 0U);
+    }
 }
 
 /// @brief Loose preparation fails before publication if the root or source is unavailable.
@@ -270,9 +283,8 @@ TEST(typed_catalog_streaming, ForwardsCancellation)
             [&](read_stamp stamp, const read_result& result)
             {
                 EXPECT_TRUE(mount.accepts(stamp));
-                ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                             jobs::job_cancelled);
+                ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                EXPECT_EQ(std::get<read_failure>(result).code, read_errc::cancelled);
             },
             options)
         .get();

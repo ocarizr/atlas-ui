@@ -134,11 +134,11 @@ worker count. Priority does not reserve emergency capacity.
 
 UI paint and renderer recording adapters retain their scoped joins when partial
 fan-out fails. They report the failure before returning borrowed storage. The
-streamer retires root-admission failures through the read future without invoking
+streamer retires root-admission failures through the read ticket without invoking
 the delivery callback; partial memory-copy fan-out reports an error through the
 accepted delivery path after accepted copy bodies finish their byte accesses.
 This is not a guarantee that every copy job has published terminal status or
-released its scheduler reservation before the read future is ready. Tests exercise
+released its scheduler reservation before the read ticket is ready. Tests exercise
 recovery for all three consumers.
 
 ## Memory boundary

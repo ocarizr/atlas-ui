@@ -1,7 +1,7 @@
 /** @file @brief Bounded public project bundle policy with strict YAML validation. */
 #include <atlas/application/bundle_settings.hpp>
+#include <atlas/streaming/bootstrap.hpp>
 #include <charconv>
-#include <fstream>
 #include <stdexcept>
 #include <yaml-cpp/yaml.h>
 
@@ -161,25 +161,17 @@ std::string write_bundle_settings(const bundle_settings& settings)
 bundle_settings load_bundle_settings(const project_descriptor& project)
 {
     const auto path = bundle_settings_path(project);
-    if (!std::filesystem::exists(path))
+    const auto content = streaming::read_bootstrap(path, settings_limit);
+    if (const auto* error = content.error_if())
     {
-        return {};
-    }
+        if (*error == streaming::storage_errc::missing)
+        {
+            return {};
+        }
 
-    if (!std::filesystem::is_regular_file(path))
-    {
-        throw std::invalid_argument("Expected a regular project bundle settings file");
-    }
-
-    std::ifstream file{path, std::ios::binary};
-    std::string content(settings_limit + 1, '\0');
-    file.read(content.data(), static_cast<std::streamsize>(content.size()));
-    if (!file.eof() || file.bad())
-    {
         throw std::invalid_argument("Cannot read project bundle settings within their size limit");
     }
 
-    content.resize(static_cast<std::size_t>(file.gcount()));
-    return parse_bundle_settings(content);
+    return parse_bundle_settings(*content.value_if());
 }
 } // namespace atlas::application

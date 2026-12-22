@@ -76,15 +76,17 @@ file_snapshot::file_snapshot(const std::filesystem::path& path)
 /// @brief The coordinator rechecks the same registration when collecting a prepared result.
 void file_snapshot::validate() const
 {
-    CloseHandle(detail::snapshot_access::open(*this));
+    read_errc code{};
+    CloseHandle(detail::snapshot_access::open(*this, code));
 }
 
 /// @brief Reject changed sources before allocating output or handing a request to the OS.
-HANDLE detail::snapshot_access::open(const file_snapshot& snapshot)
+HANDLE detail::snapshot_access::open(const file_snapshot& snapshot, read_errc& code)
 {
     auto file = open_source(snapshot.state_->path);
     if (version_of(file.get()) != snapshot.state_->version)
     {
+        code = read_errc::source_changed;
         throw source_changed{};
     }
 

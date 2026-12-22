@@ -10,7 +10,7 @@ namespace atlas::streaming::detail
 struct snapshot_access
 {
     /// @brief Transfer the verified overlapped handle to its IOCP request.
-    static HANDLE open(const file_snapshot& snapshot);
+    static HANDLE open(const file_snapshot& snapshot, read_errc& code);
 };
 
 /// @brief One dequeued OS completion or a wake/timeout with no operation.
@@ -33,7 +33,7 @@ class iocp_api
     /// @brief Create a completion port or throw before admission.
     virtual HANDLE create_port() = 0;
     /// @brief Open an overlapped file or throw before admission.
-    virtual HANDLE open_file(const asset_source& source) = 0;
+    virtual HANDLE open_file(const asset_source& source, read_errc& code) = 0;
     /// @brief Query the current file size or throw before admission.
     virtual std::uint64_t file_size(HANDLE file) = 0;
     /// @brief Associate a file with this port or throw before submission.

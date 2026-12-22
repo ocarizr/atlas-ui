@@ -1,6 +1,7 @@
 /** @file @brief Validate mount routes and forward stamped typed reads to the existing streamer. */
 #include "bundle_routes.hpp"
 #include <algorithm>
+#include <atlas/jobs/execution.hpp>
 #include <atomic>
 #include <limits>
 #include <map>
@@ -167,6 +168,7 @@ catalog_streamer::catalog_streamer(jobs::job_system& jobs, const assets::catalog
                                    std::shared_ptr<std::pmr::memory_resource> buffers,
                                    const diagnostics::services& sinks)
 {
+    jobs::require_coordinator_thread();
     const diagnostics::operation_scope scope{sinks, {"catalog.mount", "streaming.setup"}};
     impl_ = std::make_unique<impl>(jobs, catalog, std::move(storage), limits, std::move(buffers),
                                    sinks);
@@ -217,17 +219,16 @@ read_stamp catalog_streamer::stamp(assets::asset_ref reference) const
 }
 
 /// @brief Check the logical extent before translating to the raw backing offset.
-std::future<void> catalog_streamer::read(typed_read_request request,
-                                         typed_read_completion completion, read_options options)
+read_ticket catalog_streamer::read(typed_read_request request, typed_read_completion completion,
+                                   read_options options)
 {
     return read_resolved(request, metadata(request.reference), std::move(completion),
                          std::move(options));
 }
 
 /// @brief Check the caller's ceiling before narrowing the logical length to a read size.
-std::future<void> catalog_streamer::read_full(full_read_request request,
-                                              typed_read_completion completion,
-                                              read_options options)
+read_ticket catalog_streamer::read_full(full_read_request request, typed_read_completion completion,
+                                        read_options options)
 {
     const auto asset = metadata(request.reference);
     if (asset.byte_size > request.max_bytes)
@@ -242,9 +243,8 @@ std::future<void> catalog_streamer::read_full(full_read_request request,
 }
 
 /// @brief Share validation and delivery across exact-range and full-asset requests.
-std::future<void> catalog_streamer::read_resolved(typed_read_request request, asset_metadata asset,
-                                                  typed_read_completion completion,
-                                                  read_options options)
+read_ticket catalog_streamer::read_resolved(typed_read_request request, asset_metadata asset,
+                                            typed_read_completion completion, read_options options)
 {
     if (!completion ||
         (request.expected_revision && request.expected_revision != asset.stamp.revision))
@@ -259,10 +259,7 @@ std::future<void> catalog_streamer::read_resolved(typed_read_request request, as
                                 assets::format_id(request.reference.id));
     }
 
-    auto deliver = [stamp = asset.stamp, complete = std::move(completion)](read_result result)
-    {
-        complete(stamp, std::move(result));
-    };
+    read_completion deliver{asset.stamp, std::move(completion)};
     if (impl_->bundle)
     {
         return impl_->reader.read_bundle(

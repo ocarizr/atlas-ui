@@ -66,6 +66,10 @@ TEST_F(loader_test, returns_owned_image_from_ready_job)
 TEST_F(loader_test, propagates_missing_asset)
 {
     auto request = loader.read_image({"missing", 0, 4});
+    streamer.shutdown();
+    const auto outcome = request.outcome().value_or(streaming::read_outcome{});
+    EXPECT_TRUE(outcome.delivered());
+    EXPECT_EQ(outcome.failure, streaming::read_errc::not_found);
     EXPECT_THROW(request.get(), std::exception);
 }
 
@@ -163,11 +167,14 @@ TEST_F(loader_test, moved_request_can_be_inspected_and_cancelled_safely)
     // NOLINTBEGIN(clang-analyzer-cplusplus.Move,bugprone-use-after-move)
     EXPECT_FALSE(source.valid());
     EXPECT_FALSE(source.ready());
+    EXPECT_FALSE(source.outcome());
+    EXPECT_FALSE(source.get());
     source.cancel();
     // NOLINTEND(clang-analyzer-cplusplus.Move,bugprone-use-after-move)
     EXPECT_TRUE(destination.valid());
     EXPECT_TRUE(destination.get());
     EXPECT_FALSE(destination.valid());
     EXPECT_FALSE(destination.ready());
+    EXPECT_FALSE(destination.get());
 }
 } // namespace atlas::renderer_content::tests

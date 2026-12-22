@@ -34,11 +34,17 @@ streamer_state::streamer_state(jobs::job_system& scheduler, asset_catalog assets
     }
 }
 
-/// @brief Release bytes before making the future ready; shutdown observes ready futures and retired
-/// admission.
+/// @brief Release internal ownership and retire admission before signaling the ticket.
 void streamer_state::retire(const std::shared_ptr<read_operation>& operation,
                             const std::exception_ptr& failure, bool read_failed)
 {
+    auto& outcome = operation->signal->outcome;
+    if (outcome.delivery == delivery_status::invalid_ticket)
+    {
+        outcome.delivery = delivery_status::dispatch_rejected;
+        outcome.delivery_error = jobs::job_failure{jobs::job_errc::delivery_failed};
+    }
+
     if (failure || read_failed)
     {
         diagnostics::write(destinations, diagnostics::log_level::warning, "streaming",
@@ -58,7 +64,8 @@ void streamer_state::retire(const std::shared_ptr<read_operation>& operation,
     const bool bundle = static_cast<bool>(operation->bundle);
     operation->bundle.reset();
     operation->reservation.reset();
-    const std::lock_guard lock{mutex};
+    operation->completion = {};
+    std::unique_lock lock{mutex};
     if (bundle)
     {
         --bundle_pending;
@@ -67,6 +74,7 @@ void streamer_state::retire(const std::shared_ptr<read_operation>& operation,
 
     --pending;
     ++completed;
+    ++notifying;
     failed += static_cast<std::size_t>(read_failed || static_cast<bool>(failure));
     if (failure)
     {
@@ -77,37 +85,57 @@ void streamer_state::retire(const std::shared_ptr<read_operation>& operation,
         operation->finished.set_value();
     }
 
+    lock.unlock();
+    operation->signal->notify();
+    lock.lock();
+    --notifying;
     idle.notify_all();
 }
 
 /// @brief Invoke a consumer once on a CPU worker, then release result ownership before retirement.
-void streamer_state::deliver(const std::shared_ptr<read_operation>& operation, read_result result)
+void streamer_state::deliver(const std::shared_ptr<read_operation>& operation, acquisition result)
 {
     const diagnostics::operation_scope scope{destinations, {"read.deliver", "streaming.cpu"}};
     if (operation->options.cancellation.stop_requested())
     {
+        operation->failure_code = read_errc::cancelled;
         result = std::make_exception_ptr(jobs::job_cancelled{});
     }
 
     const bool read_failed = std::holds_alternative<std::exception_ptr>(result);
+    auto& outcome = operation->signal->outcome;
+    outcome.delivery = delivery_status::delivered;
+    if (read_failed)
+    {
+        outcome.failure = operation->failure_code;
+    }
+
     std::exception_ptr failure;
     try
     {
-        operation->completion(std::move(result));
+        const auto delivered = operation->completion(
+            read_failed ? read_result{read_failure{operation->failure_code, std::move(result)}}
+                        : read_result{std::move(std::get<0>(result))});
+        if (const auto* error = delivered.error_if())
+        {
+            outcome.delivery = delivery_status::callback_failed;
+            outcome.delivery_error = *error;
+        }
     }
     catch (...)
     {
         failure = std::current_exception();
+        outcome.delivery = delivery_status::callback_failed;
+        outcome.delivery_error = jobs::job_failure{jobs::job_errc::legacy_exception};
     }
 
-    result = std::exception_ptr{};
-    retire(operation, failure, read_failed);
+    retire(operation, failure, read_failed || !outcome.delivered());
 }
 
 /// @brief Use explicit retained input and a capture-free callback; cancellation never suppresses
 /// cleanup.
 void streamer_state::schedule(const std::shared_ptr<read_operation>& operation,
-                              std::optional<read_result> prepared)
+                              std::optional<acquisition> prepared)
 {
     /// @brief Owned input retained until ready delivery or the memory-copy parent joins.
     struct ready_work
@@ -117,9 +145,11 @@ void streamer_state::schedule(const std::shared_ptr<read_operation>& operation,
         /// @brief Accepted operation and its completion observer.
         std::shared_ptr<read_operation> operation;
         /// @brief Bytes/error acquired off the CPU pool, or no value for memory work.
-        std::optional<read_result> prepared;
+        std::optional<acquisition> prepared;
     };
 
+    // A ready storage failure still belongs to the logical read if dispatch later fails.
+    const bool acquisition_failed = prepared && !std::get_if<0>(&*prepared);
     try
     {
         dispatcher.with_options({operation->options.priority})
@@ -144,6 +174,16 @@ void streamer_state::schedule(const std::shared_ptr<read_operation>& operation,
     catch (...)
     {
         prepared.reset();
+        const auto& owner = operation->bundle_owner ? operation->bundle_owner : operation;
+        if (operation->options.cancellation.stop_requested())
+        {
+            owner->signal->outcome.failure = read_errc::cancelled;
+        }
+        else if (acquisition_failed)
+        {
+            owner->signal->outcome.failure = operation->failure_code;
+        }
+
         if (operation->bundle_owner)
         {
             operation->reservation.reset();

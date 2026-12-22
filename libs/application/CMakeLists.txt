@@ -15,7 +15,7 @@ else()
     endif()
 endif()
 target_link_libraries(atlas_application PUBLIC atlas::asset_crypto atlas::asset_catalog
-    PRIVATE atlas::memory atlas::jobs_diagnostics atlas::protocol yaml-cpp::yaml-cpp)
+    PRIVATE atlas::memory atlas::jobs_diagnostics atlas::protocol atlas::streaming yaml-cpp::yaml-cpp)
 atlas_configure_target(atlas_application)
 
 atlas_export_library(atlas_application application application)
