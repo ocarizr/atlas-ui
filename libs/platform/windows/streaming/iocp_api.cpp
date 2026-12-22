@@ -29,12 +29,12 @@ class windows_iocp_api final : public iocp_api
     }
 
     /// @brief Preserve loose-file replacement and sharing while enabling overlapped reads.
-    HANDLE open_file(const asset_source& source) override
+    HANDLE open_file(const asset_source& source, read_errc& code) override
     {
         const auto* snapshot = std::get_if<file_snapshot>(&source);
         const auto file =
             snapshot
-                ? snapshot_access::open(*snapshot)
+                ? snapshot_access::open(*snapshot, code)
                 : CreateFileW(std::get<loose_file_asset>(source).path.c_str(), GENERIC_READ,
                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);

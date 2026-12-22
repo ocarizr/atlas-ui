@@ -3,6 +3,7 @@
 #include "document_file.hpp"
 #include "flow_file.hpp"
 #include <algorithm>
+#include <atlas/jobs/execution.hpp>
 #include <set>
 
 namespace atlas::editor
@@ -50,6 +51,7 @@ open_flow_document(const std::filesystem::path& path, jobs::job_system& jobs,
 void load_flow_module(editor_view& view, assets::asset_ref entry, const assets::catalog& catalog,
                       streaming::catalog_streamer& storage)
 {
+    jobs::require_coordinator_thread();
     const auto& records = catalog.document().records;
     std::vector<assets::asset_ref> pending{entry};
     std::set<assets::asset_ref> visited;
@@ -96,9 +98,9 @@ void load_flow_module(editor_view& view, assets::asset_ref entry, const assets::
             throw std::runtime_error("Stale callable discovery read");
         }
 
-        if (const auto* failure = std::get_if<std::exception_ptr>(&*result))
+        if (const auto* failure = std::get_if<streaming::read_failure>(&*result))
         {
-            std::rethrow_exception(*failure);
+            failure->rethrow();
         }
 
         const auto& bytes = *std::get<std::shared_ptr<const streaming::asset_bytes>>(*result);

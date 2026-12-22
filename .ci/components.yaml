@@ -619,6 +619,7 @@ components:
     - libs/platform/windows/application/**
     - tests/application/**
     depends_on:
+    - streaming
     - asset-crypto
     - asset-catalog
     - memory
@@ -632,6 +633,7 @@ components:
     test_labels:
     - application
     build_requires:
+    - streaming
     - asset-crypto
     - asset-catalog
     - memory

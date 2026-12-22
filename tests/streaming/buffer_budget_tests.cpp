@@ -138,7 +138,7 @@ TEST(buffer_budget_tests, injected_resource_outlives_streamer_and_releases_exact
     EXPECT_TRUE(lifetime.expired());
 }
 
-/// @brief Failed reads release their byte reservation before their future becomes ready.
+/// @brief Failed reads release their byte reservation before their ticket becomes ready.
 TEST(buffer_budget_tests, failed_read_and_callback_do_not_leak_budget)
 {
     jobs::job_system jobs{1};

@@ -73,7 +73,7 @@ void decode_base64(const read_operation& read, const bundle_chunk& chunk,
 }
 
 /// @brief Decode exactly one current, self-contained frame into the reserved logical extent.
-void decode_zstd(const read_operation& read, const bundle_chunk& chunk,
+void decode_zstd(read_operation& read, const bundle_chunk& chunk,
                  std::span<const std::uint8_t> frame, std::span<std::uint8_t> decoded,
                  std::size_t first, std::span<std::uint8_t> output)
 {
@@ -90,6 +90,7 @@ void decode_zstd(const read_operation& read, const bundle_chunk& chunk,
                                                                        &ZSTD_freeDCtx};
     if (!context)
     {
+        read.failure_code = read_errc::out_of_memory;
         throw std::bad_alloc{};
     }
 
@@ -127,7 +128,9 @@ void copy_chunk(read_operation& read, std::span<const std::uint8_t> transfer,
         const auto size = chunk.frame_size ? chunk.frame_size : chunk.logical_size;
         const auto extent = size + (chunk.cipher ? asset_crypto::tag_bytes : 0);
         const auto decoded_size = chunk.frame_size ? chunk.logical_size : 0;
+        read.failure_code = read_errc::out_of_memory;
         auto scratch = allocate_buffer(plan.temporary, extent + decoded_size);
+        read.failure_code = read_errc::invalid_data;
         auto transformed = std::span(*scratch).first(extent);
         decode_base64(read, chunk, stored, extent, 0, transformed);
         auto bytes = transformed.first(size);
@@ -174,7 +177,7 @@ std::shared_ptr<read_operation> bundle_transfer(const std::shared_ptr<read_opera
 
 /// @brief Continue only from a completed transfer; never wait for storage on the job pool.
 void streamer_state::continue_bundle(const std::shared_ptr<read_operation>& operation,
-                                     std::optional<read_result> result)
+                                     std::optional<acquisition> result)
 {
     const auto& parent = operation->bundle_owner ? operation->bundle_owner : operation;
     auto& plan = *parent->bundle;
@@ -183,7 +186,7 @@ void streamer_state::continue_bundle(const std::shared_ptr<read_operation>& oper
         operation->reservation.reset();
     }
 
-    read_result terminal;
+    acquisition terminal;
     try
     {
         if (parent->options.cancellation.stop_requested())
@@ -193,16 +196,19 @@ void streamer_state::continue_bundle(const std::shared_ptr<read_operation>& oper
 
         if (result && std::holds_alternative<std::exception_ptr>(*result))
         {
+            parent->failure_code = operation->failure_code;
             std::rethrow_exception(std::get<std::exception_ptr>(*result));
         }
 
         if (!plan.output)
         {
+            parent->failure_code = read_errc::out_of_memory;
             plan.output = allocate_buffer(parent->reservation);
         }
 
         if (result)
         {
+            parent->failure_code = read_errc::invalid_data;
             copy_chunk(*parent, *std::get<std::shared_ptr<const asset_bytes>>(*result),
                        destinations);
             result.reset();
@@ -217,9 +223,11 @@ void streamer_state::continue_bundle(const std::shared_ptr<read_operation>& oper
             const std::lock_guard lock{mutex};
             if (storage_failure)
             {
+                parent->failure_code = read_errc::io_error;
                 std::rethrow_exception(storage_failure);
             }
 
+            parent->failure_code = read_errc::out_of_memory;
             queue.push_back(bundle_transfer(parent));
             files->wake();
             return;

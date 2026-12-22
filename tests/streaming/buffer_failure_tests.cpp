@@ -43,9 +43,8 @@ TEST(buffer_failure_tests, allocator_failure_delivers_error_and_releases_admissi
         .read({"data", 0, 2},
               [](const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               std::bad_alloc);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::out_of_memory);
               })
         .get();
     EXPECT_EQ(streamer.statistics().resident_bytes, 0);
@@ -63,9 +62,8 @@ TEST(buffer_failure_tests, pre_cancelled_file_does_not_open_storage)
         .read({"data", 0, 1},
               [](const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               jobs::job_cancelled);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::cancelled);
               },
               {jobs::job_priority::background, stop.get_token()})
         .get();

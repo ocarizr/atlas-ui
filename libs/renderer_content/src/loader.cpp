@@ -7,17 +7,19 @@ namespace atlas::renderer_content
 namespace
 {
 /// @brief Acquisition failures and cancellation remain original request failures.
-std::shared_ptr<const streaming::asset_bytes> acquired(streaming::read_result result,
-                                                       const std::stop_token& stop)
+std::shared_ptr<const streaming::asset_bytes>
+acquired(streaming::read_result result, const std::stop_token& stop,
+         std::optional<streaming::read_failure>& failure)
 {
     if (stop.stop_requested())
     {
         throw jobs::job_cancelled{};
     }
 
-    if (const auto* error = std::get_if<std::exception_ptr>(&result))
+    if (const auto* error = std::get_if<streaming::read_failure>(&result))
     {
-        std::rethrow_exception(*error);
+        failure.emplace(*error);
+        return {};
     }
 
     return std::get<std::shared_ptr<const streaming::asset_bytes>>(std::move(result));
@@ -57,7 +59,12 @@ image_request content_loader::read_image(streaming::read_request request, image_
                        {
                            const diagnostics::operation_scope decode{
                                destinations, {"content.image.decode", "content.cpu"}};
-                           const auto bytes = acquired(std::move(result), stop);
+                           const auto bytes = acquired(std::move(result), stop, state->failure);
+                           if (!bytes)
+                           {
+                               return;
+                           }
+
                            auto image = decoder->decode(*bytes, limits, memory, stop);
                            if (!image)
                            {
@@ -100,7 +107,12 @@ shader_request content_loader::read_shader(streaming::read_request request,
                        {
                            const diagnostics::operation_scope prepare{
                                destinations, {"content.shader.prepare", "content.cpu"}};
-                           const auto bytes = acquired(std::move(result), stop);
+                           const auto bytes = acquired(std::move(result), stop, state->failure);
+                           if (!bytes)
+                           {
+                               return;
+                           }
+
                            if (std::find(bytes->begin(), bytes->end(), 0) != bytes->end())
                            {
                                throw std::invalid_argument("shader source contains embedded NUL");

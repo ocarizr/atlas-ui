@@ -9,7 +9,7 @@ namespace atlas::streaming::detail
 /// @brief Retain logical ownership before opening the native identity.
 iocp_read::iocp_read(iocp_api& calls, std::shared_ptr<read_operation> work,
                      const asset_source& source)
-    : api{calls}, operation{std::move(work)}, file{api.open_file(source)}
+    : api{calls}, operation{std::move(work)}, file{api.open_file(source, operation->failure_code)}
 {
 }
 
@@ -34,7 +34,7 @@ std::exception_ptr io_error(DWORD error) noexcept
 }
 
 /// @brief Perform every potentially allocating step before calling ReadFile.
-std::optional<read_result> iocp_backend::start(const std::shared_ptr<read_operation>& operation,
+std::optional<acquisition> iocp_backend::start(const std::shared_ptr<read_operation>& operation,
                                                const asset_source& source)
 {
     if (failure_)
@@ -48,16 +48,18 @@ std::optional<read_result> iocp_backend::start(const std::shared_ptr<read_operat
     }
 
     auto request = std::make_unique<iocp_read>(*api_, operation, source);
-    validate_range(api_->file_size(request->file), operation->request);
+    validate_range(api_->file_size(request->file), operation->request, operation->failure_code);
+    operation->failure_code = read_errc::out_of_memory;
     request->output = allocate_buffer(operation->reservation, operation->request.size);
     if (operation->options.cancellation.stop_requested())
     {
         throw jobs::job_cancelled{};
     }
 
+    operation->failure_code = read_errc::io_error;
     if (operation->request.size == 0)
     {
-        return read_result{std::shared_ptr<const asset_bytes>{std::move(request->output)}};
+        return acquisition{std::shared_ptr<const asset_bytes>{std::move(request->output)}};
     }
 
     api_->associate(request->file, port_);

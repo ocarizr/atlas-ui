@@ -1,6 +1,6 @@
 /** @file @brief Versioned launch metadata for a relocatable game distribution. */
 #include "package_launch.hpp"
-#include <fstream>
+#include <atlas/streaming/bootstrap.hpp>
 #include <stdexcept>
 #include <yaml-cpp/yaml.h>
 
@@ -8,23 +8,19 @@ namespace atlas::application
 {
 namespace
 {
-constexpr std::streamsize limit = 8192; ///< Bound the launch bootstrap before parsing YAML.
+constexpr std::size_t limit = 8192; ///< Bound the launch bootstrap before parsing YAML.
 }
 
 /// @brief Validate the bounded launch manifest before mounting runtime content.
 package_launch read_package_launch(const std::filesystem::path& path)
 {
-    std::ifstream input{path, std::ios::binary};
-    std::string bytes(static_cast<std::size_t>(limit + 1), '\0');
-    input.read(bytes.data(), limit + 1);
-    const auto count = input.gcount();
-    if (input.bad() || count <= 0 || count > limit)
+    const auto bytes = streaming::read_bootstrap(path, limit);
+    if (!bytes.has_value())
     {
         throw std::invalid_argument("Cannot read package launch metadata");
     }
 
-    bytes.resize(static_cast<std::size_t>(count));
-    const auto documents = YAML::LoadAll(bytes);
+    const auto documents = YAML::LoadAll(*bytes.value_if());
     if (documents.size() != 1 || !documents.front().IsMap() ||
         (documents.front().size() != 5 && documents.front().size() != 6))
     {

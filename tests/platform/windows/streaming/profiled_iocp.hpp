@@ -52,12 +52,12 @@ class profiled_iocp final : public detail::iocp_api
     }
 
     /// @copydoc detail::iocp_api::open_file
-    HANDLE open_file(const asset_source& source) override
+    HANDLE open_file(const asset_source& source, read_errc& code) override
     {
         return open.measure(
             [&]
             {
-                return native_->open_file(source);
+                return native_->open_file(source, code);
             });
     }
 

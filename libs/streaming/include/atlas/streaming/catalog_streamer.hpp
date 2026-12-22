@@ -92,7 +92,7 @@ struct full_read_request
 };
 
 /// @brief Ready callback owns its result and carries the generation to the publication owner.
-using typed_read_completion = std::function<void(read_stamp, read_result)>;
+using typed_read_completion = completion_callback<read_stamp, read_result>;
 
 /// @brief Immutable validated mapping and existing asynchronous storage ownership for one mount.
 class catalog_streamer
@@ -121,11 +121,11 @@ class catalog_streamer
     /// @brief Capture typed revision and mount identity without acquiring payload bytes.
     [[nodiscard]] read_stamp stamp(assets::asset_ref reference) const;
     /// @brief Validate logical range and revision before admitting the underlying read.
-    std::future<void> read(typed_read_request request, typed_read_completion completion,
-                           read_options options = {});
+    read_ticket read(typed_read_request request, typed_read_completion completion,
+                     read_options options = {});
     /// @brief Acquire the whole payload as one bounded, stamped read using the same quotas.
-    std::future<void> read_full(full_read_request request, typed_read_completion completion,
-                                read_options options = {});
+    read_ticket read_full(full_read_request request, typed_read_completion completion,
+                          read_options options = {});
     /// @brief Check the stamp against the current mount on the resource publication owner.
     [[nodiscard]] bool accepts(read_stamp stamp) const noexcept;
     /// @brief Read admission, I/O and buffer accounting for this mount.
@@ -135,8 +135,8 @@ class catalog_streamer
 
   private:
     /// @brief Admit an already resolved logical range through its mounted storage route.
-    std::future<void> read_resolved(typed_read_request request, asset_metadata asset,
-                                    typed_read_completion completion, read_options options);
+    read_ticket read_resolved(typed_read_request request, asset_metadata asset,
+                              typed_read_completion completion, read_options options);
 
     struct impl;                 ///< Validated immutable routes and native storage owner.
     std::unique_ptr<impl> impl_; ///< Private mount implementation.

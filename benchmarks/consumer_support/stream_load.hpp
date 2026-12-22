@@ -125,9 +125,9 @@ class stream_load
                     {"load", (completed_ % 16) * read_bytes, read_bytes},
                     [](streaming::read_result result)
                     {
-                        if (const auto* failure = std::get_if<std::exception_ptr>(&result))
+                        if (const auto* failure = std::get_if<streaming::read_failure>(&result))
                         {
-                            std::rethrow_exception(*failure);
+                            failure->rethrow();
                         }
 
                         const auto& bytes =
@@ -142,7 +142,7 @@ class stream_load
                             throw std::runtime_error{"streamer workload bytes differ"};
                         }
                     });
-                if (done.wait_for(std::chrono::seconds{10}) != std::future_status::ready)
+                if (!done.wait_for(std::chrono::seconds{10}))
                 {
                     throw std::runtime_error{"streamer workload completion timeout"};
                 }

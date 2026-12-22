@@ -7,6 +7,7 @@
 #include "file_io.hpp"
 #include <condition_variable>
 #include <deque>
+#include <future>
 #include <mutex>
 #include <optional>
 
@@ -32,6 +33,19 @@ struct bundle_read
     std::shared_ptr<asset_bytes> output; ///< Private output until every chunk validates.
 };
 
+/// @brief A ticket owns no storage, result bytes or consumer callback.
+struct ticket_state
+{
+    std::future<void> finished; ///< Private bridge for legacy delivery exceptions.
+    read_outcome outcome;       ///< Written before publishing the completion signal.
+    std::mutex mutex;           ///< Serialize notification registration with publication.
+    bool claimed{};             ///< At most one notification per ticket.
+    std::function<void(read_outcome)> observer; ///< Optional one-shot notification.
+
+    /// @brief Claim and invoke an early notification outside all internal locks.
+    void notify();
+};
+
 /// @brief One accepted read retained until CPU delivery and admission retirement.
 struct read_operation
 {
@@ -51,6 +65,17 @@ struct read_operation
     std::optional<std::stop_callback<io_wakeup>> cancellation_wakeup;
     /// @brief Coordinator observation of callback completion or dispatch/callback failure.
     std::promise<void> finished;
+    std::shared_ptr<ticket_state> signal;        ///< Created once, before admission.
+    read_errc failure_code{read_errc::io_error}; ///< Current acquisition stage on legacy failure.
+
+    /// @brief Allocate the observation state before making this work visible.
+    read_ticket ticket()
+    {
+        signal = std::make_shared<ticket_state>();
+        signal->finished = finished.get_future();
+        return read_ticket{signal};
+    }
+
     std::unique_ptr<bundle_read> bundle;          ///< Present only on a logical bundle read.
     std::shared_ptr<read_operation> bundle_owner; ///< Logical parent of one native chunk transfer.
 };
@@ -65,17 +90,17 @@ struct streamer_state : std::enable_shared_from_this<streamer_state>
     streamer_state(jobs::job_system& scheduler, asset_catalog assets, streamer_limits budgets,
                    std::shared_ptr<std::pmr::memory_resource> resource,
                    std::unique_ptr<file_io> storage = {}, diagnostics::services destinations = {});
-    /// @brief Retire admission and publish the future atomically with respect to draining.
+    /// @brief Retire admission and publish the ticket atomically with respect to draining.
     void retire(const std::shared_ptr<read_operation>& operation, const std::exception_ptr& failure,
                 bool read_failed);
     /// @brief Deliver prepared bytes/errors, containing callback exceptions and retiring once.
-    void deliver(const std::shared_ptr<read_operation>& operation, read_result result);
+    void deliver(const std::shared_ptr<read_operation>& operation, acquisition result);
     /// @brief Dispatch capture-free ready work using the shared application's current job API.
     void schedule(const std::shared_ptr<read_operation>& operation,
-                  std::optional<read_result> prepared = std::nullopt);
+                  std::optional<acquisition> prepared = std::nullopt);
     /// @brief Verify and copy one ready chunk, then enqueue the next transfer or deliver.
     void continue_bundle(const std::shared_ptr<read_operation>& operation,
-                         std::optional<read_result> result);
+                         std::optional<acquisition> result);
     /// @brief Acquire file bytes off the CPU pool and enqueue only ready completion work.
     void run_io();
     /// @brief Copy memory serially or through joined disjoint children without waiting on workers.
@@ -110,6 +135,7 @@ struct streamer_state : std::enable_shared_from_this<streamer_state>
     std::atomic<std::size_t> peak_io_in_flight{0};
     /// @brief Accepted operations not yet retired.
     std::size_t pending{0};
+    std::size_t notifying{};       ///< Early ticket notifications still draining.
     std::size_t bundle_pending{0}; ///< Logical bundle reads that can still submit storage work.
     /// @brief Retired operation count, guarded by mutex.
     std::size_t completed{0};

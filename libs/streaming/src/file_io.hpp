@@ -2,7 +2,7 @@
  * @brief Asynchronous storage interface shared by native and SDK-free implementations.
  */
 #pragma once
-#include <atlas/streaming/asset_streamer.hpp>
+#include "asset_reader.hpp"
 #include <optional>
 
 namespace atlas::streaming::detail
@@ -16,7 +16,7 @@ struct file_completion
     /// @brief Accepted request retained until its callback is retired.
     std::shared_ptr<read_operation> operation;
     /// @brief Complete immutable bytes or the acquisition/cancellation error.
-    read_result result;
+    acquisition result;
 };
 
 /// @brief Atomic observations of native cancellation attempts and completion races.
@@ -38,7 +38,7 @@ class file_io
     virtual ~file_io() = default;
     /// @brief Start a read, return an immediate result or retain ownership until poll; throws only
     /// before OS admission.
-    virtual std::optional<read_result> start(const std::shared_ptr<read_operation>& operation,
+    virtual std::optional<acquisition> start(const std::shared_ptr<read_operation>& operation,
                                              const asset_source& source) = 0;
     /// @brief Return one completed request or a wake event; blocking is permitted only on the I/O
     /// owner.

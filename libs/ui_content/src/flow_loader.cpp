@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <atlas/mvvm_content/document.hpp>
 #include <atlas/ui_content/flow.hpp>
-#include <chrono>
+#include <optional>
 #include <set>
 
 namespace atlas::ui_content
@@ -78,7 +78,7 @@ class stream_load final : public flow_load
 
         if (read_.valid())
         {
-            if (read_.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
+            if (!read_.ready())
             {
                 return {};
             }
@@ -307,9 +307,9 @@ class stream_load final : public flow_load
             throw std::runtime_error("Stale flow asset completion");
         }
 
-        if (const auto* error = std::get_if<std::exception_ptr>(&slot_->result))
+        if (const auto* error = std::get_if<streaming::read_failure>(&slot_->result))
         {
-            std::rethrow_exception(*error);
+            error->rethrow();
         }
 
         auto data =
@@ -337,7 +337,7 @@ class stream_load final : public flow_load
     std::set<assets::asset_ref> seen_;       ///< Unique streamed payloads.
     std::set<assets::asset_ref> prepared_;   ///< Visited prepared descriptors.
     std::vector<staged_asset> ready_;        ///< Retained exact revision buffers.
-    std::future<void> read_;                 ///< At most one accepted request per screen candidate.
+    streaming::read_ticket read_;            ///< At most one accepted request per screen candidate.
     std::shared_ptr<delivery> slot_;         ///< Worker-owned until the request completes.
     std::size_t admitted_ = 0;               ///< Total logical bytes for this candidate.
     std::size_t cursor_ = 0;                 ///< Next admitted source.

@@ -154,12 +154,18 @@ TEST_F(encrypted_package, discards_a_range_when_the_second_chunk_is_damaged_or_c
     streaming::catalog_streamer mount{workers, config()};
     const auto reject = [](streaming::read_stamp, const streaming::read_result& result)
     {
-        EXPECT_TRUE(std::holds_alternative<std::exception_ptr>(result));
+        EXPECT_TRUE(std::holds_alternative<streaming::read_failure>(result));
     };
-    mount.read({locale, chunk_size - 2, 4, 1}, reject).get();
+    const auto corrupt = mount.read({locale, chunk_size - 2, 4, 1}, reject).wait();
+    ASSERT_TRUE(corrupt.delivered());
+    ASSERT_TRUE(corrupt.failure);
+    EXPECT_NE(*corrupt.failure, streaming::read_errc::cancelled);
     std::stop_source stop;
     stop.request_stop();
-    mount.read({locale, 0, 16, 1}, reject, {.cancellation = stop.get_token()}).get();
+    const auto cancelled =
+        mount.read({locale, 0, 16, 1}, reject, {.cancellation = stop.get_token()}).wait();
+    EXPECT_TRUE(cancelled.delivered());
+    EXPECT_EQ(cancelled.failure, streaming::read_errc::cancelled);
     const auto statistics = mount.statistics();
     EXPECT_EQ(statistics.bundle_temporary_bytes, 0U);
     EXPECT_EQ(statistics.resident_bytes, 0U);

@@ -25,7 +25,7 @@ TEST_P(streaming_diagnostics_test, captures_outcome_and_drains_before_export)
         .read({GetParam() ? "missing" : "data", 0, 1},
               [&failed](const read_result& result)
               {
-                  failed = std::holds_alternative<std::exception_ptr>(result);
+                  failed = std::holds_alternative<read_failure>(result);
               })
         .get();
     streamer.shutdown();

@@ -3,6 +3,7 @@
  */
 #include "streamer_state.hpp"
 #include <algorithm>
+#include <atlas/jobs/execution.hpp>
 #include <atlas/streaming/asset_streamer.hpp>
 #include <stdexcept>
 #include <thread>
@@ -39,6 +40,7 @@ asset_streamer::asset_streamer(jobs::job_system& jobs, asset_catalog catalog,
                                std::shared_ptr<std::pmr::memory_resource> buffers,
                                const diagnostics::services& destinations)
 {
+    jobs::require_coordinator_thread();
     const diagnostics::operation_scope scope{destinations,
                                              {"streamer.initialize", "streaming.cpu"}};
     impl_ =
@@ -61,24 +63,24 @@ asset_streamer::~asset_streamer()
 }
 
 /// @brief Reserve request and payload budgets before making work visible to storage or CPU workers.
-std::future<void> asset_streamer::read(read_request request, read_completion completion,
-                                       read_options options)
+read_ticket asset_streamer::read(read_request request, read_completion completion,
+                                 read_options options)
 {
     return submit(std::move(request), std::move(completion), std::move(options), std::nullopt);
 }
 
 /// @brief Admit one exact logical result for a validated chunk window.
-std::future<void> asset_streamer::read_bundle(read_request request,
-                                              std::span<const detail::bundle_chunk> chunks,
-                                              read_completion completion, read_options options)
+read_ticket asset_streamer::read_bundle(read_request request,
+                                        std::span<const detail::bundle_chunk> chunks,
+                                        read_completion completion, read_options options)
 {
     return submit(std::move(request), std::move(completion), std::move(options), chunks);
 }
 
 /// @brief Use the same admission for raw and chunked requests, with independent temporary quotas.
-std::future<void>
-asset_streamer::submit(read_request request, read_completion completion, read_options options,
-                       std::optional<std::span<const detail::bundle_chunk>> chunks)
+read_ticket asset_streamer::submit(read_request request, read_completion completion,
+                                   read_options options,
+                                   std::optional<std::span<const detail::bundle_chunk>> chunks)
 {
     const diagnostics::operation_scope scope{impl_->state->destinations,
                                              {"read.admit", "streaming.cpu"}};
@@ -103,7 +105,7 @@ asset_streamer::submit(read_request request, read_completion completion, read_op
     operation->request = std::move(request);
     operation->completion = std::move(completion);
     operation->options = std::move(options);
-    auto finished = operation->finished.get_future();
+    auto finished = operation->ticket();
     auto& state = *impl_->state;
     bool file = false;
     std::exception_ptr storage_failure;
@@ -196,6 +198,7 @@ streamer_statistics asset_streamer::statistics() const
 /// @brief Close admission, join storage and wait only on the coordinator for accepted deliveries.
 void asset_streamer::shutdown()
 {
+    jobs::require_coordinator_thread();
     const diagnostics::operation_scope scope{impl_->state->destinations,
                                              {"streamer.shutdown", "streaming.cpu_wait"}};
     if (std::this_thread::get_id() != impl_->coordinator)
@@ -218,7 +221,7 @@ void asset_streamer::shutdown()
     state.idle.wait(lock,
                     [&state]
                     {
-                        return state.pending == 0;
+                        return state.pending == 0 && state.notifying == 0;
                     });
     lock.unlock();
     diagnostics::write(state.destinations, diagnostics::log_level::info, "streaming",

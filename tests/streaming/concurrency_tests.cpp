@@ -31,8 +31,7 @@ TEST(streamer_concurrency_tests, serves_concurrent_producers_exactly_once)
                         streamer.read({"unknown", 0, 0},
                                       [&, index](const read_result& result)
                                       {
-                                          EXPECT_TRUE(
-                                              std::holds_alternative<std::exception_ptr>(result));
+                                          EXPECT_TRUE(std::holds_alternative<read_failure>(result));
                                           ++counts[index];
                                       });
                     }

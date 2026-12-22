@@ -27,6 +27,7 @@ struct memory_copy
     std::mutex mutex;
     /// @brief First failure; no partial buffer is published.
     std::exception_ptr failure;
+    read_errc failure_code{read_errc::internal_error}; ///< Failure of an access or child admission.
 
     /// @brief Record an error without overwriting an earlier cause.
     void fail(const std::exception_ptr& error)
@@ -50,6 +51,7 @@ struct memory_copy
         if (failure)
         {
             output.reset();
+            operation->failure_code = failure_code;
             state->deliver(operation, failure);
         }
         else
@@ -115,16 +117,19 @@ void streamer_state::read_memory(jobs::job_context& context,
         const auto found = catalog.find(operation->request.asset_id);
         if (found == catalog.end())
         {
+            operation->failure_code = read_errc::not_found;
             throw std::out_of_range{"Asset ID is not registered"};
         }
 
         const auto& source = std::get<memory_asset>(found->second).bytes;
         if (!source)
         {
+            operation->failure_code = read_errc::invalid_data;
             throw std::invalid_argument{"Memory asset has no backing bytes"};
         }
 
-        validate_range(source->size(), operation->request);
+        validate_range(source->size(), operation->request, operation->failure_code);
+        operation->failure_code = read_errc::out_of_memory;
         auto copy = std::make_shared<memory_copy>();
         copy->state = shared_from_this();
         copy->operation = operation;
@@ -160,6 +165,7 @@ void streamer_state::read_memory(jobs::job_context& context,
                 }
                 catch (...)
                 {
+                    copy->failure_code = read_errc::capacity_exceeded;
                     copy->fail(std::current_exception());
                     copy->finish();
                     break;

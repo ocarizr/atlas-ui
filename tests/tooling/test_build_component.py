@@ -1,6 +1,9 @@
 """Exercise component build commands and owned-product export contracts."""
 
+import subprocess
 import sys
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -98,17 +101,13 @@ def test_component_inventory_and_smokes(selected_build):
     ]
 
 
-@pytest.mark.parametrize("behavior", [True, False], ids=["mixed", "compatibility-only"])
-def test_coverage_isolation(selected_build, monkeypatch, tmp_path, behavior):
-    """Shared executables must contribute separate profiles and filtered inventories."""
+@pytest.fixture
+def coverage_build(selected_build, monkeypatch, tmp_path):
+    """Drive the coverage profile with scripted Ninja output and record each build attempt."""
     monkeypatch.chdir(tmp_path)
     config = build_component.read_yaml(None)
     config["pr_build_target"] = "atlas_validation"
     config["profiles"][0]["configure"] = "windows-coverage"
-    labels = ["compatibility-ipc"]
-    if behavior:
-        labels.append("ipc")
-    config["components"]["jobs"]["test_labels"] = labels
     monkeypatch.setattr(
         sys,
         "argv",
@@ -123,6 +122,102 @@ def test_coverage_isolation(selected_build, monkeypatch, tmp_path, behavior):
             "--pr",
         ],
     )
+    monkeypatch.setenv("CMAKE_BUILD_PARALLEL_LEVEL", "4")
+    results = []
+    builds = []
+
+    def launch(command, **kwargs):
+        """Each build streams its own output and returns a distinct exit code."""
+        builds.append((command, kwargs["env"]["CMAKE_BUILD_PARALLEL_LEVEL"]))
+        status, output = results.pop(0)
+        return nullcontext(
+            SimpleNamespace(stdout=output.splitlines(keepends=True), wait=lambda: status)
+        )
+
+    monkeypatch.setattr(build_component.subprocess, "Popen", launch)
+    monkeypatch.setattr(build_component, "collect_coverage", lambda *_: None)
+    return results, builds, selected_build
+
+
+LOCKED_LINK = (
+    "FAILED: tests/ui_content/Debug/atlas_ui_content_tests.exe \n"
+    "cmake -E vs_link_exe -- lld-link.exe && vcpkg.exe z-applocal\n"
+    "The process cannot access the file because it is being used by another process.\n"
+)
+
+
+def test_coverage_retries_only_the_locked_build_then_runs_tests_once(coverage_build, capsys):
+    """Keep the first diagnostic and the original target without repeating setup or tests."""
+    results, builds, commands = coverage_build
+    results.extend([(1, LOCKED_LINK), (0, "Linked successfully\n")])
+    build_component.main()
+    assert len(builds) == 2
+    assert builds[0][0][-1] == "atlas_validation"
+    assert builds[1] == (builds[0][0], "1")
+    assert builds[0][1] == "4"
+    assert [command[0] for command in commands] == ["cmake", sys.executable, "ctest"]
+    assert LOCKED_LINK in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        pytest.param("FAILED: tests/app.exe\nlld-link: error: undefined symbol\n", id="link-error"),
+        pytest.param(
+            LOCKED_LINK.replace("tests/ui_content/Debug/atlas_ui_content_tests.exe", "a.obj"),
+            id="compile",
+        ),
+        pytest.param(LOCKED_LINK + "FAILED: another.obj\nerror: compile failed\n", id="mixed"),
+    ],
+)
+def test_coverage_does_not_retry_unrelated_failures(coverage_build, output):
+    """An ordinary failure must stop validation before CTest."""
+    results, builds, commands = coverage_build
+    results.append((7, output))
+    with pytest.raises(subprocess.CalledProcessError, match="exit status 7"):
+        build_component.main()
+    assert len(builds) == 1
+    assert not any(command[0] == "ctest" for command in commands)
+
+
+def test_persistent_coverage_lock_stops_after_one_retry(coverage_build):
+    """Surface the retry exit code and never test stale binaries."""
+    results, builds, commands = coverage_build
+    results.extend([(1, LOCKED_LINK), (9, LOCKED_LINK)])
+    with pytest.raises(subprocess.CalledProcessError, match="exit status 9"):
+        build_component.main()
+    assert len(builds) == 2
+    assert not any(command[0] == "ctest" for command in commands)
+
+
+def test_coverage_test_failure_never_restarts_the_build(coverage_build, monkeypatch):
+    """Even the same diagnostic during CTest must fail without a second invocation."""
+    results, builds, _ = coverage_build
+    results.append((0, ""))
+    suites = []
+
+    def run(command, **kwargs):
+        """Simulate a failing test after successful configuration and linking."""
+        if command[0] == "ctest":
+            suites.append(command)
+            raise subprocess.CalledProcessError(8, command, output=LOCKED_LINK)
+
+    monkeypatch.setattr(build_component.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError, match="exit status 8"):
+        build_component.main()
+    assert len(builds) == len(suites) == 1
+
+
+@pytest.mark.parametrize("behavior", [True, False], ids=["mixed", "compatibility-only"])
+def test_coverage_isolation(coverage_build, monkeypatch, behavior):
+    """Shared executables must contribute separate profiles and filtered inventories."""
+    results, builds, _ = coverage_build
+    results.append((0, ""))
+    config = build_component.read_yaml(None)
+    labels = ["compatibility-ipc"]
+    if behavior:
+        labels.append("ipc")
+    config["components"]["jobs"]["test_labels"] = labels
     runs = {}
     reports = {}
 
@@ -138,6 +233,7 @@ def test_coverage_isolation(selected_build, monkeypatch, tmp_path, behavior):
         lambda build, config, pattern, profiles: reports.update({pattern: profiles.resolve()}),
     )
     build_component.main()
+    assert len(builds) == 1
     assert len(reports) == len(labels)
     assert set(reports) == set(runs)
     assert len(set(runs.values())) == len(labels)

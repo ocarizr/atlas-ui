@@ -12,8 +12,8 @@
 #include <atlas/application/bundle_settings.hpp>
 #include <atlas/application/runtime_literal.hpp>
 #include <atlas/memory/memory_resource.hpp>
+#include <atlas/streaming/bootstrap.hpp>
 #include <atlas/ui_content/palette.hpp>
-#include <fstream>
 #include <string_view>
 #include <thread>
 
@@ -340,10 +340,7 @@ void write_profile(const std::filesystem::path& path, const diagnostics::service
         return;
     }
 
-    std::ofstream output{path};
-    sinks.profile->write_chrome_trace(output);
-    output.close();
-    if (!output)
+    if (!streaming::export_profile(path, *sinks.profile).has_value())
     {
         throw std::runtime_error("Cannot write runtime profiling trace");
     }

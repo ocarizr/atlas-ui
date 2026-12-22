@@ -4,6 +4,7 @@
 #include "incremental.hpp"
 #include "project_assets.hpp"
 #include <algorithm>
+#include <atlas/jobs/execution.hpp>
 #include <atlas/mvvm_content/document.hpp>
 #include <atlas/mvvm_content/prepared.hpp>
 #include <atlas/ui_content/material.hpp>
@@ -56,6 +57,7 @@ assets::catalog select(const assets::catalog& catalog, std::span<const assets::a
 streaming::storage_mount capture(jobs::job_system& jobs, const assets::catalog& catalog,
                                  const streaming::storage_mount& loose)
 {
+    jobs::require_coordinator_thread();
     streaming::catalog_streamer storage{jobs, catalog, loose};
     streaming::storage_mount pinned;
     pinned.routes = loose.routes;
@@ -76,20 +78,21 @@ streaming::storage_mount capture(jobs::job_system& jobs, const assets::catalog& 
         {
             const auto size =
                 std::min(limits.max_read_bytes, static_cast<std::size_t>(extent) - bytes->size());
+            streaming::read_result acquired;
             storage
                 .read({route.reference, bytes->size(), size, route.revision},
-                      [&](streaming::read_stamp, const streaming::read_result& result)
+                      [&acquired](streaming::read_stamp, streaming::read_result result) noexcept
                       {
-                          if (const auto* error = std::get_if<std::exception_ptr>(&result))
-                          {
-                              std::rethrow_exception(*error);
-                          }
-
-                          const auto& part =
-                              *std::get<std::shared_ptr<const streaming::asset_bytes>>(result);
-                          bytes->insert(bytes->end(), part.begin(), part.end());
+                          acquired = std::move(result);
                       })
                 .get();
+            if (const auto* error = std::get_if<streaming::read_failure>(&acquired))
+            {
+                error->rethrow();
+            }
+
+            const auto& part = *std::get<std::shared_ptr<const streaming::asset_bytes>>(acquired);
+            bytes->insert(bytes->end(), part.begin(), part.end());
         }
 
         pinned.sources.emplace(route.backing, streaming::memory_asset{std::move(bytes)});

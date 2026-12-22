@@ -12,17 +12,17 @@ class standard_file_io final : public file_io
 {
   public:
     /// @brief Produce a ready exact-range result through the standard-library reader.
-    std::optional<read_result> start(const std::shared_ptr<read_operation>& operation,
+    std::optional<acquisition> start(const std::shared_ptr<read_operation>& operation,
                                      const asset_source& source) override
     {
         if (const auto* snapshot = std::get_if<file_snapshot>(&source))
         {
             return snapshot_access::read(*snapshot, operation->request, operation->reservation,
-                                         operation->options.cancellation);
+                                         operation->options.cancellation, operation->failure_code);
         }
 
         return read_file_asset(std::get<loose_file_asset>(source), operation->request,
-                               operation->reservation);
+                               operation->reservation, operation->failure_code);
     }
 
     /// @brief Wait for a persistent wake flag, preventing queue/shutdown notification loss.

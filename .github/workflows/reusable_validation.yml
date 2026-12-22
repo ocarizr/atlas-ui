@@ -354,6 +354,7 @@ jobs:
     - memory
     - jobs-diagnostics
     - ipc
+    - streaming
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'application') }}
     uses: ./.github/workflows/reusable_build.yml
     with:

@@ -3,6 +3,30 @@
 import re
 from pathlib import Path
 
+from scripts.ci.cpp_migration import SUFFIXES, TOKEN
+
+READ_SITES = re.compile(
+    r"\b(?:w?(?:i?fstream|filebuf)|basic_(?:i?fstream|filebuf)|GENERIC_READ|FILE_READ_DATA)\b"
+    r"|\b(?:_?w?fopen(?:_s)?|[fF]reopen(?:_s)?|ReadFile(?:Ex)?|LoadFile|"
+    r"fread|read_file_to_string|LoadFromFile|luaL_(?:loadfilex?|dofile))\s*\("
+)
+
+
+def direct_read(relative, source):
+    """Check runtime consumers while leaving offline generation and native storage independent."""
+    path = relative.as_posix()
+    if not path.startswith(("apps/", "libs/")) or path.startswith(
+        ("libs/streaming/", "libs/platform/windows/streaming/")
+    ):
+        return False
+    # This picker imports a local ICO into a staged executable during offline packaging.
+    if path == "libs/platform/windows/editor/project_package_icon.cpp":
+        return False
+    code = TOKEN.sub(lambda match: match["word"] or " ", source.replace("\\\n", ""))
+    code = re.sub(r"^\s*#\s*include\s*<[^>\n]+>", "", code, flags=re.MULTILINE)
+    return bool(READ_SITES.search(code))
+
+
 OWNED_ROOTS = {
     "libs",
     "apps",
@@ -59,11 +83,14 @@ def validate_architecture(root):
                 ):
                     errors.append(f"Owned path must use snake_case: {relative.as_posix()}")
                     break
-            if path.suffix not in {".cpp", ".hpp", ".h"} or not path.is_file():
+            if path.suffix not in SUFFIXES or not path.is_file():
                 continue
+            source = path.read_text(encoding="utf-8")
+            if direct_read(relative, source):
+                errors.append(f"Direct storage read outside streaming: {relative.as_posix()}")
             includes = re.findall(
                 r'^\s*#\s*include\s*[<"]([^>"\n]+)[>"]',
-                path.read_text(encoding="utf-8"),
+                source,
                 re.MULTILINE,
             )
             if WINDOWS_HEADERS.intersection(header.lower() for header in includes):

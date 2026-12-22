@@ -55,15 +55,38 @@ TEST_F(file_read_tests, cancellation_precedes_source_validation)
             .read({"source", 0, 4},
                   [](const read_result& result)
                   {
-                      ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                      EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                                   jobs::job_cancelled);
+                      ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                      EXPECT_EQ(std::get<read_failure>(result).code, read_errc::cancelled);
                   },
                   {.cancellation = stop.get_token()})
             .get();
         EXPECT_EQ(streamer.statistics().resident_bytes, 0U);
     }
     EXPECT_NO_THROW(std::filesystem::resize_file(assets.path(), 1));
+}
+
+/// @brief A failed source check remains observable even if no worker can deliver it.
+TEST_F(file_read_tests, dispatch_rejection_preserves_source_invalidation)
+{
+    assets.write();
+    asset_streamer streamer{jobs, {{"source", file_snapshot{assets.path()}}}};
+    std::filesystem::resize_file(assets.path(), 1);
+    jobs.shutdown();
+    std::atomic_int calls{};
+    auto ticket = streamer.read({"source", 0, 1},
+                                [&](const read_result&)
+                                {
+                                    ++calls;
+                                });
+    const auto outcome = ticket.wait();
+    EXPECT_EQ(outcome.failure, read_errc::source_changed);
+    EXPECT_EQ(outcome.delivery, delivery_status::dispatch_rejected);
+    EXPECT_EQ(calls.load(), 0);
+    const auto stats = streamer.statistics();
+    EXPECT_EQ(stats.completed, 1U);
+    EXPECT_EQ(stats.failed, 1U);
+    EXPECT_EQ(stats.pending, 0U);
+    EXPECT_EQ(stats.resident_bytes, 0U);
 }
 
 /// @brief Verify reports missing files and keeps serving requests.
@@ -74,9 +97,8 @@ TEST_F(file_read_tests, reports_missing_files_and_keeps_serving_requests)
         .read({"menu", 0, 1},
               [](const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               std::runtime_error);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::io_error);
               })
         .get();
     assets.write();
@@ -100,9 +122,8 @@ TEST_F(file_read_tests, rejects_ranges_beyond_the_file_without_returning_partial
         .read({"menu", 3, 2},
               [](const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               std::out_of_range);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::out_of_range);
               })
         .get();
 }

@@ -85,7 +85,7 @@ def test_installed_jobs_preserves_consumer_rtti(tmp_path):
         """
 cmake_minimum_required(VERSION 3.25)
 project(consumer LANGUAGES CXX)
-find_package(atlas_jobs 1.0.0 CONFIG REQUIRED)
+find_package(atlas_jobs 1.1.0 CONFIG REQUIRED)
 enable_testing()
 foreach(mode default disabled)
     add_executable(${mode} main.cpp)
@@ -103,6 +103,7 @@ endif()
     )
     (tmp_path / "main.cpp").write_text(
         """
+#include <atlas/jobs/execution.hpp>
 #include <atlas/jobs/job_system.hpp>
 #if defined(_CPPRTTI) || defined(__GXX_RTTI)
 #ifdef EXPECT_DISABLED
@@ -112,6 +113,11 @@ endif()
 #error Atlas changed the consumer default
 #endif
 int main() {
+    {
+        const atlas::jobs::nonblocking_scope observer;
+        if (atlas::jobs::is_coordinator_thread()) return 2;
+    }
+    if (!atlas::jobs::is_coordinator_thread()) return 3;
     int result = 0;
     atlas::jobs::job_system workers{1};
     workers.wait(workers.submit([&] { result = 42; }));

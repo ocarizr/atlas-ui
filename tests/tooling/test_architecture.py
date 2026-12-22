@@ -8,6 +8,38 @@ from scripts.ci.architecture import validate_architecture
 
 
 @pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param("std::ifstream input{path};", id="cpp-stream"),
+        pytest.param("std::fstream input;", id="bidirectional-stream"),
+        pytest.param("auto file = std::fopen(path, mode);", id="c-file"),
+        pytest.param("auto doc = YAML::LoadFile(path);", id="parser"),
+        pytest.param("CreateFileW(path, GENERIC_READ, 0, nullptr, 0, 0, nullptr);", id="native"),
+    ],
+)
+def test_consumers_cannot_open_content(tmp_path, statement):
+    """Keep direct storage operations behind the streamer's portable and native adapters."""
+    source = tmp_path / "libs/ui/src/reader.cpp"
+    source.parent.mkdir(parents=True)
+    source.write_text(statement, encoding="utf-8")
+    with pytest.raises(ValueError, match="Direct storage read outside streaming"):
+        validate_architecture(tmp_path)
+
+
+def test_storage_guard_distinguishes_comments_and_owned_backends(tmp_path):
+    """An example in prose is not a consumer read."""
+    for relative, text in (
+        ("apps/game/main.cpp", '// std::ifstream input;\nconst char* text = "fopen(";'),
+        ("libs/streaming/src/file.cpp", "std::ifstream input;"),
+        ("libs/platform/windows/streaming/file.cpp", "CreateFileW(path, GENERIC_READ);"),
+    ):
+        source = tmp_path / relative
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(text, encoding="utf-8")
+    validate_architecture(tmp_path)
+
+
+@pytest.mark.parametrize(
     "header",
     [
         "Windows.h",

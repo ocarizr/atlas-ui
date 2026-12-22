@@ -1,8 +1,10 @@
 /** @file @brief Validate authorized file generations before publishing a package catalog. */
 #include "bundle_manifest.hpp"
 #include <algorithm>
+#include <atlas/jobs/execution.hpp>
+#include <atlas/streaming/bootstrap.hpp>
 
-namespace atlas::streaming::detail
+namespace atlas::streaming
 {
 namespace
 {
@@ -28,25 +30,25 @@ std::filesystem::path member_path(const std::filesystem::path& root,
     return path;
 }
 
-/// @brief Wait only on the bootstrap coordinator. The worker only hands off owned bytes.
-auto read_metadata(asset_streamer& storage, std::string key, std::size_t size)
+} // namespace
+
+/// @brief Legacy boundary for consumers that still propagate the original cause.
+void read_failure::rethrow() const
 {
-    std::shared_ptr<const asset_bytes> bytes;
-    storage
-        .read({std::move(key), 0, size},
-              [&](read_result result)
-              {
-                  if (const auto* error = std::get_if<std::exception_ptr>(&result))
-                  {
-                      std::rethrow_exception(*error);
-                  }
+    const auto& result = cause_;
+    if (const auto* error = std::get_if<std::exception_ptr>(&result))
+    {
+        std::rethrow_exception(*error);
+    }
 
-                  bytes = std::get<std::shared_ptr<const asset_bytes>>(std::move(result));
-              })
-        .get();
-    return bytes;
+    std::terminate();
 }
+} // namespace atlas::streaming
 
+namespace atlas::streaming::detail
+{
+namespace
+{
 /// @brief Read only the authorized manifest with a separate bounded startup budget.
 bundle_index load_manifest(jobs::job_system& jobs, const file_snapshot& manifest,
                            const bundle_mount& mount, const streamer_limits& limits,
@@ -63,7 +65,7 @@ bundle_index load_manifest(jobs::job_system& jobs, const file_snapshot& manifest
                            {.max_read_bytes = size, .max_resident_bytes = size},
                            {},
                            sinks};
-    return parse_manifest(*read_metadata(storage, "manifest", size),
+    return parse_manifest(*read_for_setup(storage, {"manifest", 0, size}),
                           limits.max_bundle_temporary_bytes, mount);
 }
 
@@ -89,8 +91,8 @@ void load_members(jobs::job_system& jobs, bundle_index& index, const std::filesy
     asset_streamer storage{jobs, sources, {.max_read_bytes = bundle_header_bytes}, {}, sinks};
     for (std::size_t slot = 0; slot < index.members.size(); ++slot)
     {
-        validate_member(*read_metadata(storage, member_name(slot + 1), bundle_header_bytes), index,
-                        slot);
+        validate_member(*read_for_setup(storage, {member_name(slot + 1), 0, bundle_header_bytes}),
+                        index, slot);
     }
 
     for (const auto& entry : sources)
@@ -104,6 +106,7 @@ void load_members(jobs::job_system& jobs, bundle_index& index, const std::filesy
 bundle_package load_bundle_package(jobs::job_system& jobs, const bundle_mount& mount,
                                    streamer_limits limits, const diagnostics::services& sinks)
 {
+    jobs::require_coordinator_thread();
     const diagnostics::operation_scope scope{sinks, {"catalog.mount_bundle", "streaming.setup"}};
     if (!mount.directory.is_absolute() || !mount.max_manifest_bytes ||
         mount.max_manifest_bytes > manifest_byte_limit || !limits.max_bundle_temporary_bytes)

@@ -10,8 +10,8 @@ TEST_F(file_pump_test, capacity_limits_real_submissions_and_leaves_cpu_worker_av
     auto second = enqueue();
     auto third = enqueue();
     ASSERT_TRUE(files->await_starts(2));
-    EXPECT_EQ(second.wait_for(std::chrono::seconds{0}), std::future_status::timeout);
-    EXPECT_EQ(third.wait_for(std::chrono::seconds{0}), std::future_status::timeout);
+    EXPECT_FALSE(second.ready());
+    EXPECT_FALSE(third.ready());
     {
         const std::lock_guard lock{files->mutex};
         EXPECT_EQ(files->starts, 2);
@@ -27,7 +27,7 @@ TEST_F(file_pump_test, capacity_limits_real_submissions_and_leaves_cpu_worker_av
     EXPECT_EQ(cpu_future.wait_for(std::chrono::seconds{3}), std::future_status::ready);
     files->release();
     ASSERT_TRUE(files->await_starts(3));
-    EXPECT_EQ(first.wait_for(std::chrono::seconds{3}), std::future_status::ready);
+    EXPECT_TRUE(first.wait_for(std::chrono::seconds{3}));
     EXPECT_NO_THROW(first.get());
 }
 
@@ -40,7 +40,7 @@ TEST_F(file_pump_test, queued_cancellation_retires_promptly_without_storage_admi
     std::stop_source stop;
     auto cancelled = enqueue(stop.get_token());
     stop.request_stop();
-    ASSERT_EQ(cancelled.wait_for(std::chrono::seconds{3}), std::future_status::ready);
+    ASSERT_TRUE(cancelled.wait_for(std::chrono::seconds{3}));
     EXPECT_NO_THROW(cancelled.get());
     {
         const std::lock_guard lock{files->mutex};
@@ -48,7 +48,23 @@ TEST_F(file_pump_test, queued_cancellation_retires_promptly_without_storage_admi
         EXPECT_EQ(files->pending.size(), 2);
     }
     EXPECT_EQ(state->io_in_flight.load(), 2);
-    EXPECT_EQ(first.wait_for(std::chrono::seconds{0}), std::future_status::timeout);
-    EXPECT_EQ(second.wait_for(std::chrono::seconds{0}), std::future_status::timeout);
+    EXPECT_FALSE(first.ready());
+    EXPECT_FALSE(second.ready());
+}
+
+/// @brief Cancellation can invalidate acquired bytes before the ready delivery job runs.
+TEST_F(file_pump_test, stop_after_acquisition_discards_the_complete_buffer)
+{
+    files->cancel_after_read.emplace();
+    auto ticket = enqueue(files->cancel_after_read->get_token());
+    ASSERT_TRUE(files->await_starts(1));
+    files->release();
+    ASSERT_TRUE(ticket.wait_for(std::chrono::seconds{3}));
+    const auto outcome = ticket.wait();
+    EXPECT_TRUE(outcome.delivered());
+    EXPECT_EQ(outcome.failure, read_errc::cancelled);
+    EXPECT_EQ(state->memory->resident.load(), 0U);
+    EXPECT_EQ(state->failed, 1U);
+    EXPECT_EQ(state->completed, 1U);
 }
 } // namespace atlas::streaming::tests

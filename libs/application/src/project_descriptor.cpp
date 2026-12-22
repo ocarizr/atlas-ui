@@ -2,7 +2,7 @@
 #include "project_path.hpp"
 #include <array>
 #include <atlas/application/project_descriptor.hpp>
-#include <fstream>
+#include <atlas/streaming/bootstrap.hpp>
 #include <stdexcept>
 #include <vector>
 #include <yaml-cpp/yaml.h>
@@ -266,20 +266,12 @@ project_descriptor load_project_descriptor(const std::filesystem::path& descript
     const auto absolute = std::filesystem::absolute(descriptor);
     const auto root = std::filesystem::canonical(absolute.parent_path());
     const auto selection = authorize_project_path(root, root / absolute.filename());
-    if (!std::filesystem::is_regular_file(selection))
-    {
-        throw std::invalid_argument("Expected a regular project descriptor file");
-    }
-
-    std::ifstream stream{selection, std::ios::binary};
-    std::string bytes(descriptor_limit + 1, '\0');
-    stream.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!stream.eof() || stream.bad())
+    const auto bytes = streaming::read_bootstrap(selection, descriptor_limit);
+    if (!bytes.has_value())
     {
         throw std::invalid_argument("Cannot read project descriptor within its size limit");
     }
 
-    bytes.resize(static_cast<std::size_t>(stream.gcount()));
-    return parse_project_descriptor(bytes, selection);
+    return parse_project_descriptor(*bytes.value_if(), selection);
 }
 } // namespace atlas::application

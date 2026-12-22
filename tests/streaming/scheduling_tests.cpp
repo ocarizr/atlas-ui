@@ -23,6 +23,7 @@ TEST(streaming_scheduling_tests, saturated_jobs_release_read_reservations_and_re
                                   {
                                       ++forbidden;
                                   });
+    EXPECT_EQ(rejected.wait().delivery, delivery_status::dispatch_rejected);
     EXPECT_THROW(rejected.get(), jobs::job_capacity_exceeded);
     EXPECT_EQ(forbidden.load(), 0);
     EXPECT_EQ(streamer.statistics().resident_bytes, 0U);
@@ -58,9 +59,8 @@ TEST(streaming_scheduling_tests, child_capacity_failure_releases_copy_buffers)
               [&](const read_result& result)
               {
                   ++deliveries;
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               jobs::job_capacity_exceeded);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::capacity_exceeded);
               })
         .get();
     streamer.shutdown();
@@ -153,9 +153,8 @@ TEST(streaming_scheduling_tests, pre_cancelled_reads_deliver_once_without_copyin
         .read({"data", 0, 2},
               [](const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               jobs::job_cancelled);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::cancelled);
               },
               {jobs::job_priority::background, cancellation.get_token()})
         .get();
@@ -243,7 +242,7 @@ TEST_F(busy_copy_tests, busy_pool_uses_one_copy)
         {
             EXPECT_TRUE(std::holds_alternative<std::shared_ptr<const asset_bytes>>(result));
         });
-    EXPECT_EQ(ready.wait_for(std::chrono::seconds{3}), std::future_status::ready);
+    EXPECT_TRUE(ready.wait_for(std::chrono::seconds{3}));
     EXPECT_EQ(streamer.statistics().serial_copies, 1);
     EXPECT_EQ(streamer.statistics().parallel_copies, 0);
 }

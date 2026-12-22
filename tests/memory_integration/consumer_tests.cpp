@@ -89,8 +89,9 @@ TEST(memory_consumer_tests, cancelled_reads_do_not_allocate_payloads)
         .read({"data", 0, 4},
               [](streaming::read_result result)
               {
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               jobs::job_cancelled);
+                  ASSERT_TRUE(std::holds_alternative<streaming::read_failure>(result));
+                  EXPECT_EQ(std::get<streaming::read_failure>(result).code,
+                            streaming::read_errc::cancelled);
               },
               {jobs::job_priority::background, stop.get_token()})
         .get();

@@ -12,8 +12,8 @@ class controlled_file_io final : public detail::file_io
 {
   public:
     /// @brief Record actual concurrent submissions, then retain them as pending storage work.
-    std::optional<read_result> start(const std::shared_ptr<detail::read_operation>& work,
-                                     const asset_source&) override
+    std::optional<detail::acquisition> start(const std::shared_ptr<detail::read_operation>& work,
+                                             const asset_source&) override
     {
         const std::lock_guard lock{mutex};
         ++starts;
@@ -54,6 +54,11 @@ class controlled_file_io final : public detail::file_io
         try
         {
             auto bytes = detail::allocate_buffer(work->reservation);
+            if (cancel_after_read)
+            {
+                cancel_after_read->request_stop();
+            }
+
             return detail::file_completion{std::move(work),
                                            std::shared_ptr<const asset_bytes>{std::move(bytes)}};
         }
@@ -95,6 +100,9 @@ class controlled_file_io final : public detail::file_io
         release_all = all;
         changed.notify_all();
     }
+
+    std::optional<std::stop_source>
+        cancel_after_read; ///< Set before enqueue to stop at completion.
 
     /// @brief Protect the test controller and owner-thread observations.
     std::mutex mutex;
@@ -148,7 +156,7 @@ class file_pump_test : public ::testing::Test
     }
 
     /// @brief Admit a request using the same quota, wake capability and ready-delivery path.
-    std::future<void> enqueue(const std::stop_token& cancellation = {})
+    read_ticket enqueue(const std::stop_token& cancellation = {})
     {
         auto work = std::make_shared<detail::read_operation>();
         work->request = {"test", 0, 4};
@@ -157,9 +165,8 @@ class file_pump_test : public ::testing::Test
         {
             if (cancellation.stop_requested())
             {
-                ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                             jobs::job_cancelled);
+                ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                EXPECT_EQ(std::get<read_failure>(result).code, read_errc::cancelled);
             }
             else
             {
@@ -168,14 +175,14 @@ class file_pump_test : public ::testing::Test
         };
         work->reservation = detail::reserve_buffer(state->memory, 4, 1024);
         work->cancellation_wakeup.emplace(cancellation, detail::io_wakeup{state});
-        auto future = work->finished.get_future();
+        auto ticket = work->ticket();
         {
             const std::lock_guard lock{state->mutex};
             state->queue.push_back(std::move(work));
             ++state->pending;
         }
         files->wake();
-        return future;
+        return ticket;
     }
 
     /// @brief Application-owned CPU pool; held I/O must never occupy its only worker.

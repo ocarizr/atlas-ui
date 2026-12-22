@@ -61,9 +61,8 @@ TEST_P(invalid_memory_ranges, returns_an_error_without_partial_bytes)
         .read({"menu", range.offset, range.size},
               [](const read_result& result)
               {
-                  ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(result));
-                  EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(result)),
-                               std::out_of_range);
+                  ASSERT_TRUE(std::holds_alternative<read_failure>(result));
+                  EXPECT_EQ(std::get<read_failure>(result).code, read_errc::out_of_range);
               })
         .get();
 }
