@@ -16,6 +16,11 @@ executables separately for each group. Atlas behavior writes `coverage/report.tx
 and compatibility checks write `coverage/compatibility/report.txt`. A smoke-only
 job produces just the latter. CI retains both when present.
 
+Native configuration [checks RTTI](windows_development.md#runtime-type-information)
+with the selected compiler. Each owned C++ compilation checks the final macro
+state. Tooling tests also install the standalone jobs library and run clients
+with both default and disabled RTTI.
+
 Each native job owns one compiler preset and configuration. It configures CMake
 once and builds the `atlas_validation` target once with up to four parallel build
 workers. CMake schedules shared link prerequisites inside that build tree.

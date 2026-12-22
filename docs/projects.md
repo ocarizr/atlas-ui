@@ -121,6 +121,12 @@ From the new project's root, initialize the engine gitlink and its pinned
 dependencies. The generated preset uses the Visual Studio 2022 ClangCL
 toolset for Windows x64.
 
+The scaffold compiles `src/main.cpp` and Atlas host sources together in
+`atlas_project`. When using an engine revision with the
+[RTTI policy](windows_development.md#runtime-type-information), private
+`/GR-` applies to the whole executable. The current scaffold pins an earlier
+revision. Separately compiled client targets choose their own RTTI mode.
+
 ```powershell
 git submodule update --init
 python -m pip install -r ./vendor/atlas/scripts/ci/requirements.txt

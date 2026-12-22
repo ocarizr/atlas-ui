@@ -167,7 +167,36 @@ including changes to path ownership. A shared file counts once per owner.
 An edited line retaining debt can require conversion. Comments, quoted text
 and raw literals do not introduce sites. This lexical check sees inactive
 branches and identifiers, cannot expand macros or infer implicit throws, and
-cannot distinguish identical lines preserved by a diff. Compiler flags stay unchanged.
+cannot distinguish identical lines preserved by a diff.
+
+### Runtime type information
+
+Atlas compiles owned C++ targets with private `/GR-` on MSVC and clang-cl,
+including tests, applications, tools, scripting variants and benchmarks.
+Standalone jobs, diagnostics and jobs-diagnostics builds use the same flags.
+Virtual dispatch, templates, RAII and the existing exception model remain
+available. Do not use RTTI to inspect objects crossing the library boundary,
+even in clients that enable RTTI. Installed targets retain public C++20
+requirements and leave the client's RTTI mode alone.
+
+In a repository build, the target helper force-includes a build-tree guard
+for C++ only. The compiler must clear `_CPPRTTI` and `__GXX_RTTI`, and Clang
+must report `__has_feature(cxx_rtti)` as false. This catches later overrides.
+With testing enabled, configuration also compiles a positive control and
+requires separate RTTI diagnostics for a polymorphic downcast and a polymorphic
+`typeid` expression. MSVC emits C4541 under `/GR-` and `/WX` makes it fatal.
+The inventory checks helper coverage and rejects exported RTTI options.
+Resource files, imported libraries and the generated `atlas_protocol` library
+keep their own settings. Owned IPC clients compile against the generated headers.
+
+GNU-style drivers use `-fno-rtti`. On the experimental Windows clang++ driver
+targeting the MSVC ABI, GoogleTest targets use `-Xclang -fno-rtti-data`, the
+equivalent of clang-cl `/GR-`. This preserves the static type information
+required by the Microsoft STL for GoogleTest's unconditional `std::any`
+printer. Clang can still define `__cpp_rtti` in that mode. Both flag sets
+must pass the same compile checks. The supported Clang presets use clang-cl.
+
+### Configured inventory
 
 After configuring, inspect the same inventory that component CI generates.
 
@@ -190,7 +219,6 @@ files independently. Embedded projects retain their own build policy.
 
 | Target or owner | Why existing sites remain | Removal step |
 | --- | --- | --- |
-| Game and UI renderer tests | Frame consumers check the packet type at runtime | Type the handoff and verify ownership before removing casts |
 | Asset catalog, diagnostics and memory | Validation, allocation and vendor failures cross APIs | Establish typed errors and allocation policy first |
 | Jobs and jobs diagnostics | Workers transport failure to waiters | Preserve completion, ordering and cleanup with explicit results |
 | Streaming, bundles and asset crypto | Partial reads and rejected content require rollback | Propagate read and validation results through consumers |
