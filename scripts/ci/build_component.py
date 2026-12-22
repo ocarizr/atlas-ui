@@ -71,6 +71,39 @@ def main():
         execute_build(args, config, targets, labels, environment)
 
 
+def build_coverage(command, environment):
+    """Retry one Windows sharing violation during an executable link or its DLL deployment."""
+    sharing_error = (
+        "The process cannot access the file because it is being used by another process."
+    )
+    for attempt in range(2):
+        failures = 0
+        executable = locked = False
+        with subprocess.Popen(
+            command,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        ) as process:
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                if line.startswith("FAILED:"):
+                    failures += 1
+                    executable = line.rstrip().lower().endswith(".exe")
+                elif executable and line.strip() == sharing_error:
+                    locked = True
+            status = process.wait()
+        if status == 0:
+            return
+        if attempt or failures != 1 or not locked:
+            raise subprocess.CalledProcessError(status, command)
+        print("Windows locked a coverage build output. Retrying once serially.", flush=True)
+        environment = dict(environment, CMAKE_BUILD_PARALLEL_LEVEL="1")
+
+
 def execute_build(args, config, targets, labels, environment):
     """Configure one component, build its required targets, test its labels and export provenance."""
     build = Path("build") / args.configure
@@ -104,11 +137,11 @@ def execute_build(args, config, targets, labels, environment):
         check=True,
         env=environment,
     )
-    subprocess.run(
-        ["cmake", "--build", str(build), "--config", args.configuration, "--target", *targets],
-        check=True,
-        env=environment,
-    )
+    command = ["cmake", "--build", str(build), "--config", args.configuration, "--target", *targets]
+    if args.configure == "windows-coverage":
+        build_coverage(command, environment)
+    else:
+        subprocess.run(command, check=True, env=environment)
     profiles = build / "coverage"
     compatibility = profiles / "compatibility"
     if args.configure == "windows-coverage":

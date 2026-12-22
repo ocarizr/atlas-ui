@@ -36,6 +36,11 @@ CTest labels separately with `--no-tests=error` and `--stop-on-failure`.
 A failed matrix job cancels its remaining siblings. The native job timeout is
 150 minutes, including up to 30 minutes to restore vendor inputs.
 
+If Ninja reports a single failed executable output with a Windows sharing
+violation, the coverage profile retries the incremental build once with one
+build worker. The original diagnostic stays in the log. Configuration and
+tests run once. A failed retry stops validation before any tests run.
+
 For a global change the current map schedules 38 jobs for each static analyzer,
 five grouped builds and the targeted renderer build, for 82 native jobs. Independent runners can repeat
 compilation of shared link dependencies. Measure elapsed time on hosted runners,
