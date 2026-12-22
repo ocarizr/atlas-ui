@@ -13,12 +13,17 @@ namespace atlas::jobs::tests
 TEST_F(job_system_fixture, fan_in_reports_declared_dependency_order_after_reversed_completion)
 {
     auto jobs = system.dispatcher();
-    auto first = jobs.run("first", &gate,
-                          [](job_context&, signal_gate*& held)
-                          {
-                              held->wait();
-                              throw 1;
-                          });
+    auto held = jobs.run("gate", &gate,
+                         [](job_context&, signal_gate*& signal)
+                         {
+                             signal->wait();
+                         });
+    auto first =
+        jobs.after(held, "first",
+                   [](job_context&) noexcept
+                   {
+                       return job_result::failure(job_failure{job_errc::callback_failed, 7});
+                   });
     auto second = jobs.run("second",
                            [](job_context&)
                            {
@@ -40,6 +45,9 @@ TEST_F(job_system_fixture, fan_in_reports_declared_dependency_order_after_revers
     catch (const job_error& error)
     {
         EXPECT_EQ(error.job_name(), "first");
+        EXPECT_FALSE(error.cause());
+        EXPECT_EQ(error.failure().origin, first.id());
+        EXPECT_EQ(error.failure().detail, 7U);
     }
 
     EXPECT_EQ(forbidden->load(), 0);

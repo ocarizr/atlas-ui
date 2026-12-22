@@ -65,6 +65,10 @@ TEST_F(job_system_fixture, an_exiting_owner_fails_delivery_without_invoking_on_a
     auto handle = notification.get();
     EXPECT_THROW(handle.wait(), job_error);
     EXPECT_EQ(handle.status(), job_status::failed);
+    const auto delivery = handle.outcome();
+    ASSERT_NE(delivery.error_if(), nullptr);
+    EXPECT_EQ(delivery.error_if()->code, job_errc::delivery_failed);
+    EXPECT_EQ(delivery.error_if()->origin, handle.id());
     try
     {
         std::rethrow_exception(handle.exception());

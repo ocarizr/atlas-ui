@@ -91,7 +91,7 @@ jobs and continuations, while accepted callback contexts may still spawn childre
 
 | Layer | Contract |
 | --- | --- |
-| Compilation, always | Direct callbacks return void and carry no captures/state; input is explicit. `write_access` rejects const spans. Access guards cannot be copied; discarding them produces a nodiscard diagnostic. |
+| Compilation, always | Direct callbacks are stateless and take explicit input. They return void or a nonthrowing `job_result`. `write_access` rejects const spans. Access guards cannot be copied. Discarding a guard produces a nodiscard diagnostic. |
 | Runtime, always | Validate handles, runtime ownership, cycles, contexts, names and functions. Reject worker waits/shutdown. Own task inputs and join children before releasing them. Validate declared region descriptors. |
 | Job sanitizer | Check simultaneously live declared access scopes; reject overlapping read/write or write/write scopes across jobs. Allow read/read scopes. Retire and report guards escaping the callback. Warn about disjoint scopes sharing an assumed cache line. |
 | Compiler tools | Use ASan for instrumented memory errors and static analysis for additional findings. These are separate from the job sanitizer. |
@@ -237,10 +237,67 @@ worker-affine callbacks retain broadcasts to reach their origin. See the
 [notification contract](../../docs/job_scheduling.md#worker-and-coordinator-notifications)
 for waiter accounting and delivery rules.
 
+## Explicit outcomes
+
+Include `<atlas/jobs/job_result.hpp>` for `job_result`, an
+`atlas::result<void, job_failure>`. Direct work, chunks, notifications, graph
+nodes and independent submissions accept either a legacy void callback or a
+`noexcept` callback returning exactly `job_result`. The scheduler checks the
+signature before type erasure. Avoid converting a result callback to
+`std::function<void(...)>` yourself, as that discards its return value.
+
+```cpp
+auto task = jobs.run("validate", 17U, [](atlas::jobs::job_context&, unsigned& value) noexcept {
+    using namespace atlas::jobs;
+    if (value > 10U)
+    {
+        return job_result::failure(job_failure{job_errc::callback_failed, value});
+    }
+    return job_result::success();
+});
+auto result = task.wait_result(); // Coordinator only.
+if (const auto* failure = result.error_if())
+{
+    // Consume failure->code, failure->detail and failure->origin here.
+}
+```
+
+Admission still validates and reserves records before publication and can throw.
+After admission, `task.outcome()` and `graph.outcome(node)` poll without waiting
+for completion. Empty or foreign handles report `invalid_handle`, and unfinished
+work reports `not_ready`. Use `ready()` or `status()` to check readiness separately.
+Use `task.wait_result()` or `pool.wait_result(handle)` for independent and graph
+handles on a coordinator. Worker and callback waits remain contract violations.
+
+A direct task progresses from pending to ready, then executes or suppresses its
+body and joins all accepted children. Payload and scratch cleanup precede
+terminal publication. Observers and origin-thread listeners run after publication.
+Repeated observations copy the same numeric result. A listener owns its failure,
+even when it returns a failure read from its source.
+
+The scheduler sets the origin on callback exit. Direct jobs use their runtime
+ID, independent submissions use their admission sequence and graph jobs use
+the builder's one-based `job_id::id()`. Suppressed dependents retain the blocking
+origin. A real failure outranks cancellation, including an escaped access guard.
+Within one class the parent body wins, then children or prerequisites in
+registration order. Graphs select the earliest declared failing source across
+all incoming paths, independent of worker order. Chunked ranges join the admitted
+prefix. Serial ranges stop at the first refusal. Neither rolls back prior writes.
+
+Legacy `wait()` remains available. For an explicit failure, inspect
+`job_error::failure()` or `graph_error::failure()`. Its exception cause may be
+empty. A thrown legacy callback retains the original exception and reports
+`legacy_exception` through the typed interface. Independent legacy waits still
+rethrow the original exception. New result callbacks must only call operations
+that cannot unwind. Submission, scratch allocation and ordinary logging may
+still allocate or throw.
+
 ## Build, install and reuse
 
-The complete library and checker live in this directory. Copy it or add it as a
-subdirectory; no repository-specific CMake helpers or vendor packages are required.
+Keep `libs/result` beside `libs/jobs` when building from source. A standalone
+installation exports both libraries. Version 1.0 changes callback types, handles
+and event layouts. Rebuild all consumers and the diagnostics adapter together
+and discard cached 0.2 products. The application version is independent.
 
 ```powershell
 cmake -S libs/jobs -B build/jobs -G "Ninja Multi-Config" -DATLAS_JOB_SANITIZER=ON
@@ -251,7 +308,7 @@ cmake --install build/jobs --config Debug --prefix build/jobs-install
 In the consuming project's CMake:
 
 ```cmake
-find_package(atlas_jobs 0.2.0 CONFIG REQUIRED)
+find_package(atlas_jobs 1.0.0 CONFIG REQUIRED)
 target_link_libraries(my_application PRIVATE atlas::jobs)
 ```
 
@@ -286,8 +343,9 @@ A requested token suppresses callbacks selected afterward. Running callbacks use
 `context.stop_requested()`/`throw_if_cancelled()`; normal return still commits
 success. Cancelled children join before parent payload/scratch cleanup. Dependents
 are skipped with the original cause. Real failures outrank cancellation. Handles
-expose `job_status::cancelled`, and waits keep the `job_error` wrapper with a
-`job_cancelled` cause. Cancellation never rolls back writes or forcibly terminates
+expose `job_status::cancelled`. Token suppression and legacy cancellation preserve
+the `job_cancelled` exception. Explicit cancellation reports `job_errc::cancelled`.
+Cancellation never rolls back writes or forcibly terminates
 threads. Request owned stop sources before shutdown when desired; shutdown drains.
 
 Traces include priority and dispatch order; statistics expose cancelled outcomes
@@ -319,10 +377,10 @@ for pumping, affinity, owner-thread exit, payload lifetimes and trace/statistics
 
 ```cpp
 auto delivered = jobs.callbacks().on_complete(
-    source, "observe", [](atlas::jobs::job_context&, const atlas::jobs::task_handle& result)
+    source, "observe", [](atlas::jobs::job_context&, const atlas::jobs::task_handle& result) noexcept
     {
         // This observer explicitly forwards source errors through its own handle.
-        if (auto error = result.exception()) { std::rethrow_exception(error); }
+        return result.outcome();
     });
 delivered.wait(); // Coordinator only; pumps its mailbox until this notification joins.
 ```

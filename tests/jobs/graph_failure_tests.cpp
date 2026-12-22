@@ -93,6 +93,8 @@ TEST_F(job_system_fixture, aggregate_failure_uses_insertion_order_and_preserves_
         });
     EXPECT_EQ(ready.wait_for(std::chrono::seconds{3}), std::future_status::ready);
     EXPECT_EQ(execution.status(second), job_status::failed);
+    const auto pending = execution.outcome(first);
+    EXPECT_TRUE(pending.error_if() && pending.error_if()->code == job_errc::not_ready);
     gate.open();
     for (int observation = 0; observation < 2; ++observation)
     {
@@ -104,6 +106,8 @@ TEST_F(job_system_fixture, aggregate_failure_uses_insertion_order_and_preserves_
         catch (const graph_error& error)
         {
             EXPECT_EQ(error.job_name(), "first");
+            EXPECT_EQ(error.failure().origin, first.id());
+            EXPECT_EQ(error.failure().code, job_errc::legacy_exception);
             EXPECT_THROW(std::rethrow_exception(error.cause()), int);
         }
     }
@@ -133,6 +137,10 @@ TEST_F(job_system_fixture, rejects_default_and_foreign_job_ids_without_adding_ed
     system.wait(execution);
     EXPECT_THROW((void)execution.status({}), std::invalid_argument);
     EXPECT_THROW((void)execution.exception(foreign), std::invalid_argument);
+    const auto invalid = execution.outcome(foreign);
+    ASSERT_NE(invalid.error_if(), nullptr);
+    EXPECT_EQ(invalid.error_if()->code, job_errc::invalid_handle);
+    EXPECT_TRUE(execution.outcome(first).has_value());
 }
 
 /// @brief Verify rejects invalid graph waits and worker side graph waits.
@@ -143,6 +151,10 @@ TEST_F(job_system_fixture, rejects_invalid_graph_waits_and_worker_side_graph_wai
     const auto execution = system.submit_graph(graph);
     job_system other{1};
     EXPECT_THROW(other.wait(execution), std::invalid_argument);
+    const auto invalid = other.wait_result(execution);
+    ASSERT_NE(invalid.error_if(), nullptr);
+    EXPECT_EQ(invalid.error_if()->code, job_errc::invalid_handle);
+    EXPECT_TRUE(system.wait_result(execution).has_value());
     system.wait(system.submit(
         [&]
         {

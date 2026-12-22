@@ -109,12 +109,10 @@ void scheduler::start_task(task_state& task, std::size_t worker_index, bool call
 
     task.dispatch_index =
         (caller || (task.notification && !task.delivery_abandoned())) ? 0 : queue.dispatch_count;
-    task.own_cancelled = !task.skipped && task.options.cancellation.stop_requested();
+    task.body_suppressed = !task.skipped && task.options.cancellation.stop_requested();
     task.started = task_clock::now();
-    task.body_suppressed = task.own_cancelled;
-    task.body_open = !task.skipped && !task.own_cancelled;
-    task.status.store((task.skipped || task.own_cancelled) ? job_status::joining
-                                                           : job_status::running);
+    task.body_open = !task.skipped && !task.body_suppressed;
+    task.status.store(task.body_open ? job_status::running : job_status::joining);
 }
 
 /// @brief Run one persistent worker's dispatch loop, parking only while no eligible work is
@@ -185,17 +183,28 @@ void scheduler::run(const std::stop_token& stop, ready_queue& work, std::size_t 
         }
         else
         {
-            std::exception_ptr error;
+            job_cause outcome;
+            auto& error = outcome.error;
             try
             {
-                work.front().callback();
+                const auto result = work.front().callback();
+                if (const auto* failure = result.error_if())
+                {
+                    outcome.failure = *failure;
+                }
             }
             catch (...)
             {
                 error = std::current_exception();
+                outcome.failure = job_failure{job_errc::legacy_exception};
             }
 
-            finish_legacy(work, error);
+            if (outcome.failure)
+            {
+                outcome.failure->origin = work.front().index + 1;
+            }
+
+            finish_legacy(work, outcome);
         }
 
         work.clear();
@@ -213,30 +222,44 @@ void scheduler::run(const std::stop_token& stop, ready_queue& work, std::size_t 
 
 /// @brief Publish legacy callback completion and retire user-owned error state outside scheduler
 /// locks.
-void scheduler::finish_legacy(ready_queue& retired, const std::exception_ptr& error)
+void scheduler::finish_legacy(ready_queue& retired, const job_cause& outcome)
 {
     auto& work = retired.front();
     const std::lock_guard lock{mutex};
     --running;
     ++completed;
-    failed += error ? 1U : 0U;
+    if (outcome.failure)
+    {
+        if (outcome.failure->code == job_errc::cancelled)
+        {
+            ++cancelled;
+        }
+        else
+        {
+            ++failed;
+        }
+    }
+
     if (work.graph)
     {
         const auto ready_before = queue.size();
-        const auto result = work.graph->finish(work.graph, work.index, error,
+        const auto result = work.graph->finish(work.graph, work.index, outcome,
                                                {.ready = queue.normal(), .retired = retired});
         waiting -= result.released;
         completed += result.skipped;
         skipped += result.skipped;
         if (result.finished)
         {
-            work.graph->completion.set_value();
+            work.graph->finished.store(true, std::memory_order_release);
+            work.graph->finished.notify_all();
         }
 
         notify_ready(queue.size() - ready_before);
     }
     else if (work.completion)
     {
+        work.independent->failure = outcome.failure;
+        const auto& error = outcome.error;
         if (error)
         {
             work.completion->set_exception(error);

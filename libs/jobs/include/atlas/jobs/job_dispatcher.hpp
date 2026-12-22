@@ -35,26 +35,20 @@ class job_context;
 /// children.
 class job_system;
 
-/// @brief Capture-free void callback receiving the injected context and explicit mutable payload.
+/// @brief Stateless job receiving its context and an explicit mutable payload.
 template <typename Function, typename Data>
 concept job_function =
-    (std::is_empty_v<Function> ||
-     (std::is_pointer_v<Function> && std::is_function_v<std::remove_pointer_t<Function>>)) &&
-    std::invocable<Function&, job_context&, Data&> &&
-    std::same_as<std::invoke_result_t<Function&, job_context&, Data&>, void>;
+    detail::empty_callable<Function> && detail::job_invocable<Function, job_context&, Data&>;
 
-/// @brief Capture-free void callback receiving only the executor-created context.
+/// @brief Stateless job receiving only the executor-created context.
 template <typename Function>
 concept context_function =
-    (std::is_empty_v<Function> ||
-     (std::is_pointer_v<Function> && std::is_function_v<std::remove_pointer_t<Function>>)) &&
-    std::invocable<Function&, job_context&> &&
-    std::same_as<std::invoke_result_t<Function&, job_context&>, void>;
+    detail::empty_callable<Function> && detail::job_invocable<Function, job_context&>;
 
 namespace detail
 {
 /// @brief Type-erased executor callback; explicit input ownership is established before admission.
-using task_body = std::function<void(job_context&)>;
+using task_body = std::function<job_result(job_context&)>;
 /// @brief Bounded stack staging amortizes publication without changing logical chunk identity.
 inline constexpr std::size_t ready_batch_capacity = 8;
 
@@ -110,7 +104,7 @@ template <typename Data, typename Function> task_body bind_job(Data data, Functi
         return
             [data = std::move(data), function = std::move(function)](job_context& context) mutable
         {
-            std::invoke(function, context, data);
+            return invoke_job(function, context, data);
         };
     }
 
@@ -128,7 +122,7 @@ template <typename Data, typename Function> task_body bind_job(Data data, Functi
         auto owned = std::make_shared<payload>(payload{std::move(data), std::move(function)});
         return [owned = std::move(owned)](job_context& context)
         {
-            std::invoke(owned->function, context, owned->data);
+            return invoke_job(owned->function, context, owned->data);
         };
     }
 }
@@ -139,7 +133,10 @@ template <typename Data, typename Function> task_body bind_job(Data data, Functi
 template <context_function Function> task_body bind_context(Function function)
 {
     require_function(function);
-    return function;
+    return [function = std::move(function)](job_context& context) mutable
+    {
+        return invoke_job(function, context);
+    };
 }
 } // namespace detail
 

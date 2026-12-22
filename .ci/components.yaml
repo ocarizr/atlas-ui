@@ -544,14 +544,14 @@ components:
     - benchmarks/jobs/phased_workload.*
     - libs/jobs/**
     - tests/jobs/**
-    depends_on: []
+    depends_on: [result]
     build_targets:
     - atlas_jobs
     - atlas_jobs_tests
     - atlas_jobs_storage_failure_tests
     test_labels:
     - jobs
-    build_requires: []
+    build_requires: [result]
     vendors:
     - testing
   streaming:

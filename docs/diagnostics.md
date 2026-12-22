@@ -49,9 +49,9 @@ package configs and version checks:
 
 | Package | Version | Public target | Dependencies |
 | --- | --- | --- | --- |
-| atlas_jobs | 0.2.0 | atlas::jobs | C++20, Threads |
+| atlas_jobs | 1.0.0 | atlas::jobs | C++20, Threads, atlas::result |
 | atlas_diagnostics | 0.2.0 | atlas::diagnostics | C++20; private spdlog/yaml-cpp/Threads |
-| atlas_jobs_diagnostics | 0.2.0 | atlas::jobs_diagnostics | atlas_jobs 0.2.x, atlas_diagnostics 0.2.x |
+| atlas_jobs_diagnostics | 1.0.0 | atlas::jobs_diagnostics | atlas_jobs 1.x, atlas_diagnostics 0.2.x |
 
 These packages use same-minor compatibility while their versions are
 0.x. Consumers can request `EXACT` versions. Versions, compiler/CRT/configuration and ABI-compatible

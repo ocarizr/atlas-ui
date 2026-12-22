@@ -249,7 +249,7 @@ void scheduler::publish_task(task_submission& prepared, const std::shared_ptr<ta
 void scheduler::queue_task(const std::shared_ptr<task_state>& task)
 {
     const scheduler_profile_scope measurement{profile.get(), scheduler_metric::ready_publication};
-    task->skipped = static_cast<bool>(task->inherited_error);
+    task->skipped = static_cast<bool>(task->failure_source);
     task->queued = task_clock::now();
     task->status.store(job_status::ready);
     task->entry.front().task = task;

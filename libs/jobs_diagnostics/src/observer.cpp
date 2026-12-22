@@ -49,6 +49,13 @@ void log_completion(diagnostics::logger& log, const jobs::task_event& event) noe
     {
         std::string message = "job " + std::to_string(event.id) + " " + std::string{event.name} +
                               " " + std::string{result};
+        if (event.failure)
+        {
+            message += " code=" + std::to_string(static_cast<unsigned>(event.failure->code)) +
+                       " origin=" + std::to_string(event.failure->origin) +
+                       " detail=" + std::to_string(event.failure->detail);
+        }
+
         if (event.exception)
         {
             try

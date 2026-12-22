@@ -44,8 +44,6 @@ struct retired_failure
 {
     /// @brief Retained original task carrying a propagated user failure.
     std::shared_ptr<task_state> source;
-    /// @brief Original node/operation exception retained for coordinator observation.
-    std::exception_ptr error;
 };
 
 /// @brief Prepared prerequisite-to-successor edge with stable failure ordering and retired error
@@ -113,14 +111,8 @@ struct task_state
     /// @brief Prepared cancellation cause retained without constructing it during terminal
     /// publication.
     std::exception_ptr cancellation_error;
-    /// @brief Whether this task's own body was suppressed or cooperatively cancelled.
-    bool own_cancelled{false};
     /// @brief Whether cancellation prevented invocation of the task's body.
     bool body_suppressed{false};
-    /// @brief Whether a prerequisite/descendant contributed cancellation to this outcome.
-    bool inherited_cancelled{false};
-    /// @brief Whether final stable outcome selection chose cancellation rather than a real failure.
-    bool outcome_cancelled{false};
     /// @brief Original worker slot used for execution attribution.
     std::size_t worker_index{0};
     /// @brief Lazily allocated task-owned temporary resource.
@@ -161,12 +153,8 @@ struct task_state
     bool skipped{false};
     /// @brief Intrusive stack registrations; terminal publication signals only this task's waiters.
     coordinator_waiter* completion_waiters{nullptr};
-    /// @brief Original exception thrown by this task's callback.
-    std::exception_ptr own_error;
-    /// @brief Stable failure inherited from prerequisites or descendants.
-    std::exception_ptr inherited_error;
-    /// @brief Original exception selected for the published terminal outcome.
-    std::exception_ptr outcome;
+    /// @brief Own body result until the join selects and publishes the terminal cause.
+    job_cause outcome;
     /// @brief Retained source of the stable propagated failure.
     std::shared_ptr<task_state> failure_source;
     /// @brief Deferred parent failure ownership destroyed outside the scheduler lock.

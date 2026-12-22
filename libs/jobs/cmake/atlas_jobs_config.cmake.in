@@ -1,5 +1,8 @@
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
+if(NOT TARGET atlas::result)
+    include("${CMAKE_CURRENT_LIST_DIR}/../atlas/result.cmake")
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/../atlas/jobs.cmake")
 check_required_components(atlas_jobs)

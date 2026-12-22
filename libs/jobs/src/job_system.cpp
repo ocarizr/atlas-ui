@@ -18,6 +18,19 @@
 
 namespace atlas::jobs
 {
+namespace
+{
+/// @brief Borrow a selected cause only during translation for a legacy waiter.
+struct named_failure
+{
+    const std::string& name;        ///< Original graph node or independent job label.
+    const detail::job_cause& error; ///< Selected immutable cause.
+};
+
+/// @brief Preserve the old throwing interface at the coordinator boundary.
+[[noreturn]] void raise_failure(named_failure node);
+} // namespace
+
 /// @brief Observe fixed diagnostic counters without acquiring the measured scheduler mutex.
 scheduler_profile_report job_system::profile_report() const
 {
@@ -34,6 +47,7 @@ job_handle::job_handle(std::shared_future<void> completion, std::weak_ptr<const 
 job_handle& job_handle::operator=(job_handle other) noexcept
 {
     admission_.swap(other.admission_);
+    cause_.swap(other.cause_);
     std::swap(completion_, other.completion_);
     owner_.swap(other.owner_);
     return *this;
@@ -96,7 +110,7 @@ job_sanitizer_report job_system::sanitizer_report() const
 
 /// @brief Admit a legacy independent callback and retain its completion result for coordinator
 /// observation.
-job_handle job_system::submit(std::function<void()> job)
+job_handle job_system::submit(job_callback job)
 {
     if (!job)
     {
@@ -110,6 +124,8 @@ job_handle job_system::submit(std::function<void()> job)
     task.admission = reservation;
     task.completion.emplace();
     auto completion = task.completion->get_future().share();
+    auto cause = std::make_shared<detail::job_cause>();
+    task.independent = cause;
     {
         const std::lock_guard lock{impl_->mutex};
         if (!impl_->accepting)
@@ -117,11 +133,13 @@ job_handle job_system::submit(std::function<void()> job)
             throw std::logic_error{"The job system is shutting down"};
         }
 
+        task.index = impl_->submitted;
         impl_->queue.push(prepared, job_priority::normal);
         ++impl_->submitted;
         impl_->notify_ready(1);
     }
     job_handle result{std::move(completion), impl_->identity};
+    result.cause_ = std::move(cause);
     result.admission_ = std::move(reservation);
     return result;
 }
@@ -148,7 +166,7 @@ graph_handle job_system::submit_graph(const job_graph& graph)
         impl_->notify_ready(roots);
         if (state->nodes.empty())
         {
-            state->completion.set_value();
+            state->finished.store(true, std::memory_order_release);
         }
     }
     return graph_handle{std::move(state)};
@@ -164,6 +182,23 @@ void job_system::wait(const job_handle& job) const
     }
 
     job.completion_.get();
+    if (*job.cause_)
+    {
+        raise_failure({"independent job", *job.cause_});
+    }
+}
+
+/// @brief Waiting on the legacy signal without get preserves even thrown failures as data.
+job_result job_system::wait_result(const job_handle& job) const
+{
+    detail::require_coordinator();
+    if (!job.completion_.valid() || job.owner_.lock() != impl_->identity)
+    {
+        return job_result::failure(job_failure{job_errc::invalid_handle});
+    }
+
+    job.completion_.wait();
+    return job.cause_->result();
 }
 
 /// @brief Wait for accepted work and observer delivery to drain; concurrent producers may submit
@@ -183,16 +218,35 @@ void job_system::wait(const graph_handle& graph) const
         throw std::invalid_argument{"Invalid graph handle or handle owned by another job system"};
     }
 
-    graph.state_->finished.get();
-    // Completion publishes every node's terminal state. Choose a stable failure,
-    // independent of which worker happened to finish first.
-    for (const auto& node : graph.state_->nodes)
+    graph.state_->finished.wait(false, std::memory_order_acquire);
+    if (const auto& failure = graph.state_->failure)
     {
-        if (node.error)
-        {
-            throw graph_error{node.name, node.error};
-        }
+        const auto& node = graph.state_->nodes[failure->origin - 1];
+        raise_failure({node.name, node.error});
     }
+}
+
+namespace
+{
+/// @brief Translate the immutable record for throwing coordinators.
+[[noreturn]] void raise_failure(named_failure node)
+{
+    throw graph_error{node.name, node.error};
+}
+} // namespace
+
+/// @brief Repeated aggregate observations select the same cause regardless of arrival order.
+job_result job_system::wait_result(const graph_handle& graph) const
+{
+    detail::require_coordinator();
+    if (!graph.state_ || graph.state_->scheduler.lock() != impl_->identity)
+    {
+        return job_result::failure(job_failure{job_errc::invalid_handle});
+    }
+
+    graph.state_->finished.wait(false, std::memory_order_acquire);
+    const auto& failure = graph.state_->failure;
+    return failure ? job_result::failure(*failure) : job_result::success();
 }
 
 /// @brief Deliver up to the requested number of this coordinator's queued notifications.

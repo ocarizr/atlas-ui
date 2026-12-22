@@ -8,6 +8,7 @@
 #include "prepared_queue.hpp"
 #include <atlas/jobs/job_graph.hpp>
 
+#include <atomic>
 #include <future>
 #include <list>
 #include <mutex>
@@ -26,7 +27,8 @@ struct scheduled_job
     /// @brief Keep legacy callback storage charged through worker cleanup.
     std::shared_ptr<void> admission;
     /// @brief User-owned graph/legacy callback, invoked only after prerequisites become eligible.
-    std::function<void()> callback;
+    job_callback callback;
+    std::shared_ptr<job_cause> independent; ///< Independent result shared with the coordinator.
     /// @brief Retained callback/promise making the accepted operation observable to its
     /// coordinator.
     std::optional<std::promise<void>> completion;
@@ -52,8 +54,8 @@ struct queue_transition
     ready_queue& retired;
 };
 
-/// @brief Validated execution-node state with prerequisite accounting and prepared queue linkage.
-struct graph_node
+/// @brief Graph identity, dependency edges and eligibility state.
+struct graph_vertex
 {
     /// @brief Owned or call-scoped diagnostic name, according to the enclosing observation
     /// contract.
@@ -62,12 +64,34 @@ struct graph_node
     std::vector<std::size_t> successors;
     /// @brief Unfinished prerequisites; only the transition to zero makes work eligible.
     std::size_t remaining{0};
-    /// @brief Whether a failed prerequisite suppresses this node's callback.
-    bool blocked{false};
     /// @brief Current execution status; terminal publication makes the result immutable.
     job_status status{job_status::pending};
+};
+
+/// @brief Immutable after publication. Only a legacy failure needs exception storage.
+struct job_cause
+{
     /// @brief Original node/operation exception retained for coordinator observation.
     std::exception_ptr error;
+    std::optional<job_failure> failure; ///< Original numeric cause, including on skipped nodes.
+
+    /// @brief Test for a failed or cancelled operation.
+    explicit operator bool() const noexcept
+    {
+        return failure.has_value();
+    }
+
+    /// @brief Copy the bounded outcome for each observation.
+    [[nodiscard]] job_result result() const noexcept
+    {
+        return failure ? job_result::failure(*failure) : job_result::success();
+    }
+};
+
+/// @brief Scheduled vertex with its prepared queue entry and immutable terminal cause.
+struct graph_node : graph_vertex
+{
+    job_cause error; ///< Direct failure or the selected blocking cause.
     /// @brief Prepared ready-queue linkage, reused during publication rather than allocated under
     /// locks.
     ready_queue::iterator entry;
@@ -96,7 +120,7 @@ struct graph_state
     /// @brief Commit one node result, propagate blocked successors and complete the aggregate graph
     /// when terminal.
     graph_completion finish(const std::shared_ptr<graph_state>& self, std::size_t index,
-                            const std::exception_ptr& error, queue_transition queues);
+                            const job_cause& outcome, queue_transition queues);
     /// @brief Splice a prepared eligible node into the ready queue while retaining its graph
     /// execution.
     void make_ready(const std::shared_ptr<graph_state>& self, std::size_t index,
@@ -117,10 +141,7 @@ struct graph_state
     std::vector<std::size_t> propagation;
     /// @brief Count/flag of terminal nodes used by aggregate graph completion.
     std::size_t terminal{0};
-    /// @brief Retained callback/promise making the accepted operation observable to its
-    /// coordinator.
-    std::promise<void> completion;
-    /// @brief Aggregate completion signal or terminal flag used by the enclosing operation.
-    std::shared_future<void> finished{completion.get_future().share()};
+    std::atomic<bool> finished{};       ///< Release publishes every terminal node to coordinators.
+    std::optional<job_failure> failure; ///< First real failure by declaration, then cancellation.
 };
 } // namespace atlas::jobs::detail

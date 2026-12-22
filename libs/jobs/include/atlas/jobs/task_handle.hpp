@@ -57,6 +57,12 @@ class task_handle
     task_handle() = default;
     /// @brief Wait only from a coordinator, publish task effects and rethrow the recorded failure.
     void wait() const;
+    /// @brief Pump coordinator notifications until completion and return the stable result.
+    /// Empty handles report invalid_handle. Waiting from a worker or callback is a contract error.
+    [[nodiscard]] job_result wait_result() const;
+    /// @brief Poll without blocking. Empty and unfinished handles report invalid_handle and
+    /// not_ready.
+    [[nodiscard]] job_result outcome() const noexcept;
     /// @brief Report whether the task has published a terminal outcome without waiting.
     [[nodiscard]] bool ready() const;
     /// @brief Read the current execution status; terminal status publishes immutable results.
@@ -85,6 +91,8 @@ class task_handle
     explicit task_handle(std::shared_ptr<detail::task_state> state);
     /// @brief Reject an empty handle before reading task metadata or waiting.
     void validate() const;
+    /// @brief Retain the waited state even if a pumped notification resets the public wrapper.
+    [[nodiscard]] std::shared_ptr<detail::task_state> wait_until_ready() const;
     /// @brief Retained execution result/state used by this handle or adapter.
     std::shared_ptr<detail::task_state> state_;
 };

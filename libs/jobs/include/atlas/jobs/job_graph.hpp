@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <atlas/jobs/job_result.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -20,6 +22,8 @@ namespace detail
 /// @brief Retained immutable graph topology plus synchronized execution results and aggregate
 /// completion.
 struct graph_state;
+/// @brief Internal result retaining an optional legacy exception.
+struct job_cause;
 } // namespace detail
 
 /// @brief Graph-builder-local identity; default and foreign IDs cannot name accepted nodes.
@@ -29,6 +33,12 @@ class job_id
     /// @brief Create an empty builder-local node ID; graph operations reject it until assigned by
     /// add.
     job_id() = default;
+
+    /// @brief One-based identity within the graph builder, or zero for an empty ID.
+    [[nodiscard]] std::uint64_t id() const noexcept
+    {
+        return owner_ ? index_ + 1 : 0;
+    }
 
   private:
     friend class job_graph;
@@ -69,6 +79,15 @@ class graph_error : public std::runtime_error
     /// @param job_name Diagnostic name associated with the stable failure cause.
     /// @param cause Original failure retained without replacing its exception identity.
     graph_error(std::string job_name, const std::exception_ptr& cause);
+    /// @brief Translate a terminal cause for an exception-based coordinator.
+    graph_error(std::string job_name, const detail::job_cause& cause);
+
+    /// @brief The original typed failure, including its scheduler-assigned identity.
+    [[nodiscard]] const job_failure& failure() const noexcept
+    {
+        return failure_;
+    }
+
     /// @brief Return the stable job name associated with this failure wrapper.
     [[nodiscard]] const std::string& job_name() const noexcept;
     /// @brief Return the original exception retained by the named failure wrapper.
@@ -79,6 +98,7 @@ class graph_error : public std::runtime_error
     std::string job_name_;
     /// @brief Original exception retained by the named failure wrapper.
     std::exception_ptr cause_;
+    job_failure failure_{job_errc::legacy_exception}; ///< Preserved numeric cause.
 };
 
 /// @brief Retained sealed-graph execution state for per-node status and original failures.
@@ -93,6 +113,8 @@ class graph_handle
     ///
     /// @param job Handle/ID belonging to this runtime or graph builder.
     [[nodiscard]] job_status status(const job_id& job) const;
+    /// @brief Read a terminal result or report an invalid or unfinished node without waiting.
+    [[nodiscard]] job_result outcome(const job_id& job) const;
     /// Only directly failed callbacks have an exception; skipped jobs have none.
     [[nodiscard]] std::exception_ptr exception(const job_id& job) const;
 
@@ -133,7 +155,7 @@ class job_graph
     /// UTF-8.
     /// @param callback User work retained by the graph/legacy submission; it must terminate without
     /// worker-side waits.
-    job_id add(std::string name, std::function<void()> callback);
+    job_id add(std::string name, job_callback callback);
     /// Repeated edges are harmless. Foreign/default IDs are rejected immediately.
     void precedes(const job_id& prerequisite, const job_id& dependent);
 

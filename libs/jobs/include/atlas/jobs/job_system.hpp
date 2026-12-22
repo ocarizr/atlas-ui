@@ -84,6 +84,7 @@ class job_handle
 
     /// @brief Retained legacy completion state, independently observable by coordinator waits.
     std::shared_future<void> completion_;
+    std::shared_ptr<detail::job_cause> cause_; ///< Published before signaling completion.
     /// @brief Identity used to reject handles from a different runtime or graph builder.
     std::weak_ptr<const void> owner_;
 };
@@ -167,7 +168,7 @@ class job_system
     ///
     /// @param job Nonempty callback; legacy callbacks may own captures and have no job context.
     /// @throws job_capacity_exceeded One result/task record does not fit; no callback is published.
-    job_handle submit(std::function<void()> job);
+    job_handle submit(job_callback job);
     /// @brief Return a non-owning client of the existing pool without creating worker threads.
     [[nodiscard]] job_dispatcher dispatcher() const;
     /// @brief Reserve, validate and snapshot the entire graph before publishing any work.
@@ -182,6 +183,10 @@ class job_system
     ///
     /// @param graph Coordinator-built topology snapshotted before work publication.
     void wait(const graph_handle& graph) const;
+    /// @brief Wait from a coordinator without rethrowing the independent callback failure.
+    [[nodiscard]] job_result wait_result(const job_handle& job) const;
+    /// @brief Wait for every node and return the stable graph cause without rethrowing it.
+    [[nodiscard]] job_result wait_result(const graph_handle& graph) const;
     /// @brief Wait for accepted work and observer delivery to drain; concurrent producers may
     /// submit afterward.
     /// Bounded mode also drains dispatch storage cleanup. Retained result/marker owners can
