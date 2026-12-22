@@ -1,4 +1,4 @@
-add_executable(atlas_memory_tests resource_tests.cpp concurrency_tests.cpp)
+add_executable(atlas_memory_tests resource_tests.cpp concurrency_tests.cpp reservation_tests.cpp)
 target_link_libraries(atlas_memory_tests PRIVATE atlas::memory GTest::gtest_main)
 atlas_configure_test(atlas_memory_tests)
 target_compile_definitions(atlas_memory_tests PRIVATE ATLAS_EXPECTED_MEMORY_BACKEND="${atlas_memory_backend}")

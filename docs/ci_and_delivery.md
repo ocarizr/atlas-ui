@@ -69,10 +69,11 @@ flowchart LR
   plan --> transport[gRPC / Protobuf product]
   plan --> content[Content / logging product]
   plan --> allocator[Memory product]
-  allocator --> memory[PMR memory library]
+  allocator --> memory[Memory library]
   testing --> memory
   testing --> jobs
   testing --> result
+  result --> memory
   result --> localization
   localization --> ui_text[UI text]
   ui_text --> editor
@@ -85,6 +86,7 @@ flowchart LR
   content --> application
   memory --> application
   memory --> memory_integration[Memory consumer checks]
+  diagnostics --> memory_integration
   streaming --> memory_integration
   application --> game
   application --> editor

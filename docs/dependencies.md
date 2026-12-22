@@ -24,6 +24,10 @@ compiled-product identity checks.
 
 The manifest uses vcpkg's required JSON format, an exception for tool-owned configuration. Application content remains XML and application configuration remains YAML.
 
+Use the [dependency compatibility matrix](dependency_compatibility.md) when
+changing a port, a compiler mode or an adapter's failure contract. It identifies
+which calls need exception handling and how to exercise their failure paths.
+
 | Capability | Dependency / CMake target |
 | --- | --- |
 | ECS | EnTT / `EnTT::EnTT` |

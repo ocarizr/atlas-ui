@@ -219,7 +219,7 @@ files independently. Embedded projects retain their own build policy.
 
 | Target or owner | Why existing sites remain | Removal step |
 | --- | --- | --- |
-| Asset catalog, diagnostics and memory | Validation, allocation and vendor failures cross APIs | Establish typed errors and allocation policy first |
+| Asset catalog, diagnostics and memory | Validation, PMR and vendor adapters still throw | Use typed errors, [bounded reservations](../libs/memory/README.md#recoverable-reservations) and [emergency reporting](../libs/diagnostics/README.md#emergency-memory-reports) before publishing state |
 | Jobs and jobs diagnostics | Workers transport failure to waiters | Preserve completion, ordering and cleanup with explicit results |
 | Streaming, bundles and asset crypto | Partial reads and rejected content require rollback | Propagate read and validation results through consumers |
 | Window, render host and renderer family | Native calls can fail during frame or device transitions | Prove resource release and frame recovery on each failure |
@@ -229,8 +229,10 @@ files independently. Embedded projects retain their own build policy.
 
 ### Compatibility checks
 
-After building the selected components, use separate filters. CI runs each
-selected label with empty discovery treated as an error.
+The [dependency matrix](dependency_compatibility.md) identifies the checks and
+remaining risks for each adapter. After building the selected components, use
+separate filters. CI runs each selected label with empty discovery treated as
+an error.
 
 ```powershell
 ctest --preset windows-debug -L '^compatibility-' --no-tests=error

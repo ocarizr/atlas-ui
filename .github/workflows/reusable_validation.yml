@@ -104,6 +104,7 @@ jobs:
   memory:
     needs:
     - plan
+    - result
     - vendor-testing
     - vendor-memory
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'memory') }}
@@ -117,6 +118,7 @@ jobs:
   memory-integration:
     needs:
     - plan
+    - diagnostics
     - vendor-ipc
     - vendor-testing
     - vendor-memory

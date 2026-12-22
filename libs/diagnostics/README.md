@@ -5,6 +5,40 @@ Public headers expose standard C++ types only. spdlog and yaml-cpp are private
 implementation dependencies; no Atlas application, jobs, storage or Windows SDK
 dependency is required.
 
+## Emergency memory reports
+
+Use `<atlas/diagnostics/emergency.hpp>` for memory failures. The application
+provides exclusive storage before starting producers. `emergency_log::report`
+copies a caller-defined numeric cause, byte count and alignment into that storage
+without allocation, formatting, I/O, output callbacks or waiting for a lock.
+It works independently of the ordinary logger and profiling configuration.
+
+```cpp
+atlas::diagnostics::memory_failure records[8]{};
+atlas::diagnostics::emergency_log failures{records};
+// At the boundary handling a failed reservation
+if (const auto* error = attempt.error_if())
+{
+    (void)failures.report({static_cast<std::uint32_t>(error->code),
+                           error->requested_bytes, error->alignment});
+    return outcome::failure(*error);
+}
+```
+
+Empty storage disables reporting. Disabled, full, closed and contended reports
+return false and increment `statistics().dropped`. Earlier records stay intact.
+After recovery a coordinator can `drain(output)` into an `emergency_output`.
+The sink accepts a copy and must report failure by returning false from its
+`noexcept` method. Each refused record increments `sink_failures`. Drain
+attempts every record once in order and frees the batch even after refusal.
+It returns false on any refusal or if busy, in which case no drain starts.
+Reporting or draining recursively on that log cannot enter the output again.
+Only deferred output may use an allocating profiler after recovery.
+
+`shutdown()` closes admission and retains pending records. Stop and join all
+producers before the final drain. Keep storage and the log alive through all
+calls. Destruction does no I/O. A fatal process failure may prevent export.
+
 ## Metrics
 
 Metrics are aggregated numeric series, separate from logs and profiler counter

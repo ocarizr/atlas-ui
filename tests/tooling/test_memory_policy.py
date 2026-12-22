@@ -64,9 +64,9 @@ def test_memory_producer_is_independent_of_jobs_streaming_and_grpc():
     """Only consumer integration checks need the job and streaming products."""
     configuration = read_yaml(ROOT / ".ci/components.yaml")
     producer = plan_components(configuration, {"memory"})
-    assert producer["components"] == ["memory"]
+    assert producer["components"] == ["memory", "result"]
     assert producer["groups"] == ["memory", "testing"]
-    assert producer["prerequisites"]["memory"] == []
+    assert producer["prerequisites"]["memory"] == ["result"]
     consumers = plan_components(configuration, {"memory-integration"})
     assert consumers["prerequisites"]["memory-integration"] == [
         "asset-catalog",
@@ -77,6 +77,7 @@ def test_memory_producer_is_independent_of_jobs_streaming_and_grpc():
         "jobs-diagnostics",
         "memory",
         "renderer",
+        "result",
         "streaming",
         "window",
     ]
