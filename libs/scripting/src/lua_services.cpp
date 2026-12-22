@@ -4,20 +4,16 @@
 
 namespace atlas::scripting::detail
 {
-/// @brief Preserve the original project exception across protected Lua error conversion.
+/// @brief No project frame or result remains live when Lua starts unwinding.
 int lua_vm::service_native(lua_State* state)
 {
-    auto& self = **static_cast<lua_vm**>(lua_getextraspace(state));
-    try
-    {
-        return self.call_service();
-    }
-    catch (const std::exception&)
-    {
-        self.host_error = std::current_exception();
-    }
-
-    return luaL_error(state, "synchronous service failed");
+    return invoke_callback(
+        state,
+        [](lua_vm& self)
+        {
+            return self.call_service();
+        },
+        "synchronous service failed");
 }
 
 /// @brief Execution is bounded, synchronous and restricted to owned scalar protocols.
@@ -40,8 +36,21 @@ int lua_vm::call_service()
     }
 
     validate_values(arguments, limits.max_text_bytes);
-    const auto result = bindings->service(name, arguments);
+    auto response = bindings->service(name, arguments);
+    if (const auto* failure = response.error_if())
+    {
+        fault = script_failure{script_error::service, *failure};
+        return -1;
+    }
+
+    const auto& result = *response.value_if();
     validate_values(result, limits.max_text_bytes);
+    if (!lua_checkstack(state, static_cast<int>(result.size())))
+    {
+        fault = script_failure{script_error::memory};
+        return -1;
+    }
+
     for (const auto& value : result)
     {
         push(value);

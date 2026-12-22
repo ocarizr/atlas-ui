@@ -18,8 +18,8 @@ def test_mvvm_content_remains_independent_of_ui_and_graphics():
     """XML and codegen do not introduce graphical, IPC or executor dependencies."""
     configuration = read_yaml(".ci/components.yaml")
     plan = plan_components(configuration, {"mvvm-content"})
-    assert plan["components"] == ["diagnostics", "mvvm", "mvvm-content"]
-    assert plan["prerequisites"]["mvvm-content"] == ["diagnostics", "mvvm"]
+    assert plan["components"] == ["diagnostics", "mvvm", "mvvm-content", "result"]
+    assert plan["prerequisites"]["mvvm-content"] == ["diagnostics", "mvvm", "result"]
     assert plan["groups"] == ["content", "testing"]
 
 

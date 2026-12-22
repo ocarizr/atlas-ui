@@ -58,6 +58,22 @@ void domain::install_event_routes(session& behavior, const behavior_spec& spec, 
 /// @brief Append a logical context while sharing the domain's single physical interpreter.
 instance_handle domain::create(behavior_spec spec)
 {
+    return create_candidate(std::move(spec), nullptr);
+}
+
+/// @brief Carry the caller-owned failure through construction of the shared interpreter.
+script_result<instance_handle> domain::try_create(const behavior_spec& spec) noexcept
+{
+    return detail::checked_operation<instance_handle>(
+        [&](detail::failure_slot failure)
+        {
+            return create_candidate(spec, failure);
+        });
+}
+
+/// @brief Reserve a generation only after its environment and source have loaded.
+instance_handle domain::create_candidate(behavior_spec spec, detail::failure_slot failure)
+{
     impl_->check();
     const auto context = impl_->contexts.find(spec.context);
     const auto source = impl_->sources->find(spec.source);
@@ -73,13 +89,19 @@ instance_handle domain::create(behavior_spec spec)
                                               impl_->destinations, impl_->script_diagnostics);
     if (!impl_->interpreter)
     {
-        impl_->interpreter = std::make_shared<detail::lua_host>(impl_->limits, impl_->memory);
+        impl_->interpreter =
+            std::make_shared<detail::lua_host>(impl_->limits, impl_->memory, failure);
     }
 
     behavior->impl_->interpreter = impl_->interpreter;
     behavior->impl_->script_owner = {impl_->identity, impl_->sequence + 1, 0};
     behavior->impl_->bindings = impl_->snapshot();
-    behavior->load(source->second->text, source->second->source_name);
+    behavior->load_candidate(source->second->text, source->second->source_name, failure);
+    if (failure && *failure)
+    {
+        return {};
+    }
+
     install_event_routes(*behavior, spec, true);
     if (impl_->frame)
     {
@@ -93,6 +115,22 @@ instance_handle domain::create(behavior_spec spec)
 
 /// @brief Publish a new generation only after its source has loaded successfully.
 instance_handle domain::reload(instance_handle instance)
+{
+    return reload_candidate(instance, nullptr);
+}
+
+/// @brief Invalid handles and failed candidate loads do not retire the current behavior.
+script_result<instance_handle> domain::try_reload(instance_handle instance) noexcept
+{
+    return detail::checked_operation<instance_handle>(
+        [&](detail::failure_slot failure)
+        {
+            return reload_candidate(instance, failure);
+        });
+}
+
+/// @brief Stage the full generation before transferring its registration.
+instance_handle domain::reload_candidate(instance_handle instance, detail::failure_slot failure)
 {
     impl_->check();
     auto& entry = impl_->get(instance);
@@ -110,7 +148,12 @@ instance_handle domain::reload(instance_handle instance)
     candidate->impl_->script_owner = {instance.domain, instance.sequence, instance.generation};
     candidate->impl_->bindings = impl_->snapshot();
     candidate->impl_->sequence = entry.behavior->impl_->sequence;
-    candidate->load(source->text, source->source_name);
+    candidate->load_candidate(source->text, source->source_name, failure);
+    if (failure && *failure)
+    {
+        return {};
+    }
+
     install_event_routes(*candidate, entry.spec, entry.enabled);
     if (impl_->frame && entry.enabled)
     {

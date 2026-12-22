@@ -6,6 +6,66 @@
 
 namespace atlas::mvvm
 {
+/// @brief Validate Unicode scalar sequences without replacement or locale-dependent decoding.
+std::optional<std::size_t> invalid_text_byte(std::string_view text) noexcept
+{
+    for (std::size_t i = 0; i < text.size();)
+    {
+        const auto start = i;
+        const auto first = static_cast<unsigned char>(text[i++]);
+        std::uint32_t point = first;
+        unsigned remaining = 0;
+        std::uint32_t minimum = 0;
+        if (first >= 0xc2 && first <= 0xdf)
+        {
+            point = first & 0x1fU;
+            remaining = 1;
+            minimum = 0x80;
+        }
+        else if (first >= 0xe0 && first <= 0xef)
+        {
+            point = first & 0xfU;
+            remaining = 2;
+            minimum = 0x800;
+        }
+        else if (first >= 0xf0 && first <= 0xf4)
+        {
+            point = first & 7U;
+            remaining = 3;
+            minimum = 0x10000;
+        }
+        else if (first >= 0x80)
+        {
+            return start;
+        }
+
+        if (remaining > text.size() - i)
+        {
+            return start;
+        }
+
+        while (remaining--)
+        {
+            const auto c = static_cast<unsigned char>(text[i++]);
+            if ((c & 0xc0U) != 0x80U)
+            {
+                return i - 1;
+            }
+
+            point = (point << 6U) | (c & 0x3fU);
+        }
+
+        if (point < minimum || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ||
+            (point < 32 && point != 9 && point != 10 && point != 13) || point == 0xfffe ||
+            point == 0xffff)
+        {
+            return start;
+        }
+    }
+
+    return std::nullopt;
+}
+
 /// @brief Validate borrowed content without copying it into a runtime value.
 void validate_text(std::string_view text, std::size_t max_bytes)
 {
@@ -62,60 +122,12 @@ void validate_name(std::string_view name)
     }
 }
 
-/// @brief Validate Unicode scalar sequences without replacement or locale-dependent decoding.
+/// @brief Reject any encoding or scalar outside the shared UTF-8/XML contract.
 void validate_utf8(std::string_view text)
 {
-    for (std::size_t i = 0; i < text.size();)
+    if (invalid_text_byte(text))
     {
-        const auto first = static_cast<unsigned char>(text[i++]);
-        std::uint32_t point = first;
-        unsigned remaining = 0;
-        std::uint32_t minimum = 0;
-        if (first >= 0xc2 && first <= 0xdf)
-        {
-            point = first & 0x1fU;
-            remaining = 1;
-            minimum = 0x80;
-        }
-        else if (first >= 0xe0 && first <= 0xef)
-        {
-            point = first & 0xfU;
-            remaining = 2;
-            minimum = 0x800;
-        }
-        else if (first >= 0xf0 && first <= 0xf4)
-        {
-            point = first & 7U;
-            remaining = 3;
-            minimum = 0x10000;
-        }
-        else if (first >= 0x80)
-        {
-            throw std::invalid_argument("invalid MVVM UTF-8");
-        }
-
-        if (remaining > text.size() - i)
-        {
-            throw std::invalid_argument("truncated MVVM UTF-8");
-        }
-
-        while (remaining--)
-        {
-            const auto c = static_cast<unsigned char>(text[i++]);
-            if ((c & 0xc0U) != 0x80U)
-            {
-                throw std::invalid_argument("invalid MVVM UTF-8 continuation");
-            }
-
-            point = (point << 6U) | (c & 0x3fU);
-        }
-
-        if (point < minimum || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ||
-            (point < 32 && point != 9 && point != 10 && point != 13) || point == 0xfffe ||
-            point == 0xffff)
-        {
-            throw std::invalid_argument("MVVM text contains an invalid XML Unicode scalar");
-        }
+        throw std::invalid_argument("invalid MVVM UTF-8");
     }
 }
 

@@ -76,7 +76,7 @@ class synchronous_service
 {
   public:
     virtual ~synchronous_service() = default; ///< Release on the owner after instance retirement.
-    virtual std::vector<mvvm::value>
+    virtual service_result
     invoke(std::span<const mvvm::value>
                arguments) = 0; ///< Return owned scalars; heavy work belongs in requests.
 };
@@ -138,8 +138,12 @@ class domain
     take_callable_results(); ///< Drain ready deterministic prefixes.
     instance_handle
     create(behavior_spec spec); ///< Append one isolated instance in registration order.
+    /// @brief Prepare and publish a new behavior only after successful initialization.
+    script_result<instance_handle> try_create(const behavior_spec& spec) noexcept;
     instance_handle reload(instance_handle instance); ///< Transactional fresh script state; retire
                                                       ///< old handles/results.
+    /// @brief Return the new handle only after successful replacement.
+    script_result<instance_handle> try_reload(instance_handle instance) noexcept;
     void
     remove(instance_handle instance); ///< Retire subscriptions/work and the instance environment.
     void set_enabled(instance_handle instance,
@@ -151,6 +155,12 @@ class domain
          std::span<const mvvm::value_type> result_types = {},
          const result_validator& validate =
              {}); ///< Route one generation-checked event through the Lua director.
+    /// @brief Preserve VM, hook and service causes through the owner admission boundary.
+    script_result<std::vector<mvvm::value>>
+    try_call(instance_handle instance, std::string_view handler,
+             std::span<const mvvm::value> arguments = {},
+             std::span<const mvvm::value_type> result_types = {},
+             const result_validator& validate = {}) noexcept;
     void dispatch(std::string_view handler,
                   std::span<const mvvm::value> arguments =
                       {}); ///< Visit enabled instances in deterministic registration order.
@@ -160,6 +170,8 @@ class domain
     void deliver_results(); ///< Accept ready per-instance ordered prefixes on the coordinator.
     void enqueue(domain_message message); ///< Admit owner-thread ingress for the current frame.
     void deliver_messages(); ///< Dispatch in sequence order, dropping retired/disabled targets.
+    /// @brief Consume a failed message once and leave the unattempted suffix queued.
+    script_result<void> try_deliver_messages() noexcept;
     void attach_debugger(
         instance_handle instance,
         debugger_options options); ///< Debug a selected execution context in this domain.
@@ -170,6 +182,13 @@ class domain
     domain_statistics inspect() const;       ///< Observe aggregate interpreter usage.
     void shutdown(); ///< Idempotently cancel instances; independent domains remain active.
   private:
+    /// @brief Common owner paths use a caller-scoped failure slot for checked operations.
+    instance_handle create_candidate(behavior_spec spec, std::optional<script_failure>* failure);
+    /// @brief Keep the old generation on failed candidate preparation.
+    instance_handle reload_candidate(instance_handle instance,
+                                     std::optional<script_failure>* failure);
+    /// @brief Share the ordered queue cursor between checked and legacy dispatch.
+    void drain_messages(std::optional<script_failure>* failure);
     /// @brief Install or validate the authored subscriptions for a private behavior generation.
     void install_event_routes(session& behavior, const behavior_spec& spec, bool active);
     class impl; ///< Catalog, instance ordering and the shared physical interpreter.

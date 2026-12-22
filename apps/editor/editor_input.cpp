@@ -35,6 +35,7 @@ tool_input_result finish_panels(std::span<std::unique_ptr<tool_panel>* const> pa
                                 const diagnostics::services& sinks)
 {
     tool_input_result result;
+    bool failed = false;
     for (auto* panel : panels)
     {
         try
@@ -50,8 +51,14 @@ tool_input_result finish_panels(std::span<std::unique_ptr<tool_panel>* const> pa
             diagnostics::write(sinks, diagnostics::log_level::warning, "editor.tools",
                                error.what());
             panel->reset();
+            failed = true;
             result.changed = true;
         }
+    }
+
+    if (failed)
+    {
+        result.commands.clear();
     }
 
     return result;
@@ -225,9 +232,9 @@ bool editor_view::impl::select_preview(std::span<const input::event> events)
 }
 
 /// @brief Keep domain leases and failure cleanup inside one bounded serial packet operation.
-bool editor_view::impl::route_packets(std::span<const ui::input_event> packets,
-                                      std::span<ui::input_session* const> views,
-                                      ui::accessibility_frame* accessibility)
+std::optional<bool> editor_view::impl::route_packets(std::span<const ui::input_event> packets,
+                                                     std::span<ui::input_session* const> views,
+                                                     ui::accessibility_frame* accessibility)
 {
     bool changed = false;
     try
@@ -283,7 +290,7 @@ bool editor_view::impl::route_packets(std::span<const ui::input_event> packets,
     {
         diagnostics::write(sinks, diagnostics::log_level::warning, "editor.drag", error.what());
         cancel_drag(drag, sinks);
-        changed = true;
+        return std::nullopt;
     }
 
     return changed;
@@ -298,13 +305,18 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
     const auto previous_focus = workspace_shell ? chrome->focused_action() : std::nullopt;
     std::vector<ui::input_session*> views{&chrome->input()};
     std::vector<std::unique_ptr<tool_panel>*> panels;
+    std::vector<tool_command_phase> phases;
+    // Reserve before opening an input session so cleanup registration cannot fail mid-admission.
+    views.reserve(3);
+    panels.reserve(2);
+    phases.reserve(2);
     bool changed = false;
     const auto admit = [&](std::unique_ptr<tool_panel>& panel)
     {
         try
         {
-            panel->begin_input(!events.empty() ||
-                               (accessibility && !accessibility->requests().empty()));
+            phases.push_back(panel->begin_input(
+                !events.empty() || (accessibility && !accessibility->requests().empty())));
             views.push_back(&panel->input());
             panels.push_back(&panel);
         }
@@ -328,12 +340,24 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
 
     // Native chrome is the topmost control layer over authored tools.
     std::rotate(views.begin(), views.begin() + 1, views.end());
-    changed |= route_packets(packets, views, accessibility);
+    const auto routed = route_packets(packets, views, accessibility);
+    changed |= routed.value_or(true);
 
     std::vector<control_action> commands;
     if (!chrome->input().statistics().failed)
     {
         commands = chrome->finish_input();
+    }
+
+    if (!routed || chrome->input().statistics().failed)
+    {
+        // A shared gesture failed. Retire every participant after releasing the drag lease.
+        for (auto* panel : panels)
+        {
+            panel->reset();
+        }
+
+        return true;
     }
 
     auto result = finish_panels(panels, sinks);

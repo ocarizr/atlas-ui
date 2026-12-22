@@ -132,7 +132,21 @@ External projects/add-ons register `service_definition` signatures and retained
 `synchronous_service` implementations. Domain scripts call
 `native.call(name, ...scalars)`. The boundary validates exact parameter/result
 counts and types, finite values, text bounds and the per-handler service-call
-budget. Original C++ exceptions propagate through Lua. Services execute on the
+budget. Implementations return `service_result` with owned scalars or a
+`service_error`. An unexpected implementation exception is translated to
+`failed` before control returns to the VM. Checked calls distinguish that
+service failure from script, instruction, memory and host errors. Legacy
+callers receive a runtime error for a service rejection. Rebuild all
+implementations when adopting this interface.
+
+The editor opens command authority for one routed input phase. A project tool
+can request editing actions. Only the installed shell can request document
+lifecycle actions. A refused command or an attempt to exceed 32 commands
+closes the mailbox and discards its entire batch. Each panel retains a cleanup
+guard across shared routing, including exits before model synchronization.
+A failed shared gesture retires participating panels after the drag lease ends.
+
+Services execute on the
 coordinator and must be inexpensive; instruction quotas cannot preempt arbitrary
 native code. Their side effects are outside model-demand rollback, so prefer
 validated reads or operations with explicitly defined commit semantics.

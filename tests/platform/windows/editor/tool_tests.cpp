@@ -18,7 +18,7 @@ TEST(editor_tools, ExposesAndInvokesAuthoredShellCommands)
     ui::layout_engine layout{workers.dispatcher()};
     ui::paint_engine paint{workers.dispatcher()};
     (void)shell.paint({0, 0, 960, 540}, layout, paint);
-    shell.begin_input(true);
+    const auto pointer_phase = shell.begin_input(true);
     const auto nodes = shell.input().accessibility_nodes();
     const auto found = std::ranges::find(nodes, "Save", &accessibility::node::name);
     ASSERT_NE(found, nodes.end());
@@ -32,7 +32,7 @@ TEST(editor_tools, ExposesAndInvokesAuthoredShellCommands)
     EXPECT_EQ(result.commands.front().kind, control_kind::save);
     shell.region_visible("inspector_controls", false);
     (void)shell.paint({0, 0, 960, 540}, layout, paint);
-    shell.begin_input(true);
+    const auto keyboard_phase = shell.begin_input(true);
     const auto hidden = shell.input().accessibility_nodes();
     EXPECT_EQ(std::ranges::find(hidden, "+ Width", &accessibility::node::name), hidden.end());
     const auto save = std::ranges::find(hidden, "Save", &accessibility::node::name);

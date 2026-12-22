@@ -202,9 +202,10 @@ class editor_view::impl
     std::shared_ptr<const editor_frame> presentation(); ///< Shared base plus small drag feedback.
     bool dispatch(std::span<const input::event> events,
                   ui::accessibility_frame* accessibility = nullptr); ///< Serial Lua and host input.
-    bool route_packets(std::span<const ui::input_event> packets,
-                       std::span<ui::input_session* const> views,
-                       ui::accessibility_frame* accessibility); ///< Window-domain dispatch/cleanup.
+    std::optional<bool>
+    route_packets(std::span<const ui::input_event> packets,
+                  std::span<ui::input_session* const> views,
+                  ui::accessibility_frame* accessibility); ///< Window-domain dispatch/cleanup.
     generation_inspector generation_fields; ///< Staged homogeneous generation settings.
     designer_authoring designer;            ///< Designer commands and owner-scoped drafts.
     std::optional<input::device_identity> preview_press; ///< Pointer gesture inside the Designer.

@@ -62,10 +62,10 @@ components:
     - tools/lua_api/**
     - libs/platform/windows/scripting/**
     - tests/platform/windows/scripting/**
-    depends_on: [mvvm]
+    depends_on: [mvvm, result]
     build_targets: [atlas_scripting, atlas_scripting_tests, atlas_scripting_debug_tests, atlas_lua_debug_host, atlas_lua_behavior_tests, atlas_scripting_benchmark]
     test_labels: [scripting, compatibility-lua]
-    build_requires: [mvvm]
+    build_requires: [mvvm, result]
     vendors: [testing, content]
   ui-scripting:
     paths:
@@ -250,6 +250,7 @@ components:
     - tests/mvvm_content/**
     depends_on:
     - mvvm
+    - result
     build_targets:
     - atlas_mvvm_content
     - atlas_mvvm_content_tests
@@ -258,6 +259,7 @@ components:
     - mvvm-content
     build_requires:
     - mvvm
+    - result
     vendors:
     - testing
     - content

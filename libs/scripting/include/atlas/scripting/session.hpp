@@ -4,13 +4,46 @@
  */
 #pragma once
 #include <atlas/mvvm/view_model.hpp>
+#include <atlas/result/result.hpp>
 #include <atlas/scripting/debugger.hpp>
 #include <atlas/scripting/diagnostics.hpp>
 #include <functional>
+#include <optional>
 #include <stop_token>
 
 namespace atlas::scripting
 {
+/// @brief Stable application errors without borrowed diagnostic text or VM references.
+enum class service_error : std::uint8_t
+{
+    rejected,    ///< Invalid operation or missing authority.
+    unavailable, ///< Required application capability is offline.
+    capacity,    ///< The bounded application mailbox cannot accept another operation.
+    failed       ///< Unexpected implementation failure.
+};
+
+/// @brief Distinct causes selected by the protected boundary, independent of Lua error text.
+enum class script_error : std::uint8_t
+{
+    host,              ///< Invalid input, owner, lifecycle, binding or admission failure.
+    lua,               ///< Script compilation or execution failed.
+    instruction_limit, ///< The owned instruction hook exhausted the budget.
+    memory,            ///< Lua could not allocate interpreter storage.
+    service            ///< A synchronous project capability failed.
+};
+
+/// @brief Allocation-free cause copied before restoring the shared interpreter.
+struct script_failure
+{
+    script_error code = script_error::host;        ///< Primary origin.
+    service_error service = service_error::failed; ///< Meaningful only for a service failure.
+};
+
+/// @brief Checked owner operations own their successful payload or a bounded failure.
+template <class T> using script_result = atlas::result<T, script_failure>;
+/// @brief A service returns only owned scalar values or an explicit application error.
+using service_result = atlas::result<std::vector<mvvm::value>, service_error>;
+
 /// @brief Validate returned protocol values before any script demands are admitted; throw to
 /// reject.
 using result_validator = std::function<void(std::span<const mvvm::value>)>;
@@ -79,6 +112,9 @@ class session
     session& operator=(const session&) = delete; ///< No mutable VM aliases.
     void load(std::string_view source,
               std::string_view source_name = "behavior"); ///< Named text load.
+    /// @brief On failure the previous generation retains all work and subscriptions.
+    script_result<void> try_load(std::string_view source,
+                                 std::string_view source_name = "behavior") noexcept;
     static bool
     debugger_available() noexcept; ///< Compiled development capability; false in shipping.
     void attach_debugger(debugger_options options); ///< Attach after load, outside frame callbacks.
@@ -89,7 +125,11 @@ class session
                                   std::span<const mvvm::value> arguments = {},
                                   std::span<const mvvm::value_type> result_types = {},
                                   const result_validator& validate = {});
-    ///< Missing handlers are optional; successful calls atomically admit model demands.
+    /// @brief Run a producer with typed failure reporting and the same admission rules.
+    script_result<std::vector<mvvm::value>>
+    try_call(std::string_view handler, std::span<const mvvm::value> arguments = {},
+             std::span<const mvvm::value_type> result_types = {},
+             const result_validator& validate = {}) noexcept;
     std::uint64_t watch(mvvm::field_handle field, std::string_view handler); ///< Compile observer.
     std::uint64_t watch(mvvm::action_handle action,
                         std::string_view handler);                           ///< Compile observer.
@@ -101,6 +141,9 @@ class session
     void shutdown();            ///< Idempotent cancellation; no script execution or worker join.
     statistics inspect() const; ///< Owner-only observations.
   private:
+    /// @brief Share candidate preparation with throwing callers and domain reload.
+    void load_candidate(std::string_view source, std::string_view source_name,
+                        std::optional<script_failure>* failure);
     friend class domain; ///< Domain composition shares the physical interpreter, not public Lua
                          ///< state.
     class impl; ///< Private Lua C++ linkage, protected trampoline and serial command staging.

@@ -156,6 +156,8 @@ def test_result_selects_jobs_graphics_and_other_consumers(configuration):
         "localization",
         "memory",
         "memory-integration",
+        "mvvm-content",
+        "scripting",
         "renderer",
         "render-host",
         "renderer-readiness",
@@ -165,7 +167,7 @@ def test_result_selects_jobs_graphics_and_other_consumers(configuration):
         "ui-text",
         "editor",
     }
-    for component in ("renderer", "render-host", "renderer-content"):
+    for component in ("renderer", "render-host", "renderer-content", "scripting", "mvvm-content"):
         assert "result" in plan_components(configuration, {component})["prerequisites"][component]
     assert plan_components(configuration, {"localization"})["prerequisites"]["localization"] == [
         "diagnostics",

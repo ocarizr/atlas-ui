@@ -104,20 +104,13 @@ mvvm::value lua_vm::read(int index)
 /// @brief Convert native exceptions into protected errors while retaining their original type.
 int lua_vm::native(lua_State* state)
 {
-    auto& self = **static_cast<lua_vm**>(lua_getextraspace(state));
-    try
-    {
-        return self.invoke_native(static_cast<int>(lua_tointeger(state, lua_upvalueindex(1))));
-    }
-    catch (const std::exception&)
-    {
-        if (!self.host_error)
+    return invoke_callback(
+        state,
+        [](lua_vm& self)
         {
-            self.host_error = std::current_exception();
-        }
-    }
-
-    return luaL_error(state, "model binding failed");
+            return self.invoke_native(self.callback_code());
+        },
+        "model binding failed");
 }
 
 /// @brief Names resolve only when requested; returned integers preserve slot namespaces.

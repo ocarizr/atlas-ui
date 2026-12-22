@@ -171,6 +171,7 @@ jobs:
     - vendor-testing
     - vendor-content
     - mvvm
+    - result
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'mvvm-content') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
@@ -180,7 +181,7 @@ jobs:
       keys: ${{ needs.plan.outputs.keys }}
       upstream: ${{ toJSON(needs) }}
   scripting:
-    needs: [plan, vendor-testing, vendor-content, mvvm]
+    needs: [plan, vendor-testing, vendor-content, mvvm, result]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'scripting') }}
     uses: ./.github/workflows/reusable_build.yml
     with:

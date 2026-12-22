@@ -42,6 +42,22 @@ void domain::enqueue(domain_message message)
 /// @brief Consume attempted events once; retirement after admission cannot target a new generation.
 void domain::deliver_messages()
 {
+    drain_messages(nullptr);
+}
+
+/// @brief Expose the first failed delivery without replaying any attempted messages.
+script_result<void> domain::try_deliver_messages() noexcept
+{
+    return detail::checked_operation<void>(
+        [&](detail::failure_slot failure)
+        {
+            drain_messages(failure);
+        });
+}
+
+/// @brief Consume the attempted prefix in both checked and legacy modes.
+void domain::drain_messages(detail::failure_slot failure)
+{
     impl_->check();
     const detail::busy_guard guard{impl_->busy};
     const diagnostics::operation_scope scope{impl_->destinations,
@@ -62,7 +78,11 @@ void domain::deliver_messages()
             continue;
         }
 
-        found->behavior->call(message.handler, message.arguments);
+        found->behavior->impl_->call(message.handler, message.arguments, 0, {}, {}, failure);
+        if (failure && *failure)
+        {
+            return;
+        }
     }
 
     impl_->messages.clear();

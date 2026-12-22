@@ -10,21 +10,6 @@ int lua_vm::hook_mask() const noexcept
     return LUA_MASKCOUNT | (debugger ? LUA_MASKLINE | LUA_MASKCALL | LUA_MASKRET : 0);
 }
 
-/// @brief Restore globals even after protected initialization fails.
-void lua_vm::restore_debug_globals()
-{
-    if (host->globals != LUA_NOREF)
-    {
-        lua_rawgeti(state, LUA_REGISTRYINDEX, host->globals);
-        lua_rawseti(state, LUA_REGISTRYINDEX, LUA_RIDX_GLOBALS);
-    }
-
-    {
-        lua_rawgeti(state, LUA_REGISTRYINDEX, host->loaded);
-        lua_setfield(state, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
-    }
-}
-
 /// @brief Attach only while quiescent and keep all debugger setup under the protected entry.
 void lua_vm::attach(debugger_options&& options)
 {
@@ -41,23 +26,16 @@ void lua_vm::attach(debugger_options&& options)
     try
     {
         protect();
-        if (host_error)
-        {
-            std::rethrow_exception(host_error);
-        }
-
         if (debugger->connection_failed)
         {
             throw std::runtime_error("Lua debugger listener unavailable on 127.0.0.1; start the "
                                      "selected VS Code debug configuration");
         }
 
-        restore_debug_globals();
         privileged = false;
     }
     catch (...)
     {
-        restore_debug_globals();
         privileged = false;
         detach();
         throw;

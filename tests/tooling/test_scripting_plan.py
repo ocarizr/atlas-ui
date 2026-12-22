@@ -13,8 +13,8 @@ def test_scripting_core_requires_no_ui_renderer_or_jobs():
     """Native jobs communicate through the value mailbox instead of becoming a VM dependency."""
     configuration = read_yaml(".ci/components.yaml")
     plan = plan_components(configuration, {"scripting"})
-    assert plan["components"] == ["diagnostics", "mvvm", "scripting"]
-    assert plan["prerequisites"]["scripting"] == ["diagnostics", "mvvm"]
+    assert plan["components"] == ["diagnostics", "mvvm", "result", "scripting"]
+    assert plan["prerequisites"]["scripting"] == ["diagnostics", "mvvm", "result"]
     assert select_components(configuration, ["libs/scripting/src/session.cpp"]) == {
         "scripting",
         "ui-scripting",

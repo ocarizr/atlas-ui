@@ -9,9 +9,10 @@ namespace atlas::scripting::tests
 class increment_service final : public synchronous_service
 {
   public:
-    std::vector<mvvm::value> invoke(std::span<const mvvm::value> arguments) override
+    service_result invoke(std::span<const mvvm::value> arguments) override
     {
-        return {std::get<std::int64_t>(arguments[0]) + 1};
+        return service_result::success(
+            std::vector<mvvm::value>{std::get<std::int64_t>(arguments[0]) + 1});
     } ///< Return one typed scalar.
 };
 
@@ -21,10 +22,10 @@ class recording_service final : public synchronous_service
   public:
     std::vector<std::int64_t> visits; ///< Observed scalar context order.
 
-    std::vector<mvvm::value> invoke(std::span<const mvvm::value> arguments) override
+    service_result invoke(std::span<const mvvm::value> arguments) override
     {
         visits.push_back(std::get<std::int64_t>(arguments[0]));
-        return {};
+        return service_result::success();
     } ///< No simulation work.
 };
 
@@ -57,7 +58,7 @@ TEST(script_domain_services, DirectorDispatchPreservesRegistrationOrder)
     EXPECT_EQ(recorder->visits, (std::vector<std::int64_t>{2, 1}));
 }
 
-/// @brief Preserve a distinct project-defined error across the Lua C++ boundary.
+/// @brief An unexpected project exception must end before returning to the Lua stack.
 class project_failure : public std::runtime_error
 {
   public:
@@ -72,7 +73,7 @@ class failing_service final : public synchronous_service
   public:
     domain* runtime = nullptr; ///< Borrow only while the owning test/domain is alive.
 
-    std::vector<mvvm::value> invoke(std::span<const mvvm::value>) override
+    service_result invoke(std::span<const mvvm::value>) override
     {
         if (runtime)
         {
@@ -83,7 +84,7 @@ class failing_service final : public synchronous_service
     } ///< Reentry must fail before reaching another Lua instance.
 };
 
-/// @brief Host failures keep their original type and cannot publish earlier staged model writes.
+/// @brief Unexpected native faults and forbidden reentry cannot publish staged model writes.
 TEST(script_domain_services, NativeErrorsAndReentryPreserveProducerRollback)
 {
     auto model =
@@ -98,11 +99,17 @@ TEST(script_domain_services, NativeErrorsAndReentryPreserveProducerRollback)
     auto instance = ui.create({"main", "hud"});
     model->begin_frame(1);
     ui.begin_frame(1);
-    EXPECT_THROW(ui.call(instance, "tick"), project_failure);
+    const auto failed = ui.try_call(instance, "tick");
+    ASSERT_NE(failed.error_if(), nullptr);
+    EXPECT_EQ(failed.error_if()->code, script_error::service);
+    EXPECT_EQ(failed.error_if()->service, service_error::failed);
     EXPECT_EQ(model->inspect().commands, 0);
     instance = ui.reload(instance);
     service->runtime = &ui;
-    EXPECT_THROW(ui.call(instance, "tick"), std::logic_error);
+    const auto reentered = ui.try_call(instance, "tick");
+    ASSERT_NE(reentered.error_if(), nullptr);
+    EXPECT_EQ(reentered.error_if()->code, script_error::service);
+    EXPECT_EQ(reentered.error_if()->service, service_error::failed);
     EXPECT_EQ(model->inspect().commands, 0);
 }
 

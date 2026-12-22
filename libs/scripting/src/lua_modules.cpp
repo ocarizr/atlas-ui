@@ -9,17 +9,13 @@ namespace atlas::scripting::detail
 /// @brief Keep original project/catalog failures across protected Lua error conversion.
 int lua_vm::module_native(lua_State* state)
 {
-    auto& self = **static_cast<lua_vm**>(lua_getextraspace(state));
-    try
-    {
-        return self.load_module();
-    }
-    catch (const std::exception&)
-    {
-        self.host_error = std::current_exception();
-    }
-
-    return luaL_error(state, "catalog module failed");
+    return invoke_callback(
+        state,
+        [](lua_vm& self)
+        {
+            return self.load_module();
+        },
+        "catalog module failed");
 }
 
 /// @brief Cache only within this instance and reject recursive or excessively deep imports.
