@@ -93,6 +93,21 @@ TEST_P(callback_outcome_tests, complete_is_unconditional_and_specific_listeners_
                             [](job_context&, const task_handle& result, input& data)
                             {
                                 EXPECT_EQ(result.status(), data.expected);
+                                const auto outcome = result.outcome();
+                                if (data.expected == job_status::succeeded)
+                                {
+                                    EXPECT_TRUE(outcome.has_value());
+                                }
+                                else
+                                {
+                                    ASSERT_NE(outcome.error_if(), nullptr);
+                                    EXPECT_EQ(outcome.error_if()->code,
+                                              data.expected == job_status::cancelled
+                                                  ? job_errc::cancelled
+                                                  : job_errc::legacy_exception);
+                                    EXPECT_NE(outcome.error_if()->origin, 0U);
+                                }
+
                                 ++*data.count;
                             });
     }

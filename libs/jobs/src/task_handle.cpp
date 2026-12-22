@@ -18,9 +18,7 @@ void rethrow_task_failure(const std::shared_ptr<detail::task_state>& task)
 {
     if (task->outcome)
     {
-        const auto& source = task->outcome == task->own_error ? task
-                             : task->failure_source           ? task->failure_source
-                                                              : task;
+        const auto& source = task->failure_source ? task->failure_source : task;
         throw job_error{source->name, task->outcome};
     }
 }
@@ -71,7 +69,12 @@ std::string_view task_handle::name() const
 /// results.
 std::exception_ptr task_handle::exception() const
 {
-    return ready() ? state_->outcome : std::exception_ptr{};
+    if (!ready())
+    {
+        return {};
+    }
+
+    return state_->outcome.error;
 }
 
 /// @brief Wait only from a coordinator, publish task effects and rethrow the recorded failure.
@@ -79,12 +82,45 @@ void task_handle::wait() const
 {
     detail::require_coordinator();
     validate();
+    rethrow_task_failure(wait_until_ready());
+}
+
+/// @brief Wait without translating task errors into exceptions.
+job_result task_handle::wait_result() const
+{
+    detail::require_coordinator();
+    if (!state_)
+    {
+        return job_result::failure(job_failure{job_errc::invalid_handle});
+    }
+
+    return wait_until_ready()->outcome.result();
+}
+
+/// @brief Only a terminal acquire permits reading the immutable result.
+job_result task_handle::outcome() const noexcept
+{
+    if (!state_)
+    {
+        return job_result::failure(job_failure{job_errc::invalid_handle});
+    }
+
+    if (!detail::terminal(state_->status.load(std::memory_order_acquire)))
+    {
+        return job_result::failure(job_failure{job_errc::not_ready});
+    }
+
+    return state_->outcome.result();
+}
+
+/// @brief Pump the coordinator's mailbox until terminal publication.
+std::shared_ptr<detail::task_state> task_handle::wait_until_ready() const
+{
     // Terminal publication already releases the payload and makes result fields
     // visible. A completed handle needs neither a pool lock nor a second signal.
     if (ready())
     {
-        rethrow_task_failure(state_);
-        return;
+        return state_;
     }
 
     // Pending waits pump arbitrary origin callbacks. Retain the actual task across
@@ -99,7 +135,7 @@ void task_handle::wait() const
         throw std::logic_error{"Task runtime expired before terminal publication"};
     }
 
-    rethrow_task_failure(task);
+    return task;
 }
 
 /// @brief Return terminal dependency, queue, execution, join and total durations.

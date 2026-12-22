@@ -81,13 +81,22 @@ TEST(integration_tests,
                                     {
                                         FAIL();
                                     });
+    const auto typed = dispatcher.run("refused",
+                                      [](jobs::job_context&) noexcept
+                                      {
+                                          return jobs::job_result::failure(jobs::job_failure{
+                                              jobs::job_errc::callback_failed, 71});
+                                      });
     pool.shutdown();
     EXPECT_THROW(failed.wait(), jobs::job_error);
     EXPECT_EQ(skipped.status(), jobs::job_status::skipped);
     EXPECT_TRUE(log->flush());
     EXPECT_NE(target->content.find("broken"), std::string::npos);
     EXPECT_NE(target->content.find("failed"), std::string::npos);
-    EXPECT_EQ(profile->statistics().recorded, diagnostics::instrumentation_enabled ? 4U : 0U);
+    EXPECT_NE(target->content.find("refused failed"), std::string::npos);
+    EXPECT_NE(target->content.find("origin=" + std::to_string(typed.id()) + " detail=71"),
+              std::string::npos);
+    EXPECT_EQ(profile->statistics().recorded, diagnostics::instrumentation_enabled ? 6U : 0U);
     std::ostringstream trace;
     profile->write_chrome_trace(trace);
     EXPECT_EQ(trace.str().find("\"result\":\"failed\"") != std::string::npos,

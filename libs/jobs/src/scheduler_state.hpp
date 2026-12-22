@@ -73,7 +73,7 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     void run(const std::stop_token& stop, ready_queue& work, std::size_t worker_index);
     /// @brief Publish legacy callback completion and retire user-owned error state outside
     /// scheduler locks.
-    void finish_legacy(ready_queue& retired, const std::exception_ptr& error);
+    void finish_legacy(ready_queue& retired, const job_cause& outcome);
     /// @brief Serialize shutdown, drain accepted work and signal/join persistent workers.
     void drain_and_stop();
     /// @brief Prepare a direct task and publish its prerequisite links as one admission operation.
@@ -99,7 +99,7 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     /// @brief Commit terminal timing/outcome metadata into the task's admitted trace slot.
     void finish_trace(task_state& task, job_status status, task_clock::time_point now);
     /// @brief Execute a task body and preserve its original failure while retiring access guards.
-    std::exception_ptr invoke_task(const std::shared_ptr<task_state>& task);
+    job_cause invoke_task(const std::shared_ptr<task_state>& task);
     /// @brief Run ready work, apply cancellation/failure policy and release its body contribution
     /// to the join.
     void execute_task(const std::shared_ptr<task_state>& task);

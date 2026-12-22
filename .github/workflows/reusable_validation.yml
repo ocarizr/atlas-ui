@@ -92,6 +92,7 @@ jobs:
   jobs:
     needs:
     - plan
+    - result
     - vendor-testing
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'jobs') }}
     uses: ./.github/workflows/reusable_build.yml

@@ -85,7 +85,7 @@ def test_installed_jobs_preserves_consumer_rtti(tmp_path):
         """
 cmake_minimum_required(VERSION 3.25)
 project(consumer LANGUAGES CXX)
-find_package(atlas_jobs CONFIG REQUIRED)
+find_package(atlas_jobs 1.0.0 CONFIG REQUIRED)
 enable_testing()
 foreach(mode default disabled)
     add_executable(${mode} main.cpp)
@@ -115,7 +115,12 @@ int main() {
     int result = 0;
     atlas::jobs::job_system workers{1};
     workers.wait(workers.submit([&] { result = 42; }));
-    return result == 42 ? 0 : 1;
+    const auto task = workers.dispatcher().run("typed", [](atlas::jobs::job_context&) noexcept {
+        return atlas::jobs::job_result::failure(
+            atlas::jobs::job_failure{atlas::jobs::job_errc::callback_failed, 7});
+    });
+    const auto outcome = task.wait_result();
+    return result == 42 && outcome.error_if() && outcome.error_if()->detail == 7 ? 0 : 1;
 }
 """,
         encoding="utf-8",

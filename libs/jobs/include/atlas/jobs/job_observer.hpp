@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include <optional>
 #include <string_view>
 #include <thread>
 
@@ -46,6 +47,8 @@ struct task_event
     std::chrono::steady_clock::time_point completed;
     /// @brief Original immutable failure carried by terminal task observation.
     std::exception_ptr exception;
+    std::optional<job_failure>
+        failure{}; ///< Numeric source cause, independent of legacy exceptions.
 };
 
 /// Borrowed metadata is valid for this call only. Implementations must not throw,

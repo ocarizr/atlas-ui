@@ -20,7 +20,7 @@ def test_jobs_producer_needs_testing_but_not_grpc(configuration):
     """Verify jobs producer needs testing but not grpc."""
     plan = plan_components(configuration, {"jobs"})
     assert plan["vendors"]["jobs"] == ["testing"]
-    assert plan["prerequisites"]["jobs"] == []
+    assert plan["prerequisites"]["jobs"] == ["result"]
 
 
 def test_renderer_jobs_profile_includes_streaming_and_causal_capture(configuration):
@@ -32,6 +32,7 @@ def test_renderer_jobs_profile_includes_streaming_and_causal_capture(configurati
     adapter = plan_components(configuration, {"renderer-jobs"})
     assert set(adapter["components"]) == {
         "renderer-jobs",
+        "result",
         "renderer",
         "jobs",
         "jobs-diagnostics",
@@ -127,12 +128,23 @@ def test_editor_requires_link_inputs_without_selecting_game(configuration):
     ]
 
 
-def test_result_is_independent_and_selects_catalog_and_memory_consumers(configuration):
+def test_result_selects_catalog_memory_and_job_consumers(configuration):
     """Keep the transport standalone and propagate header changes through both consumer levels."""
     plan = plan_components(configuration, {"result"})
     assert plan["components"] == ["result"]
     assert plan["vendors"]["result"] == ["testing"]
-    assert select_components(configuration, ["libs/result/include/atlas/result/result.hpp"]) == {
+    affected = select_components(configuration, ["libs/result/include/atlas/result/result.hpp"])
+    job_consumers = select_components(
+        configuration, ["libs/jobs/include/atlas/jobs/job_result.hpp"]
+    )
+    assert {
+        "jobs",
+        "jobs-benchmark",
+        "jobs-diagnostics",
+        "streaming",
+        "renderer-jobs",
+    } <= job_consumers
+    assert affected == job_consumers | {
         "result",
         "localization",
         "memory",
@@ -160,8 +172,8 @@ def test_diagnostics_producer_needs_content_but_not_grpc(configuration):
 def test_jobs_adapter_imports_independent_packages(configuration):
     """Verify jobs adapter imports independent packages."""
     plan = plan_components(configuration, {"jobs-diagnostics"})
-    assert set(plan["components"]) == {"jobs", "diagnostics", "jobs-diagnostics"}
-    assert plan["prerequisites"]["jobs-diagnostics"] == ["diagnostics", "jobs"]
+    assert set(plan["components"]) == {"jobs", "diagnostics", "jobs-diagnostics", "result"}
+    assert plan["prerequisites"]["jobs-diagnostics"] == ["diagnostics", "jobs", "result"]
 
 
 def test_each_matrix_row_validates_one_component(configuration):

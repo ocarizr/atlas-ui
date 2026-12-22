@@ -21,7 +21,7 @@ template <typename T, typename Function> struct range_chunk
 /// @param context Executor-provided access and cancellation capabilities.
 /// @param payload Borrowed chunk and copied range callable.
 template <typename T, typename Function>
-void run_chunk(job_context& context, range_chunk<T, Function>& payload)
+job_result run_chunk(job_context& context, range_chunk<T, Function>& payload)
 {
     const auto region = [&]
     {
@@ -35,7 +35,7 @@ void run_chunk(job_context& context, range_chunk<T, Function>& payload)
         }
     }();
     auto guard = context.access(region);
-    std::invoke(payload.function, context, payload.values);
+    return invoke_job(payload.function, context, payload.values);
 }
 
 /// @brief Owned range-dispatch metadata retained until all chunks join.
@@ -54,19 +54,18 @@ template <typename T, typename Function> struct range_payload
 /// @param context Executor-provided child-dispatch and cancellation capabilities.
 /// @param payload Borrowed range, chunk size and copied range callable.
 template <typename T, typename Function>
-void run_ranges(job_context& context, range_payload<T, Function>& payload)
+job_result run_ranges(job_context& context, range_payload<T, Function>& payload)
 {
     context.throw_if_cancelled();
     if (payload.values.empty())
     {
-        return;
+        return job_result::success();
     }
 
     if (payload.values.size() <= payload.policy.grain)
     {
         range_chunk<T, Function> chunk{payload.values, payload.function};
-        run_chunk(context, chunk);
-        return;
+        return run_chunk(context, chunk);
     }
 
     if (payload.policy.execution == range_execution::single_task)
@@ -76,11 +75,16 @@ void run_ranges(job_context& context, range_payload<T, Function>& payload)
             context.throw_if_cancelled();
             const auto count = std::min(payload.policy.grain, payload.values.size() - start);
             range_chunk<T, Function> chunk{payload.values.subspan(start, count), payload.function};
-            run_chunk(context, chunk);
+            auto result = run_chunk(context, chunk);
+            if (!result.has_value())
+            {
+                return result;
+            }
+
             start += count;
         }
 
-        return;
+        return job_result::success();
     }
 
     const auto label = range_access::label(context);
@@ -122,6 +126,8 @@ void run_ranges(job_context& context, range_payload<T, Function>& payload)
     {
         range_access::submit(context, std::span{requests}.first(prepared));
     }
+
+    return job_result::success();
 }
 
 /// @brief Reject invalid policies before scheduler admission, including for empty input.
@@ -189,7 +195,8 @@ task_handle job_dispatcher::parallel_for(job_label label, std::span<T> values, r
     detail::require_range_policy(policy);
     detail::range_payload<T, Function> payload{values, policy, std::move(function)};
     detail::require_function(payload.function);
-    return run(std::move(label), std::move(payload), &detail::run_ranges<T, Function>);
+    return submit(std::move(label),
+                  detail::bind_job(std::move(payload), &detail::run_ranges<T, Function>), {});
 }
 
 /// @brief Validate policy and attach a joining range scope to the executing parent.
@@ -201,6 +208,7 @@ task_handle job_context::parallel_for(job_label label, std::span<T> values, rang
     detail::require_range_policy(policy);
     detail::range_payload<T, Function> payload{values, policy, std::move(function)};
     detail::require_function(payload.function);
-    return spawn(std::move(label), std::move(payload), &detail::run_ranges<T, Function>);
+    return submit(std::move(label),
+                  detail::bind_job(std::move(payload), &detail::run_ranges<T, Function>), {});
 }
 } // namespace atlas::jobs

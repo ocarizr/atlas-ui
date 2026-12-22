@@ -38,8 +38,12 @@ void exercise_range(job_context& context, std::span<int> values, std::size_t bud
                     Function function)
 {
     detail::range_payload<int, Function> payload{values, {1}, std::move(function)};
-    const allocation_fault fault{budget};
-    detail::run_ranges(context, payload);
+    const auto result = [&]
+    {
+        const allocation_fault fault{budget};
+        return detail::run_ranges(context, payload);
+    }();
+    EXPECT_TRUE(result.has_value());
 }
 } // namespace
 
@@ -93,6 +97,8 @@ TEST_P(range_storage_failure_tests, preparation_failure_joins_prefix_and_reclaim
     }
     catch (const job_error& error)
     {
+        EXPECT_EQ(error.failure().origin, root.id());
+        EXPECT_EQ(error.failure().code, job_errc::legacy_exception);
         EXPECT_THROW(std::rethrow_exception(error.cause()), std::bad_alloc);
     }
     pool.wait_idle();
@@ -168,6 +174,7 @@ TEST(range_storage_ownership_tests, failed_preparation_keeps_charge_through_payl
             detail::ready_task request{"child", [held = std::move(owner)](job_context&)
                                        {
                                            ++*held->calls;
+                                           return job_result::success();
                                        }};
             bool rejected = false;
             {

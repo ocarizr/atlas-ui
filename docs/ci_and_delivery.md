@@ -73,6 +73,7 @@ flowchart LR
   testing --> memory
   testing --> jobs
   testing --> result
+  result --> jobs
   result --> memory
   result --> localization
   localization --> ui_text[UI text]

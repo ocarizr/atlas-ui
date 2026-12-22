@@ -25,7 +25,7 @@ struct job_graph::impl
         std::string name;
         /// @brief User-owned graph/legacy callback, invoked only after prerequisites become
         /// eligible.
-        std::function<void()> callback;
+        job_callback callback;
         /// @brief Dependent node indices released by prerequisite completion.
         std::vector<std::size_t> successors;
     };
@@ -92,7 +92,7 @@ job_graph& job_graph::operator=(job_graph&&) noexcept = default;
 
 /// @brief Add a named callback to the coordinator-owned graph builder and return its builder-local
 /// identity.
-job_id job_graph::add(std::string name, std::function<void()> callback)
+job_id job_graph::add(std::string name, job_callback callback)
 {
     if (!impl_)
     {
@@ -196,6 +196,16 @@ graph_error::graph_error(std::string job_name, const std::exception_ptr& cause)
 {
 }
 
+/// @brief Preserve the selected failure when a coordinator uses the throwing interface.
+graph_error::graph_error(std::string job_name, const detail::job_cause& cause)
+    : graph_error{std::move(job_name), cause.error}
+{
+    if (cause.failure)
+    {
+        failure_ = *cause.failure;
+    }
+}
+
 /// @brief Return the stable job name associated with this failure wrapper.
 const std::string& graph_error::job_name() const noexcept
 {
@@ -236,6 +246,25 @@ std::exception_ptr graph_handle::exception(const job_id& job) const
 {
     validate(job);
     const std::lock_guard lock{state_->mutex};
-    return state_->nodes[job.index_].error;
+    return state_->nodes[job.index_].error.error;
+}
+
+/// @brief A skipped node reports its blocking cause after all prerequisites join.
+job_result graph_handle::outcome(const job_id& job) const
+{
+    if (!state_ || job.owner_ != state_->identity || job.index_ >= state_->nodes.size())
+    {
+        return job_result::failure(job_failure{job_errc::invalid_handle});
+    }
+
+    const std::lock_guard lock{state_->mutex};
+    const auto& node = state_->nodes[job.index_];
+    if (node.status == job_status::pending || node.status == job_status::ready ||
+        node.status == job_status::running)
+    {
+        return job_result::failure(job_failure{job_errc::not_ready});
+    }
+
+    return node.error.result();
 }
 } // namespace atlas::jobs

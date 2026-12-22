@@ -88,6 +88,7 @@ task_handle job_dispatcher::fence(job_label label, std::span<const task_handle> 
         std::move(label),
         [](job_context&)
         {
+            return job_result::success();
         },
         prerequisites);
 }

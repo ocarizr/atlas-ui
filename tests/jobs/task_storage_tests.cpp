@@ -80,6 +80,7 @@ TEST(task_storage_tests, one_prerequisite_does_not_allocate_dependency_vector_st
     const auto source = owned.pool->submit_task("source",
                                                 [](job_context&)
                                                 {
+                                                    return job_result::success();
                                                 },
                                                 {}, {}, {});
     source.wait();
@@ -87,6 +88,7 @@ TEST(task_storage_tests, one_prerequisite_does_not_allocate_dependency_vector_st
     owned.pool->prepare_task(prepared, "dependent",
                              [](job_context&)
                              {
+                                 return job_result::success();
                              },
                              std::span{&source, 1}, {});
     EXPECT_EQ(prepared.dependencies.capacity(), 0U);
@@ -101,6 +103,7 @@ TEST(task_storage_tests, inline_prerequisite_keeps_ownership_and_validation)
     auto source = owned.pool->submit_task("source",
                                           [](job_context&)
                                           {
+                                              return job_result::success();
                                           },
                                           {}, {}, {});
     source.wait();
@@ -108,6 +111,7 @@ TEST(task_storage_tests, inline_prerequisite_keeps_ownership_and_validation)
     owned.pool->prepare_task(prepared, "next",
                              [](job_context&)
                              {
+                                 return job_result::success();
                              },
                              std::span{&source, 1}, {});
     EXPECT_EQ(prepared.prerequisites().size(), 1U);
@@ -117,12 +121,14 @@ TEST(task_storage_tests, inline_prerequisite_keeps_ownership_and_validation)
     auto wrong = foreign.pool->submit_task("foreign",
                                            [](job_context&)
                                            {
+                                               return job_result::success();
                                            },
                                            {}, {}, {});
     detail::task_submission rejected;
     EXPECT_THROW(owned.pool->prepare_task(rejected, "invalid",
                                           [](job_context&)
                                           {
+                                              return job_result::success();
                                           },
                                           std::span{&wrong, 1}, {}),
                  std::invalid_argument);

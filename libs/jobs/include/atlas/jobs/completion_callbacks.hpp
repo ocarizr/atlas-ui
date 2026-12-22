@@ -55,7 +55,7 @@ inline void require_event(completion_event event)
 }
 
 /// @brief Type-erased notification body retained until origin-affine delivery/cleanup.
-using callback_body = std::function<void(job_context&)>;
+using callback_body = std::function<job_result(job_context&)>;
 /// @brief Determine whether a terminal source outcome satisfies this notification filter.
 ///
 /// @param event Terminal outcome filter; notification failures never replace source outcomes.
@@ -72,15 +72,12 @@ concept empty_callable =
 /// @brief Capture-free notification accepting its context and immutable completed source handle.
 template <typename Function>
 concept completion_function =
-    empty_callable<Function> && std::invocable<Function&, job_context&, const task_handle&> &&
-    std::same_as<std::invoke_result_t<Function&, job_context&, const task_handle&>, void>;
+    empty_callable<Function> && job_invocable<Function, job_context&, const task_handle&>;
 
 /// @brief Capture-free notification additionally receiving its explicit retained input.
 template <typename Function, typename Data>
 concept completion_data_function =
-    empty_callable<Function> &&
-    std::invocable<Function&, job_context&, const task_handle&, Data&> &&
-    std::same_as<std::invoke_result_t<Function&, job_context&, const task_handle&, Data&>, void>;
+    empty_callable<Function> && job_invocable<Function, job_context&, const task_handle&, Data&>;
 
 /// @brief Reject null completion callback pointers before registration.
 ///
@@ -111,8 +108,10 @@ callback_body bind_callback(completion_event event, task_handle source, Function
     {
         if (matches(event, source.status()))
         {
-            std::invoke(function, context, std::as_const(source));
+            return invoke_job(function, context, std::as_const(source));
         }
+
+        return job_result::success();
     };
 }
 
@@ -144,8 +143,10 @@ callback_body bind_callback(completion_event event, task_handle source, Data dat
         {
             if (matches(event, source.status()))
             {
-                std::invoke(function, context, std::as_const(source), data);
+                return invoke_job(function, context, std::as_const(source), data);
             }
+
+            return job_result::success();
         };
     }
 
@@ -165,8 +166,10 @@ callback_body bind_callback(completion_event event, task_handle source, Data dat
         {
             if (matches(event, source.status()))
             {
-                std::invoke(owned->function, context, source, owned->data);
+                return invoke_job(owned->function, context, source, owned->data);
             }
+
+            return job_result::success();
         };
     }
 }

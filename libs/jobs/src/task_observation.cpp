@@ -20,7 +20,7 @@ void scheduler::observe_task(const std::shared_ptr<task_state>& task, std::uint6
          task->caller_thread() ? task->notification->origin : execution_threads[task->worker_index],
          !task->skipped && !task->body_suppressed && !task->delivery_abandoned(), task->submitted,
          task->queued, task->started, task->body_finished, task->submitted + task->timing.total,
-         task->outcome});
+         task->outcome.error, task->outcome.failure});
     observing_job = previous_observing;
     {
         const std::lock_guard lock{mutex};

@@ -16,6 +16,30 @@ TEST(storage_allocation_tests, unprofiled_coordinator_wait_storage_does_not_allo
     EXPECT_EQ(allocation_requests(), before);
 }
 
+/// @brief Polling and waiting on a published typed failure only copy bounded diagnostic data.
+TEST(storage_allocation_tests, retained_typed_failure_needs_no_observation_allocations)
+{
+    task_handle task;
+    {
+        job_system pool{1};
+        task = pool.dispatcher().run("failure",
+                                     [](job_context&) noexcept
+                                     {
+                                         return job_result::failure(
+                                             job_failure{job_errc::callback_failed, 42});
+                                     });
+    }
+    const auto before = allocation_requests();
+    const auto polled = task.outcome();
+    const auto waited = task.wait_result();
+    const auto requests = allocation_requests() - before;
+    ASSERT_NE(polled.error_if(), nullptr);
+    ASSERT_NE(waited.error_if(), nullptr);
+    EXPECT_EQ(polled.error_if()->detail, 42U);
+    EXPECT_EQ(waited.error_if()->origin, task.id());
+    EXPECT_EQ(requests, 0U);
+}
+
 /// @brief Empty links must not allocate sentinels before a dependency exists.
 template <typename Chain> class empty_dependency_storage_tests : public testing::Test
 {

@@ -162,8 +162,10 @@ also does not implicitly share a cancellation token.
   prerequisite errors. Within each kind, registration order remains deterministic.
   A real parent callback failure outranks inherited failures. Sanitizer ownership
   violations are real failures even if the callback cancelled.
-- `wait()` preserves the existing `job_error` wrapper and source name;
-  `exception()`/`job_error::cause()` expose the original `job_cancelled`. Completed
+- `wait_result()` returns the selected [typed outcome](../libs/jobs/README.md#explicit-outcomes).
+  `wait()` preserves the existing `job_error` wrapper and source name.
+  Legacy cancellation retains the original `job_cancelled` exception. An explicit
+  cancellation has a numeric cause and no exception. Completed
   handles remain observable after pool destruction; late requests never rewrite
   terminal outcomes. No recovery callback is implicitly run after a failed or
   cancelled prerequisite.

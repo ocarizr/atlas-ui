@@ -9,6 +9,26 @@
 
 namespace atlas::jobs::detail
 {
+namespace
+{
+/// @brief Prefer real failure over cancellation, then the earliest declared source.
+void inherit(std::optional<job_failure>& current, const std::optional<job_failure>& candidate)
+{
+    if (!candidate)
+    {
+        return;
+    }
+
+    const bool cancelled = candidate->code == job_errc::cancelled;
+    if (!current || (current->code == job_errc::cancelled && !cancelled) ||
+        ((current->code == job_errc::cancelled) == cancelled &&
+         candidate->origin < current->origin))
+    {
+        current = candidate;
+    }
+}
+} // namespace
+
 /// @brief Splice a prepared eligible node into the ready queue while retaining its graph execution.
 void graph_state::make_ready(const std::shared_ptr<graph_state>& self, std::size_t index,
                              ready_queue& ready)
@@ -38,11 +58,15 @@ std::size_t graph_state::publish(const std::shared_ptr<graph_state>& self, ready
 /// @brief Commit one node result, propagate blocked successors and complete the aggregate graph
 /// when terminal.
 graph_completion graph_state::finish(const std::shared_ptr<graph_state>& self, std::size_t index,
-                                     const std::exception_ptr& error, queue_transition queues)
+                                     const job_cause& outcome, queue_transition queues)
 {
     const std::lock_guard lock{mutex};
-    nodes[index].error = error;
-    nodes[index].status = nodes[index].error ? job_status::failed : job_status::succeeded;
+    auto& node_result = nodes[index];
+    node_result.error = outcome;
+    inherit(failure, outcome.failure);
+    node_result.status = !outcome.failure                               ? job_status::succeeded
+                         : outcome.failure->code == job_errc::cancelled ? job_status::cancelled
+                                                                        : job_status::failed;
     ++terminal;
     graph_completion result;
     std::size_t tail = 1;
@@ -53,14 +77,14 @@ graph_completion graph_state::finish(const std::shared_ptr<graph_state>& self, s
         for (const auto successor : predecessor.successors)
         {
             auto& node = nodes[successor];
-            node.blocked = node.blocked || predecessor.status != job_status::succeeded;
+            inherit(node.error.failure, predecessor.error.failure);
             if (--node.remaining != 0)
             {
                 continue;
             }
 
             ++result.released;
-            if (node.blocked)
+            if (node.error)
             {
                 node.status = job_status::skipped;
                 // Captured objects may run user cleanup. Release them after both locks.

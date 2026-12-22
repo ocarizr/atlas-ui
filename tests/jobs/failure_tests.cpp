@@ -32,6 +32,9 @@ TEST_F(job_system_fixture, propagates_failures_without_losing_the_worker)
             throw std::runtime_error{"job failure"};
         });
     EXPECT_THROW(system.wait(failed), std::runtime_error);
+    const auto observed = system.wait_result(failed);
+    ASSERT_NE(observed.error_if(), nullptr);
+    EXPECT_EQ(observed.error_if()->code, job_errc::legacy_exception);
     std::atomic<bool> executed{false};
     system.wait(system.submit(
         [&]

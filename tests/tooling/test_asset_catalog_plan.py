@@ -26,4 +26,5 @@ def test_catalog_changes_select_typed_streamer_consumers():
         "asset-crypto",
         "diagnostics",
         "jobs",
+        "result",
     ]

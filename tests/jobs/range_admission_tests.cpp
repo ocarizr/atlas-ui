@@ -46,7 +46,7 @@ TEST(range_admission_tests, ready_range_publication_amortizes_lock_acquisitions)
                               ->metrics[static_cast<std::size_t>(scheduler_metric::lock_wait)]
                               .count;
             const auto before = count.load(std::memory_order_relaxed);
-            detail::run_ranges(context, payload);
+            EXPECT_TRUE(detail::run_ranges(context, payload).has_value());
             data.result->set_value(count.load(std::memory_order_relaxed) - before);
         });
     ASSERT_EQ(observed.wait_for(std::chrono::seconds{3}), std::future_status::ready);
@@ -117,7 +117,7 @@ TEST(range_admission_tests, identity_exhaustion_joins_the_published_prefix)
                                   }
                                   detail::range_payload<int, decltype(&increment_range)> payload{
                                       output, {1}, &increment_range};
-                                  detail::run_ranges(context, payload);
+                                  EXPECT_TRUE(detail::run_ranges(context, payload).has_value());
                               });
     EXPECT_THROW(root.wait(), job_error);
     EXPECT_THROW(std::rethrow_exception(root.exception()), std::overflow_error);

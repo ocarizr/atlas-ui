@@ -8,6 +8,34 @@
 
 namespace atlas::jobs::detail
 {
+namespace
+{
+/// @brief Failure always takes precedence over cooperative cancellation.
+bool cancelled_cause(const job_cause& cause) noexcept
+{
+    return cause.failure && cause.failure->code == job_errc::cancelled;
+}
+
+/// @brief No contributions remain. Release losing causes outside the publication lock.
+void select_outcome(task_state& task)
+{
+    const auto& source = task.failure_source;
+    if (!source)
+    {
+        return;
+    }
+
+    if (!task.outcome || (cancelled_cause(task.outcome) && !cancelled_cause(source->outcome)))
+    {
+        task.outcome = source->outcome;
+    }
+    else
+    {
+        task.failure_source.reset();
+    }
+}
+} // namespace
+
 /// @brief Finish task/ancestor joins and perform user cleanup and observation outside scheduler
 /// locks.
 void scheduler::complete_task(std::shared_ptr<task_state> task)
@@ -18,6 +46,7 @@ void scheduler::complete_task(std::shared_ptr<task_state> task)
         const auto parent_id = observer && current->parent ? current->parent->id : 0;
         // Keep the parent's payload alive until every child is terminal. User
         // cleanup runs outside scheduler locks and before publishing completion.
+        select_outcome(*current);
         task_body retired;
         retired.swap(current->body);
         retired = {};
@@ -45,20 +74,25 @@ void scheduler::complete_task(std::shared_ptr<task_state> task)
 void scheduler::inherit_failure(task_state& destination, const std::shared_ptr<task_state>& source,
                                 std::size_t order, retired_failure& retired)
 {
-    const bool same_kind = destination.inherited_cancelled == source->outcome_cancelled;
-    const bool prefer_failure = destination.inherited_cancelled && !source->outcome_cancelled;
-    if (source->outcome && (!destination.inherited_error || prefer_failure ||
-                            (same_kind && order < destination.error_order)))
+    if (!source->outcome)
     {
-        retired.error = destination.inherited_error;
-        retired.source = std::move(destination.failure_source);
-        destination.error_order = order;
-        destination.inherited_error = source->outcome;
-        destination.inherited_cancelled = source->outcome_cancelled;
-        destination.failure_source = source->outcome == source->own_error ? source
-                                     : source->failure_source             ? source->failure_source
-                                                                          : source;
+        return;
     }
+
+    const auto& previous = destination.failure_source;
+    if (previous)
+    {
+        const bool cancelled = cancelled_cause(source->outcome);
+        const bool earlier_cancelled = cancelled_cause(previous->outcome);
+        if (cancelled == earlier_cancelled ? order >= destination.error_order : cancelled)
+        {
+            return;
+        }
+    }
+
+    retired.source = std::move(destination.failure_source);
+    destination.error_order = order;
+    destination.failure_source = source->failure_source ? source->failure_source : source;
 }
 
 /// @brief Release successor prerequisite counts and retain deterministic failure selection.
@@ -86,11 +120,6 @@ std::shared_ptr<task_state> scheduler::finalize_task(const std::shared_ptr<task_
 {
     const scheduler_profile_scope measurement{profile.get(), scheduler_metric::completion};
     auto parent = std::move(task->parent);
-    // Real failures outrank cooperative cancellation, then registration order.
-    const bool use_own = task->own_error && (!task->own_cancelled || !task->inherited_error ||
-                                             task->inherited_cancelled);
-    task->outcome = use_own ? task->own_error : task->inherited_error;
-    task->outcome_cancelled = use_own ? task->own_cancelled : task->inherited_cancelled;
     const auto now = task_clock::now();
     const auto nanoseconds = [](task_clock::duration duration)
     {
@@ -102,10 +131,10 @@ std::shared_ptr<task_state> scheduler::finalize_task(const std::shared_ptr<task_
                         ? std::chrono::nanoseconds::zero()
                         : nanoseconds(task->body_finished - task->started),
                     nanoseconds(now - task->body_finished), nanoseconds(now - task->submitted)};
-    const auto outcome = task->skipped             ? job_status::skipped
-                         : task->outcome_cancelled ? job_status::cancelled
-                         : task->outcome           ? job_status::failed
-                                                   : job_status::succeeded;
+    const auto outcome = task->skipped                    ? job_status::skipped
+                         : cancelled_cause(task->outcome) ? job_status::cancelled
+                         : task->outcome                  ? job_status::failed
+                                                          : job_status::succeeded;
     if (task->trace)
     {
         finish_trace(*task, outcome, now);

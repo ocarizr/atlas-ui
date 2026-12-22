@@ -36,8 +36,9 @@ use the original execution thread, including caller callbacks joined by workers.
 Lifetime is metadata, not an overlapping CPU-execution span.
 
 Failed tasks log at error, skipped tasks at warning, and successful/cancelled tasks
-at debug. Failure logs include the original standard exception message or a
-non-standard-exception marker. Observation/output failure does not rewrite job
+at debug. Failure logs include the scheduler code, numeric origin and callback
+detail. Legacy failures also include the original standard exception message or
+a non-standard-exception marker. Observation/output failure does not rewrite job
 results. This version observes direct dispatch, ranges, children and notifications;
 legacy `submit`/sealed-graph callbacks retain their earlier instrumentation contract.
 
@@ -59,10 +60,10 @@ preparation, dispatch and completion. See [causal profiling and instrumentation
 cost](../../docs/job_profiling.md) for contracts, disabled paths and repeatable probes.
 Consumer frame budgets are not established by these observations.
 
-Build/install `atlas_jobs` 0.2.x and `atlas_diagnostics` 0.2.x first, then configure
+Build/install `atlas_jobs` 1.x and `atlas_diagnostics` 0.2.x first, then configure
 this directory with their install prefixes in `CMAKE_PREFIX_PATH`. Consumers use
-`find_package(atlas_jobs_diagnostics 0.2.0 CONFIG REQUIRED)` and link
-`atlas::jobs_diagnostics`. Jobs 0.2 adds observer options and changes compiled layouts:
-rebuild all matching clients; do not mix 0.1 headers/binaries with 0.2.
+`find_package(atlas_jobs_diagnostics 1.0.0 CONFIG REQUIRED)` and link
+`atlas::jobs_diagnostics`. Jobs 1.0 adds the numeric cause to the terminal event.
+Rebuild the adapter and clients with matching headers and binaries.
 
 See [library diagnostics and build policy](../../docs/diagnostics_policy.md) for optional destinations, `ATLAS_PROFILING=auto|on|off`, trace export and CPU/async timing semantics.
