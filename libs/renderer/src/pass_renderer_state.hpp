@@ -78,12 +78,16 @@ class pass_renderer::impl
     completion_token
     submit(const frame_plan& frame, recording_executor* executor,
            recording_options options); ///< Pin once, fully validate, join recording and commit.
-    detail::resolved_draw
+    [[noreturn]] static void reject(frame_errc error); ///< Legacy submission diagnostic.
+    result<detail::resolved_draw, frame_errc>
     resolve_draw(const draw_packet& draw, const detail::resolved_pass& pass,
                  std::vector<scheduled_resource>& states,
                  std::vector<std::uint32_t>&
                      descriptors); ///< Validate bindings and borrow the pinned packet.
-    std::vector<detail::resolved_pass> resolve(
+    result<detail::resolved_pass, frame_errc>
+    resolve_pass(const pass_description& pass, std::vector<scheduled_resource>& states,
+                 std::vector<std::uint32_t>& descriptors); ///< Validate one ordered pass.
+    result<std::vector<detail::resolved_pass>, frame_errc> resolve(
         const frame_plan& frame, std::vector<scheduled_resource>& states,
         std::vector<std::uint32_t>& descriptors); ///< Fully validate; results borrow frame storage.
     std::shared_ptr<resource_store::impl> resources; ///< Retain device and all resource registries.

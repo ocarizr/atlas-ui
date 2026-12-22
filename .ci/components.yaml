@@ -676,6 +676,7 @@ components:
     depends_on:
     - window
     - diagnostics
+    - result
     build_targets:
     - atlas_renderer
     - atlas_renderer_tests
@@ -684,6 +685,7 @@ components:
     build_requires:
     - window
     - diagnostics
+    - result
     vendors:
     - testing
     - graphics
@@ -736,6 +738,7 @@ components:
     depends_on:
     - renderer
     - streaming
+    - result
     build_targets:
     - atlas_renderer_content
     - atlas_renderer_content_tests
@@ -744,6 +747,7 @@ components:
     build_requires:
     - renderer
     - streaming
+    - result
     vendors:
     - ipc
     - testing
@@ -756,6 +760,7 @@ components:
     depends_on:
     - window
     - diagnostics
+    - result
     build_targets:
     - atlas_render_host
     - atlas_render_host_tests
@@ -764,6 +769,7 @@ components:
     build_requires:
     - window
     - diagnostics
+    - result
     vendors:
     - testing
     - content

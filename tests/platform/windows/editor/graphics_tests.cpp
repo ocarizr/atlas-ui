@@ -35,6 +35,7 @@ TEST(editor_graphics_test, retains_only_visible_base_until_graphics_cleanup)
         handler.render({6, {160, 120}, std::move(overlay)});
         EXPECT_TRUE(transient.expired());
         EXPECT_FALSE(retained.expired());
+        handler.drain();
         handler.shutdown();
     }
     EXPECT_TRUE(retained.expired());

@@ -12,13 +12,13 @@ pipeline_entry& pass_renderer::impl::get(pipeline_handle handle)
         throw std::invalid_argument("foreign pipeline handle");
     }
 
-    auto& entry = pipelines[handle.index];
-    if (!entry.live || entry.generation != handle.generation)
+    auto* entry = live_slot(pipelines, identity, handle);
+    if (!entry)
     {
         throw std::invalid_argument("stale pipeline handle");
     }
 
-    return entry;
+    return *entry;
 }
 
 /// @brief Retain the selected resource store and its coordinator.
@@ -109,13 +109,19 @@ completion_token pass_renderer::impl::submit(const frame_plan& frame, recording_
     // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
     const auto snapshot = frame;
     auto resolved = resolve(snapshot, states, descriptors);
+    if (const auto* error = resolved.error_if())
+    {
+        reject(*error);
+    }
+
     if (software && !options.allow_software_parallel)
     {
         options.max_batches = 1;
     }
 
     submission_guard transaction{*this};
-    const auto fence = backend->submit(resolved, executor, options, resources->destinations);
+    const auto fence =
+        backend->submit(*resolved.value_if(), executor, options, resources->destinations);
     for (std::size_t index = 0; index < states.size(); ++index)
     {
         if (!states[index].touched)

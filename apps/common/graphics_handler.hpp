@@ -62,15 +62,19 @@ class graphics_handler final : public game_frames::handler
         }
     } ///< Render accepted snapshots in FIFO order without accessing the main-thread facade.
 
-    void shutdown() override
+    void drain() override
     {
         graphics_.wait_idle();
         scene_.collect();
+    } ///< Finish accepted GPU work before checking diagnostics.
+
+    void shutdown() override
+    {
         if (graphics_.debug_error_count() != 0)
         {
             throw std::runtime_error("native graphics validation reported errors");
         }
-    } ///< Drain and validate before releasing graphics and before main releases its window.
+    } ///< Validate before releasing graphics and before main releases its window.
   private:
     static renderer::device_options options(bool software)
     {

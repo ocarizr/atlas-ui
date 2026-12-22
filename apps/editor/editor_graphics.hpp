@@ -19,7 +19,8 @@ class editor_graphics final : public editor_frames::handler
                     bool software, const diagnostics::services& sinks,
                     std::atomic<std::uint64_t>& presented);
     void render(const editor_frames::snapshot& frame) override; ///< Consume one immutable frame.
-    void shutdown() override; ///< Drain GPU use and check native validation.
+    void drain() override;    ///< Wait for outstanding device use.
+    void shutdown() override; ///< Check native validation after draining.
 
   private:
     void

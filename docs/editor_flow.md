@@ -235,6 +235,8 @@ read, atomic complete-file replacement and remove operations. The library perfor
 no direct filesystem I/O. The editor application's `make_flow_storage` adapter
 uses existing streamer acquisition and native sibling-temp/flush/replace writes.
 Its SDK-free implementation reports unavailable native storage explicitly.
+SDK-free project, document and asset pickers return an empty optional, matching
+the folder and icon pickers. No path is selected or authorized for a write.
 
 Opening a source never restores or overwrites an existing checkpoint implicitly.
 `recovery_pending()` reports that an explicit choice is required. A malformed

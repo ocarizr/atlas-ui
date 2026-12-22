@@ -1,9 +1,69 @@
 /** @file @brief Platform-neutral window configuration invariants. */
+#include "presentation_endpoint.hpp"
 #include <atlas/window/window.hpp>
+#include <future>
 #include <gtest/gtest.h>
 
 namespace atlas::window::tests
 {
+/// @brief Even the private lease must not dispatch or mutate the owner's window.
+template <class T>
+concept owner_operation =
+    requires(T& window) { window.poll(); } || requires(T& window) { window.resize(1, 1); } ||
+    requires(T& window) { window.close(); } || requires(T& window) { window.cancel_close(); } ||
+    requires(T& window) { window.wait(0); } || requires(T& window) { window.take_input(); };
+static_assert(owner_operation<detail::window_backend>);
+static_assert(!owner_operation<detail::presentation_endpoint>);
+static_assert(!owner_operation<decltype(detail::window_access::retain(
+                  std::declval<const presentation_target&>()))::element_type>);
+
+/// @brief Observe the last release separately from cross-thread snapshot reads.
+struct observed_target final : detail::presentation_backend
+{
+    explicit observed_target(std::thread::id& owner) : released(owner)
+    {
+    } ///< Capture release.
+
+    ~observed_target() override
+    {
+        released = std::this_thread::get_id();
+    } ///< Record destruction.
+
+    window_state state() const override
+    {
+        return {};
+    } ///< Initial snapshot.
+
+    void* native_handle() const override
+    {
+        return nullptr;
+    } ///< No native operations required.
+
+    std::thread::id& released; ///< Outlives both endpoints.
+};
+
+/// @brief The owner retains the final native reference after the worker drops its lease.
+TEST(window_contract_tests, handoff_keeps_last_release_on_owner)
+{
+    std::thread::id released;
+    auto endpoint = std::make_shared<detail::presentation_endpoint>(
+        std::make_shared<observed_target>(released));
+    window_state updated{};
+    updated.width = 42;
+    endpoint->publish(updated);
+    auto read = std::async(std::launch::async,
+                           [lease = endpoint]() mutable
+                           {
+                               const auto snapshot = lease->state();
+                               lease.reset();
+                               return snapshot;
+                           });
+    EXPECT_EQ(read.get().width, 42U);
+    EXPECT_EQ(released, std::thread::id{});
+    endpoint.reset();
+    EXPECT_EQ(released, std::this_thread::get_id());
+}
+
 /// @brief Invalid initial client extents must fail before platform allocation.
 class invalid_window_test : public ::testing::TestWithParam<std::uint32_t>
 {

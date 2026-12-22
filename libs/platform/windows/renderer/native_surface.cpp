@@ -5,7 +5,7 @@ namespace atlas::renderer::detail
 {
 /// @brief Throw an operation-specific diagnostic before continuing after a native failure.
 native_surface::native_surface(std::shared_ptr<native_device> graphics,
-                               std::shared_ptr<window::detail::window_backend> window,
+                               std::shared_ptr<window::detail::presentation_backend> window,
                                surface_options policy)
     : context(std::move(graphics)), target(std::move(window)), options(policy),
       frames(context->memory.get())

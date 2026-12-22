@@ -56,6 +56,6 @@ class resource_backend
 };
 
 std::shared_ptr<resource_backend> make_resource_backend(
-    std::shared_ptr<device_backend> device,
+    const std::shared_ptr<device_backend>& device,
     resource_limits limits); ///< Construct the selected adapter or report unavailable graphics.
 } // namespace atlas::renderer::detail

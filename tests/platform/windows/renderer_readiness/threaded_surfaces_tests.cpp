@@ -1,5 +1,6 @@
 /** @file @brief Dedicated graphics coordination while main keeps multiple native windows
  * responsive. */
+#include "native_renderer.hpp"
 #include <atlas/render_host/render_loop.hpp>
 #include <atlas/renderer/renderer.hpp>
 #include <atomic>
@@ -42,10 +43,15 @@ class dual_surface_handler final : public render_host::frame_handler
         results_.completed.store(frame.id, std::memory_order_release);
     } ///< Suspend one surface without starving or closing the other.
 
-    void shutdown() override
+    void drain() override
     {
         EXPECT_EQ(results_.graphics_thread, std::this_thread::get_id());
         graphics_.wait_idle();
+    } ///< Complete both surfaces before validation.
+
+    void shutdown() override
+    {
+        EXPECT_EQ(results_.graphics_thread, std::this_thread::get_id());
         EXPECT_EQ(graphics_.debug_error_count(), 0U);
     } ///< Drain before handler destruction and before main releases native windows.
   private:
@@ -170,4 +176,129 @@ TEST(renderer_readiness, threaded_multi_surface_lifecycle_soak)
               diagnostics::instrumentation_enabled);
     EXPECT_EQ(capture->statistics().errors, 0U);
 }
+
+/// @brief One isolated WARP device per phase. Only the joined owner reads these observations.
+struct removal_record
+{
+    render_host::loop_phase phase; ///< First worker operation that must report terminal loss.
+    std::thread::id worker{};      ///< Native device owner.
+    bool removed = false;   ///< Distinguish injection from unrelated initialization failures.
+    int drains = 0;         ///< A failed submission must still reach explicit drain.
+    int shutdowns = 0;      ///< Drain failure must still reach shutdown.
+    bool destroyed = false; ///< Completed handler destruction, excluding constructor failure.
+};
+
+/// @brief Exercise real device loss at initialization, submission, GPU drain and final teardown.
+class removal_handler final : public render_host::frame_handler
+{
+  public:
+    removal_handler(const window::presentation_target& target, removal_record& record)
+        : surface_(graphics_, target, {2, false}), record_(record)
+    {
+        record_.worker = std::this_thread::get_id();
+        remove_at(render_host::loop_phase::factory);
+    } ///< The partially constructed surface must also release its lease before join.
+
+    ~removal_handler() override
+    {
+        EXPECT_EQ(record_.worker, std::this_thread::get_id());
+        record_.destroyed = true;
+    } ///< Native members tear down on their creating thread.
+
+    void render(const render_host::frame_snapshot&) override
+    {
+        EXPECT_EQ(surface_.render_frame(), frame_result::presented);
+        remove_at(render_host::loop_phase::render);
+    } ///< Lose the device after submitting real work.
+
+    void drain() override
+    {
+        ++record_.drains;
+        remove_at(render_host::loop_phase::drain);
+        graphics_.wait_idle();
+    } ///< A previous render loss makes this operation fail too.
+
+    void shutdown() override
+    {
+        ++record_.shutdowns;
+        remove_at(render_host::loop_phase::shutdown);
+    } ///< The host invokes shutdown even after an unsuccessful wait.
+
+  private:
+    void remove_at(render_host::loop_phase phase)
+    {
+        EXPECT_EQ(record_.worker, std::this_thread::get_id());
+        if (phase != record_.phase)
+        {
+            return;
+        }
+
+        auto native = std::static_pointer_cast<detail::native_device>(
+            detail::device_access::retain(graphics_));
+        detail::com_ptr<ID3D12Device5> removable;
+        ASSERT_TRUE(SUCCEEDED(native->gpu.As(&removable)));
+        // Remove only an idle WARP device. A software rasterizer may still be writing
+        // the presented surface after the CPU handler returns from render_frame().
+        graphics_.wait_idle();
+        removable->RemoveDevice();
+        record_.removed = graphics_.status().lost();
+        graphics_.wait_idle();
+        FAIL() << "A removed device must reject a GPU wait";
+    } ///< Only the software device created by this test is removed.
+
+    device graphics_{{adapter_preference::software, debug_validation::disabled}}; ///< Local WARP.
+    presentation_surface surface_; ///< Retains the main-thread presentation endpoint.
+    removal_record& record_;       ///< Stable until after joined shutdown.
+};
+
+/// @brief Each case owns its window and coordinator until native teardown is complete.
+class threaded_device_loss : public ::testing::TestWithParam<render_host::loop_phase>
+{
+};
+
+/// @brief Check phase precedence, packet accounting and lease release before loop destruction.
+TEST_P(threaded_device_loss, joins_and_releases_the_window_after_device_removal)
+{
+    auto target = std::make_unique<window::window>(window::window_options{"Loss", 96, 64, false});
+    removal_record record{GetParam()};
+    render_host::render_loop loop{[lease = target->share_presentation(), &record]
+                                  {
+                                      return std::make_unique<removal_handler>(lease, record);
+                                  }};
+    const bool initialized = GetParam() != render_host::loop_phase::factory;
+    if (initialized)
+    {
+        EXPECT_TRUE(loop.try_submit({17, target->poll_events()}));
+    }
+
+    const auto result = loop.try_stop_and_join(
+        [&]
+        {
+            target->poll_events();
+            target->wait_for_events(1);
+        });
+    target.reset();
+    EXPECT_TRUE(loop.finished());
+    ASSERT_TRUE(record.removed);
+    ASSERT_NE(result.error_if(), nullptr);
+    EXPECT_EQ(result.error_if()->phase, GetParam());
+    const bool render_failed = GetParam() == render_host::loop_phase::render;
+    EXPECT_EQ(result.error_if()->frame_id, render_failed ? 17U : 0U);
+    EXPECT_EQ(record.drains, initialized ? 1 : 0);
+    EXPECT_EQ(record.shutdowns, initialized ? 1 : 0);
+    EXPECT_EQ(record.destroyed, initialized);
+    EXPECT_NE(record.worker, std::this_thread::get_id());
+    const auto counts = loop.statistics();
+    EXPECT_EQ(counts.accepted, initialized ? 1U : 0U);
+    EXPECT_EQ(counts.failed, render_failed ? 1U : 0U);
+    EXPECT_EQ(counts.queued, 0U);
+    EXPECT_EQ(counts.discarded, 0U);
+    EXPECT_EQ(counts.accepted, counts.failed + counts.completed);
+}
+
+INSTANTIATE_TEST_SUITE_P(warp, threaded_device_loss,
+                         ::testing::Values(render_host::loop_phase::factory,
+                                           render_host::loop_phase::render,
+                                           render_host::loop_phase::drain,
+                                           render_host::loop_phase::shutdown));
 } // namespace atlas::renderer::tests

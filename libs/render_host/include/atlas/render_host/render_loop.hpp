@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/result/result.hpp>
 #include <atlas/window/window.hpp>
 #include <functional>
 #include <memory>
@@ -12,6 +13,34 @@
 
 namespace atlas::render_host
 {
+/// @brief Worker boundary at which the first failure originated.
+enum class loop_phase : std::uint8_t
+{
+    pending, ///< The worker has not published a terminal outcome.
+    factory, ///< Construct the render handler.
+    render,  ///< Consume a single accepted snapshot.
+    drain,   ///< Finish outstanding graphics work.
+    shutdown ///< Final handler checks and teardown.
+};
+
+/// @brief Bounded render-host cause, independent of any retained legacy exception.
+enum class loop_errc : std::uint8_t
+{
+    not_ready,       ///< Completion is still pending.
+    missing_handler, ///< The factory returned an empty pointer.
+    legacy_exception ///< A callback unwound at the indicated phase.
+};
+
+/// @brief Stable failure identity, copied only after completed cleanup.
+struct loop_error
+{
+    loop_phase phase = loop_phase::pending; ///< Original worker operation.
+    loop_errc code = loop_errc::not_ready;  ///< Failure classification.
+    std::uint64_t frame_id = 0;             ///< Accepted frame ID for render failures only.
+};
+
+using loop_result = atlas::result<void, loop_error>; ///< Repeatable coordinator observation.
+
 /// @brief Explicit frame lead and shutdown diagnostics; executing work is additional to queue
 /// capacity.
 struct loop_options
@@ -45,10 +74,12 @@ class coordinator
     /// @brief Worker operations on typed storage. No packet crosses this interface.
     struct transport
     {
-        virtual bool initialize() = 0;                     ///< Construct the handler on the worker.
-        virtual void take(std::size_t index) noexcept = 0; ///< Move out under the queue lock.
+        virtual bool initialize() = 0; ///< Construct the handler on the worker.
+        virtual std::uint64_t
+        take(std::size_t index) noexcept = 0; ///< Take and identify one frame.
         virtual void render() = 0;   ///< Consume and release the current frame outside the lock.
-        virtual void shutdown() = 0; ///< Finish graphics work on the worker.
+        virtual void drain() = 0;    ///< Finish graphics work on the worker.
+        virtual void shutdown() = 0; ///< Final cleanup even after a failed drain.
         virtual void clear() noexcept = 0; ///< Destroy handler and abandoned packets before done.
       protected:
         ~transport() = default; ///< Owned directly by the typed loop.
@@ -62,8 +93,10 @@ class coordinator
                     const std::function<void(std::size_t)>& store); ///< Commit one slot under lock.
     void request_stop();                                            ///< Close admission.
     bool finished() const noexcept;                                 ///< Observe worker cleanup.
-    void stop_and_join(const std::function<void()>& pump);          ///< Drain with native events.
-    loop_statistics statistics() const;                             ///< Snapshot counters.
+    loop_result outcome() const noexcept; ///< Acquire a published outcome without blocking.
+    loop_result try_stop_and_join(const std::function<void()>& pump); ///< Drain and report.
+    void stop_and_join(const std::function<void()>& pump);            ///< Drain with native events.
+    loop_statistics statistics() const;                               ///< Snapshot counters.
 
     class impl;                  ///< Private synchronization, thread and failure state.
     std::unique_ptr<impl> impl_; ///< Stable through joined shutdown.
@@ -88,9 +121,13 @@ template <class packet> struct frame_channel
         virtual ~handler() = default; ///< Release graphics before the native window owner exits.
         virtual void render(const snapshot& frame) = 0; ///< Consume one immutable snapshot.
 
+        virtual void drain()
+        {
+        } ///< Wait for GPU work after the last frame, including after render failure.
+
         virtual void shutdown()
         {
-        } ///< Drain and validate graphics before handler destruction.
+        } ///< Final checks and cleanup even if drain failed. Never assume GPU completion here.
     };
 
     using factory = std::function<std::unique_ptr<handler>()>; ///< Runs on the render thread.
@@ -130,6 +167,16 @@ template <class packet> struct frame_channel
             return control_.finished();
         } ///< Published after worker cleanup.
 
+        [[nodiscard]] loop_result outcome() const noexcept
+        {
+            return control_.outcome();
+        } ///< Obtain the first failure or success after cleanup, or not_ready before publication.
+
+        [[nodiscard]] loop_result try_stop_and_join(const std::function<void()>& pump)
+        {
+            return control_.try_stop_and_join(pump);
+        } ///< Owner-only pumping join. Worker failures are returned. Pump exceptions propagate.
+
         void stop_and_join(const std::function<void()>& pump)
         {
             control_.stop_and_join(pump);
@@ -154,9 +201,10 @@ template <class packet> struct frame_channel
                 return bool(consumer);
             } ///< Retain factory captures through handler destruction.
 
-            void take(std::size_t index) noexcept override
+            std::uint64_t take(std::size_t index) noexcept override
             {
                 current = std::move(queue[index]);
+                return current.id;
             } ///< Free the slot before rendering.
 
             void render() override
@@ -165,10 +213,15 @@ template <class packet> struct frame_channel
                 consumer->render(frame);
             } ///< Release the packet on return or unwinding.
 
+            void drain() override
+            {
+                consumer->drain();
+            } ///< Drain thread-affine work.
+
             void shutdown() override
             {
                 consumer->shutdown();
-            } ///< Drain thread-affine work.
+            } ///< Finalize before handler destruction.
 
             void clear() noexcept override
             {

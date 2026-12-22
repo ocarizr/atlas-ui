@@ -34,12 +34,15 @@ TEST_P(invalid_draw_test, rejects_without_submission)
     triangle();
     auto description = pass();
     auto& draw = description.draws[0];
+    auto expected = frame_errc::invalid_vertices;
     switch (GetParam())
     {
         case invalid_draw_case::stale_pipeline:
+            expected = frame_errc::invalid_handle;
             ++draw.pipeline.generation;
             break;
         case invalid_draw_case::stale_vertices:
+            expected = frame_errc::invalid_handle;
             ++draw.vertices.generation;
             break;
         case invalid_draw_case::empty_draw:
@@ -55,24 +58,31 @@ TEST_P(invalid_draw_test, rejects_without_submission)
             draw.first_vertex = UINT32_MAX;
             break;
         case invalid_draw_case::nonfinite_transform:
+            expected = frame_errc::invalid_constants;
             draw.transform[0] = std::numeric_limits<float>::infinity();
             break;
         case invalid_draw_case::nonfinite_tint:
+            expected = frame_errc::invalid_constants;
             draw.tint[0] = std::numeric_limits<float>::quiet_NaN();
             break;
         case invalid_draw_case::reversed_scissor:
+            expected = frame_errc::invalid_scissor;
             draw.scissor = pixel_rectangle{8, 0, 2, 16};
             break;
         case invalid_draw_case::oversized_scissor:
+            expected = frame_errc::invalid_scissor;
             draw.scissor = pixel_rectangle{0, 0, 17, 16};
             break;
         case invalid_draw_case::invalid_viewport:
+            expected = frame_errc::invalid_viewport;
             draw.viewport = pixel_viewport{-1, 0, 16, 16};
             break;
         case invalid_draw_case::unexpected_texture:
+            expected = frame_errc::unexpected_texture;
             draw.texture = resources.create_view(target);
             break;
         case invalid_draw_case::incompatible_depth:
+            expected = frame_errc::incompatible_depth;
             description.depth =
                 depth_attachment{resources.create_texture({16, 16, texture_role::depth_target})};
             break;
@@ -82,6 +92,9 @@ TEST_P(invalid_draw_test, rejects_without_submission)
         std::static_pointer_cast<detail::native_device>(detail::device_access::retain(graphics));
     const auto before = native->next_fence;
     const std::array passes{description};
+    const auto rejected = renderer.validate_frame(frame_plan{passes});
+    ASSERT_NE(rejected.error_if(), nullptr);
+    EXPECT_EQ(*rejected.error_if(), expected);
     EXPECT_THROW(renderer.submit(frame_plan{passes}), std::invalid_argument);
     EXPECT_EQ(native->next_fence, before);
     EXPECT_FALSE(resources.ready(target));
@@ -133,6 +146,10 @@ TEST_P(dirty_frame_test, late_failure_preserves_pixels_and_snapshot_reuse)
         std::static_pointer_cast<detail::native_device>(detail::device_access::retain(graphics));
     const auto before = native->next_fence;
     const auto previous_state = resources.state(target);
+    EXPECT_TRUE(renderer.validate_frame(original).has_value());
+    const auto error = renderer.validate_frame(invalid);
+    ASSERT_NE(error.error_if(), nullptr);
+    EXPECT_EQ(*error.error_if(), frame_errc::invalid_vertices);
     EXPECT_THROW(renderer.submit(invalid), std::invalid_argument);
     EXPECT_EQ(native->next_fence, before);
     EXPECT_EQ(resources.state(target), previous_state);

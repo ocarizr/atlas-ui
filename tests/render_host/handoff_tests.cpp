@@ -122,11 +122,13 @@ TEST(render_handoff, bounds_lead_and_preserves_fifo_and_owner_cleanup)
     EXPECT_EQ(loop.statistics().queued, 1U);
     EXPECT_EQ(loop.statistics().peak_queued, 1U);
     release.open();
-    loop.stop_and_join(
+    const auto result = loop.try_stop_and_join(
         []
         {
             std::this_thread::yield();
         });
+    ASSERT_TRUE(result.has_value());
+    EXPECT_TRUE(loop.outcome().has_value());
     EXPECT_TRUE(loop.finished());
     EXPECT_EQ(state.frames, (std::vector<std::uint64_t>{1, 2}));
     EXPECT_EQ(state.values, (std::vector<int>{42, 17}));

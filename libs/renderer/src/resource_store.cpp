@@ -239,7 +239,8 @@ resource_state resource_store::state(texture_handle value) const
 /// @brief Observe queue completion and reject device-removal sentinels.
 bool resource_store::completed(completion_token value) const
 {
-    return impl_->backend->completed() >= impl_->token(value);
+    const auto issued = impl_->token(value);
+    return impl_->backend->completed() >= issued;
 }
 
 /// @brief Wait only on the coordinator with the device diagnostic timeout.
@@ -254,10 +255,26 @@ void resource_store::wait(completion_token value)
 /// @brief Reclaim completed staging and retired slots without blocking for GPU completion.
 void resource_store::collect()
 {
+    (void)try_collect({});
+}
+
+/// @brief Use one observed GPU watermark for staging, descriptor and parent retirement.
+collection_result resource_store::try_collect(completion_token token)
+{
     impl_->check_access();
+    if (!impl_->accepts(token))
+    {
+        return collection_result::failure(collection_errc::invalid_token);
+    }
+
     const diagnostics::operation_scope scope{impl_->destinations,
                                              {"resource.collect", "renderer.cpu"}};
     const auto complete = impl_->backend->completed();
+    if (complete < token.value)
+    {
+        return collection_result::failure(collection_errc::pending);
+    }
+
     impl_->backend->collect(complete);
     for (auto& view : impl_->descriptors)
     {
@@ -280,6 +297,8 @@ void resource_store::collect()
             entry.generation = generation;
         }
     }
+
+    return collection_result::success();
 }
 
 /// @brief Copy initialized GPU data to CPU bytes and restore the scheduled resource state.

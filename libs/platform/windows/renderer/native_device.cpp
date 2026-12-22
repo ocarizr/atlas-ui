@@ -241,18 +241,19 @@ std::uint64_t native_device::errors() const
 
 /// @brief Construct the selected backend while retaining the CPU allocation resource.
 std::shared_ptr<device_backend> make_device(device_options options,
-                                            std::shared_ptr<std::pmr::memory_resource> memory)
+                                            std::shared_ptr<std::pmr::memory_resource>&& memory)
 {
     return std::make_shared<native_device>(options, std::move(memory));
 }
 
 /// @brief Retain the device and native window when creating a presentation surface.
 std::unique_ptr<surface_backend>
-make_surface(std::shared_ptr<device_backend> device,
-             std::shared_ptr<window::detail::window_backend> target, surface_options options)
+make_surface(const std::shared_ptr<device_backend>& device,
+             std::shared_ptr<window::detail::presentation_backend>&& target,
+             surface_options options)
 {
-    return std::make_unique<native_surface>(
-        std::static_pointer_cast<native_device>(std::move(device)), std::move(target), options);
+    return std::make_unique<native_surface>(std::static_pointer_cast<native_device>(device),
+                                            std::move(target), options);
 }
 } // namespace atlas::renderer::detail
 

@@ -485,6 +485,7 @@ jobs:
     - vendor-graphics
     - window
     - diagnostics
+    - result
     - vendor-content
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'renderer') }}
     uses: ./.github/workflows/reusable_build.yml
@@ -522,6 +523,7 @@ jobs:
     - vendor-graphics
     - renderer
     - streaming
+    - result
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'renderer-content') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
@@ -537,6 +539,7 @@ jobs:
     - vendor-content
     - window
     - diagnostics
+    - result
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'render-host') }}
     uses: ./.github/workflows/reusable_build.yml
     with:

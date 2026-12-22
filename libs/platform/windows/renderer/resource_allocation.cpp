@@ -185,10 +185,10 @@ resource_statistics native_resources::statistics() const
 }
 
 /// @brief Retain the device and construct its selected native resource adapter.
-std::shared_ptr<resource_backend> make_resource_backend(std::shared_ptr<device_backend> device,
-                                                        resource_limits limits)
+std::shared_ptr<resource_backend>
+make_resource_backend(const std::shared_ptr<device_backend>& device, resource_limits limits)
 {
-    return std::make_shared<native_resources>(
-        std::static_pointer_cast<native_device>(std::move(device)), limits);
+    return std::make_shared<native_resources>(std::static_pointer_cast<native_device>(device),
+                                              limits);
 }
 } // namespace atlas::renderer::detail
