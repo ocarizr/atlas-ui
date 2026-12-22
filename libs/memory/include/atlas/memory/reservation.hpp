@@ -1,4 +1,7 @@
-/** @file @brief Recoverable admission to a caller-owned, fixed-capacity buffer. */
+/**
+ * @file
+ * @brief Recoverable admission to a caller-owned, fixed-capacity buffer.
+ */
 #pragma once
 #include <atlas/result/result.hpp>
 #include <atomic>

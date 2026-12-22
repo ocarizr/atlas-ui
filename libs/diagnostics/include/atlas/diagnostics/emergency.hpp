@@ -1,4 +1,7 @@
-/** @file @brief Fixed-storage memory failure reports with deferred output. */
+/**
+ * @file
+ * @brief Fixed-storage memory failure reports with deferred output.
+ */
 #pragma once
 #include <atomic>
 #include <cstddef>
