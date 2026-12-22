@@ -7,11 +7,10 @@
 namespace atlas::scripting
 {
 /// @brief Protect one call and atomically admit its model and native-work demands.
-std::vector<mvvm::value> session::impl::call(std::string_view name,
-                                             std::span<const mvvm::value> args,
-                                             std::uint64_t native_request,
-                                             std::span<const mvvm::value_type> result_types,
-                                             const result_validator& validate)
+std::vector<mvvm::value>
+session::impl::call(std::string_view name, std::span<const mvvm::value> args,
+                    std::uint64_t native_request, std::span<const mvvm::value_type> result_types,
+                    const result_validator& validate, detail::failure_slot failure)
 {
     if (!native_request)
     {
@@ -66,7 +65,13 @@ std::vector<mvvm::value> session::impl::call(std::string_view name,
         }
 
         vm->listener_sequence = sequence;
-        auto results = vm->call(name, args);
+        auto results = vm->call(name, args, failure);
+        if (failure && *failure)
+        {
+            fail();
+            return {};
+        }
+
         if (!result_types.empty())
         {
             if (results.size() > result_types.size())
@@ -98,9 +103,6 @@ std::vector<mvvm::value> session::impl::call(std::string_view name,
     }
     catch (...)
     {
-        vm->commands.clear();
-        vm->requests.clear();
-        vm->listeners.clear();
         fail();
         throw;
     }

@@ -5,13 +5,12 @@
 #pragma once
 #include <algorithm>
 #include <array>
-#include <atlas/mvvm/schema.hpp>
+#include <atlas/mvvm_content/prepared.hpp>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <optional>
-#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -19,6 +18,16 @@ namespace atlas::mvvm_content::detail
 {
 /// @brief Upper bound for a prepared content payload.
 inline constexpr std::size_t max_prepared_bytes = std::size_t{16} * 1024 * 1024;
+
+/// @brief An intact borrowed body with its verified encoding revision.
+struct prepared_body
+{
+    std::span<const std::byte> bytes; ///< Suffix of the original envelope.
+    std::uint16_t version;            ///< Confirmed supported wire version.
+};
+
+using prepared_payload = result<prepared_body, prepared_error>; ///< Verified envelope or failure.
+inline constexpr std::size_t prepared_header_size = 14; ///< Signature, version, size, checksum.
 
 /// @brief Move bounded chunks into or out of an owned, endian-explicit payload.
 template <bool Reading> class binary
@@ -30,14 +39,44 @@ template <bool Reading> class binary
     {
     } ///< Borrow input on decode; start empty on encode.
 
+    /// @brief Keep the envelope error or start reading immediately after the header.
+    explicit binary(const prepared_payload& payload)
+        requires Reading
+    {
+        if (const auto* data = payload.value_if())
+        {
+            remaining_ = data->bytes;
+            position_ = prepared_header_size;
+        }
+        else
+        {
+            failure_ = *payload.error_if();
+        }
+    }
+
+    [[nodiscard]] const std::optional<prepared_error>& error() const noexcept
+    {
+        return failure_;
+    } ///< Retain only the first failure.
+
+    [[nodiscard]] std::size_t position() const noexcept
+    {
+        return position_;
+    } ///< Next absolute wire byte.
+
     /// @brief Keep the entire payload within the v1 byte budget.
     void raw(std::span<std::byte> bytes)
     {
+        if (failure_)
+        {
+            return;
+        }
+
         if constexpr (Reading)
         {
             if (bytes.size() > remaining_.size())
             {
-                throw std::invalid_argument("Truncated prepared content payload");
+                return fail(prepared_errc::truncated, position_, remaining_.size());
             }
 
             std::ranges::copy(remaining_.first(bytes.size()), bytes.begin());
@@ -47,23 +86,31 @@ template <bool Reading> class binary
         {
             if (bytes.size() > max_prepared_bytes - output.size())
             {
-                throw std::length_error("Prepared content exceeds its byte budget");
+                return fail(prepared_errc::byte_limit, position_, max_prepared_bytes);
             }
 
             output.insert(output.end(), bytes.begin(), bytes.end());
         }
+
+        position_ += bytes.size();
     }
 
     /// @brief Encode supported scalars without persisting native object layout.
     template <class T> void field(T& value)
     {
+        if (failure_)
+        {
+            return;
+        }
+
+        const auto start = position_;
         if constexpr (std::is_same_v<T, bool>)
         {
             std::uint8_t byte = value ? 1 : 0;
             field(byte);
             if (byte > 1)
             {
-                throw std::invalid_argument("Invalid prepared content boolean");
+                return fail(prepared_errc::invalid_boolean, start, 1);
             }
 
             value = byte != 0;
@@ -78,7 +125,7 @@ template <bool Reading> class binary
             value = std::bit_cast<T>(encoded);
             if (!std::isfinite(value))
             {
-                throw std::invalid_argument("Nonfinite prepared content number");
+                return fail(prepared_errc::invalid_number, start, sizeof(T));
             }
         }
         else
@@ -97,23 +144,38 @@ template <bool Reading> class binary
     void field(std::string& text)
     {
         const auto size = count(text.size(), 65536);
+        if (failure_)
+        {
+            return;
+        }
+
+        const auto start = position_;
         if constexpr (Reading)
         {
             text.resize(size);
         }
 
         raw(std::as_writable_bytes(std::span{text}));
-        mvvm::validate_text(text, 65536);
+        if (const auto invalid = mvvm::invalid_text_byte(text))
+        {
+            fail(prepared_errc::invalid_text, start + *invalid, size);
+        }
     }
 
     /// @brief Restrict byte-sized wire enums before casting into the authored vocabulary.
     template <class T> void choice(T& value, T last)
     {
+        const auto start = position_;
         auto encoded = static_cast<std::uint8_t>(value);
         field(encoded);
+        if (failure_)
+        {
+            return;
+        }
+
         if (encoded > static_cast<std::uint8_t>(last))
         {
-            throw std::invalid_argument("Unknown prepared content enum value");
+            return fail(prepared_errc::invalid_choice, start, static_cast<std::uint8_t>(last));
         }
 
         value = static_cast<T>(encoded);
@@ -124,6 +186,11 @@ template <bool Reading> class binary
     void sequence(std::vector<T>& items, std::size_t maximum, Codec codec)
     {
         const auto size = count(items.size(), maximum);
+        if (failure_)
+        {
+            return;
+        }
+
         if constexpr (Reading)
         {
             items.resize(size);
@@ -132,6 +199,10 @@ template <bool Reading> class binary
         for (auto& item : items)
         {
             codec(*this, item);
+            if (failure_)
+            {
+                return;
+            }
         }
     }
 
@@ -140,7 +211,7 @@ template <bool Reading> class binary
     {
         bool present = item.has_value();
         field(present);
-        if (present)
+        if (!failure_ && present)
         {
             if constexpr (Reading)
             {
@@ -156,25 +227,45 @@ template <bool Reading> class binary
 
     [[nodiscard]] bool exhausted() const noexcept
     {
-        return remaining_.empty();
+        return !failure_ && remaining_.empty();
     } ///< Detect trailing data after the expected record.
 
     std::vector<std::byte> output; ///< Owned encoded bytes.
 
   private:
+    /// @brief Later codec calls cannot obscure the first failed field.
+    void fail(prepared_errc code, std::size_t offset, std::size_t limit) noexcept
+    {
+        if (!failure_)
+        {
+            failure_ = prepared_error{code, offset, limit};
+        }
+    }
+
     /// @brief Bound string and record counts before narrowing or reserving memory.
     std::uint32_t count(std::size_t size, std::size_t maximum)
     {
+        const auto start = position_;
         if (size > maximum)
         {
-            throw std::length_error("Prepared content collection exceeds its limit");
+            fail(prepared_errc::count_limit, start, maximum);
+            return 0;
         }
 
         auto result = static_cast<std::uint32_t>(size);
         field(result);
         if (result > maximum || (Reading && result > remaining_.size()))
         {
-            throw std::invalid_argument("Invalid prepared content collection size");
+            if (result > maximum)
+            {
+                fail(prepared_errc::count_limit, start, maximum);
+            }
+            else
+            {
+                fail(prepared_errc::truncated, position_, remaining_.size());
+            }
+
+            return 0;
         }
 
         return result;
@@ -195,6 +286,11 @@ template <bool Reading> class binary
         }
 
         raw(bytes);
+        if (failure_)
+        {
+            return;
+        }
+
         if constexpr (Reading)
         {
             bits = 0;
@@ -207,7 +303,9 @@ template <bool Reading> class binary
         }
     }
 
-    std::span<const std::byte> remaining_; ///< Unconsumed input, empty for encoders.
+    std::optional<prepared_error> failure_; ///< First wire error.
+    std::size_t position_ = 0;              ///< Absolute offset of the next field.
+    std::span<const std::byte> remaining_;  ///< Unconsumed input, empty for encoders.
 };
 
 } // namespace atlas::mvvm_content::detail

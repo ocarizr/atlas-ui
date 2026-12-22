@@ -8,73 +8,10 @@
 
 namespace atlas::editor
 {
-/// @brief Publish only bounded value commands; Lua never receives file or UI pointers.
-class tool_panel::mailbox final : public scripting::synchronous_service
-{
-  public:
-    /// @brief Reserve the broader document lifecycle commands for the installed shell.
-    explicit mailbox(bool shell) : shell_{shell}
-    {
-    }
-
-    /// @brief Admit only known actions while an editor input phase is active.
-    std::vector<mvvm::value> invoke(std::span<const mvvm::value> arguments) override
-    {
-        const auto& command = std::get<std::string>(arguments.front());
-        static constexpr std::array editing{
-            std::pair{"add_child", control_kind::add_child},
-            std::pair{"remove", control_kind::remove},
-            std::pair{"narrower", control_kind::narrower}, std::pair{"wider", control_kind::wider},
-            std::pair{"toggle_visible", control_kind::toggle_visible}};
-        static constexpr std::array lifecycle{
-            std::pair{"new", control_kind::new_document},
-            std::pair{"save", control_kind::save},
-            std::pair{"reopen", control_kind::reopen},
-            std::pair{"undo", control_kind::undo},
-            std::pair{"redo", control_kind::redo},
-            std::pair{"next_document", control_kind::cycle_document},
-            std::pair{"close_document", control_kind::close_document},
-            std::pair{"recover", control_kind::recover_document}};
-        if (!accepting || commands.size() == 32)
-        {
-            throw std::logic_error("Editor commands require a bounded input phase");
-        }
-
-        for (const auto& [name, kind] : editing)
-        {
-            if (command == name)
-            {
-                commands.push_back({kind, {}});
-                return {};
-            }
-        }
-
-        if (shell_)
-        {
-            for (const auto& [name, kind] : lifecycle)
-            {
-                if (command == name)
-                {
-                    commands.push_back({kind, {}});
-                    return {};
-                }
-            }
-        }
-
-        throw std::invalid_argument("Editor command unavailable to this tool");
-    }
-
-    std::vector<control_action> commands; ///< Unpublished actions of the current phase.
-    bool accepting = false;               ///< Enable only during explicit input dispatch.
-
-  private:
-    bool shell_; ///< Installed shell privilege.
-};
-
 /// @brief Load through the origin mount and register host commands before Lua executes.
 tool_panel::tool_panel(const tool_entry& source, bool shell, const diagnostics::services& sinks,
                        std::shared_ptr<ui::palette_context> palette)
-    : mailbox_{std::make_shared<mailbox>(shell)}
+    : mailbox_{std::make_shared<tool_mailbox>(shell)}
 {
     const std::array services{
         scripting::service_definition{"editor.command", {mvvm::value_type::text}, {}, mailbox_}};
@@ -262,21 +199,22 @@ tool_input_result tool_panel::dispatch(std::span<const input::event> events, flo
     }
 
     ui::validate_input_events(bridge_.values());
-    begin_input(!events.empty());
+    const auto phase = begin_input(!events.empty());
     view_->input().process_more(bridge_.values());
     return finish_input();
 }
 
 /// @brief All visible panels remain in their input phase while a window gesture is routed.
-void tool_panel::begin_input(bool accepting)
+tool_command_phase tool_panel::begin_input(bool accepting)
 {
     auto& input = view_->input();
     view_->begin_models(++frame_);
     input.begin_frame(frame_, source_, geometry_);
     view_->restore_generated_focus();
     view_->synchronize();
-    mailbox_->accepting = accepting;
+    tool_command_phase phase{mailbox_, accepting};
     input.process({});
+    return phase;
 }
 
 /// @brief Retain the original successful model/command publication boundary.
@@ -284,28 +222,18 @@ tool_input_result tool_panel::finish_input()
 {
     auto& input = view_->input();
     auto& tree = view_->tree();
-    try
-    {
-        input.tick();
-        input.late_tick();
-        input.end_frame();
-        view_->synchronize();
-        const auto generated = view_->generated_revision();
-        bool changed = tree.commands().pending() != 0;
-        const auto batch = tree.commands().seal();
-        validate_tool_palette_commands(batch);
-        tree.apply(batch);
-        view_->synchronize_generated();
-        changed |= generated != view_->generated_revision();
-        mailbox_->accepting = false;
-        return {std::exchange(mailbox_->commands, {}), changed};
-    }
-    catch (...)
-    {
-        mailbox_->accepting = false;
-        mailbox_->commands.clear();
-        throw;
-    }
+    input.tick();
+    input.late_tick();
+    input.end_frame();
+    view_->synchronize();
+    const auto generated = view_->generated_revision();
+    bool changed = tree.commands().pending() != 0;
+    const auto batch = tree.commands().seal();
+    validate_tool_palette_commands(batch);
+    tree.apply(batch);
+    view_->synchronize_generated();
+    changed |= generated != view_->generated_revision();
+    return {mailbox_->publish(), changed};
 }
 
 /// @brief The composition root borrows this owner without exposing Lua state.

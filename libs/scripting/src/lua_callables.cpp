@@ -23,22 +23,15 @@ void lua_vm::initialize_callables()
 /// @brief Preserve host error types through the same protected C++ Lua boundary as behaviors.
 int lua_vm::callable_native(lua_State* state)
 {
-    auto& self = **static_cast<lua_vm**>(lua_getextraspace(state));
-    try
-    {
-        const auto operation = static_cast<int>(lua_tointeger(state, lua_upvalueindex(1)));
-        return operation < 0 ? self.register_callable(operation == -2)
-                             : self.invoke_callable_context(operation);
-    }
-    catch (const std::exception&)
-    {
-        if (!self.host_error)
+    return invoke_callback(
+        state,
+        [](lua_vm& self)
         {
-            self.host_error = std::current_exception();
-        }
-    }
-
-    return luaL_error(state, "callable registry boundary failed");
+            const auto code = self.callback_code();
+            return code < 0 ? self.register_callable(code == -2)
+                            : self.invoke_callable_context(code);
+        },
+        "callable registry boundary failed");
 }
 
 /// @brief Registration stores implementation references privately and copies only bounded metadata.

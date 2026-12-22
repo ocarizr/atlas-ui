@@ -9,17 +9,13 @@ namespace atlas::scripting::detail
 /// @brief Convert transport errors through the same native failure boundary as model bindings.
 int lua_vm::debug_native(lua_State* state)
 {
-    auto& self = **static_cast<lua_vm**>(lua_getextraspace(state));
-    try
-    {
-        return self.debug_operation(static_cast<int>(lua_tointeger(state, lua_upvalueindex(1))));
-    }
-    catch (const std::exception&)
-    {
-        self.host_error = std::current_exception();
-    }
-
-    return luaL_error(state, "debugger transport failed");
+    return invoke_callback(
+        state,
+        [](lua_vm& self)
+        {
+            return self.debug_operation(self.callback_code());
+        },
+        "debugger transport failed");
 }
 
 /// @brief Replace the agent subscription without changing the owned native quota hook.
@@ -90,6 +86,58 @@ int lua_vm::require_debug_module()
     return 1;
 }
 
+/// @brief Keep a host transport failure distinct from errors raised by the Lua API.
+static int send_message(lua_State* state, lua_vm::debug_state& debug)
+{
+    std::size_t size = 0;
+    const auto* bytes = luaL_checklstring(state, 2, &size);
+    if (size > 1048576)
+    {
+        return luaL_error(state, "debugger message limit exceeded");
+    }
+
+    if (!contain_host(
+            [&]
+            {
+                debug.options.transport->send({bytes, size});
+            }))
+    {
+        return -1;
+    }
+
+    lua_pushinteger(state, static_cast<lua_Integer>(size));
+    return 1;
+}
+
+/// @brief Keep a host transport failure distinct from errors raised by the Lua API.
+static int receive_message(lua_State* state, lua_vm::debug_state& debug)
+{
+    debug_message message;
+    if (!contain_host(
+            [&]
+            {
+                message = debug.options.transport->receive(debug.timeout);
+            }))
+    {
+        return -1;
+    }
+
+    if (message.state == debug_message::status::ready)
+    {
+        if (message.line.size() > 1048576)
+        {
+            return luaL_error(state, "debugger message limit exceeded");
+        }
+
+        lua_pushlstring(state, message.line.data(), message.line.size());
+        return 1;
+    }
+
+    lua_pushnil(state);
+    lua_pushstring(state, message.state == debug_message::status::closed ? "closed" : "timeout");
+    return 2;
+}
+
 /// @brief Minimal LuaSocket-compatible surface and a single owned hook subscription.
 int lua_vm::debug_operation(int code)
 {
@@ -107,7 +155,16 @@ int lua_vm::debug_operation(int code)
             return luaL_error(state, "loopback endpoint required");
         }
 
-        debug.connection_failed = !debug.options.transport->connect(debug.options.port);
+        if (!contain_host(
+                [&]
+                {
+                    debug.connection_failed = !debug.options.transport->connect(debug.options.port);
+                }))
+        {
+            fault = script_failure{script_error::host};
+            return -1;
+        }
+
         if (!debug.connection_failed)
         {
             lua_pushinteger(state, 1);
@@ -119,38 +176,15 @@ int lua_vm::debug_operation(int code)
         return 2;
     }
 
-    if (code == 2)
+    if (code == 2 || code == 3)
     {
-        std::size_t size = 0;
-        const auto* bytes = luaL_checklstring(state, 2, &size);
-        if (size > 1048576)
+        const auto count = code == 2 ? send_message(state, debug) : receive_message(state, debug);
+        if (count < 0)
         {
-            return luaL_error(state, "debugger message limit exceeded");
+            fault = script_failure{script_error::host};
         }
 
-        debug.options.transport->send({bytes, size});
-        lua_pushinteger(state, static_cast<lua_Integer>(size));
-        return 1;
-    }
-
-    if (code == 3)
-    {
-        const auto message = debug.options.transport->receive(debug.timeout);
-        if (message.state == debug_message::status::ready)
-        {
-            if (message.line.size() > 1048576)
-            {
-                return luaL_error(state, "debugger message limit exceeded");
-            }
-
-            lua_pushlstring(state, message.line.data(), message.line.size());
-            return 1;
-        }
-
-        lua_pushnil(state);
-        lua_pushstring(state,
-                       message.state == debug_message::status::closed ? "closed" : "timeout");
-        return 2;
+        return count;
     }
 
     if (code == 4)

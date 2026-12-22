@@ -9,10 +9,12 @@ The application owns the shared job system and all phase boundaries.
 
 The pinned vcpkg manifest selects Lua **5.5.1** with the `cpp` feature. The runtime
 links `unofficial::lua::lua-cpp` privately and includes its C++ headers, not
-`lua.hpp`'s C-linkage wrapper. Lua errors unwind C++ scopes with exceptions rather
-than jumping over live RAII objects. Calls and library initialization execute
-inside `lua_pcall` trampolines; native standard exceptions retain their original
-type. The Lua stack and instruction hook are restored on every protected exit.
+`lua.hpp`'s C-linkage wrapper. Lua errors unwind private C++ callback frames to
+`lua_pcall`. Calls and library initialization run under this protection. The
+adapter restores the stack, instruction hook and selected environment on exit.
+Checked session and domain calls return a [typed failure](../libs/scripting/README.md#checked-execution).
+The service adapter catches unexpected project exceptions before returning to
+the interpreter. Legacy throwing calls still require exception support.
 The public API exposes no Lua pointer or vendor header.
 
 The creating thread owns load, calls, observers, frame admission, result acceptance

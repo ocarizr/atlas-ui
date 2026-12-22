@@ -60,9 +60,10 @@ lua_vm::lua_vm(std::shared_ptr<mvvm::view_model> source, session_limits policy,
                std::shared_ptr<std::pmr::memory_resource> resource,
                std::shared_ptr<lua_host> shared,
                std::shared_ptr<const execution_bindings> capabilities,
-               std::unique_ptr<authored_diagnostics> diagnostics)
+               std::unique_ptr<authored_diagnostics> diagnostics, failure_slot failure)
     : model(std::move(source)), limits(policy),
-      host(shared ? std::move(shared) : std::make_shared<lua_host>(policy, std::move(resource))),
+      host(shared ? std::move(shared)
+                  : std::make_shared<lua_host>(policy, std::move(resource), failure)),
       bindings(std::move(capabilities)), memory(host->memory), commands(host->commands),
       requests(host->requests), listeners(host->listeners), authored(std::move(diagnostics))
 {
@@ -70,10 +71,9 @@ lua_vm::lua_vm(std::shared_ptr<mvvm::view_model> source, session_limits policy,
     requests.reserve(limits.max_pending_work);
     state = host->state;
 
-    *static_cast<lua_vm**>(lua_getextraspace(state)) = this;
     try
     {
-        protect();
+        protect(failure);
     }
     catch (...)
     {
@@ -98,6 +98,11 @@ void lua_vm::hook(lua_State* state, lua_Debug* event)
         const auto interval = self.debugging() ? 1U : 100U;
         if (self.remaining <= interval)
         {
+            if (!self.fault)
+            {
+                self.fault = script_failure{script_error::instruction_limit};
+            }
+
             luaL_error(state, "script instruction budget exhausted");
         }
 
@@ -107,8 +112,18 @@ void lua_vm::hook(lua_State* state, lua_Debug* event)
     self.debug_event(event);
 }
 
-/// @brief Restore stack/hook state and preserve original native failures across Lua dispatch.
-void lua_vm::protect()
+/// @brief Only replace existing registry slots, even when the allocator refuses every request.
+static void select_environment(lua_State* state, int globals, int loaded_key, int loaded)
+{
+    lua_rawgeti(state, LUA_REGISTRYINDEX, globals);
+    lua_rawseti(state, LUA_REGISTRYINDEX, LUA_RIDX_GLOBALS);
+    lua_rawgeti(state, LUA_REGISTRYINDEX, loaded_key);
+    lua_rawgeti(state, LUA_REGISTRYINDEX, loaded);
+    lua_rawset(state, LUA_REGISTRYINDEX);
+}
+
+/// @brief Restore stack/hook state and consume the original cause before any publication.
+void lua_vm::protect(failure_slot failure)
 {
     if (host->executing || host->owner != std::this_thread::get_id())
     {
@@ -117,14 +132,6 @@ void lua_vm::protect()
 
     const busy_guard execution{host->executing};
     *static_cast<lua_vm**>(lua_getextraspace(state)) = this;
-    if (environment_ != LUA_NOREF)
-    {
-        lua_rawgeti(state, LUA_REGISTRYINDEX, environment_);
-        lua_rawseti(state, LUA_REGISTRYINDEX, LUA_RIDX_GLOBALS);
-        lua_rawgeti(state, LUA_REGISTRYINDEX, loaded_);
-        lua_setfield(state, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
-    }
-
     const auto top = lua_gettop(state);
 
     /// @brief Restore stack balance even if constructing a native error message fails.
@@ -132,56 +139,106 @@ void lua_vm::protect()
     {
         lua_State* state; ///< Borrowed protected owner stack.
         int top;          ///< Restore even if copying an error message throws.
-        lua_host& host;   ///< Shared root environment restored after every entry.
+        lua_vm& vm;       ///< Borrowed inputs and legacy exceptions expire with this entry.
 
         ~stack_guard()
         {
             lua_sethook(state, nullptr, 0, 0);
             lua_settop(state, top);
-            if (host.globals != LUA_NOREF)
+            *static_cast<lua_vm**>(lua_getextraspace(state)) = nullptr;
+            vm.host_error = {};
+            vm.arguments_ = {};
+            vm.text_ = {};
+            vm.name_ = {};
+            auto& host = *vm.host;
+            if (host.loaded != LUA_NOREF)
             {
-                lua_rawgeti(state, LUA_REGISTRYINDEX, host.globals);
-                lua_rawseti(state, LUA_REGISTRYINDEX, LUA_RIDX_GLOBALS);
-                lua_rawgeti(state, LUA_REGISTRYINDEX, host.loaded);
-                lua_setfield(state, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
+                select_environment(state, host.globals, host.loaded_key, host.loaded);
             }
         } ///< No script closers are exposed.
-    } restore{state, top, *host};
+    } restore{state, top, *this};
 
     remaining = limits.max_instructions;
-    host_error = {};
+    checked_ = failure != nullptr;
+    fault.reset();
+    if (environment_ != LUA_NOREF)
+    {
+        select_environment(state, environment_, host->loaded_key, loaded_);
+    }
+
     lua_sethook(state, hook, hook_mask(), debugging() ? 1 : 100);
     lua_pushcfunction(state, enter);
     const auto status = lua_pcall(state, 0, 0, 0);
     lua_sethook(state, nullptr, 0, 0);
-    if (status != LUA_OK)
+    if (status != LUA_OK || fault || host_error)
     {
-        const char* message =
-            lua_type(state, -1) == LUA_TSTRING ? lua_tostring(state, -1) : "non-text Lua failure";
-        const std::string error{message};
+        if (failure)
+        {
+            const auto origin = host_error             ? script_error::host
+                                : status == LUA_ERRMEM ? script_error::memory
+                                                       : script_error::lua;
+            *failure = fault.value_or(script_failure{origin});
+            return;
+        }
+
         if (host_error)
         {
             std::rethrow_exception(host_error);
         }
 
+        const auto* error = status != LUA_OK && lua_type(state, -1) == LUA_TSTRING
+                                ? lua_tostring(state, -1)
+                                : "non-text Lua failure";
         throw std::runtime_error(error);
     }
 }
 
-/// @brief Keep standard native exceptions distinct from Lua internal unwind exceptions.
+/// @brief Protect the VM entry with the same policy as nested Lua-to-host calls.
 int lua_vm::enter(lua_State* state)
+{
+    return invoke_callback(
+        state,
+        [](lua_vm& self)
+        {
+            return self.execute();
+        },
+        "native behavior boundary failed");
+}
+
+/// @brief The operation selector is always a host-installed integer upvalue.
+int lua_vm::callback_code() const
+{
+    return static_cast<int>(lua_tointeger(state, lua_upvalueindex(1)));
+}
+
+/// @brief Catch standard binding errors only. The vendor unwind must reach its own pcall.
+int lua_vm::invoke_callback(lua_State* state, int (*callback)(lua_vm&), const char* message)
 {
     auto& self = context(state);
     try
     {
-        return self.execute();
+        if (!self.fault && !self.host_error)
+        {
+            const auto count = callback(self);
+            if (count >= 0)
+            {
+                return count;
+            }
+        }
     }
     catch (const std::exception&)
     {
-        self.host_error = std::current_exception();
+        if (!self.fault)
+        {
+            self.fault = script_failure{script_error::host};
+            if (!self.checked_)
+            {
+                self.host_error = std::current_exception();
+            }
+        }
     }
 
-    return luaL_error(state, "native behavior boundary failed");
+    return luaL_error(state, "%s", message);
 }
 
 /// @brief Run the selected protected VM operation without exposing its Lua state.
@@ -240,6 +297,7 @@ int lua_vm::execute()
 
     if (!lua_checkstack(state, static_cast<int>(self.arguments_.size()) + 4))
     {
+        self.fault = script_failure{script_error::memory};
         return luaL_error(state, "behavior argument stack exhausted");
     }
 
@@ -275,13 +333,13 @@ int lua_vm::execute()
 
 /// @brief Accept text-only source that returns the session handler table.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) -- Mirror Lua's source/chunk-name order.
-void lua_vm::load(std::string_view text, std::string_view source_name)
+void lua_vm::load(std::string_view text, std::string_view source_name, failure_slot failure)
 {
     text_ = text;
     source_name_ = source_name;
     operation_ = operation::load;
     loading = true;
-    protect();
+    protect(failure);
     loading = false;
 }
 
@@ -295,7 +353,8 @@ bool lua_vm::has(std::string_view name)
 }
 
 /// @brief Clear prior staging before calling an optional handler and copying scalar results.
-std::vector<mvvm::value> lua_vm::call(std::string_view name, std::span<const mvvm::value> args)
+std::vector<mvvm::value> lua_vm::call(std::string_view name, std::span<const mvvm::value> args,
+                                      failure_slot failure)
 {
     operation_ = operation::call;
     name_ = name;
@@ -306,7 +365,7 @@ std::vector<mvvm::value> lua_vm::call(std::string_view name, std::span<const mvv
     listeners.clear();
     staged_text = 0;
     service_calls_ = 0;
-    protect();
+    protect(failure);
     return std::move(results_);
 }
 } // namespace atlas::scripting::detail

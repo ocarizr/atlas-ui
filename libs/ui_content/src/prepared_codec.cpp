@@ -66,7 +66,10 @@ void serialize_models(detail::binary<Reading>& format, prepared_view& source, bo
                         mvvm_content::detail::prepared_definition(archive, definition, collections);
                         if constexpr (Reading)
                         {
-                            record.value = mvvm::compile(definition);
+                            if (!archive.error())
+                            {
+                                record.value = mvvm::compile(definition);
+                            }
                         }
                     });
 }
@@ -521,7 +524,11 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
         serialize_animations(archive, result);
     }
 
-    validate_legacy_extensions(result, version);
+    if (!archive.error())
+    {
+        validate_legacy_extensions(result, version);
+    }
+
     if (!archive.exhausted())
     {
         throw std::invalid_argument("Trailing prepared UI payload");

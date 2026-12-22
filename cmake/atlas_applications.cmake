@@ -293,6 +293,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
             libs/platform/windows/editor/document_file.cpp apps/editor/editor_accessibility.cpp apps/editor/editor_view.cpp apps/editor/editor_input.cpp
             apps/editor/panels.cpp apps/editor/panel_scene.cpp apps/editor/tool_registry.cpp
             apps/editor/tool_panel.cpp apps/editor/editor_commands.cpp tests/platform/windows/editor/tool_tests.cpp
+            tests/platform/windows/editor/tool_command_tests.cpp
             tests/platform/windows/editor/recovery_tests.cpp tests/platform/windows/editor/asset_tests.cpp
             tests/platform/windows/editor/shader_authoring_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE apps/editor/asset_panel.cpp apps/editor/asset_panel_commands.cpp

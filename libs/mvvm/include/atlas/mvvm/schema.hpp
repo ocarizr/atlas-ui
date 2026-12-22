@@ -5,6 +5,7 @@
 #include <atlas/diagnostics/instrumentation.hpp>
 #include <cstdint>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -22,7 +23,9 @@ enum class value_type : std::uint8_t
     text     ///< Owned UTF-8 text.
 };
 using value = std::variant<bool, std::int64_t, double, std::string>; ///< Owned boundary value.
-void validate_text(std::string_view text, std::size_t max_bytes);    ///< Checked UTF-8/XML text.
+/// @brief Locate the first malformed UTF-8 or XML-forbidden byte without allocating.
+[[nodiscard]] std::optional<std::size_t> invalid_text_byte(std::string_view text) noexcept;
+void validate_text(std::string_view text, std::size_t max_bytes); ///< Checked UTF-8/XML text.
 value_type type_of(const value& data) noexcept; ///< Stable variant-to-schema type mapping.
 
 /// @brief Editor-owned field description; changes require compiling a new schema.

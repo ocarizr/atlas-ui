@@ -36,6 +36,9 @@ void session::impl::detach()
 /// @brief Latch script failure and cancel outstanding native work without undoing committed state.
 void session::impl::fail()
 {
+    vm->commands.clear();
+    vm->requests.clear();
+    vm->listeners.clear();
     stats.failed = true;
     mail->close();
     diagnostics::write(destinations, diagnostics::log_level::warning, "scripting",
@@ -79,18 +82,51 @@ session::~session()
         std::terminate();
     }
 
-    try
-    {
-        shutdown();
-    }
-    catch (...)
+    if (!detail::contain_host(
+            [this]
+            {
+                shutdown();
+            }))
     {
         std::terminate();
     }
 }
 
+/// @brief Isolate legacy host failures before handing a result back to Lua or a checked caller.
+bool detail::contain_host(void (*operation)(void*), void* context) noexcept
+{
+    try
+    {
+        operation(context);
+    }
+    catch (...)
+    {
+        return false;
+    }
+
+    return true;
+}
+
 /// @brief Prepare a candidate interpreter before retiring the current healthy generation.
 void session::load(std::string_view source, std::string_view source_name)
+{
+    load_candidate(source, source_name, nullptr);
+}
+
+/// @brief Report VM failures without retiring healthy subscriptions or work.
+script_result<void> session::try_load(std::string_view source,
+                                      std::string_view source_name) noexcept
+{
+    return detail::checked_operation<void>(
+        [&](detail::failure_slot failure)
+        {
+            load_candidate(source, source_name, failure);
+        });
+}
+
+/// @brief Only a fully initialized generation may replace the active interpreter.
+void session::load_candidate(std::string_view source, std::string_view source_name,
+                             detail::failure_slot failure)
 {
     impl_->check();
     if (source.empty() || source.size() > impl_->limits.max_source_bytes)
@@ -126,10 +162,20 @@ void session::load(std::string_view source, std::string_view source_name)
             impl_->script_diagnostics.metrics.get(), identity});
     }
 
-    auto candidate =
-        std::make_unique<detail::lua_vm>(impl_->model, impl_->limits, impl_->memory,
-                                         impl_->interpreter, impl_->bindings, std::move(authored));
-    candidate->load(source, source_name);
+    auto candidate = std::make_unique<detail::lua_vm>(impl_->model, impl_->limits, impl_->memory,
+                                                      impl_->interpreter, impl_->bindings,
+                                                      std::move(authored), failure);
+    if (failure && *failure)
+    {
+        return;
+    }
+
+    candidate->load(source, source_name, failure);
+    if (failure && *failure)
+    {
+        return;
+    }
+
     auto mail = std::make_shared<detail::mailbox>();
 
     mail->max_text = impl_->limits.max_text_bytes;
@@ -169,6 +215,19 @@ std::vector<mvvm::value> session::call(std::string_view handler, std::span<const
                                        const result_validator& validate)
 {
     return impl_->call(handler, args, 0, result_types, validate);
+}
+
+/// @brief Report protected failure before any producer demand can reach the model.
+script_result<std::vector<mvvm::value>>
+session::try_call(std::string_view handler, std::span<const mvvm::value> arguments,
+                  std::span<const mvvm::value_type> result_types,
+                  const result_validator& validate) noexcept
+{
+    return detail::checked_operation<std::vector<mvvm::value>>(
+        [&](detail::failure_slot failure)
+        {
+            return impl_->call(handler, arguments, 0, result_types, validate, failure);
+        });
 }
 
 /// @brief Cancel transport and release observers without waiting for caller-owned jobs.

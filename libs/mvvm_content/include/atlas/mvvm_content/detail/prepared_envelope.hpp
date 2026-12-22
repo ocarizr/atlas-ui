@@ -4,14 +4,14 @@
  */
 #pragma once
 #include <atlas/mvvm_content/detail/prepared_binary.hpp>
+#include <stdexcept>
 
 namespace atlas::mvvm_content::detail
 {
-using signature = std::array<std::byte, 4>;             ///< Standalone prepared document kind.
-inline constexpr std::size_t prepared_header_size = 14; ///< Signature, version, size, checksum.
+using signature = std::array<std::byte, 4>; ///< Standalone prepared document kind.
 
 /// @brief Detect accidental payload corruption before admitting decoded records.
-inline std::uint32_t prepared_checksum(std::span<const std::byte> bytes)
+inline std::uint32_t prepared_checksum(std::span<const std::byte> bytes) noexcept
 {
     std::uint32_t value = 2166136261U;
     for (auto byte : bytes)
@@ -22,31 +22,38 @@ inline std::uint32_t prepared_checksum(std::span<const std::byte> bytes)
     return value;
 }
 
-/// @brief Wrap one bounded typed payload in its kind and wire version.
+using prepared_bytes = result<std::vector<std::byte>, prepared_error>; ///< Complete wire envelope.
+
+/// @brief Refuse to publish an incomplete archive or one exceeding the total byte budget.
+prepared_bytes try_seal_prepared(binary<false>& payload, signature magic, std::uint16_t version);
+
+/// @brief Preserve the vector-returning encoder contract for established callers.
 inline std::vector<std::byte> seal_prepared(binary<false>& payload, signature magic,
                                             std::uint16_t version)
 {
-    if (payload.output.size() > max_prepared_bytes - prepared_header_size)
+    auto sealed = try_seal_prepared(payload, magic, version);
+    if (!sealed.has_value())
     {
         throw std::length_error("Prepared content exceeds its byte budget");
     }
 
-    auto size = static_cast<std::uint32_t>(payload.output.size());
-    auto integrity = prepared_checksum(payload.output);
-    binary<false> header;
-    header.raw(magic);
-    header.fields(version, size, integrity);
-    header.raw(payload.output);
-    return std::move(header.output);
+    return std::move(*sealed.value_if());
 }
 
 /// @brief Require a complete matching, intact envelope before interpreting its byte payload.
-inline std::span<const std::byte> open_prepared(std::span<const std::byte> bytes, signature magic,
-                                                std::uint16_t version)
+inline prepared_payload open_prepared(std::span<const std::byte> bytes, signature magic,
+                                      std::uint16_t version, std::uint16_t latest = 0) noexcept
 {
-    if (bytes.size() < prepared_header_size || bytes.size() > max_prepared_bytes)
+    if (bytes.size() < prepared_header_size)
     {
-        throw std::invalid_argument("Invalid prepared content envelope size");
+        return prepared_payload::failure(
+            prepared_error{prepared_errc::truncated, bytes.size(), prepared_header_size});
+    }
+
+    if (bytes.size() > max_prepared_bytes)
+    {
+        return prepared_payload::failure(
+            prepared_error{prepared_errc::byte_limit, 0, max_prepared_bytes});
     }
 
     binary<true> header{bytes.first(prepared_header_size)};
@@ -56,17 +63,29 @@ inline std::span<const std::byte> open_prepared(std::span<const std::byte> bytes
     std::uint32_t integrity = 0;
     header.raw(actual);
     header.fields(encoded_version, size, integrity);
-    if (actual != magic || encoded_version != version)
+    if (actual != magic)
     {
-        throw std::invalid_argument("Unsupported prepared content signature or version");
+        return prepared_payload::failure(prepared_error{prepared_errc::signature, 0, magic.size()});
+    }
+
+    const auto maximum = latest ? latest : version;
+    if (encoded_version < version || encoded_version > maximum)
+    {
+        return prepared_payload::failure(prepared_error{prepared_errc::version, 4, maximum});
     }
 
     const auto payload = bytes.subspan(prepared_header_size);
-    if (size != payload.size() || integrity != prepared_checksum(payload))
+    if (size != payload.size())
     {
-        throw std::invalid_argument("Invalid prepared content extent or checksum");
+        return prepared_payload::failure(prepared_error{prepared_errc::extent, 6, payload.size()});
     }
 
-    return payload;
+    if (integrity != prepared_checksum(payload))
+    {
+        return prepared_payload::failure(
+            prepared_error{prepared_errc::checksum, 10, payload.size()});
+    }
+
+    return prepared_payload::success(prepared_body{payload, encoded_version});
 }
 } // namespace atlas::mvvm_content::detail

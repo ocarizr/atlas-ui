@@ -26,6 +26,6 @@ target_compile_definitions(atlas_scripting PRIVATE ATLAS_LUA_DEBUGGER_ENABLED=$<
 add_library(atlas::scripting ALIAS atlas_scripting)
 target_compile_features(atlas_scripting PUBLIC cxx_std_20)
 target_include_directories(atlas_scripting PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
-target_link_libraries(atlas_scripting PUBLIC atlas::mvvm PRIVATE unofficial::lua::lua-cpp)
+target_link_libraries(atlas_scripting PUBLIC atlas::mvvm atlas::result PRIVATE unofficial::lua::lua-cpp)
 atlas_configure_target(atlas_scripting)
 atlas_export_library(atlas_scripting scripting scripting)

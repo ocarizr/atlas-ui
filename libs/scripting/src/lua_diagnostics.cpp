@@ -228,17 +228,13 @@ void lua_vm::install_diagnostics()
 /// @brief Preserve native failures and let Lua's own exception reach the protected trampoline.
 int lua_vm::diagnostic_native(lua_State* state)
 {
-    auto& vm = **static_cast<lua_vm**>(lua_getextraspace(state));
-    try
-    {
-        return vm.observe_diagnostic(static_cast<int>(lua_tointeger(state, lua_upvalueindex(1))));
-    }
-    catch (const std::exception&)
-    {
-        vm.host_error = std::current_exception();
-    }
-
-    return luaL_error(state, "script diagnostic failed");
+    return invoke_callback(
+        state,
+        [](lua_vm& self)
+        {
+            return self.observe_diagnostic(self.callback_code());
+        },
+        "script diagnostic failed");
 }
 
 /// @brief Only an admitted handler may produce authored observations, including on_result.

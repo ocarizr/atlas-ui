@@ -21,6 +21,6 @@ target_compile_definitions(atlas_mvvm_content_tests PRIVATE ATLAS_MVVM_XML_FIXTU
 atlas_configure_test(atlas_mvvm_content_tests)
 gtest_discover_tests(atlas_mvvm_content_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
     PROPERTIES LABELS mvvm-content TIMEOUT 30)
-target_sources(atlas_mvvm_content_tests PRIVATE boundary_tests.cpp)
+target_sources(atlas_mvvm_content_tests PRIVATE boundary_tests.cpp prepared_reader_tests.cpp)
 target_sources(atlas_mvvm_content_tests PRIVATE diagnostics_tests.cpp)
 target_sources(atlas_mvvm_content_tests PRIVATE collection_tests.cpp)

@@ -6,14 +6,22 @@
 namespace atlas::scripting::detail
 {
 /// @brief Allocate one bounded interpreter without exposing any script capabilities.
-lua_host::lua_host(session_limits policy, std::shared_ptr<std::pmr::memory_resource> resource)
+lua_host::lua_host(session_limits policy, std::shared_ptr<std::pmr::memory_resource> resource,
+                   failure_slot failure)
     : memory{std::move(resource), 0, 0, policy.max_memory_bytes}
 {
     state = lua_newstate(lua_vm::allocate, &memory, 0);
     if (!state)
     {
+        if (failure)
+        {
+            failure->emplace(script_failure{script_error::memory});
+        }
+
         throw std::bad_alloc{};
     }
+
+    *static_cast<lua_vm**>(lua_getextraspace(state)) = nullptr;
 }
 
 /// @brief Logical contexts must be quiescent and released before closing their shared stack.
@@ -45,9 +53,17 @@ int lua_vm::initialize_environment()
         host->globals = luaL_ref(state, LUA_REGISTRYINDEX);
     }
 
+    if (host->loaded_key == LUA_NOREF)
+    {
+        lua_pushliteral(state, LUA_LOADED_TABLE);
+        host->loaded_key = luaL_ref(state, LUA_REGISTRYINDEX);
+    }
+
     if (host->loaded == LUA_NOREF)
     {
         lua_newtable(state);
+        lua_pushvalue(state, -1);
+        lua_setfield(state, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
         host->loaded = luaL_ref(state, LUA_REGISTRYINDEX);
     }
 

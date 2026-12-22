@@ -1,6 +1,7 @@
 /** @file @brief Private serial VM ownership and thread-safe value-only completion transport. */
 #pragma once
 #include "lua_diagnostics_state.hpp"
+#include "protected_operation.hpp"
 #include <atlas/scripting/session.hpp>
 #include <functional>
 #include <lauxlib.h>
@@ -83,12 +84,12 @@ struct lua_host
     std::vector<listener_change> listeners; ///< Reused serial listener scratch.
     lua_memory memory;          ///< Domain-wide Lua allocation budget and retained resource.
     lua_State* state = nullptr; ///< Physical stack, never exposed publicly.
-    int globals = LUA_NOREF, loaded = LUA_NOREF,
+    int globals = LUA_NOREF, loaded = LUA_NOREF, loaded_key = LUA_NOREF,
         director = LUA_NOREF;                    ///< Root registry references.
     bool executing = false, dispatching = false; ///< Prevent cross-instance interpreter/reentry.
     const std::thread::id owner = std::this_thread::get_id(); ///< Fixed interpreter owner.
-    lua_host(session_limits policy,
-             std::shared_ptr<std::pmr::memory_resource> resource); ///< Create without libraries.
+    lua_host(session_limits policy, std::shared_ptr<std::pmr::memory_resource> resource,
+             failure_slot failure = nullptr); ///< Create without libraries.
     ~lua_host(); ///< Close only after all logical contexts release their references.
 };
 
@@ -104,7 +105,7 @@ struct execution_bindings
     std::shared_ptr<callable_registration>
         registry{}; ///< Present only for isolated callable modules.
     std::function<module_source(std::string_view)> source; ///< Snapshot-scoped catalog lookup.
-    std::function<std::vector<mvvm::value>(std::string_view, std::span<const mvvm::value>)>
+    std::function<service_result(std::string_view, std::span<const mvvm::value>)>
         service; ///< Validated synchronous project service.
 };
 
@@ -117,19 +118,21 @@ class lua_vm
            std::shared_ptr<std::pmr::memory_resource> resource,
            std::shared_ptr<lua_host> shared = {},
            std::shared_ptr<const execution_bindings> bindings = {},
-           std::unique_ptr<authored_diagnostics> authored = {});
+           std::unique_ptr<authored_diagnostics> authored = {}, failure_slot failure = nullptr);
     ~lua_vm();                                 ///< lua_close while model/resource are still alive.
     lua_vm(const lua_vm&) = delete;            ///< Lua states cannot be copied.
     lua_vm& operator=(const lua_vm&) = delete; ///< One serial owner.
-    void load(std::string_view text, std::string_view source_name); ///< Named protected text load.
-    void attach(debugger_options&& options); ///< Protected private debugger environment.
-    void detach() noexcept;                  ///< Retire transport and Lua hook references.
-    bool debugging() const noexcept;         ///< Whether development timing labels are required.
+    void load(std::string_view text, std::string_view source_name,
+              failure_slot failure = nullptr); ///< Named protected text load.
+    void attach(debugger_options&& options);   ///< Protected private debugger environment.
+    void detach() noexcept;                    ///< Retire transport and Lua hook references.
+    bool debugging() const noexcept;           ///< Whether development timing labels are required.
     int hook_mask() const noexcept; ///< Union of quota and optional debugger subscriptions.
     static int debug_native(lua_State* state); ///< Development transport/hook bridge.
     void debug_event(lua_Debug* event); ///< Multiplex LuaPanda notifications with owned quotas.
     /// @brief Protected invocation with per-call demand and result staging.
-    std::vector<mvvm::value> call(std::string_view name, std::span<const mvvm::value> args);
+    std::vector<mvvm::value> call(std::string_view name, std::span<const mvvm::value> args,
+                                  failure_slot failure = nullptr);
     bool has(std::string_view name);     ///< Protected raw handler-table lookup.
     static int enter(lua_State* state);  ///< Protected initialization/load/call/check trampoline.
     static int native(lua_State* state); ///< Typed model commands and native work requests.
@@ -150,7 +153,7 @@ class lua_vm
         requests; ///< Shared requests transferred before another instance executes.
     std::vector<listener_change>& listeners; ///< Shared edits transferred into the instance queue.
     std::uint64_t listener_sequence = 0; ///< Caller-supplied committed observer identity counter.
-    std::exception_ptr host_error;  ///< Preserve a native exception through protected Lua dispatch.
+    std::exception_ptr host_error;  ///< Only legacy calls retain a binding exception for rethrow.
     std::uint64_t next_request = 0; ///< Committed request identity before this call.
     std::uint32_t remaining = 0;    ///< Per-call instruction budget.
     std::size_t staged_text = 0;    ///< Aggregate command/request text in the current call.
@@ -161,6 +164,12 @@ class lua_vm
     std::shared_ptr<debug_state> debugger;          ///< Absent in normal sessions.
     std::unique_ptr<authored_diagnostics> authored; ///< Allocated only for opted-in scripts.
   private:
+    std::optional<script_failure> fault; ///< Sticky callback or quota failure for this entry.
+    bool checked_ = false;               ///< Checked operations never retain C++ exceptions.
+    /// @brief Run the callback to completion before raising a protected Lua error.
+    static int invoke_callback(lua_State* state, int (*callback)(lua_vm&), const char* message);
+    /// @brief Read the selector installed with this native closure.
+    int callback_code() const;
     enum class operation : std::uint8_t
     {
         initialize, ///< Open the permitted libraries and host bindings.
@@ -204,12 +213,11 @@ class lua_vm
     int stage_listener(
         bool remove); ///< Validate and stage subscribe/unsubscribe without model mutation.
     int execute();    ///< Protected trampoline body with native exception preservation.
-    void protect(); ///< Restore the Lua stack and rethrow original host errors or Lua diagnostics.
+    void protect(failure_slot failure = nullptr); ///< Restore stack and report the first cause.
     int initialize_debugger();     ///< Private debugger globals and protocol startup.
     int debug_operation(int code); ///< Protected native debugger operation.
     int set_debug_hook();          ///< Replace only the debugger's owned hook subscription.
     int require_debug_module();    ///< Resolve the small private debugger module vocabulary.
-    void restore_debug_globals();  ///< Restore original application globals after setup.
 };
 } // namespace atlas::scripting::detail
 
@@ -258,7 +266,8 @@ class session::impl : public std::enable_shared_from_this<session::impl>
     std::vector<mvvm::value> call(std::string_view name, std::span<const mvvm::value> args,
                                   std::uint64_t native_request = 0,
                                   std::span<const mvvm::value_type> result_types = {},
-                                  const result_validator& validate = {});
+                                  const result_validator& validate = {},
+                                  detail::failure_slot failure = nullptr);
     std::uint64_t
     watch(std::variant<mvvm::field_handle, mvvm::action_handle, mvvm::event_handle> slot,
           std::string_view handler, std::uint64_t reserved_token = 0,

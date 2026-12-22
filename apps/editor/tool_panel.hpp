@@ -1,6 +1,7 @@
 /** @file @brief Owner-thread authored panel with a bounded Lua-to-editor command mailbox. */
 #pragma once
 #include "panel_scene.hpp"
+#include "tool_mailbox.hpp"
 #include "tool_registry.hpp"
 
 namespace atlas::editor
@@ -28,14 +29,14 @@ class tool_panel
     /// @brief Route one serial input phase and publish its owned results.
     [[nodiscard]] tool_input_result dispatch(std::span<const input::event> events, float density);
 
-    void begin_input(bool accepting); ///< Open the view for shared-window routing.
+    [[nodiscard]] tool_command_phase
+    begin_input(bool accepting);      ///< Open the view for shared-window routing.
     tool_input_result finish_input(); ///< Commit after the window drag frame closes.
     ui::input_session& input();       ///< Borrow the serial input owner.
     void region_visible(std::string_view id, bool visible); ///< Host-owned authored region policy.
 
   private:
-    class mailbox;                                 ///< Scoped C++ editor capability exposed to Lua.
-    std::shared_ptr<mailbox> mailbox_;             ///< Outlives the behavior instance.
+    std::shared_ptr<tool_mailbox> mailbox_;        ///< Outlives the behavior instance.
     std::unique_ptr<ui_content::instance> view_;   ///< The independent live tool.
     std::shared_ptr<ui::palette_context> palette_; ///< Host-owned editor chrome colors.
     std::uint64_t palette_revision_ = 0;           ///< Last scrollbar chrome normalization.

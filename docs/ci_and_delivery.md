@@ -81,6 +81,8 @@ flowchart LR
   result --> jobs
   result --> memory
   result --> localization
+  result --> scripting
+  result --> mvvm-content
   result --> renderer
   result --> render-host
   result --> renderer-content

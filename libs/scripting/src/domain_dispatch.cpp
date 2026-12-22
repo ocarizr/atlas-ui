@@ -63,6 +63,28 @@ std::vector<mvvm::value> domain::call(instance_handle instance, std::string_view
     return entry.behavior->call(handler, arguments, result_types, validate);
 }
 
+/// @brief Validate ownership and generation before borrowing the session for checked execution.
+script_result<std::vector<mvvm::value>> domain::try_call(
+    instance_handle instance, std::string_view handler, std::span<const mvvm::value> arguments,
+    std::span<const mvvm::value_type> result_types, const result_validator& validate) noexcept
+{
+    return detail::checked_operation<std::vector<mvvm::value>>(
+        [&](detail::failure_slot failure)
+        {
+            impl_->check();
+            auto& entry = impl_->get(instance);
+            if (!entry.enabled)
+            {
+                failure->emplace();
+                return std::vector<mvvm::value>{};
+            }
+
+            const detail::busy_guard guard{impl_->busy};
+            return entry.behavior->impl_->call(handler, arguments, 0, result_types, validate,
+                                               failure);
+        });
+}
+
 /// @brief Each event observes registration order; completed earlier calls are not rolled back.
 void domain::dispatch(std::string_view handler, std::span<const mvvm::value> arguments)
 {

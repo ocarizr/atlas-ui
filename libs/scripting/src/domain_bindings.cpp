@@ -45,7 +45,22 @@ std::shared_ptr<const detail::execution_bindings> domain::impl::snapshot() const
 
         const diagnostics::operation_scope scope{destinations,
                                                  {"script.service.call", "script.cpu"}};
-        auto result = service.implementation->invoke(arguments);
+        std::optional<service_result> response;
+        if (!detail::contain_host(
+                [&]
+                {
+                    response.emplace(service.implementation->invoke(arguments));
+                }))
+        {
+            return service_result::failure(service_error::failed);
+        }
+
+        if (const auto* failure = response->error_if())
+        {
+            return service_result::failure(*failure);
+        }
+
+        auto& result = *response->value_if();
         if (result.size() != service.results.size())
         {
             throw std::invalid_argument("service result count mismatch");
@@ -59,7 +74,7 @@ std::shared_ptr<const detail::execution_bindings> domain::impl::snapshot() const
             }
         }
 
-        return result;
+        return service_result::success(std::move(result));
     };
     return bindings;
 }
