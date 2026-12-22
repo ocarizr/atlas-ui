@@ -127,7 +127,7 @@ def test_editor_requires_link_inputs_without_selecting_game(configuration):
     ]
 
 
-def test_result_is_independent_and_selects_catalog_consumers(configuration):
+def test_result_is_independent_and_selects_catalog_and_memory_consumers(configuration):
     """Keep the transport standalone and propagate header changes through both consumer levels."""
     plan = plan_components(configuration, {"result"})
     assert plan["components"] == ["result"]
@@ -135,6 +135,12 @@ def test_result_is_independent_and_selects_catalog_consumers(configuration):
     assert select_components(configuration, ["libs/result/include/atlas/result/result.hpp"]) == {
         "result",
         "localization",
+        "memory",
+        "memory-integration",
+        "renderer-readiness",
+        "application",
+        "game",
+        "tools",
         "ui-text",
         "editor",
     }

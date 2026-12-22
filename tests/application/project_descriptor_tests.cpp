@@ -50,8 +50,9 @@ TEST(project_descriptor_test, RejectsInvalidSchemaAndConflictingOwnership)
     streaming::tests::temporary_assets files;
     const auto path = files.path().parent_path() / "atlas.project.yaml";
     for (const auto* source :
-         {"version: 2", "version: 1\nversion: 1", "version: 1\nunknown: true",
-          "version: 1\ncontent: []", "version: 1\ncontent: {textures: ../images}",
+         {"version: [", "version: 1\n---\nversion: 1", "version: 2", "version: 1\nversion: 1",
+          "version: 1\nunknown: true", "version: 1\ncontent: []",
+          "version: 1\ncontent: {textures: ../images}",
           "version: 1\ncontent: {textures: C:/images}",
           "version: 1\ncontent: {textures: 'content\\images'}",
           "version: 1\ncontent: {textures: vendor/atlas/images}",

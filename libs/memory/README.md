@@ -63,6 +63,50 @@ compare equal only by identity. Never mix a PMR allocation with CRT `free`, raw
 `delete` or another resource's accounting. Empty allocations remain paired, and
 requests exceeding `PTRDIFF_MAX` fail with `std::bad_alloc` before backend admission.
 
+## Recoverable reservations
+
+For an operation with a known scratch or output budget, bind a
+`reservation_buffer` from `<atlas/memory/reservation.hpp>` to a dedicated span of
+preallocated bytes. Reserve all required buffers before publishing state or
+invoking a consumer. Each buffer supports one live reservation. Use separate,
+nonoverlapping buffers for resources that must be held together.
+
+```cpp
+alignas(64) std::byte storage[4096]{};
+atlas::memory::reservation_buffer scratch{storage};
+auto attempt = scratch.try_reserve(requested_bytes, 64);
+if (const auto* error = attempt.error_if())
+{
+    return outcome::failure(*error);
+}
+auto bytes = attempt.value_if()->bytes();
+// Use the aligned bytes while attempt owns the reservation.
+```
+
+The result owns the reservation or a `reservation_error` containing the reason,
+size and alignment. Zero size or size above `PTRDIFF_MAX` yields `invalid_size`.
+Alignment must be a power of two no larger than `PTRDIFF_MAX`. Insufficient
+space including padding yields `exhausted`. A fitting request while another
+lease is live yields `busy`. Refusals leave storage and ownership unchanged.
+There is no heap fallback. `reserved_bytes()` samples live payload bytes.
+
+Keep the buffer and its backing storage alive and exclusively dedicated to
+these reservations. Moving transfers ownership. Destruction, including early
+return after a later refusal, releases it once and permits reuse on another
+thread. Destroy any constructed objects first. Release neither clears the
+bytes nor undoes writes, so publish only after successful admission.
+
+### Global exhaustion
+
+PMR allocation keeps its standard throwing contract. It never signals failure
+with a null pointer. Heap exhaustion while creating storage, shared owners,
+growing containers or using third-party libraries remains outside the
+recoverable reservation guarantee. Treat global exhaustion as fatal unless an
+existing boundary explicitly guarantees recovery and cleanup. A composition
+root may record a numeric failure through the
+[emergency log](../diagnostics/README.md#emergency-memory-reports) prepared
+beforehand. Avoid formatting, ordinary logging and trace export during exhaustion.
+
 ## Observation and performance
 
 `make_resource({true})` enables successful allocation/release counts, live requested
@@ -105,7 +149,7 @@ loading. Reproduce on representative workloads before tuning policy.
 
 ## Validation boundaries
 
-The independent `memory` CI component needs only the memory/testing vendor products.
+The `memory` CI component imports `atlas::result` and needs only the memory/testing vendor products.
 `memory-integration` separately tests job scratch, loose-file buffers, cancellation,
 callback failures and allocator lifetime with imported consumer prerequisites.
 Native Windows tests assert that no process-wide redirector is loaded. Shared

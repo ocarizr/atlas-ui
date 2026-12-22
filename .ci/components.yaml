@@ -106,14 +106,14 @@ components:
     - tests/memory/**
     - tests/platform/windows/memory/**
     - benchmarks/memory/**
-    depends_on: []
+    depends_on: [result]
     build_targets:
     - atlas_memory
     - atlas_memory_tests
     - atlas_memory_benchmark
     test_labels:
     - memory
-    build_requires: []
+    build_requires: [result]
     vendors:
     - testing
     - memory
@@ -123,16 +123,20 @@ components:
     - tests/platform/windows/memory_integration/**
     depends_on:
     - memory
+    - diagnostics
+    - jobs-benchmark # Reuse its allocation census in an isolated executable.
     - jobs
     - streaming
     - renderer
     - jobs-diagnostics
     build_targets:
     - atlas_memory_integration_tests
+    - atlas_memory_failure_tests
     test_labels:
     - memory-integration
     build_requires:
     - memory
+    - diagnostics
     - jobs
     - streaming
     - renderer
