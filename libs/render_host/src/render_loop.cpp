@@ -93,8 +93,19 @@ bool coordinator::finished() const noexcept
     return impl_->done.load(std::memory_order_acquire);
 }
 
+/// @brief Acquire publication before reading the worker's immutable terminal data.
+loop_result coordinator::outcome() const noexcept
+{
+    if (!finished())
+    {
+        return loop_result::failure(loop_error{});
+    }
+
+    return impl_->failure ? loop_result::failure(impl_->error) : loop_result::success();
+}
+
 /// @brief Pump outside all locks, then join only after graphics destruction has finished.
-void coordinator::stop_and_join(const std::function<void()>& pump)
+loop_result coordinator::try_stop_and_join(const std::function<void()>& pump)
 {
     impl_->check_owner();
     if (!pump)
@@ -125,7 +136,13 @@ void coordinator::stop_and_join(const std::function<void()>& pump)
         impl_->thread.join();
     }
 
-    if (impl_->failure)
+    return outcome();
+}
+
+/// @brief Retain the first exception for existing callers, including repeated joins.
+void coordinator::stop_and_join(const std::function<void()>& pump)
+{
+    if (!try_stop_and_join(pump).has_value())
     {
         std::rethrow_exception(impl_->failure);
     }

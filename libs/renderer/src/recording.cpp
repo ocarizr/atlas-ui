@@ -16,37 +16,70 @@ void recording_options::validate() const
 /// @brief Publish success or the original failure with release ordering.
 void recording_task::run()
 {
-    unsigned pending = 0;
-    if (!state_.compare_exchange_strong(pending, 1))
+    const auto status = try_run();
+    if (status.has_value())
+    {
+        return;
+    }
+
+    if (*status.error_if() == recording_errc::already_started)
     {
         throw std::logic_error("recording task must execute exactly once");
+    }
+
+    verify();
+}
+
+/// @brief Capture native recording failures at the worker boundary.
+recording_result recording_task::try_run() noexcept
+{
+    auto pending = phase::pending;
+    if (!state_.compare_exchange_strong(pending, phase::running))
+    {
+        return recording_result::failure(recording_errc::already_started);
     }
 
     try
     {
         record();
-        state_.store(2, std::memory_order_release);
+        state_.store(phase::succeeded, std::memory_order_release);
+        return recording_result::success();
     }
     catch (...)
     {
         failure_ = std::current_exception();
-        state_.store(3, std::memory_order_release);
-        throw;
+        state_.store(phase::failed, std::memory_order_release);
+        return recording_result::failure(recording_errc::failed);
     }
 }
 
 /// @brief Acquire the terminal publication before observing recording results.
-void recording_task::verify() const
+recording_result recording_task::outcome() const noexcept
 {
     const auto state = state_.load(std::memory_order_acquire);
-    if (state == 3)
+    if (state == phase::succeeded)
+    {
+        return recording_result::success();
+    }
+
+    return recording_result::failure(state == phase::failed ? recording_errc::failed
+                                                            : recording_errc::incomplete);
+}
+
+/// @brief Preserve original diagnostics for existing coordinators.
+void recording_task::verify() const
+{
+    const auto status = outcome();
+    if (status.has_value())
+    {
+        return;
+    }
+
+    if (*status.error_if() == recording_errc::failed)
     {
         std::rethrow_exception(failure_);
     }
 
-    if (state != 2)
-    {
-        throw std::logic_error("recording executor did not join every task");
-    }
+    throw std::logic_error("recording executor did not join every task");
 }
 } // namespace atlas::renderer

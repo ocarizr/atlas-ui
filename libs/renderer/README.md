@@ -69,6 +69,20 @@ snapshot's parameters through joined recording. The executor overload changes
 recording policy, not validation or ownership. Frame snapshots hold handle values,
 not GPU resource ownership. See the [allocation profiles](../../docs/renderer_frame_allocations.md).
 
+`validate_frame` returns the first `frame_errc` using the same simulation as
+submission. It allocates scratch storage on the coordinator and leaves GPU
+work and registry state unchanged. Both submit overloads revalidate and retain
+their existing exception categories. A recording task's `try_run()` publishes
+exactly one CPU outcome. `outcome()` distinguishes unfinished work from failure,
+and a repeated claim leaves the original outcome intact. Legacy `run()` and
+`verify()` preserve the recording exception.
+
+`resource_store::try_collect(token)` checks device provenance and issued values
+before observing the fence. Invalid and pending points reclaim nothing. A
+completed point permits collection up to the observed GPU watermark, with
+descriptor references released before their parent allocations. Device loss
+and coordinator misuse still use the native and ownership error paths.
+
 The recording API provides a joined `recording_executor` interface and bounded contiguous
 command batches. The optional `atlas::renderer_jobs` adapter reuses an injected
 application dispatcher; core rendering remains independent of jobs. See

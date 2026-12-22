@@ -3,6 +3,7 @@
  * @brief Joined executor contract for exclusive recording without owning worker threads.
  */
 #pragma once
+#include <atlas/result/result.hpp>
 #include <atomic>
 #include <cstdint>
 #include <exception>
@@ -39,18 +40,38 @@ struct gpu_timing_statistics
     std::uint64_t cancelled_frames = 0;     ///< Instrumented frames abandoned before publication.
 };
 
+/// @brief CPU recording outcomes independent of submission and GPU completion.
+enum class recording_errc : std::uint8_t
+{
+    incomplete,      ///< No terminal publication yet.
+    already_started, ///< Only the first caller may record.
+    failed           ///< The exclusive recording operation failed.
+};
+using recording_result = result<void, recording_errc>; ///< One CPU task outcome.
+
 /// @brief One exclusive operation, borrowed until the executor joins all accepted work.
 class recording_task
 {
   public:
     virtual ~recording_task() = default; ///< Release only after every accepted task has joined.
+    recording_result try_run() noexcept; ///< Publish one terminal outcome.
+    recording_result outcome() const noexcept; ///< Observe without waiting or retrying.
     void run();          ///< Run exactly once and publish failures for coordinator verification.
     void verify() const; ///< Rethrow failure or reject an omitted task.
   protected:
     virtual void record() = 0; ///< Record into this task's exclusive native context.
   private:
-    std::atomic<unsigned> state_{0}; ///< Pending, recording, succeeded or failed publication.
-    std::exception_ptr failure_;     ///< Published before the failed terminal state.
+    /// @brief The terminal states publish all writes from record().
+    enum class phase : std::uint8_t
+    {
+        pending,   ///< Unclaimed.
+        running,   ///< Exclusively owned.
+        succeeded, ///< Commands ready.
+        failed     ///< Failure published.
+    };
+    std::atomic<phase> state_{
+        phase::pending};         ///< Pending, recording, succeeded or failed publication.
+    std::exception_ptr failure_; ///< Published before the failed terminal state.
 };
 
 /// @brief Synchronous join boundary over an application's existing worker scheduler.

@@ -5,30 +5,25 @@
 
 namespace atlas::window::detail
 {
-/// @brief Retained implementation, never part of the installed API.
-class window_backend
+/// @brief Only snapshot access and the native presentation handle cross the renderer boundary.
+class presentation_backend
 {
   public:
-    /// @brief Release retained resources on the owner thread after outstanding work completes.
-    virtual ~window_backend() = default;
-    virtual window_state poll() = 0; ///< Dispatch messages.
+    virtual ~presentation_backend() = default; ///< Release after owner-coordinated teardown.
+    virtual window_state state() const = 0;    ///< Query physical client state.
+    virtual void* native_handle() const = 0;   ///< Backend-only native handle.
+};
 
-    virtual input::event_batch take_input()
-    {
-        throw std::logic_error("input is available only from the native window owner");
-    } ///< Presentation leases cannot drain owner input.
-
-    virtual window_state state() const = 0; ///< Query physical client state.
+/// @brief Native control belongs exclusively to the window owner.
+class window_backend : public presentation_backend
+{
+  public:
+    virtual window_state poll() = 0;                                    ///< Dispatch messages.
+    virtual input::event_batch take_input() = 0;                        ///< Drain native input.
     virtual void resize(std::uint32_t width, std::uint32_t height) = 0; ///< Resize client area.
     virtual void close() = 0;                                           ///< Hide and mark closed.
-
-    virtual void cancel_close()
-    {
-        throw std::logic_error("This window backend cannot cancel close requests");
-    } ///< Cancel only through the native owner, never a presentation lease.
-
-    virtual void wait(std::uint32_t milliseconds) = 0; ///< Wait for messages.
-    virtual void* native_handle() const = 0;           ///< Backend-only native handle.
+    virtual void cancel_close() = 0;                                    ///< Cancel a pending close.
+    virtual void wait(std::uint32_t milliseconds) = 0;                  ///< Wait for messages.
 };
 
 std::shared_ptr<window_backend>
@@ -38,9 +33,9 @@ make_window_backend(const window_options& options); ///< Select compiled backend
 class window_access
 {
   public:
-    static std::shared_ptr<window_backend>
+    static std::shared_ptr<presentation_backend>
     retain(window& value); ///< Check owner and retain lifetime.
-    static std::shared_ptr<window_backend>
+    static std::shared_ptr<presentation_backend>
     retain(const presentation_target& value); ///< Retain a published cross-thread endpoint.
 };
 } // namespace atlas::window::detail

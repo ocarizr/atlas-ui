@@ -328,6 +328,9 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         add_custom_command(TARGET atlas_editor_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_editor_tests>")
         target_compile_definitions(atlas_editor_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+    else()
+        target_sources(atlas_editor_tests PRIVATE apps/editor/unavailable_assets.cpp
+            tests/editor/unavailable_picker_tests.cpp)
     endif()
     atlas_configure_test(atlas_editor_tests)
     gtest_discover_tests(atlas_editor_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30

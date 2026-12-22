@@ -3,17 +3,29 @@
  * @brief Buffer-only image decoding with explicit output limits and allocator ownership.
  */
 #pragma once
+#include <atlas/result/result.hpp>
 #include <atlas/streaming/asset_streamer.hpp>
 #include <span>
 
 namespace atlas::renderer_content
 {
+/// @brief Portable decode policy and payload failures.
+enum class image_errc : std::uint8_t
+{
+    invalid_limits,  ///< Invalid decode policy.
+    empty_extent,    ///< A dimension is zero.
+    over_budget,     ///< Extent or decoded bytes exceed the budget.
+    storage_mismatch ///< Storage is not exactly tight RGBA8.
+};
+using image_result = result<void, image_errc>; ///< Allocation-free payload check.
+
 /// @brief Per-image limits checked before allocating decoded pixels.
 struct image_limits
 {
     std::uint32_t max_dimension = 16384; ///< Maximum supported width or height.
     std::size_t max_decoded_bytes = std::size_t{64} * 1024 * 1024; ///< RGBA8 output ceiling.
-    void validate() const; ///< Reject zero or unsupported limits.
+    image_result try_validate() const noexcept; ///< Check budgets before decoding.
+    void validate() const;                      ///< Reject zero or unsupported limits.
 };
 
 /// @brief Tight straight-alpha RGBA8; allocation policy stays alive until pixels are freed.
@@ -29,7 +41,8 @@ struct image_data
     std::pmr::vector<std::byte> pixels;                ///< Top-to-bottom rows with no padding.
     std::uint32_t width = 0;                           ///< Decoded horizontal extent.
     std::uint32_t height = 0;                          ///< Decoded vertical extent.
-    void validate(image_limits limits = {}) const;     ///< Require exact bounded RGBA storage.
+    image_result try_validate(image_limits limits = {}) const noexcept; ///< Check tight RGBA8.
+    void validate(image_limits limits = {}) const; ///< Require exact bounded RGBA storage.
 };
 
 /// @brief Reentrant decoder interface; implementations may not open storage or retain input spans.

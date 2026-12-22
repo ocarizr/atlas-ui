@@ -35,6 +35,28 @@ struct descriptor_entry
     bool live = false;            ///< Public descriptor handle is valid.
 };
 
+/// @brief Validate provenance before indexing and never resolve stale generations.
+template <class Entry, class Tag>
+Entry* live_slot(std::pmr::vector<Entry>& slots, std::uint64_t identity,
+                 resource_handle<Tag> handle) noexcept
+{
+    if (handle.owner != identity || handle.index >= slots.size())
+    {
+        return nullptr;
+    }
+
+    auto& slot = slots[handle.index];
+    if constexpr (std::is_same_v<Entry, resource_entry>)
+    {
+        if (slot.texture != std::is_same_v<Tag, texture_tag>)
+        {
+            return nullptr;
+        }
+    }
+
+    return slot.live && slot.generation == handle.generation ? &slot : nullptr;
+}
+
 /// @brief Store state is exclusively owned by the device coordinator.
 class resource_store::impl
 {
@@ -70,53 +92,61 @@ class resource_store::impl
         }
     }
 
-    /// @brief Validate owner, kind, generation and live state before resolving a slot.
+    /// @brief Resolve a live allocation on the coordinator.
     template <class Tag> resource_entry& get(resource_handle<Tag> handle) const
     {
         check_access();
-        constexpr bool texture = std::is_same_v<Tag, texture_tag>;
-        if (handle.owner != identity || handle.index >= entries.size())
+        auto* entry = live_slot(entries, identity, handle);
+        if (!entry)
+        {
+            reject_handle(handle.owner == identity && handle.index < entries.size());
+        }
+
+        return *entry;
+    }
+
+    /// @brief Preserve the distinction between invalid identities and retired slots.
+    [[noreturn]] static void reject_handle(bool known_slot = false)
+    {
+        if (!known_slot)
         {
             throw std::invalid_argument("foreign or invalid resource handle");
         }
 
-        auto& entry = entries[handle.index];
-        if (!entry.live || entry.generation != handle.generation || entry.texture != texture)
-        {
-            throw std::invalid_argument("stale or mismatched resource handle");
-        }
-
-        return entry;
+        throw std::invalid_argument("stale or mismatched resource handle");
     }
 
-    /// @brief Validate owner, kind, generation and live state before resolving a slot.
+    /// @brief Resolve a live descriptor on the coordinator.
     descriptor_entry& get(descriptor_handle handle) const
     {
         check_access();
-        if (handle.owner != identity || handle.index >= descriptors.size())
+        auto* entry = live_slot(descriptors, identity, handle);
+        if (!entry)
         {
-            throw std::invalid_argument("foreign descriptor handle");
-        }
+            if (handle.owner != identity || handle.index >= descriptors.size())
+            {
+                throw std::invalid_argument("foreign descriptor handle");
+            }
 
-        auto& entry = descriptors[handle.index];
-        if (!entry.live || entry.generation != handle.generation)
-        {
             throw std::invalid_argument("stale descriptor handle");
         }
 
-        return entry;
+        return *entry;
+    }
+
+    /// @brief Check provenance before observing any device progress.
+    bool accepts(completion_token value) const
+    {
+        return (value.owner == 0 && value.value == 0) ||
+               (value.owner == device->identity && value.value != 0 &&
+                value.value <= backend->issued());
     }
 
     /// @brief Accept only empty or already-issued completion values from this device.
     std::uint64_t token(completion_token value) const
     {
         check_access();
-        if (value.owner == 0 && value.value == 0)
-        {
-            return 0;
-        }
-
-        if (value.owner != device->identity || value.value == 0 || value.value > backend->issued())
+        if (!accepts(value))
         {
             throw std::invalid_argument("foreign or unissued GPU completion token");
         }

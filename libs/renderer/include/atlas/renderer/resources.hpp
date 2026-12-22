@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/renderer/renderer.hpp>
+#include <atlas/result/result.hpp>
 #include <cstddef>
 #include <span>
 #include <stop_token>
@@ -126,6 +127,14 @@ struct resource_statistics
     std::uint64_t upload_submissions = 0;  ///< Cumulative accepted upload batches.
 };
 
+/// @brief A nonblocking collection request cannot advance past an unobserved fence.
+enum class collection_errc : std::uint8_t
+{
+    invalid_token, ///< Foreign, malformed or unissued point.
+    pending        ///< The GPU has not completed this point.
+};
+using collection_result = result<void, collection_errc>; ///< Completion-gated reclamation.
+
 /// @brief SDK-free resource registry; all calls/destruction belong to the device coordinator.
 class resource_store
 {
@@ -181,6 +190,7 @@ class resource_store
     bool completed(completion_token token) const; ///< Nonblocking fence observation.
     void
     wait(completion_token token); ///< Bounded coordinator-only wait, then reclaim completed work.
+    collection_result try_collect(completion_token token); ///< Collect only after this GPU point.
     void collect(); ///< Reclaim completed staging, retired views and unreferenced retired resources
                     ///< without waiting.
     std::vector<std::byte> readback(

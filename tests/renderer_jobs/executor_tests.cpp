@@ -63,6 +63,26 @@ class cancelling_task final : public renderer::recording_task
     } ///< Complete native-style recording, then request cancellation.
 };
 
+/// @brief Failed recording is terminal even when a second caller retries the task.
+TEST(recording_executor, preserves_first_recording_outcome)
+{
+    test_task task;
+    task.fail = true;
+    const auto initial = task.outcome();
+    ASSERT_NE(initial.error_if(), nullptr);
+    EXPECT_EQ(*initial.error_if(), renderer::recording_errc::incomplete);
+    const auto failed = task.try_run();
+    ASSERT_NE(failed.error_if(), nullptr);
+    EXPECT_EQ(*failed.error_if(), renderer::recording_errc::failed);
+    task.fail = false;
+    const auto repeated = task.try_run();
+    ASSERT_NE(repeated.error_if(), nullptr);
+    EXPECT_EQ(*repeated.error_if(), renderer::recording_errc::already_started);
+    const auto terminal = task.outcome();
+    ASSERT_NE(terminal.error_if(), nullptr);
+    EXPECT_EQ(*terminal.error_if(), renderer::recording_errc::failed);
+}
+
 /// @brief The injected pool executes tasks without coordinator-thread recording.
 TEST(recording_executor, joins_existing_workers_and_enforces_exactly_once)
 {
@@ -73,6 +93,7 @@ TEST(recording_executor, joins_existing_workers_and_enforces_exactly_once)
     second.gate = first.gate;
     const std::array<renderer::recording_task*, 2> tasks{&first, &second};
     adapter.execute(tasks);
+    EXPECT_TRUE(first.outcome().has_value());
     EXPECT_NO_THROW(first.verify());
     EXPECT_NO_THROW(second.verify());
     EXPECT_NE(first.thread, std::this_thread::get_id());
@@ -161,6 +182,7 @@ TEST(recording_executor, capacity_failure_joins_recordings_and_allows_recovery)
     test_task first, second, third;
     const std::array<renderer::recording_task*, 3> tasks{&first, &second, &third};
     EXPECT_THROW(adapter.execute(tasks), jobs::job_error);
+    EXPECT_TRUE(first.outcome().has_value());
     EXPECT_NO_THROW(first.verify());
     EXPECT_EQ(second.thread, std::thread::id{});
     EXPECT_EQ(third.thread, std::thread::id{});

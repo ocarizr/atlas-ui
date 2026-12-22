@@ -23,7 +23,7 @@ The window must outlive all leases and leased surfaces; violating that destructi
 contract terminates rather than attempting native destruction on the wrong thread.
 Legacy same-thread window/surface construction remains supported.
 
-The host's factory, frame handler, shutdown and handler destruction execute on the
+The host's factory, frame handler, drain, shutdown and handler destruction execute on the
 render thread. Accepted snapshots have positive increasing IDs and FIFO order.
 `try_submit()` returns false at capacity without blocking main or overwriting
 accepted work. Default capacity is two queued snapshots, plus at most one executing
@@ -69,14 +69,20 @@ completion is not evidence that the GPU has completed the frame.
 
 ## Shutdown, backpressure and failure
 
-`request_stop()` closes admission and drains accepted snapshots. Initialization,
-render and shutdown failures preserve the original exception; queued unprocessed
-snapshots are counted as discarded and released. Observational counters distinguish
-accepted, completed, failed and discarded frames. `finished()` publishes only after
-handler/graphics destruction; it is not merely a job-body-completed indication.
+`request_stop()` closes admission and lets the worker finish accepted frames in order.
+If creation succeeds, the worker calls `drain()` for GPU waits and `shutdown()`
+for final cleanup before destroying the handler. Both run even after a render
+failure. Shutdown must tolerate a failed drain. A failed factory has no handler
+to close. The worker discards queued frames after a factory or render failure
+and releases their leases outside the queue lock. After join the queue is empty
+and `accepted == completed + failed + discarded`. A completed frame counts a
+returned CPU handler. Only a device fence establishes GPU completion.
 
-Call `stop_and_join(pump)` on the main owner. It keeps dispatching messages while
-the render coordinator drains, then joins and rethrows any original failure.
+Call `try_stop_and_join(pump)` on the main owner to dispatch messages until
+graphics destruction and join. The result retains the first worker failure
+with its phase and the frame ID for a failed render. `outcome()` reports
+`not_ready` before `finished()` publishes the terminal result. Existing
+`stop_and_join(pump)` callers still receive the original exception.
 The pump runs outside all queue locks, as do factories, handlers, diagnostics and
 packet destruction. The game/editor exception path also uses this pumping drain.
 The destructor's joining fallback is not a replacement for explicit pumping when

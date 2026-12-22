@@ -135,7 +135,7 @@ def test_editor_requires_link_inputs_without_selecting_game(configuration):
     ]
 
 
-def test_result_selects_catalog_memory_and_job_consumers(configuration):
+def test_result_selects_jobs_graphics_and_other_consumers(configuration):
     """Keep the transport standalone and propagate header changes through both consumer levels."""
     plan = plan_components(configuration, {"result"})
     assert plan["components"] == ["result"]
@@ -156,6 +156,8 @@ def test_result_selects_catalog_memory_and_job_consumers(configuration):
         "localization",
         "memory",
         "memory-integration",
+        "renderer",
+        "render-host",
         "renderer-readiness",
         "application",
         "game",
@@ -163,6 +165,8 @@ def test_result_selects_catalog_memory_and_job_consumers(configuration):
         "ui-text",
         "editor",
     }
+    for component in ("renderer", "render-host", "renderer-content"):
+        assert "result" in plan_components(configuration, {component})["prerequisites"][component]
     assert plan_components(configuration, {"localization"})["prerequisites"]["localization"] == [
         "diagnostics",
         "result",

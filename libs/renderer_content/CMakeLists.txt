@@ -3,7 +3,7 @@ add_library(atlas::renderer_content ALIAS atlas_renderer_content)
 target_include_directories(atlas_renderer_content PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 target_compile_features(atlas_renderer_content PUBLIC cxx_std_20)
-target_link_libraries(atlas_renderer_content PUBLIC atlas::renderer atlas::streaming)
+target_link_libraries(atlas_renderer_content PUBLIC atlas::renderer atlas::streaming atlas::result)
 atlas_configure_target(atlas_renderer_content)
 if(ATLAS_TARGET_PLATFORM STREQUAL "windows" AND ATLAS_BUILD_WINDOWS_INTEGRATION)
     target_sources(atlas_renderer_content PRIVATE ../platform/windows/renderer_content/image_decoder.cpp)

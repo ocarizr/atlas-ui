@@ -81,6 +81,9 @@ flowchart LR
   result --> jobs
   result --> memory
   result --> localization
+  result --> renderer
+  result --> render-host
+  result --> renderer-content
   localization --> ui_text[UI text]
   ui_text --> editor
   jobs --> streaming

@@ -73,7 +73,8 @@ class native_surface : public surface_backend
   public:
     /// @brief Create a flip-model swapchain with individually fenced frame allocators.
     native_surface(std::shared_ptr<native_device> context,
-                   std::shared_ptr<window::detail::window_backend> target, surface_options options);
+                   std::shared_ptr<window::detail::presentation_backend> target,
+                   surface_options options);
     /// @brief Release retained resources on the owner thread after outstanding work completes.
     ~native_surface() override;
     /// @brief Update physical extents, suspending zero-size rendering and draining before buffer
@@ -102,10 +103,10 @@ class native_surface : public surface_backend
     bool occluded = false;      ///< Last native presentation reported occlusion.
     D3D12_CPU_DESCRIPTOR_HANDLE rtv(std::uint32_t index) const; ///< Indexed RTV handle.
     void transition(ID3D12Resource* resource, D3D12_RESOURCE_STATES before,
-                    D3D12_RESOURCE_STATES after);           ///< Record barrier.
-    std::shared_ptr<native_device> context;                 ///< Retained GPU owner.
-    std::shared_ptr<window::detail::window_backend> target; ///< Retained native window.
-    surface_options options;                                ///< Presentation buffering policy.
+                    D3D12_RESOURCE_STATES after);                 ///< Record barrier.
+    std::shared_ptr<native_device> context;                       ///< Retained GPU owner.
+    std::shared_ptr<window::detail::presentation_backend> target; ///< Retained native window.
+    surface_options options;                     ///< Presentation buffering policy.
     surface_extent extent;                       ///< Requested dimensions, possibly suspended.
     surface_extent backing_extent;               ///< Allocated backbuffer dimensions.
     com_ptr<IDXGISwapChain3> swapchain;          ///< Flip-model swapchain.

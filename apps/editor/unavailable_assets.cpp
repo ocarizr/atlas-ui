@@ -80,10 +80,10 @@ std::optional<std::filesystem::path> browse_project_location(const std::filesyst
     return {};
 }
 
-/// @brief Descriptor selection requires native window integration.
+/// @brief Without a picker the host cannot select a project.
 std::optional<std::filesystem::path> choose_project_descriptor()
 {
-    throw std::runtime_error("Project selection is unavailable in this build");
+    return std::nullopt;
 }
 
 /// @brief Scaffolding requires the native project storage and Git adapter.
@@ -96,7 +96,7 @@ std::filesystem::path create_editor_project(const std::filesystem::path&, jobs::
 /// @brief SDK-free builds have no native document picker.
 std::optional<std::filesystem::path> choose_widget_document(const std::filesystem::path&)
 {
-    throw std::runtime_error("Document selection is unavailable in this build");
+    return std::nullopt;
 }
 
 /// @brief A standalone project window requires the native process launcher.
@@ -129,10 +129,10 @@ open_asset_repository(const std::filesystem::path&, jobs::job_system&, const dia
     throw std::runtime_error("Editor asset storage is unavailable in this build");
 }
 
-/// @brief Native selection requires a platform integration.
+/// @brief An absent picker never authorizes a source or destination.
 std::optional<std::filesystem::path> choose_asset_file(const std::filesystem::path&, bool)
 {
-    throw std::runtime_error("Editor asset selection is unavailable in this build");
+    return std::nullopt;
 }
 
 /// @brief Fail explicitly when a build has no native browsing adapter.

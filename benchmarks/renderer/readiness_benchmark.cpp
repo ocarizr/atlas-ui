@@ -105,10 +105,14 @@ class measured_handler final : public atlas::render_host::frame_handler
         }
     } ///< Sixteen warmups, sixty-four measurements; GPU waits are outside CPU submission timing.
 
-    void shutdown() override
+    void drain() override
     {
         graphics_.wait_idle();
         passes_.collect();
+    } ///< Finish GPU work independently of streamer teardown.
+
+    void shutdown() override
+    {
         streamer_.shutdown();
         results_.streaming = streamer_.statistics();
     } ///< Snapshot observations only after all accepted work has drained.

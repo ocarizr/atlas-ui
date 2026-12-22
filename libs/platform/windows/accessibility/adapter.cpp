@@ -15,10 +15,10 @@ namespace atlas::accessibility_host
 class adapter::impl
 {
   public:
-    std::shared_ptr<detail::endpoint> endpoint;              ///< Thread-safe provider state.
-    detail::provider* root = nullptr;                        ///< One retained COM reference.
-    std::shared_ptr<window::detail::window_backend> window;  ///< Destroy on native owner only.
-    std::shared_ptr<const accessibility::snapshot> previous; ///< Last notified values.
+    std::shared_ptr<detail::endpoint> endpoint;                   ///< Thread-safe provider state.
+    detail::provider* root = nullptr;                             ///< One retained COM reference.
+    std::shared_ptr<window::detail::presentation_backend> window; ///< Destroy on native owner only.
+    std::shared_ptr<const accessibility::snapshot> previous;      ///< Last notified values.
     diagnostics::services sinks; ///< Optional setup/shutdown and profiling destinations.
     std::thread::id owner = std::this_thread::get_id(); ///< Native affinity.
 

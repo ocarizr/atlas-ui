@@ -60,13 +60,12 @@ bool texture_upload::ready()
         return false;
     }
 
-    if (!resources_.completed(completion_))
+    if (!resources_.try_collect(completion_).has_value())
     {
         return false;
     }
 
     image_.reset();
-    resources_.collect();
     return true;
 }
 

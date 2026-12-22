@@ -126,7 +126,7 @@ void window::wait_for_events(std::uint32_t timeout_ms)
 }
 
 /// @brief Throw an operation-specific diagnostic before continuing after a native failure.
-std::shared_ptr<detail::window_backend> detail::window_access::retain(window& value)
+std::shared_ptr<detail::presentation_backend> detail::window_access::retain(window& value)
 {
     value.impl_->check();
     return value.impl_->backend;
@@ -145,7 +145,7 @@ presentation_target window::share_presentation()
 }
 
 /// @brief Retain immutable handle state and its synchronized snapshot channel.
-presentation_target::presentation_target(std::shared_ptr<detail::window_backend> backend)
+presentation_target::presentation_target(std::shared_ptr<detail::presentation_backend> backend)
     : backend_(std::move(backend))
 {
 }
@@ -162,7 +162,7 @@ window_state presentation_target::state() const
 }
 
 /// @brief Retain a published endpoint without accessing the main-thread facade.
-std::shared_ptr<detail::window_backend>
+std::shared_ptr<detail::presentation_backend>
 detail::window_access::retain(const presentation_target& value)
 {
     if (!value.backend_)

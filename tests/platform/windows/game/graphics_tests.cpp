@@ -23,6 +23,7 @@ TEST(game_graphics, skips_inactive_windows_and_clears_without_content)
     handler.render({5, {160, 120}});
     EXPECT_EQ(feedback.result.load(), renderer::frame_result::presented);
     EXPECT_EQ(feedback.presented.load(), 0U);
+    handler.drain();
     handler.shutdown();
 }
 } // namespace atlas::application::tests

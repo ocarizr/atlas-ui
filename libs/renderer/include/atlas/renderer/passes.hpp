@@ -187,6 +187,31 @@ struct pass_limits
     void validate() const;                   ///< Reject unbounded or empty capacities.
 };
 
+/// @brief First failure in ordered CPU validation before command recording.
+enum class frame_errc : std::uint8_t
+{
+    invalid_handle,        ///< A resource, descriptor or pipeline cannot be resolved.
+    invalid_action,        ///< Unsupported attachment action.
+    uninitialized_load,    ///< Attachment load requires initialized contents.
+    invalid_color,         ///< Clear color must be finite normalized RGBA.
+    invalid_constants,     ///< Draw constants must be finite.
+    invalid_scissor,       ///< Scissor exceeds attachment bounds.
+    invalid_viewport,      ///< Viewport exceeds attachment bounds.
+    incompatible_depth,    ///< Pipeline and depth attachment are incompatible.
+    incompatible_format,   ///< Pipeline color format does not match the attachment.
+    invalid_vertices,      ///< Draw requires initialized in-bounds triangle vertices.
+    invalid_coverage,      ///< Coverage shader requires a linear R8 texture.
+    feedback,              ///< Attachment feedback is forbidden.
+    uninitialized_texture, ///< Texture input requires initialized stored contents.
+    unexpected_texture,    ///< Pipeline does not consume a texture binding.
+    pass_limit,            ///< Frame pass limit exceeded.
+    draw_limit,            ///< Frame draw limit exceeded.
+    invalid_target,        ///< Color attachment requires color_target allocation.
+    invalid_depth,         ///< Depth attachment role or extent mismatch.
+    invalid_clear_depth,   ///< Depth clear must be finite and normalized.
+};
+using frame_validation_result = result<void, frame_errc>; ///< CPU validation only.
+
 /// @brief Device-coordinator pass execution retaining resources through queue completion.
 class pass_renderer
 {
@@ -199,6 +224,8 @@ class pass_renderer
     pipeline_handle
     create_pipeline(const pipeline_description& description); ///< Compile before publishing.
     void release(pipeline_handle pipeline); ///< Invalidate now, reclaim after its last fence.
+    frame_validation_result
+    validate_frame(const frame_plan& frame) const; ///< Simulate without submission.
     void collect(); ///< Reclaim completed pipeline and command storage without waiting.
     /**
      * @brief Fully validate and record a pinned snapshot sequentially on the coordinator.

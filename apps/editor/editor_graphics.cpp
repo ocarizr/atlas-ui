@@ -190,10 +190,15 @@ void editor_graphics::render(const editor_frames::snapshot& frame)
     }
 }
 
-/// @brief Drain the device before surface destruction and report native diagnostics.
-void editor_graphics::shutdown()
+/// @brief Drain the device before surface destruction.
+void editor_graphics::drain()
 {
     device_.wait_idle();
+}
+
+/// @brief Report native diagnostics even after a failed drain.
+void editor_graphics::shutdown()
+{
     if (device_.debug_error_count() != 0)
     {
         throw std::runtime_error("Native graphics validation reported editor errors");

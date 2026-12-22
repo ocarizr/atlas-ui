@@ -79,9 +79,9 @@ class surface_backend
 
 std::shared_ptr<device_backend>
 make_device(device_options options,
-            std::shared_ptr<std::pmr::memory_resource> memory); ///< Select backend.
+            std::shared_ptr<std::pmr::memory_resource>&& memory); ///< Select backend.
 std::unique_ptr<surface_backend>
-make_surface(std::shared_ptr<device_backend> device,
-             std::shared_ptr<window::detail::window_backend> target,
+make_surface(const std::shared_ptr<device_backend>& device,
+             std::shared_ptr<window::detail::presentation_backend>&& target,
              surface_options options); ///< Create retained surface.
 } // namespace atlas::renderer::detail
