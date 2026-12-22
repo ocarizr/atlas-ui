@@ -1,4 +1,7 @@
-/** @file @brief Authored localization data independent of parsing and publication. */
+/**
+ * @file
+ * @brief Authored localization data independent of parsing and publication.
+ */
 #pragma once
 #include <array>
 #include <cstdint>

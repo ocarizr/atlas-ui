@@ -1,4 +1,7 @@
-/** @file @brief Allocation-free validation of authored localization tables. */
+/**
+ * @file
+ * @brief Allocation-free validation of authored localization tables.
+ */
 #pragma once
 #include <atlas/localization/definition.hpp>
 #include <atlas/result/result.hpp>

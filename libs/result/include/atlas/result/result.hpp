@@ -1,4 +1,7 @@
-/** @file @brief Explicit, single-state C++20 success or failure transport. */
+/**
+ * @file
+ * @brief Explicit, single-state C++20 success or failure transport.
+ */
 #pragma once
 #include <type_traits>
 #include <utility>
