@@ -20,6 +20,8 @@ INSTANTIATE_TEST_SUITE_P(
     drafts, invalid_xml_test,
     testing::Values(
         "<flow-authoring version='9' id='graph'/>",
+        "garbage<flow-authoring version='1' id='graph'/>",
+        "<flow-authoring version='1' id='graph'/>garbage",
         "<!DOCTYPE flow-authoring><flow-authoring version='1' id='graph'/>",
         "<flow-authoring version='1' id='graph' unknown='true'/>",
         "<flow-authoring version='1' version='1' id='graph'/>",

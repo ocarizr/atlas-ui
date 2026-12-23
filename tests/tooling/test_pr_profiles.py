@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -127,6 +128,13 @@ def commands(monkeypatch, tmp_path):
         ],
     )
     calls = []
+
+    def launch(command, **_):
+        """Record streamed builds without launching a real CMake process."""
+        calls.append(command)
+        return nullcontext(SimpleNamespace(stdout=(), wait=lambda: 0))
+
+    monkeypatch.setattr(build_component.subprocess, "Popen", launch)
     monkeypatch.setattr(
         build_component.subprocess, "run", lambda command, **_: calls.append(command)
     )

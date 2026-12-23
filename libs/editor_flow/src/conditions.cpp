@@ -17,8 +17,8 @@ void shape(const authored_condition& node, std::size_t depth, std::size_t& count
         throw std::length_error("Flow condition expression budget exhausted");
     }
 
-    mvvm::validate_text(node.callable, 128);
-    mvvm::validate_text(node.context, 64);
+    detail::validate_draft_text(node.callable, 128);
+    detail::validate_draft_text(node.context, 64);
     if ((!node.callable.empty() && !node.children.empty()) ||
         (node.callable.empty() && (!node.arguments.empty() || !node.context.empty())))
     {
@@ -29,7 +29,7 @@ void shape(const authored_condition& node, std::size_t depth, std::size_t& count
     {
         if (const auto* text = std::get_if<std::string>(&value))
         {
-            mvvm::validate_text(*text, 4096);
+            detail::validate_draft_text(*text, 4096);
         }
 
         if (const auto* number = std::get_if<double>(&value); number && !std::isfinite(*number))

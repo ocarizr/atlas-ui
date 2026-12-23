@@ -4,6 +4,36 @@
 
 namespace atlas::editor_flow
 {
+/// @brief Built-in Back and viewport exits do not belong to the previous explicit route.
+std::string preview::impl::runtime::request_name() const
+{
+    return route_in_flight ? "Flow route " + route : "Navigation";
+}
+
+/// @brief Capture the failed private screen and condition while their identities are available.
+void preview::impl::reject(const std::string& reason)
+{
+    std::string context;
+    if (pending)
+    {
+        const auto& screens = pending->candidate.graph().screens;
+        if (cursor < screens.size())
+        {
+            context = "Flow screen " + screens[cursor].id + " ";
+        }
+
+        if (!pending->binding_route.empty())
+        {
+            context += "route " + std::string{pending->binding_route} + " ";
+        }
+    }
+
+    diagnostic = context + reason;
+    diagnostics::write(sinks, diagnostics::log_level::warning, "editor.flow.preview", diagnostic);
+    probe.reset();
+    close(pending);
+}
+
 /// @brief Inspector choices always refer to the applied graph, even while its draft changes.
 std::vector<std::string> preview::routes() const
 {

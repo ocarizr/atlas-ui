@@ -34,7 +34,7 @@ void scalar(const mvvm::value& value)
 {
     if (const auto* text = std::get_if<std::string>(&value))
     {
-        mvvm::validate_text(*text, 4096);
+        detail::validate_draft_text(*text, 4096);
     }
 
     if (const auto* number = std::get_if<double>(&value); number && !std::isfinite(*number))
@@ -143,7 +143,7 @@ void validate(const document& source)
     std::set<std::pair<item_kind, std::string>> metadata;
     for (const auto& item : source.layout)
     {
-        mvvm::validate_text(item.label, 1024);
+        detail::validate_draft_text(item.label, 1024);
         if (item.item.kind == item_kind::none || !detail::contains(source, item.item) ||
             !metadata.emplace(item.item.kind, item.item.id).second || !std::isfinite(item.x) ||
             !std::isfinite(item.y) || std::abs(item.x) > 1000000 || std::abs(item.y) > 1000000)

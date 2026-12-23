@@ -28,6 +28,23 @@ const std::vector<transition_conditions>& runtime_candidate::conditions() const
     return *conditions_;
 }
 
+/// @brief Recheck all dependencies including screens that are absent from the initial viewport.
+const ui_content::flow_screen* runtime_candidate::unavailable_screen() const
+{
+    if (assets_)
+    {
+        for (const auto& screen : graph().screens)
+        {
+            if (!assets_(screen.asset))
+            {
+                return &screen;
+            }
+        }
+    }
+
+    return nullptr;
+}
+
 /// @brief Preflight the graph and optional catalog before issuing a private publication token.
 runtime_candidate session::compile(const asset_check& assets) const
 {

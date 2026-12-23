@@ -40,13 +40,17 @@ class persistence
     [[nodiscard]] bool pristine_creation() const;
     [[nodiscard]] bool
     recovery_pending() const; ///< Existing checkpoint awaits an explicit decision.
-    void save();       ///< Save even incomplete drafts; mark clean only after complete cleanup.
+    /// @brief Return false before any I/O for pending recovery. Storage errors still propagate.
+    [[nodiscard]] bool save_if_resolved();
+    void save();       ///< Save an incomplete or complete draft, rejecting unresolved recovery.
     void checkpoint(); ///< Preserve pending old recovery and skip an unchanged authored revision.
     [[nodiscard]] bool recover(); ///< Restore as an undoable dirty edit; source remains untouched.
     void discard_recovery();  ///< Explicitly remove old recovery before starting fresh checkpoints.
     void close(bool discard); ///< Preserve unsaved edits, or explicitly retire their checkpoint.
   private:
     void check() const;             ///< Enforce owner and reject operations after successful close.
+    void persist(bool saving);      ///< Protect the opening checkpoint until resolved.
+    void write_source();            ///< Commit source bytes and clean up the current checkpoint.
     std::filesystem::path path_;    ///< Trusted host-selected document path.
     storage files_;                 ///< Owned persistence callbacks outlive session operations.
     diagnostics::services sinks_;   ///< Optional structured diagnostics.

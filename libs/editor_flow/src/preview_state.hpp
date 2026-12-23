@@ -34,20 +34,25 @@ class preview::impl
                  std::map<std::pair<std::string, std::string>, scripting::callable_binding>>
             actions;                                         ///< Cached exact callable generations.
         std::vector<std::pair<std::string, bool>> evaluated; ///< Last 64 guard results.
-        bool suppress_actions = false; ///< Retired lifecycle cannot queue work for a replacement.
-        std::string route;             ///< Last requested route, including semantic event actions.
-        diagnostics::services sinks;   ///< Optional logging/profiling.
+        bool suppress_actions = false;  ///< Retired lifecycle cannot queue work for a replacement.
+        std::string route;              ///< Last route admitted by the runtime.
+        bool route_in_flight = false;   ///< Distinguish it from later implicit Back/exit commands.
+        std::string_view binding_route; ///< Candidate-owned route being preflighted.
+        diagnostics::services sinks;    ///< Optional logging/profiling.
         void prepare(const std::string& screen,
                      ui_content::instance& view); ///< Bind once per load.
         void dispatch(const std::string& screen, ui_content::instance& view,
                       const ui_content::event_action& action); ///< Exact owner-domain dispatch.
         bool guard(const ui_content::flow_transition& edge);   ///< Resolve active source domain.
+        bool request(std::string_view id); ///< Record a route only after runtime admission.
+        [[nodiscard]] std::string request_name() const; ///< Name only the command under evaluation.
         ui_content::flow_loader factory(); ///< Wrap streamed loads with private bridge preflight.
         void prepare_actions(const std::string& screen,
                              ui_content::instance& view); ///< Typed action preflight.
     };
 
     void poll(ui::layout_rect bounds); ///< Preflight screens and initial owner lifecycle privately.
+    void reject(const std::string& reason); ///< Report failure before releasing candidate views.
     void close(std::shared_ptr<runtime>& state); ///< Cancel and retire before releasing domains.
     void step();    ///< Advance runtime navigation and synchronize its live instance indexes.
     void abandon(); ///< Cancel private loads/navigation without retiring the active presentation.

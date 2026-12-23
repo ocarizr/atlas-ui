@@ -39,9 +39,9 @@ void write(pugi::xml_node root, const char* name, const std::vector<T>& source, 
 /// declarations.
 pugi::xml_node root(pugi::xml_document& tree, ui_content::xml_source source)
 {
-    mvvm::validate_text(source.bytes, detail::max_bytes);
-    if (!tree.load_buffer(source.bytes.data(), source.bytes.size(), pugi::parse_full,
-                          pugi::encoding_utf8))
+    detail::validate_draft_text(source.bytes, detail::max_bytes);
+    if (!tree.load_buffer(source.bytes.data(), source.bytes.size(),
+                          pugi::parse_full | pugi::parse_fragment, pugi::encoding_utf8))
     {
         throw std::invalid_argument("Malformed Flow authoring XML");
     }

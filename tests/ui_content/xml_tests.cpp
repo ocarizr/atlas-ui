@@ -98,6 +98,12 @@ TEST(ui_document_xml, RejectsMalformedAndUnresolvedSource)
           "<ui version='1'><element id='root'/><element id='orphan' parent='bad'/></ui>",
           "<ui version='1'><element id='root&#0;suffix'/></ui>",
           "<ui version='1'><element id='root' opacity='nan'/></ui>",
+          "<ui version='99'><element id='root'/></ui>",
+          R"(<ui version='1'>
+            <element id='root' panel='canvas'/>
+            <element id='a' parent='root'><horizontal-boundary source='b'/></element>
+            <element id='b' parent='root'><vertical-boundary source='a'/></element>
+          </ui>)",
           "<ui version='1'><element id='root'></ui>"})
     {
         try

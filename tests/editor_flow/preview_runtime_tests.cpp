@@ -1,6 +1,7 @@
 /** @file @brief Streamer-backed preview with real UI events, Lua predicates and explicit replay. */
 #include "fixture.hpp"
 #include <atlas/editor_flow/preview.hpp>
+#include <atlas/ui_content/prepared.hpp>
 #include <chrono>
 #include <fstream>
 #include <thread>
@@ -102,9 +103,19 @@ TEST_F(preview_runtime_test, LuaActionUpdatesActualModelAndGuardControlsReplayed
     settle(runtime);
     ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
     EXPECT_EQ(runtime.plan("home", "next").conditioned, (std::vector<std::string>{"open"}));
+    const auto initial = runtime.history();
     click(runtime, 55);
     EXPECT_EQ(runtime.status(), ui_content::flow_status::rejected);
     EXPECT_EQ(runtime.presentation().front().screen, "home");
+    EXPECT_EQ(runtime.history(), initial);
+    EXPECT_NE(runtime.diagnostic().find("open"), std::string_view::npos);
+    const std::array back{ui::input_event{ui::input_kind::key_down, {}, 27}};
+    (void)runtime.frame({0, 0, 100, 80}, back);
+    settle(runtime);
+    EXPECT_EQ(runtime.status(), ui_content::flow_status::rejected);
+    EXPECT_EQ(runtime.diagnostic().find("open"), std::string_view::npos);
+    EXPECT_EQ(runtime.active_route(), "open");
+    EXPECT_EQ(runtime.history(), initial);
     click(runtime, 5);
     click(runtime, 55);
     ASSERT_EQ(runtime.presentation().front().screen, "next") << runtime.diagnostic();
@@ -117,6 +128,108 @@ TEST_F(preview_runtime_test, LuaActionUpdatesActualModelAndGuardControlsReplayed
     EXPECT_EQ(runtime.presentation().front().screen, "home");
     click(runtime, 55);
     EXPECT_EQ(runtime.status(), ui_content::flow_status::rejected);
+}
+
+/// @brief Prepared graphs carry the same routes while preview decorators stay in the draft.
+TEST_F(preview_runtime_test, round_trips_decorated_authoring_through_runtime_and_prepared_flow)
+{
+    const auto draft = write_xml(source);
+    session editor{read_xml({draft})};
+    EXPECT_EQ(write_xml(editor.current()), draft);
+    const auto candidate = editor.compile();
+    const auto xml = candidate.xml();
+    EXPECT_EQ(xml.find("project.allowed"), std::string::npos);
+    const auto flow = add("flow.xml", assets::asset_type::flow, xml);
+    streaming::catalog_streamer files{jobs, assets::catalog::compile(catalog), backing};
+    const auto prepared = ui_content::prepare_flow(flow, {files});
+    const auto decoded = ui_content::decode_prepared_flow(ui_content::encode_prepared(prepared));
+    EXPECT_EQ(ui_content::write_flow_xml(decoded.graph), xml);
+    preview runtime{jobs.dispatcher()};
+    runtime.apply(candidate, ui_content::make_flow_loader({files}), registration());
+    settle(runtime);
+    ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
+    const auto plan = runtime.plan("home", "next");
+    EXPECT_EQ(plan.routes, ui_content::plan_flow_path(decoded.graph, "home", "next"));
+    EXPECT_EQ(plan.conditioned, plan.routes);
+}
+
+/// @brief A changed dependency after preflight must not retire the active Lua model or focus.
+TEST_F(preview_runtime_test, rejects_changed_catalog_at_preview_commit_without_retiring_old_model)
+{
+    session editor{source};
+    ASSERT_TRUE(editor.publish(editor.compile()));
+    const auto previous = editor.published();
+    preview runtime{jobs.dispatcher()};
+    runtime.apply(*previous, ui_content::make_flow_loader({*mount}), registration());
+    settle(runtime);
+    ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
+    click(runtime, 5);
+    const auto history = runtime.history();
+    ASSERT_EQ(runtime.presentation().front().focus, "allow");
+    source.layout.front().label = "Draft";
+    editor.apply(source);
+    const auto revision = editor.revision();
+    bool available = true;
+    const auto replacement = editor.compile(
+        [&](assets::asset_ref asset)
+        {
+            return available || asset != source.graph.screens.back().asset;
+        });
+    runtime.apply(replacement, ui_content::make_flow_loader({*mount}), registration(), "next");
+    (void)runtime.frame({0, 0, 100, 80});
+    ASSERT_TRUE(runtime.applying());
+    available = false;
+    settle(runtime);
+    ASSERT_TRUE(runtime.running());
+    EXPECT_EQ(runtime.history(), history);
+    EXPECT_EQ(runtime.presentation().front().focus, "allow");
+    EXPECT_NE(runtime.diagnostic().find("next"), std::string_view::npos);
+    EXPECT_NE(runtime.diagnostic().find("asset"), std::string_view::npos);
+    EXPECT_FALSE(editor.publish(replacement));
+    EXPECT_EQ(editor.published(), previous);
+    EXPECT_EQ(editor.revision(), revision);
+    EXPECT_TRUE(editor.dirty());
+    EXPECT_TRUE(editor.can_undo());
+    EXPECT_FALSE(editor.can_redo());
+    ASSERT_TRUE(runtime.request("open"));
+    settle(runtime);
+    EXPECT_EQ(runtime.status(), ui_content::flow_status::committed) << runtime.diagnostic();
+}
+
+/// @brief A failed screen reload preserves the exact focus, Lua model and authored revision.
+TEST_F(preview_runtime_test, failed_reload_keeps_the_previous_live_generation)
+{
+    source.graph.transitions.push_back({"reload", "home", {}, ui_content::flow_operation::reload});
+    session editor{source};
+    const auto factory = ui_content::make_flow_loader({*mount});
+    bool available = true;
+    preview runtime{jobs.dispatcher()};
+    runtime.apply(
+        editor.compile(),
+        [&](ui_content::flow_load_request request)
+        {
+            return available ? factory(std::move(request)) : nullptr;
+        },
+        registration());
+    settle(runtime);
+    ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
+    click(runtime, 5);
+    const auto history = runtime.history();
+    const auto revision = editor.revision();
+    available = false;
+    ASSERT_TRUE(runtime.request("reload"));
+    settle(runtime);
+    EXPECT_EQ(runtime.status(), ui_content::flow_status::failed);
+    EXPECT_NE(runtime.diagnostic().find("reload"), std::string_view::npos);
+    EXPECT_EQ(runtime.presentation().front().focus, "allow");
+    EXPECT_EQ(runtime.history(), history);
+    EXPECT_EQ(editor.revision(), revision);
+    EXPECT_FALSE(editor.dirty());
+    EXPECT_FALSE(editor.can_undo());
+    available = true;
+    ASSERT_TRUE(runtime.request("open"));
+    settle(runtime);
+    EXPECT_EQ(runtime.status(), ui_content::flow_status::committed) << runtime.diagnostic();
 }
 
 /// @brief Saveable incomplete groups cannot replace an executable preview snapshot.
@@ -134,6 +247,8 @@ TEST_F(preview_runtime_test, MissingOrEmptyPredicateCannotReplaceValidPreview)
     EXPECT_TRUE(runtime.running());
     EXPECT_EQ(runtime.presentation().front().screen, "home");
     EXPECT_NE(runtime.diagnostic().find("empty"), std::string_view::npos);
+    EXPECT_NE(runtime.diagnostic().find("home"), std::string_view::npos);
+    EXPECT_NE(runtime.diagnostic().find("open"), std::string_view::npos);
 }
 
 /// @brief A failing predicate rejects its transition without retiring a healthy active menu.
@@ -160,10 +275,13 @@ TEST_F(preview_runtime_test, PredicateFailurePreservesActiveScreenAndReportsItsC
     settle(runtime);
     ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
     ASSERT_TRUE(runtime.request("open"));
+    EXPECT_FALSE(runtime.request("ignored"));
+    EXPECT_EQ(runtime.active_route(), "open");
     settle(runtime);
     EXPECT_EQ(runtime.status(), ui_content::flow_status::failed);
     EXPECT_EQ(runtime.presentation().front().screen, "home");
     EXPECT_NE(runtime.diagnostic().find("fixture predicate failed"), std::string_view::npos);
+    EXPECT_NE(runtime.diagnostic().find("open"), std::string_view::npos);
 }
 
 /// @brief Executable preflight is stricter than the saveable draft shape budget.

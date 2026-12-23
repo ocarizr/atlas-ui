@@ -1,7 +1,8 @@
-#include "drag_content.hpp"
 /** @file @brief Validate stable IDs, hierarchy, and document-local references. */
-#include "animation_document.hpp"
 #include "document_validation.hpp"
+#include "animation_document.hpp"
+#include "document_links.hpp"
+#include "drag_content.hpp"
 #include "generation_xml.hpp"
 #include "navigation_content.hpp"
 #include <atlas/ui/palette.hpp>
@@ -14,26 +15,6 @@ namespace atlas::ui_content::detail
 {
 namespace
 {
-/// @brief Keep local names portable, bounded and distinct from native paths.
-bool valid_name(std::string_view name)
-{
-    if (name.empty() || name.size() > 64)
-    {
-        return false;
-    }
-
-    for (const char ch : name)
-    {
-        if ((ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') &&
-            ch != '_' && ch != '-')
-        {
-            return false;
-        }
-    }
-
-    return true;
-}
-
 /// @brief Reject invalid authored identities without requiring a mounted catalog.
 void require_type(assets::asset_ref reference, assets::asset_type expected)
 {
@@ -44,8 +25,6 @@ void require_type(assets::asset_ref reference, assets::asset_type expected)
 
     (void)assets::format_id(reference.id);
 }
-
-using model_names = std::set<std::string_view>; ///< Borrowed document-local context names.
 
 /// @brief Validate independent descriptor names and storage limits before construction.
 void validate_bindings(const element& node, const model_names& models)
@@ -63,7 +42,7 @@ void validate_bindings(const element& node, const model_names& models)
         throw std::invalid_argument("Material color key requires a material");
     }
 
-    if (node.properties.size() > 4 || node.actions.size() > 64 || node.events.size() > 64)
+    if (node.properties.size() > 4 || node.events.size() > 64)
     {
         throw std::invalid_argument("UI element descriptor limit exceeded");
     }
@@ -73,15 +52,15 @@ void validate_bindings(const element& node, const model_names& models)
     {
         if (event.event > authored_event::focus_exit || event.action.empty() ||
             event.action.size() > 128 || event.arguments.size() > 32 ||
-            (!event.screen.empty() && !valid_name(event.screen)) ||
-            (!event.route.empty() && !valid_name(event.route)))
+            (!event.screen.empty() && !valid_link_id(event.screen)) ||
+            (!event.route.empty() && !valid_link_id(event.route)))
         {
             throw std::invalid_argument("Invalid UI event/action binding");
         }
 
         mvvm::validate_text(event.action, 128);
         mvvm::validate_text(event.context, 64);
-        if (!event.region.empty() && !valid_name(event.region))
+        if (!event.region.empty() && !valid_link_id(event.region))
         {
             throw std::invalid_argument("Invalid event submenu region");
         }
@@ -114,17 +93,9 @@ void validate_bindings(const element& node, const model_names& models)
         }
     }
 
-    for (const auto& route : node.actions)
+    if (!check_actions(node, models, 0).has_value())
     {
-        const auto& action = route.binding;
-        if (!models.contains(route.model) || action.action.empty() ||
-            action.arguments.size() > 32 || action.event > ui::event_kind::drag_cancelled ||
-            action.route > ui::route_phase::bubble ||
-            action.input_phase > input::action_phase::cancelled ||
-            ((action.event == ui::event_kind::action) != (action.input_action != 0)))
-        {
-            throw std::invalid_argument("Invalid UI action binding");
-        }
+        throw std::invalid_argument("Invalid UI action binding");
     }
 
     if (node.script)
@@ -136,15 +107,6 @@ void validate_bindings(const element& node, const model_names& models)
         }
     }
 }
-
-/// @brief Track parent depth and the source element while checking the bounded tree.
-struct location
-{
-    const element* source; ///< Stable position in the input document.
-    std::size_t depth;     ///< Validated ancestry length.
-};
-
-using locations = std::map<std::string_view, location>; ///< Stable identity index.
 
 /// @brief Chrome and viewport must be separate branches of the same authored UI document.
 void validate_scrollbar(const element& node, const locations& seen)
@@ -186,21 +148,17 @@ void validate_scrollbar(const element& node, const locations& seen)
                                 {{}, bar.axis, bar.minimum_thumb, bar.hide_when_zero, bar.color});
 }
 
-/// @brief Confirm that an authored edge names another child in the same layout domain.
-void validate_sibling(const element& node, const std::optional<sibling_boundary>& edge,
-                      const locations& seen)
+/// @brief Report the original source and target at the compatibility boundary.
+void validate_boundaries(const document& source, const locations& seen)
 {
-    if (!edge)
+    const auto links = check_boundaries(source, seen);
+    if (const auto* error = links.error_if())
     {
-        return;
-    }
-
-    const auto sibling = seen.find(edge->source);
-    if (node.parent.empty() || edge->source == node.id || sibling == seen.end() ||
-        sibling->second.source->parent != node.parent)
-    {
+        const auto& node = source.elements[error->index];
+        const auto& edge = error->field == "horizontal-boundary" ? node.horizontal : node.vertical;
+        const auto boundary_source = edge ? edge->source : std::string{error->field};
         throw std::invalid_argument("Invalid UI sibling boundary: " + node.id + " -> " +
-                                    edge->source);
+                                    boundary_source);
     }
 }
 
@@ -209,15 +167,15 @@ void add_element(const element& node, locations& seen, const model_names& models
 {
     mvvm::validate_text(node.caption, 256);
     mvvm::validate_text(node.name, 256);
-    const auto parent = seen.find(node.parent);
-    if (!valid_name(node.id) || (seen.empty() ? !node.parent.empty() : parent == seen.end()))
+    const auto status = index_element(node, seen);
+    const auto* error = status.error_if();
+    if (error && (error->code == link_errc::unknown || error->code == link_errc::invalid))
     {
         throw std::invalid_argument("Invalid UI element ID or parent: " + node.id + " -> " +
                                     node.parent);
     }
 
-    const auto depth = parent == seen.end() ? std::size_t{1} : parent->second.depth + 1;
-    if (depth > max_depth || !seen.emplace(node.id, location{&node, depth}).second)
+    if (error)
     {
         throw std::invalid_argument("Duplicate UI element ID or depth limit exceeded: " + node.id);
     }
@@ -254,8 +212,7 @@ void add_element(const element& node, locations& seen, const model_names& models
 void validate(const document& source)
 {
     validate_presentation(source.presentation);
-    if (source.elements.empty() || source.elements.size() > max_elements ||
-        source.models.size() > max_models)
+    if (!within_link_limits(source))
     {
         throw std::invalid_argument("UI document element or model count outside its limit");
     }
@@ -264,7 +221,7 @@ void validate(const document& source)
     for (const auto& model : source.models)
     {
         require_type(model.source, assets::asset_type::view_model);
-        if (!valid_name(model.name) || !models.insert(model.name).second)
+        if (!index_model(model.name, models).has_value())
         {
             throw std::invalid_argument("Invalid or duplicate UI model context: " + model.name);
         }
@@ -324,11 +281,10 @@ void validate(const document& source)
             }
         }
 
-        validate_sibling(node, node.horizontal, seen);
-        validate_sibling(node, node.vertical, seen);
         validate_scrollbar(node, seen);
     }
 
+    validate_boundaries(source, seen);
     validate_grids(source);
     validate_navigation(source);
     validate_generation(source);

@@ -93,6 +93,9 @@ class instance::impl
 
     playback resolve(const instance& view, animation_clip& clip, animation_repeat repeat,
                      const std::optional<entry_ticket>& entry = {}); ///< Validate all targets.
+    /// @brief Resolve one layer against live and earlier candidate layers without publishing it.
+    player prepare_player(const instance& view, animation_clip clip, animation_options options,
+                          std::optional<entry_ticket> entry, std::span<const player> staged);
     void retire_detached_animations();               ///< Drop layers from retired placements.
     player& require_player(animation_handle handle); ///< Reject foreign and retired handles.
     void advance_players(animation_time elapsed);    ///< Advance concurrent clocks on the owner.

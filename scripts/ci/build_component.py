@@ -14,6 +14,8 @@ from scripts.ci.owned_products import validate_products, write_product
 from scripts.ci.parallel_plan import functional_targets, plan_components
 from scripts.ci.prepared_dependencies import prepared_environment
 
+SHARING_ERROR = "The process cannot access the file because it is being used by another process."
+
 
 def main():
     """Validate CLI inputs and execute one component build without recompiling its imported inputs."""
@@ -71,14 +73,49 @@ def main():
         execute_build(args, config, targets, labels, environment)
 
 
-def build_coverage(command, environment):
-    """Retry one Windows sharing violation during an executable link or its DLL deployment."""
-    sharing_error = (
-        "The process cannot access the file because it is being used by another process."
+def deployment_denied(diagnostics):
+    """Recognize one MSBuild post-build denial, excluding other commands and projects."""
+    if not diagnostics or diagnostics[0] != "Access is denied.":
+        return False
+    commands = []
+    projects = set()
+    for line in diagnostics[1:]:
+        match = re.search(r": error MSB3075: (.*) \[(.+\.vcxproj)\]$", line)
+        if not match:
+            return False
+        commands.append(match[1])
+        projects.add(match[2])
+    if len(projects) != 1 or len(commands) < 3:
+        return False
+    if commands[0] != 'The command "setlocal' or not commands[-1].startswith(
+        ':VCEnd" exited with code 5.'
+    ):
+        return False
+    # MSBuild repeats the error prefix for every line of CMake's batch wrapper.
+    if not re.fullmatch(
+        r'(?i)"?(?:[^&|]*[\\/])?vcpkg\.exe"? z-applocal '
+        r'--target-binary="?[^&|]+\.exe"? --installed-bin-dir=[^&|]+',
+        commands[1],
+    ):
+        return False
+    return all(
+        line.startswith(("if %errorlevel%", ":cm", "endlocal & call :cm", "exit /b "))
+        for line in commands[2:-1]
     )
+
+
+def coverage_locked(diagnostics):
+    """Require exactly one Ninja failure and a sharing violation after the executable."""
+    failures = [line for line in diagnostics if line.startswith("FAILED:")]
+    if len(failures) != 1 or not failures[0].lower().endswith(".exe"):
+        return False
+    return SHARING_ERROR in diagnostics[diagnostics.index(failures[0]) + 1 :]
+
+
+def build_with_retry(command, environment, *, coverage):
+    """Stream the build and retry only one recognized Windows output failure."""
     for attempt in range(2):
-        failures = 0
-        executable = locked = False
+        diagnostics = []
         with subprocess.Popen(
             command,
             env=environment,
@@ -90,17 +127,25 @@ def build_coverage(command, environment):
         ) as process:
             for line in process.stdout:
                 print(line, end="", flush=True)
-                if line.startswith("FAILED:"):
-                    failures += 1
-                    executable = line.rstrip().lower().endswith(".exe")
-                elif executable and line.strip() == sharing_error:
-                    locked = True
+                message = line.strip()
+                if (
+                    message in {SHARING_ERROR, "Access is denied."}
+                    or line.startswith("FAILED:")
+                    or re.search(r"\berror\b", line, re.I)
+                ):
+                    diagnostics.append(message)
             status = process.wait()
         if status == 0:
             return
-        if attempt or failures != 1 or not locked:
+        retryable = coverage_locked if coverage else deployment_denied
+        if attempt or not retryable(diagnostics):
             raise subprocess.CalledProcessError(status, command)
-        print("Windows locked a coverage build output. Retrying once serially.", flush=True)
+        cause = (
+            "Windows locked a coverage build output"
+            if coverage
+            else "Windows denied vcpkg DLL deployment"
+        )
+        print(f"{cause}. Retrying once serially.", flush=True)
         environment = dict(environment, CMAKE_BUILD_PARALLEL_LEVEL="1")
 
 
@@ -138,13 +183,16 @@ def execute_build(args, config, targets, labels, environment):
         env=environment,
     )
     command = ["cmake", "--build", str(build), "--config", args.configuration, "--target", *targets]
-    if args.configure == "windows-coverage":
-        build_coverage(command, environment)
+    coverage = args.configure == "windows-coverage"
+    if coverage or (
+        args.pr and args.configure in {"windows-msvc", "windows-asan", "windows-analysis"}
+    ):
+        build_with_retry(command, environment, coverage=coverage)
     else:
         subprocess.run(command, check=True, env=environment)
     profiles = build / "coverage"
     compatibility = profiles / "compatibility"
-    if args.configure == "windows-coverage":
+    if coverage:
         for directory in (profiles, compatibility):
             (directory / "report.txt").unlink(missing_ok=True)
     smoke = [label for label in labels if label.startswith("compatibility-")]

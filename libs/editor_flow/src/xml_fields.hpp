@@ -107,8 +107,9 @@ void empty(pugi::xml_node node);
 /// @brief Bound emitted XML before retaining its owned snapshot.
 struct writer final : pugi::xml_writer
 {
-    std::string bytes;                                       ///< Bounded canonical XML.
-    void write(const void* data, std::size_t size) override; ///< Append a checked serializer chunk.
+    std::string bytes; ///< Bounded canonical XML.
+    void write(const void* chunk,
+               std::size_t size) override; ///< Append a checked serializer chunk.
 };
 
 /// @brief Reuse the exact four MVVM scalar types for parameters and equality guards.
