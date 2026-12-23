@@ -175,12 +175,9 @@ bool session::publish(const runtime_candidate& candidate)
     {
         try
         {
-            for (const auto& screen : candidate.graph_->screens)
+            if (candidate.unavailable_screen())
             {
-                if (!candidate.assets_(screen.asset))
-                {
-                    return false;
-                }
+                return false;
             }
         }
         catch (...)

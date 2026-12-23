@@ -109,6 +109,12 @@ executing predicates. Runtime evaluation uses each actual screen's model/domain
 and exact callable generations, including revalidation while a transition loads.
 
 A complete initial presentation replaces the old preview only after preflight.
+The preview rechecks the candidate's asset callback after preparing the first
+frame and before retiring live views. Its captures must remain valid through
+publication and restart. A missing asset identifies the affected screen and
+preserves the old preview, navigation history and focus. `active_route()` reports
+the last explicit route admitted for evaluation. Implicit Back and exit commands
+do not inherit that route in their diagnostics.
 Failure or cancellation preserves its active views. `restart` uses the last
 applied graph, entry target, UI draft buffers and registration snapshot; `stop` cancels
 loads and delivers owner lifecycle cleanup. No editor graph edits occur during
@@ -246,7 +252,10 @@ path appends `.atlas-flow-recovery.xml`, separate from ordinary UI recovery file
 Creation is exclusive by default. The editor's explicit `preserve_recovery` mode
 can open a missing source with a protected orphan checkpoint. It adopts only a
 valid checkpoint's document identity into the empty fallback, not its graph. A
-malformed checkpoint remains pending for explicit discard. Checkpointing the
+malformed or oversized checkpoint remains pending for explicit discard.
+Draft XML rejects non-whitespace text outside the root as well as oversized
+scalar fields. A storage callback cannot edit the revision being saved through
+a previously borrowed session reference. Checkpointing the
 unchanged fallback preserves the old file; new edits require a restore/discard
 decision first. `pristine_creation()` distinguishes an unchanged new revision
 from an opened or explicitly restored document. The editor skips recovery for an
@@ -260,7 +269,10 @@ protected until Save or Discard.
   the source. A checkpoint with a different document identity is rejected.
 - Opening with `restore=true` explicitly starts from recovery and can bypass a
   malformed or missing source.
-- `save()` writes the current draft, then removes recovery, then marks the exact
+- `save_if_resolved()` returns false without storage I/O while recovery is pending.
+  `save()` rejects the same conflict with a logic error. Resolve it by recovering
+  or explicitly discarding the checkpoint. Storage errors still propagate.
+- A successful save writes the current draft, then removes recovery, then marks the exact
   revision clean. Source replacement and checkpoint removal are separate atomic
   operations; failed cleanup leaves the session dirty for retry, even if source
   replacement already succeeded.

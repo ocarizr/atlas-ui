@@ -54,7 +54,7 @@ class preview
     [[nodiscard]] bool applying() const; ///< A private replacement is still being validated.
     [[nodiscard]] std::string_view diagnostic() const;    ///< Last apply/runtime error or status.
     [[nodiscard]] ui_content::flow_status status() const; ///< Last runtime synchronization outcome.
-    [[nodiscard]] std::string_view active_route() const;  ///< Last explicitly requested route.
+    [[nodiscard]] std::string_view active_route() const;  ///< Last route admitted for evaluation.
     [[nodiscard]] std::vector<preview_screen> presentation() const; ///< Owned active-layer summary.
     /// @brief Copy lightweight region histories without retaining retired views.
     [[nodiscard]] std::vector<std::pair<std::string, std::vector<std::string>>> history() const;

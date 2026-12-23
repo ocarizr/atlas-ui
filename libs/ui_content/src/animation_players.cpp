@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <type_traits>
 
 namespace atlas::ui_content
 {
@@ -141,20 +142,33 @@ animation_handle instance::start_scoped_animation(animation_clip clip, animation
                                                   std::optional<entry_ticket> entry)
 {
     (void)impl_->tree.size();
-    if (impl_->animation)
+    impl_->retire_detached_animations();
+    auto next = impl_->prepare_player(*this, std::move(clip), options, entry, {});
+    const auto handle = next.handle;
+    impl_->players.push_back(std::move(next));
+    impl_->animation_sequence = handle.value;
+    return handle;
+}
+
+/// @brief Preparation shares base values but never mutates another layer or consumes an ID.
+instance::impl::player instance::impl::prepare_player(const instance& view, animation_clip clip,
+                                                      animation_options options,
+                                                      std::optional<entry_ticket> entry,
+                                                      std::span<const player> staged)
+{
+    if (animation)
     {
         throw std::logic_error("Stop legacy playback before starting concurrent clips");
     }
 
-    impl_->retire_detached_animations();
-    if (impl_->players.size() == detail::max_animation_players ||
-        impl_->animation_sequence == std::numeric_limits<std::uint64_t>::max())
+    if (staged.size() >= detail::max_animation_players - players.size() ||
+        staged.size() >= std::numeric_limits<std::uint64_t>::max() - animation_sequence)
     {
         throw std::overflow_error("UI animation player capacity exhausted");
     }
 
     const auto end = validate_options(clip, options);
-    auto candidate = impl_->resolve(*this, clip, animation_repeat::once, entry);
+    auto candidate = resolve(view, clip, animation_repeat::once, entry);
     if (options.repeat == animation_repeat::once)
     {
         options.traversals = 1;
@@ -163,37 +177,50 @@ animation_handle instance::start_scoped_animation(animation_clip clip, animation
     candidate.position = options.backwards ? end : options.start;
     for (auto& track : candidate.tracks)
     {
-        track.base = detail::read_animation_value(impl_->tree, track.target, track.property);
+        track.base = detail::read_animation_value(tree, track.target, track.property);
         if (options.additive && !supports_addition(track.property))
         {
             throw std::invalid_argument("Additive playback requires a signed visual channel");
         }
 
-        for (const auto& active : impl_->players)
+        const auto inherit = [&](std::span<const player> layers)
         {
-            for (const auto& other : active.clip.tracks)
+            for (const auto& active : layers)
             {
-                if (other.target == track.target && other.property == track.property)
+                for (const auto& other : active.clip.tracks)
                 {
-                    track.base = other.base;
-                    if (options.priority == active.options.priority)
+                    if (other.target == track.target && other.property == track.property)
                     {
-                        diagnostics::write(impl_->diagnostics, diagnostics::log_level::warning,
-                                           "ui.animation",
-                                           "Equal priority animation writers use creation order");
+                        track.base = other.base;
+                        if (options.priority == active.options.priority)
+                        {
+                            diagnostics::write(
+                                diagnostics, diagnostics::log_level::warning, "ui.animation",
+                                "Equal priority animation writers use creation order");
+                        }
                     }
                 }
             }
-        }
+        };
+        inherit(players);
+        inherit(staged);
     }
 
-    const animation_handle handle{impl_->animation_sequence + 1,
-                                  impl_->elements.begin()->second.session};
+    const animation_handle handle{animation_sequence + staged.size() + 1,
+                                  elements.begin()->second.session};
     const bool started = options.delay == animation_time::zero();
-    impl_->players.push_back({handle, std::move(candidate), options, end, std::move(clip.markers),
-                              0, false, false, false, started, true, entry});
-    ++impl_->animation_sequence;
-    return handle;
+    return {handle,
+            std::move(candidate),
+            options,
+            end,
+            std::move(clip.markers),
+            0,
+            false,
+            false,
+            false,
+            started,
+            true,
+            entry};
 }
 
 /// @brief Schedule a group without interleaving other admissions or retaining a failed prefix.
@@ -209,19 +236,19 @@ instance::start_animation_group(std::span<const animation_group_entry> group,
         throw std::invalid_argument("Invalid animation group size or order");
     }
 
-    const auto previous = impl_->players.size();
-    const auto sequence = impl_->animation_sequence;
-    std::vector<animation_handle> handles;
-    handles.reserve(group.size());
-    animation_time cursor{};
-    try
+    // Resolve relative times and shared base channels entirely within the candidate group.
+    auto candidates = [&]
     {
+        std::vector<impl::player> staged;
+        staged.reserve(group.size());
+        animation_time cursor{};
         for (const auto& entry : group)
         {
-            auto options = entry.options;
+            auto next = impl_->prepare_player(*this, entry.clip, entry.options, {}, staged);
+            auto& options = next.options;
             if (order == animation_group_order::sequential)
             {
-                const auto span = validate_options(entry.clip, options) - options.start;
+                const auto span = next.end - options.start;
                 const auto available = animation_time::max() - cursor;
                 if (options.repeat != animation_repeat::once || options.rate_percent != 100 ||
                     options.delay > available || span > available - options.delay)
@@ -231,20 +258,32 @@ instance::start_animation_group(std::span<const animation_group_entry> group,
                 }
 
                 options.delay += cursor;
+                next.started = options.delay == animation_time::zero();
                 cursor = options.delay + span;
             }
 
-            handles.push_back(start_animation(entry.clip, options));
+            staged.push_back(std::move(next));
         }
-    }
-    catch (...)
+
+        return staged;
+    }();
+
+    std::vector<animation_handle> handles;
+    handles.reserve(candidates.size());
+    for (const auto& next : candidates)
     {
-        impl_->players.erase(impl_->players.begin() + static_cast<std::ptrdiff_t>(previous),
-                             impl_->players.end());
-        impl_->animation_sequence = sequence;
-        throw;
+        handles.push_back(next.handle);
     }
 
+    // After the final allocation, publishing the group cannot fail partway through.
+    static_assert(std::is_nothrow_move_constructible_v<impl::player>);
+    impl_->players.reserve(impl_->players.size() + candidates.size());
+    for (auto& next : candidates)
+    {
+        impl_->players.push_back(std::move(next));
+    }
+
+    impl_->animation_sequence = handles.back().value;
     return handles;
 }
 

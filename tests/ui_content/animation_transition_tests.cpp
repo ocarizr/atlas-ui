@@ -120,12 +120,15 @@ TEST_F(composition_fixture, StaggeredGroupAndReducedMotion)
     const animation_clip broken{100ms, {}};
     const std::array invalid{animation_group_entry{slide}, animation_group_entry{broken}};
     EXPECT_THROW((void)view->start_animation_group(invalid), std::invalid_argument);
+    EXPECT_TRUE(view->take_animation_events().empty());
     publish(*view, 2);
     EXPECT_FLOAT_EQ(view->tree().paint(target).translation.x, 0);
     const std::array group{animation_group_entry{slide},
                            animation_group_entry{fade, {.delay = 20ms}}};
     const auto handles = view->start_animation_group(group, animation_group_order::sequential);
     ASSERT_EQ(handles.size(), 2U);
+    EXPECT_EQ(handles.front().value, 1U);
+    EXPECT_EQ(handles.back().value, 2U);
     view->advance_animation(110ms);
     publish(*view, 3);
     EXPECT_FLOAT_EQ(view->tree().paint(target).translation.x, 40);

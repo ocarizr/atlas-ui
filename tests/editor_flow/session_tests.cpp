@@ -15,14 +15,23 @@ TEST(flow_session, preserves_ids_and_last_valid_runtime_while_editing_invalid_dr
     edit.layout.front().x = 99;
     edit.graph.regions.front().initial = "missing";
     editor.apply(std::move(edit));
+    const auto rejected = editor.revision();
+    const auto draft = write_xml(editor.current());
     EXPECT_TRUE(editor.dirty());
     EXPECT_THROW((void)editor.compile(), std::invalid_argument);
+    EXPECT_EQ(editor.revision(), rejected);
+    EXPECT_EQ(write_xml(editor.current()), draft);
+    EXPECT_TRUE(editor.dirty());
+    EXPECT_TRUE(editor.can_undo());
+    EXPECT_FALSE(editor.can_redo());
     EXPECT_EQ(editor.published(), previous);
     EXPECT_FALSE(editor.publish(initial));
     ASSERT_TRUE(editor.undo());
     EXPECT_FALSE(editor.dirty());
     EXPECT_EQ(editor.current().graph.screens.front().id, "home");
     ASSERT_TRUE(editor.redo());
+    EXPECT_EQ(editor.revision(), rejected);
+    EXPECT_EQ(editor.published(), previous);
     EXPECT_EQ(editor.current().layout.front().label, "Renamed");
     EXPECT_EQ(editor.current().layout.front().x, 99);
 }

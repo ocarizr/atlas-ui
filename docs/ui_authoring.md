@@ -8,11 +8,30 @@ Ordinary generation uses XML v3 and prepared AUIP v13. Exact-height vertical
 virtualization uses XML v4 and AUIP v14; existing versions retain their readers
 and encoding behavior.
 
-`atlas::ui_content` reads and writes viewport UI XML v1/v2/v3/v4 and constructs an
+`atlas::ui_content` reads and writes viewport UI XML versions 1 through 8 and constructs an
 owner-thread UI instance from a typed asset catalog. `parse_xml` returns
 editable data. `instance::build` validates the native layout rules and
 compiles bindings and behaviors into a private candidate. `write_xml` returns
 canonical UTF-8 bytes for the host's persistence boundary.
+
+Use `<atlas/ui_content/link_validation.hpp>` for a link check before loading
+assets. `check_document_links` checks element IDs, parent order, depth, sibling
+dependencies and model action routes. Both axes participate in the same cycle
+check. A later sibling may supply both axes. XML, prepared and native documents
+use these same rules before construction.
+
+`check_flow_links` checks declaration IDs, region ownership, typed guards,
+transition destinations and structural reachability. An ownership cycle is
+invalid. Routes can return to an earlier screen. Disabled routes still count
+toward structural reachability. The path planner applies enabled state and
+declared guard values when selecting a route.
+
+Both checks return a `link_result`. On failure, `error_if()` identifies the
+reason, owner ID, zero-based declaration index and field. The ID is an owned
+copy of at most 64 bytes. The field has static lifetime. The checks allocate
+temporary indexes and may propagate allocation failure. Full validation still
+checks presentation rules, assets and schemas at their respective boundaries.
+Existing construction and serialization APIs keep their exception contracts.
 
 ```xml
 <ui version="1">
@@ -377,6 +396,11 @@ selects step, linear, or smoothstep interpolation to the next key. The
 first and last values hold outside their keyed interval. A new valid clip
 replaces the current clip and starts at zero. Stopping leaves the already
 applied values in the tree.
+
+For concurrent playback, `start_animation_group` resolves every target and
+relative start time before publishing players. A rejected group consumes no
+handles and leaves no partial layers or queued animation events. Sequential
+groups require bounded, normal-rate clips.
 
 Use `advance_animation` with host elapsed time, even while a view is
 inactive. It advances an integral nanosecond clock without opening a UI

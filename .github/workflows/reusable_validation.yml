@@ -231,7 +231,7 @@ jobs:
       keys: ${{ needs.plan.outputs.keys }}
       upstream: ${{ toJSON(needs) }}
   ui-content:
-    needs: [plan, vendor-testing, vendor-content, streaming, mvvm-content, ui-mvvm, ui-scripting, vendor-ipc]
+    needs: [plan, vendor-testing, vendor-content, streaming, mvvm-content, ui-mvvm, ui-scripting, result, vendor-ipc]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'ui-content') }}
     uses: ./.github/workflows/reusable_build.yml
     with:

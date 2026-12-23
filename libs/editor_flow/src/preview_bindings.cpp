@@ -136,7 +136,9 @@ void preview::impl::runtime::prepare(const std::string& screen, ui_content::inst
         }
 
         std::size_t count = 0;
+        binding_route = edge->id;
         executable(predicate.expression, count);
+        binding_route = {};
         source.conditions.push_back(predicate);
     }
 

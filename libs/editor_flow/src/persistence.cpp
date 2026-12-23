@@ -93,6 +93,8 @@ void persistence::check() const
     {
         throw std::logic_error("Flow persistence requires its active owner");
     }
+
+    edit_->check();
 }
 
 /// @brief Borrow the editor session until explicit close or persistence-owner destruction.
@@ -116,41 +118,55 @@ bool persistence::recovery_pending() const
     return pending_;
 }
 
-/// @brief Source replacement precedes cleanup; failed cleanup leaves the revision dirty for retry.
-void persistence::save()
+/// @brief Avoid calling host storage when the opening checkpoint is still protected.
+bool persistence::save_if_resolved()
 {
-    check();
-    const detail::owner_scope guard{busy_};
-    const diagnostics::operation_scope scope{sinks_, {"editor.flow.save", "editor.flow"}};
-    const auto revision = edit_->revision();
-    const auto bytes = write_xml(edit_->current());
-    files_.write(path_, bytes);
-    if (edit_->revision() != revision)
+    if (recovery_pending())
     {
-        throw std::logic_error("Flow draft changed during save");
+        return false;
     }
 
-    files_.remove(recovery_path(path_));
-    if (edit_->revision() != revision)
+    save();
+    return true;
+}
+
+/// @brief Source writes always require an explicit recovery decision.
+void persistence::save()
+{
+    persist(true);
+}
+
+/// @brief Source replacement precedes cleanup; failed cleanup leaves the revision dirty for retry.
+void persistence::write_source()
+{
+    const auto bytes = write_xml(edit_->current());
     {
-        throw std::logic_error("Flow draft changed during cleanup");
+        const detail::owner_scope transaction{edit_->busy_};
+        files_.write(path_, bytes);
+        files_.remove(recovery_path(path_));
     }
 
     edit_->mark_saved();
     created_ = false;
     checkpoint_ = 0;
-    pending_ = false;
+}
+
+/// @brief A checkpoint may be skipped when the opening revision has not changed.
+void persistence::checkpoint()
+{
+    persist(false);
 }
 
 /// @brief Never replace unresolved recovery with new edits from a later session.
-void persistence::checkpoint()
+void persistence::persist(bool saving)
 {
     check();
     const detail::owner_scope guard{busy_};
-    const diagnostics::operation_scope scope{sinks_, {"editor.flow.checkpoint", "editor.flow"}};
+    const auto operation = saving ? "editor.flow.save" : "editor.flow.checkpoint";
+    const diagnostics::operation_scope scope{sinks_, {operation, "editor.flow"}};
     if (pending_)
     {
-        if (edit_->dirty() && edit_->revision() != opened_)
+        if (saving || (edit_->dirty() && edit_->revision() != opened_))
         {
             throw std::logic_error("Resolve existing Flow recovery before checkpointing new edits");
         }
@@ -158,14 +174,23 @@ void persistence::checkpoint()
         return;
     }
 
+    if (saving)
+    {
+        write_source();
+        return;
+    }
+
     if (edit_->dirty() && edit_->revision() != checkpoint_)
     {
         const auto revision = edit_->revision();
-        files_.write(recovery_path(path_), write_xml(edit_->current()));
+        const auto bytes = write_xml(edit_->current());
+        const detail::owner_scope transaction{edit_->busy_};
+        files_.write(recovery_path(path_), bytes);
         checkpoint_ = revision;
     }
     else if (!edit_->dirty() && checkpoint_)
     {
+        const detail::owner_scope transaction{edit_->busy_};
         files_.remove(recovery_path(path_));
         checkpoint_ = 0;
     }
@@ -177,16 +202,15 @@ bool persistence::recover()
     check();
     const detail::owner_scope guard{busy_};
     const diagnostics::operation_scope scope{sinks_, {"editor.flow.recover", "editor.flow"}};
-    const auto revision = edit_->revision();
-    const auto bytes = files_.read(recovery_path(path_));
+    std::optional<std::string> bytes;
+    {
+        const detail::owner_scope transaction{edit_->busy_};
+        bytes = files_.read(recovery_path(path_));
+    }
+
     if (!bytes)
     {
         return false;
-    }
-
-    if (edit_->revision() != revision)
-    {
-        throw std::logic_error("Flow draft changed during recovery read");
     }
 
     edit_->apply(read_xml({*bytes}));
@@ -200,6 +224,7 @@ void persistence::discard_recovery()
 {
     check();
     const detail::owner_scope guard{busy_};
+    const detail::owner_scope transaction{edit_->busy_};
     files_.remove(recovery_path(path_));
     checkpoint_ = 0;
     pending_ = false;

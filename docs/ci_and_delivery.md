@@ -83,6 +83,7 @@ flowchart LR
   result --> localization
   result --> scripting
   result --> mvvm-content
+  result --> ui-content
   result --> renderer
   result --> render-host
   result --> renderer-content

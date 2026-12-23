@@ -48,15 +48,30 @@ void empty(pugi::xml_node node)
     }
 }
 
-/// @brief Reject oversize output before appending another XML chunk.
-void writer::write(const void* data, std::size_t size)
+namespace
 {
-    if (size > max_bytes - bytes.size())
+/// @brief Input and output exhaust the same draft budget, including individual fields.
+void require_bytes(std::size_t size, std::size_t available)
+{
+    if (size > available)
     {
         throw std::length_error("Flow draft XML byte budget exhausted");
     }
+}
+} // namespace
 
-    bytes.append(static_cast<const char*>(data), size);
+/// @brief Apply the draft limit before the shared UTF-8 validator reports a scalar overflow.
+void validate_draft_text(std::string_view text, std::size_t limit)
+{
+    require_bytes(text.size(), limit);
+    mvvm::validate_text(text, limit);
+}
+
+/// @brief Reject oversize output before appending another XML chunk.
+void writer::write(const void* chunk, std::size_t size)
+{
+    require_bytes(size, max_bytes - bytes.size());
+    bytes.append(static_cast<const char*>(chunk), size);
 }
 
 /// @brief No text-to-number, integer-to-double or truthy-value coercion crosses the schema.

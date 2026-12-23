@@ -22,7 +22,10 @@ class runtime_candidate
     [[nodiscard]] const std::vector<transition_conditions>& conditions() const;
 
   private:
-    friend class session;        ///< Validates before issuing a publication token.
+    friend class session; ///< Validates before issuing a publication token.
+    friend class preview; ///< Recheck dependencies just before installing private views.
+    /// @brief Borrow the first screen whose captured asset is no longer available.
+    [[nodiscard]] const ui_content::flow_screen* unavailable_screen() const;
     std::uint64_t owner_ = 0;    ///< Exact session, including independently opened documents.
     std::uint64_t revision_ = 0; ///< Exact authored revision at compilation.
     std::shared_ptr<const ui_content::flow_document> graph_; ///< Owned immutable runtime graph.
@@ -57,6 +60,8 @@ class session
     [[nodiscard]] std::shared_ptr<const runtime_candidate> published() const;
 
   private:
+    friend class persistence; ///< Exclude retained session aliases during storage callbacks.
+
     /// @brief One immutable authored revision supports cheap history transfer.
     struct revision_state
     {

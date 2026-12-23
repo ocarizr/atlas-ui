@@ -120,6 +120,7 @@ void preview::impl::abandon()
     {
         active->flow->cancel();
         active->navigation.reset();
+        active->route_in_flight = false;
     }
 }
 
@@ -225,6 +226,13 @@ void preview::impl::poll(ui::layout_rect bounds)
         }
 
         (void)viewport->frame(++clock, bounds);
+        if (const auto* missing = pending->candidate.unavailable_screen())
+        {
+            viewport.reset();
+            reject("Flow screen " + missing->id + " has an unavailable asset");
+            return;
+        }
+
         close(active);
         pending->viewport = std::move(viewport);
         active = std::move(pending);
@@ -251,11 +259,7 @@ std::vector<ui::paint_quad> preview::frame(ui::layout_rect bounds,
     }
     catch (const std::exception& error)
     {
-        impl_->diagnostic = error.what();
-        diagnostics::write(impl_->sinks, diagnostics::log_level::warning, "editor.flow.preview",
-                           error.what());
-        impl_->probe.reset();
-        impl_->close(impl_->pending);
+        impl_->reject(error.what());
     }
 
     if (!impl_->active)
@@ -284,8 +288,7 @@ void preview::impl::step()
     {
         if (action->action == "atlas.navigate_to")
         {
-            runtime_state.route = action->route;
-            (void)runtime_state.flow->request(action->route);
+            (void)runtime_state.request(action->route);
         }
         else if (action->action == "atlas.exit_menu")
         {
@@ -309,12 +312,12 @@ void preview::impl::step()
         }
         catch (const std::exception& error)
         {
-            diagnostic = error.what();
+            diagnostic = runtime_state.request_name() + " failed: " + error.what();
         }
     }
     else if (status == ui_content::flow_status::rejected)
     {
-        diagnostic = "Navigation rejected; active presentation preserved";
+        diagnostic = runtime_state.request_name() + " rejected";
     }
 
     const auto visible = runtime_state.flow->presentation();
@@ -331,6 +334,7 @@ void preview::impl::step()
 
     if (status != ui_content::flow_status::loading)
     {
+        runtime_state.route_in_flight = false;
         std::erase_if(runtime_state.guards,
                       [&](const auto& value)
                       {
@@ -352,6 +356,19 @@ void preview::impl::step()
     }
 }
 
+/// @brief Requests rejected at admission cannot obscure another route already in flight.
+bool preview::impl::runtime::request(std::string_view id)
+{
+    if (!flow->request(id))
+    {
+        return false;
+    }
+
+    route = id;
+    route_in_flight = true;
+    return true;
+}
+
 /// @brief Explicit route requests and event replay remain different testing operations.
 bool preview::request(std::string_view route)
 {
@@ -361,7 +378,6 @@ bool preview::request(std::string_view route)
         return false;
     }
 
-    impl_->active->route = route;
-    return impl_->active->flow->request(route);
+    return impl_->active->request(route);
 }
 } // namespace atlas::editor_flow
