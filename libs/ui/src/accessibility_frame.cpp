@@ -66,11 +66,19 @@ void accessibility_frame::capture(input_session& input, const accessible_text& r
 
     nodes_.insert(nodes_.end(), std::make_move_iterator(values.begin()),
                   std::make_move_iterator(values.end()));
+    pending_ = true;
 }
 
 /// @brief An unchanged frame keeps its immutable snapshot and avoids redundant native events.
 void accessibility_frame::publish()
 {
+    if (!pending_)
+    {
+        return;
+    }
+
+    // A rejected move must never turn into an empty replacement on a second call.
+    pending_ = false;
     if (std::ranges::none_of(nodes_,
                              [&](const auto& node)
                              {
@@ -86,10 +94,13 @@ void accessibility_frame::publish()
     }
 
     const auto previous = channel_.read();
-    if (!previous || !std::ranges::equal(previous->nodes(), nodes_))
+    if (previous && std::ranges::equal(previous->nodes(), nodes_))
     {
-        channel_.publish(std::move(nodes_));
+        nodes_.clear();
+        return;
     }
+
+    channel_.publish(std::move(nodes_));
 }
 
 /// @brief Report the exclusive domain to retain across application frames.
@@ -113,6 +124,7 @@ std::span<const accessibility::request> accessibility_frame::requests() const no
 /// @brief Invalidate all exposed domains when the application hides its window.
 void accessibility_frame::clear()
 {
+    pending_ = true;
     nodes_.clear();
     focus_owner_ = 0;
 }
@@ -131,6 +143,7 @@ void accessibility_frame::rollback(std::size_t checkpoint)
         throw std::invalid_argument("invalid accessible checkpoint");
     }
 
+    pending_ = pending_ || nodes_.size() != checkpoint;
     nodes_.resize(checkpoint);
 }
 } // namespace atlas::ui

@@ -150,6 +150,14 @@ class command_batch
     std::shared_ptr<const detail::command_data> data_; ///< Copies share immutable storage.
 };
 
+/// @brief Result of checking the complete group against the current frame.
+enum class command_capacity : std::uint8_t
+{
+    available, ///< All requested writes fit.
+    batches,   ///< The last allowed batch was sealed.
+    commands   ///< Earlier sealed and pending writes consume the frame budget.
+};
+
 /// @brief Owner-thread command producer; no tree mutation, worker submission or implicit scheduler.
 class command_buffer
 {
@@ -163,6 +171,8 @@ class command_buffer
     void begin_frame(std::uint64_t frame); ///< Require increasing identity and no pending writes.
     void set(element_handle target, property field, property_value value,
              std::uint64_t producer); ///< Validate before appending; never mutate live UI state.
+    /// @brief Inspect the remaining budget on the owner of an open frame.
+    [[nodiscard]] command_capacity capacity_for(std::size_t writes) const;
     void require_capacity(std::size_t writes) const; ///< Preflight a group of validated writes.
     command_batch
     seal(); ///< Strong exception guarantee; publish winners/conflicts, retain history.

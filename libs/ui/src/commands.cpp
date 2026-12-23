@@ -220,6 +220,13 @@ void command_buffer::set(element_handle target, property field, property_value v
         {target, field, std::move(value), producer, impl_->history.size() + 1});
 }
 
+/// @brief Allow a producer to defer an entire group without consuming command history.
+command_capacity command_buffer::capacity_for(std::size_t writes) const
+{
+    impl_->check();
+    return impl_->capacity_for(writes);
+}
+
 /// @brief Check the remaining frame budget without changing pending or sealed history.
 void command_buffer::require_capacity(std::size_t writes) const
 {

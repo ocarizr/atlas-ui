@@ -1,6 +1,7 @@
 /** @file @brief Localized label metrics and native shaping invalidate retained UI correctly. */
 #include <atlas/ui/layout_engine.hpp>
 #include <atlas/ui_text/localized_label.hpp>
+#include <atlas/ui_text/paint.hpp>
 #include <gtest/gtest.h>
 
 namespace atlas::ui_text::tests
@@ -39,9 +40,20 @@ TEST(localized_label_test, preserves_layout_on_bad_count_and_outlives_context)
         R"(<localization fallback="en"><language tag="en" direction="ltr"><plural key="items"><form category="one">One item</form><form category="other">Many items</form></plural></language></localization>)"));
     localized_label label{*source, source->key("items"), {}, 1};
     const auto previous = label.snapshot();
+    const auto render = [&label]
+    {
+        const auto snapshot = label.snapshot();
+        const auto atlas = glyph_atlas::pack(std::span{&snapshot->layout, 1});
+        return glyph_quads(atlas,
+                           {.origin = {}, .clip = {0, 0, 1024, 256}, .first_texture_key = 7});
+    };
+    const auto original = render();
+    ASSERT_FALSE(original.empty());
     EXPECT_THROW(label.set_count(*source, {}), std::invalid_argument);
     EXPECT_EQ(label.snapshot(), previous);
+    EXPECT_EQ(render(), original);
     label.set_count(*source, 2);
+    EXPECT_NE(render(), original);
     EXPECT_EQ(label.snapshot()->content.text, "Many items");
     source.reset();
     EXPECT_EQ(label.snapshot()->content.text, "Many items");

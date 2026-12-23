@@ -1,7 +1,7 @@
 /** @file @brief Logical virtual navigation never calls models or mutates a live tree during input.
  */
 #include "generation_virtual_state.hpp"
-#include <atlas/input/key.hpp>
+#include <atlas/ui/virtual_navigation.hpp>
 
 #include <algorithm>
 
@@ -9,60 +9,6 @@ namespace atlas::ui_content::detail
 {
 namespace
 {
-/// @brief Match the existing vertical-list semantic and portable keyboard vocabulary.
-int movement(const ui::routed_event& event, const ui::scroll_navigation_actions& actions)
-{
-    if (event.kind == ui::event_kind::key_down)
-    {
-        if (event.key == static_cast<unsigned>(input::key::up))
-        {
-            return -1;
-        }
-
-        if (event.key == static_cast<unsigned>(input::key::down))
-        {
-            return 1;
-        }
-
-        if (event.key == static_cast<unsigned>(input::key::home))
-        {
-            return -2;
-        }
-
-        if (event.key == static_cast<unsigned>(input::key::end))
-        {
-            return 2;
-        }
-    }
-
-    if (event.kind == ui::event_kind::action && event.action &&
-        event.action->phase == input::action_phase::performed)
-    {
-        const auto id = event.action->action;
-        if (id && id == actions.previous)
-        {
-            return -1;
-        }
-
-        if (id && id == actions.next)
-        {
-            return 1;
-        }
-
-        if (id && id == actions.first)
-        {
-            return -2;
-        }
-
-        if (id && id == actions.last)
-        {
-            return 2;
-        }
-    }
-
-    return 0;
-}
-
 /// @brief The viewport proxies offscreen focus and defers logical navigation until publication.
 class virtual_generation_handler final : public ui::input_handler
 {
@@ -92,19 +38,19 @@ class virtual_generation_handler final : public ui::input_handler
             return {};
         }
 
-        const auto move = movement(event, state_->actions);
-        if (move)
+        const auto move = ui::resolve_virtual_direction(event, state_->actions);
+        if (move != ui::virtual_direction::none)
         {
             auto index = state_->pending ? state_->pending_index : state_->index;
-            if (move == -2 || (!state_->focused && !state_->pending && move != 2))
-            {
-                index = 0;
-            }
-            else if (move == 2)
+            if (move == ui::virtual_direction::last)
             {
                 index = state_->available - 1;
             }
-            else if (move < 0)
+            else if (move == ui::virtual_direction::first || (!state_->focused && !state_->pending))
+            {
+                index = 0;
+            }
+            else if (move == ui::virtual_direction::previous)
             {
                 index -= index ? 1 : 0;
             }

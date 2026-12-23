@@ -73,10 +73,15 @@ TEST(input_policy, InvalidCoordinatesAndTimeRejectBeforePublication)
     EXPECT_THROW(system.dispatch(1, 1, {}, listener), std::invalid_argument);
 }
 
-/// @brief Delivery limits latch failure; structural callback reentry is rejected.
-TEST(input_policy, CallbackBudgetAndReentryFailWithExplicitRecovery)
+/// @brief Exercise both a missing start slot and a missing completion slot.
+class input_budget : public ::testing::TestWithParam<std::size_t>
 {
-    input_system system{{.max_callbacks = 1}};
+};
+
+/// @brief Delivery limits latch failure without exposing a prefix of the action phases.
+TEST_P(input_budget, CallbackBudgetRequiresExplicitRecovery)
+{
+    input_system system{{.max_callbacks = GetParam()}};
     system.define_action({1, "confirm"});
     const std::array map{binding{1, {device_kind::keyboard, 13}}};
     system.define_context({1, "ui", 0, true, activation_policy::allow_held, map});
@@ -84,13 +89,20 @@ TEST(input_policy, CallbackBudgetAndReentryFailWithExplicitRecovery)
     const std::array down{key_sample(key::enter, true)};
     EXPECT_THROW(system.dispatch(1, 0, down, listener), std::overflow_error);
     EXPECT_TRUE(system.statistics().failed);
+    EXPECT_TRUE(listener.actions.empty());
+    EXPECT_EQ(system.statistics().callbacks, 1U);
     system.reset();
     EXPECT_NO_THROW(system.dispatch(2, 0.1, {}, listener));
-    listener.action = [&](const auto&)
-    {
-        system.define_action({2, "forbidden"});
-    };
-    // A separate mapper has room to enter the listener rather than failing its budget.
+}
+
+INSTANTIATE_TEST_SUITE_P(phase_boundary, input_budget, ::testing::Values(1U, 2U));
+
+/// @brief The listener cannot change the mapping while consuming the admitted group.
+TEST(input_policy, StructuralCallbackReentryFails)
+{
+    recorder listener;
+    const std::array map{binding{1, {device_kind::keyboard, 13}}};
+    const std::array down{key_sample(key::enter, true)};
     input_system other;
     other.define_action({1, "confirm"});
     other.define_context({1, "ui", 0, true, activation_policy::allow_held, map});

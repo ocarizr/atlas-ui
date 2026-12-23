@@ -31,6 +31,7 @@ class accessibility_frame
     std::vector<accessibility::request> requests_; ///< Bounded native ingress, drained once.
     std::vector<accessibility::node> nodes_;       ///< Owned active-view contributions.
     std::vector<element_handle> previous_focus_;   ///< Small per-view owner observations.
+    bool pending_ = true; ///< Consume each captured group at most once, including an empty frame.
     std::uint64_t focus_owner_ = 0; ///< Exclusive keyboard scope across independent trees.
     std::size_t focus_request_ = 0; ///< Last accepted focus request, preserving cross-view FIFO.
 };

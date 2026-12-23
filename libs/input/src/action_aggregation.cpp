@@ -19,7 +19,7 @@ float checked(double value)
 } // namespace
 
 /// @brief Matching controls are contiguous; work is bounded by mappings and device capacity.
-void input_system::impl::recompute(bool cancelled)
+void input_system::impl::aggregate()
 {
     for (auto& a : actions)
     {
@@ -98,7 +98,13 @@ void input_system::impl::recompute(bool cancelled)
             }
         }
     }
+}
 
+/// @brief Publish each sample's ordered phases only after the entire action set is valid.
+void input_system::impl::recompute(bool cancelled)
+{
+    aggregate();
+    transitions.clear();
     for (auto& a : actions)
     {
         if (a.winner && a.modifier)
@@ -118,6 +124,14 @@ void input_system::impl::recompute(bool cancelled)
         }
 
         transition(a, cancelled);
+    }
+
+    callback_budget(transitions.size());
+    for (const auto& phase : transitions)
+    {
+        ++stats.callbacks;
+        const guard delivery{delivering};
+        listener->on_action(phase);
     }
 }
 } // namespace atlas::input

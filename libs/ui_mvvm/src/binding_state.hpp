@@ -101,6 +101,9 @@ class binding_session::impl
          binding_limits limits, std::shared_ptr<std::pmr::memory_resource> memory,
          diagnostics::services destinations);
     ///< Reserve metadata before binding/notification work.
+    /// @brief Convert the whole group and apply the selected capacity policy inside the owner
+    /// guard.
+    ui::command_capacity publish(bool defer_on_pressure);
     void check() const;                         ///< Reject foreign/reentrant adapter use.
     binding_record* find(binding_handle token); ///< Validate session before sequence lookup.
     void retire(binding_record& record);        ///< Release the last source observer safely.

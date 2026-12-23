@@ -27,6 +27,35 @@ TEST_F(virtual_list_fixture, first_last_reveal_and_logical_keyboard_navigation)
     finish();
 }
 
+/// @brief Mixed navigation accumulates on the pending key before physical rows are recycled.
+TEST_F(virtual_list_fixture, queued_action_and_key_move_at_the_next_publication)
+{
+    list->configure_navigation({.last = 14});
+    update();
+    list->request_focus(1);
+    list->update(data, 80);
+    const auto original = list->rows().front().ticket;
+    open();
+    const std::array events{
+        input_event{.kind = input_kind::action,
+                    .action = input::action_event{.action = 14,
+                                                  .phase = input::action_phase::performed,
+                                                  .frame = frame}},
+        input_event{input_kind::key_down, {}, static_cast<unsigned>(input::key::down)}};
+    input.process(events);
+    EXPECT_EQ(input.focused(), original.root);
+    EXPECT_EQ(list->focused_item(), 1);
+    finish();
+
+    list->update(data, 80);
+    EXPECT_FALSE(list->accepts(original));
+    EXPECT_EQ(list->focused_item(), 100);
+    open();
+    EXPECT_EQ(input.focused(), list->rows().back().ticket.root);
+    input.process({});
+    finish();
+}
+
 /// @brief Manual wheel-style movement retains logical focus without snapping back to recycled rows.
 TEST_F(virtual_list_fixture, manual_scroll_keeps_logical_focus_and_uses_viewport_proxy)
 {

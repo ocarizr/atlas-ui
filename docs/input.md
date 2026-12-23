@@ -105,7 +105,13 @@ Capacities bound actions, maps, bindings, devices, retained controls, incoming
 events and callback attempts. PMR vectors and admission scratch reserve capacity
 at construction. Configuration/rebinding, processor ownership and application
 listeners have separate allocation costs; these are not process-footprint claims.
-Whole-batch syntax/device/capacity preflight precedes callbacks and frame admission.
+Syntax, device and control capacity checks cover the entire batch before frame
+admission. Each raw sample reaches its listener before action processing. The
+mapper then stages all semantic phases from one recomputation in action order,
+including cancellation, restart and resolution when a mapping changes. It checks
+the remaining callback budget before delivering any of those phases. Earlier
+samples and raw callbacks remain delivered. If a listener itself fails, callbacks
+that already ran may have external effects.
 Invalid frame/time or preflight failure permits retry of the same frame. After
 admission, listener/processor/budget failure neutralizes state and latches failure;
 explicit `reset()` is required. Client side effects are not rolled back and reset
