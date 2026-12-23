@@ -65,7 +65,7 @@ class document_workspace
     [[nodiscard]] bool
     recovery_pending() const; ///< Preexisting checkpoint awaits an explicit choice.
     void save();     ///< Mark saved only after atomic replacement and recovery removal succeed.
-    void save_all(); ///< Persist dirty sources while preserving the active tab.
+    bool save_all(); ///< Return false before any write if a tab has unresolved recovery.
     void reopen();   ///< Preserve unsaved edits in recovery before loading the source.
     [[nodiscard]] bool recover(); ///< Explicitly restore validated recovery as dirty authoring.
     void checkpoint_all(); ///< Persist every changed dirty revision, preserving earlier successes.

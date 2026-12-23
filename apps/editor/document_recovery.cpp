@@ -1,5 +1,6 @@
 /** @file @brief Atomic source saves and recovery checkpoint ownership. */
 #include "document_workspace.hpp"
+#include <algorithm>
 
 namespace atlas::editor
 {
@@ -9,21 +10,23 @@ void document_workspace::save()
     save(selected());
 }
 
-/// @brief Save each dirty tab through the same persistence boundary as an individual save.
-void document_workspace::save_all()
+/// @brief Resolve conflicts for the whole batch before committing any dirty tab.
+bool document_workspace::save_all()
 {
+    if (std::ranges::any_of(entries_, &entry::recovery_pending))
+    {
+        return false;
+    }
+
     for (auto& item : entries_)
     {
         if (item.view->dirty())
         {
-            if (item.recovery_pending)
-            {
-                throw std::logic_error("Resolve document recovery before saving the project");
-            }
-
             save(item);
         }
     }
+
+    return true;
 }
 
 /// @brief Keep failed writes dirty so a later save can retry them.
@@ -50,6 +53,11 @@ void document_workspace::reopen()
     }
 
     item.view->replace(std::move(*source), true);
+    // A successful reload hands the previous draft to explicit recovery. Its
+    // checkpoint no longer belongs to the newly opened clean revision.
+    item.recovery_pending = item.recovery_pending || item.checkpoint != 0;
+    item.checkpoint = 0;
+    item.opened = item.view->revision_id();
 }
 
 /// @brief Recovery leaves the source untouched and retains a fresh dirty authoring revision.

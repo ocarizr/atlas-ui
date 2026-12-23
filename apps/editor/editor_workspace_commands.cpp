@@ -315,17 +315,22 @@ void editor_view::impl::execute_project_ribbon_command(std::string_view target)
         return;
     }
 
-    const auto& command = target == "project-open" ? projects.open : projects.save;
-    if (!command)
+    if (target == "project-save" && projects.save)
+    {
+        if (save_project())
+        {
+            status = "Project saved.";
+        }
+
+        return;
+    }
+
+    if (target != "project-open" || !projects.open)
     {
         throw std::logic_error("Project command is unavailable");
     }
 
-    command();
-    if (target == "project-save")
-    {
-        status = "Project saved.";
-    }
+    projects.open();
 }
 
 /// @brief Apply presentation-only commands without touching document history.

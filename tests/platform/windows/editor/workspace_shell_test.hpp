@@ -41,6 +41,14 @@ class workspace_shell_test : public testing::Test
         (void)view->snapshot(state, events);
     }
 
+    /// @brief Inspect absence without treating hidden controls as fixture failures.
+    bool has_node(std::string_view label) const
+    {
+        const auto snapshot = channel->read();
+        const auto nodes = snapshot->nodes();
+        return std::ranges::find(nodes, label, &accessibility::node::name) != nodes.end();
+    }
+
     /// @brief Copy the current named element before retiring its owning snapshot.
     accessibility::node node(std::string_view label)
     {

@@ -450,11 +450,11 @@ components:
     profile_timeouts: {windows-tidy: 80}
     paths:
     - apps/common/project_assets.*
+    - apps/common/content_build.hpp
     - apps/common/package_launch.*
     - apps/game/application.ico
     - tools/cook/**
     - tools/package/package.cpp
-    - tools/content/commands.hpp
     - tools/content/generation.*
     - apps/common/accessibility_window.hpp
     - apps/editor/**
@@ -465,6 +465,7 @@ components:
     - tests/game/shipping_image.cmake
     - apps/common/input_adapter.hpp
     depends_on:
+    - result
     - accessibility-host
     - application
     - renderer-jobs
@@ -486,6 +487,7 @@ components:
     test_labels:
     - editor
     build_requires:
+    - result
     - accessibility-host
     - application
     - renderer-jobs
@@ -511,7 +513,9 @@ components:
     - tests/content_tools/**
     - tests/game/shipping_image.cmake
     - apps/common/project_assets.*
+    - apps/common/content_build.hpp
     depends_on:
+    - result
     - content
     - application
     - asset-bundles
@@ -522,6 +526,7 @@ components:
     test_labels:
     - tools
     build_requires:
+    - result
     - application
     - asset-bundles
     - streaming

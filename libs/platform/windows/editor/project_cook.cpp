@@ -1,8 +1,7 @@
 /** @file @brief Publish standalone editor cooks in the configured project cache. */
+#include "content_build.hpp"
 #include "document_file.hpp"
 #include "project_package.hpp"
-#include "tools/content/commands.hpp"
-#include "tools/content/generation.hpp"
 #include <algorithm>
 #include <random>
 #include <stdexcept>

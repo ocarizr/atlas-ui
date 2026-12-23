@@ -65,10 +65,56 @@ TEST_F(workspace_test, ProjectSaveRetriesDirtyDocumentsWithoutSwitchingTabs)
     EXPECT_TRUE(files.contains(first));
     EXPECT_TRUE(workspace.active().dirty());
     fail_path.clear();
-    workspace.save_all();
+    EXPECT_TRUE(workspace.save_all());
     EXPECT_EQ(workspace.active_id(), second);
     EXPECT_FALSE(workspace.active().dirty());
     EXPECT_EQ(writes, 2U);
+}
+
+/// @brief A later unresolved owner prevents every project write before it starts.
+TEST_F(workspace_test, ProjectSaveChecksEveryRecoveryBeforeWriting)
+{
+    const auto checkpoint = ui_content::write_xml(new_document());
+    files[recovery_path("second.xml")] = checkpoint;
+    document_workspace workspace{{assets}, persistence()};
+    const auto first = workspace.open("first.xml");
+    ASSERT_TRUE(workspace.active().apply(edit_kind::add_child));
+    const auto second = workspace.open("second.xml");
+    EXPECT_FALSE(workspace.save_all());
+    EXPECT_EQ(writes, 0U);
+    EXPECT_FALSE(files.contains("first.xml"));
+    EXPECT_EQ(workspace.active_id(), second);
+    EXPECT_TRUE(workspace.recovery_pending());
+    EXPECT_EQ(files.at(recovery_path("second.xml")), checkpoint);
+    workspace.activate(first);
+    EXPECT_TRUE(workspace.active().dirty());
+    EXPECT_TRUE(workspace.active().can_undo());
+    workspace.activate(second);
+    ASSERT_TRUE(workspace.recover());
+    EXPECT_TRUE(workspace.save_all());
+    EXPECT_EQ(writes, 2U);
+    EXPECT_FALSE(files.contains(recovery_path("second.xml")));
+}
+
+/// @brief Reopening does not authorize a subsequent autosave to discard the old edits.
+TEST_F(workspace_test, ReloadProtectsUnsavedRevisionUntilExplicitRecovery)
+{
+    document_workspace workspace{{assets}, persistence()};
+    const auto id = workspace.open("first.xml");
+    workspace.save();
+    ASSERT_TRUE(workspace.active().apply(edit_kind::add_child));
+    const auto draft = ui_content::write_xml(workspace.active().document());
+    workspace.reopen();
+    EXPECT_TRUE(workspace.recovery_pending());
+    workspace.checkpoint_all();
+    EXPECT_EQ(workspace.active_id(), id);
+    EXPECT_FALSE(workspace.active().dirty());
+    ASSERT_TRUE(files.contains(recovery_path("first.xml")));
+    EXPECT_EQ(files.at(recovery_path("first.xml")), draft);
+    ASSERT_TRUE(workspace.recover());
+    EXPECT_EQ(ui_content::write_xml(workspace.active().document()), draft);
+    ASSERT_TRUE(workspace.active().undo());
+    EXPECT_FALSE(workspace.active().dirty());
 }
 
 /// @brief Switching and closing preserve unrelated preview, selection and history.

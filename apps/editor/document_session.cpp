@@ -1,6 +1,7 @@
 /** @file @brief Transactional editor commands and bounded history over authored UI values. */
 #include "document_session.hpp"
 #include <algorithm>
+#include <atlas/ui_content/link_validation.hpp>
 #include <atomic>
 #include <limits>
 #include <set>
@@ -322,16 +323,19 @@ bool document_session::edit_element(std::string_view id,
     return edit_elements(ids, edit);
 }
 
-/// @brief Apply a shared property change to a revision of several authored elements.
+/// @brief Apply one property edit to all targets. Stale or invalid candidates return false
+/// without publishing or consuming undo history.
 bool document_session::edit_elements(std::span<const std::string> ids,
                                      const std::function<void(ui_content::element&)>& edit)
 {
-    auto candidate = document();
     if (ids.empty())
     {
         return false;
     }
 
+    const auto revision = revision_id();
+    auto selection = std::string{selected()};
+    auto candidate = document();
     for (const auto& id : ids)
     {
         const auto node = std::ranges::find(candidate.elements, id, &ui_content::element::id);
@@ -342,14 +346,23 @@ bool document_session::edit_elements(std::span<const std::string> ids,
 
         const auto parent = node->parent;
         edit(*node);
-        if (node->id != id || node->parent != parent)
+        if (revision_id() != revision || selected() != selection || node->id != id ||
+            node->parent != parent)
         {
-            throw std::invalid_argument(
-                "Inspector edits must preserve element identity and parent");
+            return false;
         }
     }
 
-    return publish_hierarchy(std::move(candidate), std::string{selected()});
+    const auto links = ui_content::check_document_links(candidate);
+    if (const auto* error = links.error_if())
+    {
+        diagnostics::write(
+            options_.diagnostics, diagnostics::log_level::warning, "editor.inspector",
+            error->id + "." + std::string{error->field} + " is not a valid document link");
+        return false;
+    }
+
+    return publish_hierarchy(std::move(candidate), std::move(selection));
 }
 
 /// @brief Validate a retained preview before moving history between stacks.

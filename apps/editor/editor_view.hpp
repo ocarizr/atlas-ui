@@ -36,13 +36,22 @@ struct project_settings_actions
     std::function<void()> encryption; ///< Open project credential and policy controls.
 };
 
+/// @brief Recoverable conflicts are reported without launching a cook or package.
+enum class project_save_status : std::uint8_t
+{
+    saved,             ///< All dirty owners were saved.
+    document_recovery, ///< A UI tab awaits an explicit recovery decision.
+    flow_recovery      ///< The Flow owner has a pending checkpoint.
+};
+
 /// @brief Project operations provided by the editor host for the Project ribbon.
 struct project_actions
 {
     std::function<void(const std::filesystem::path&)>
-        create;                          ///< Choose and scaffold a new project folder.
-    std::function<void()> open;          ///< Open an existing project descriptor.
-    std::function<void()> save;          ///< Persist dirty sources owned by the current project.
+        create;                 ///< Choose and scaffold a new project folder.
+    std::function<void()> open; ///< Open an existing project descriptor.
+    std::function<project_save_status()>
+        save;                            ///< Persist dirty sources owned by the current project.
     project_settings_actions settings{}; ///< Settings for the current project.
     std::function<std::future<std::filesystem::path>(bool)> cook{}; ///< Cook saved project content.
     std::function<std::future<std::filesystem::path>(bool)>
