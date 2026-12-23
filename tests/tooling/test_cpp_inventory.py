@@ -3,6 +3,29 @@
 import subprocess
 from pathlib import Path
 
+import pytest
+
+
+def test_configured_link_requires_a_build_and_impact_path():
+    """A behavioral dependency alone does not make a compiled library available."""
+    from scripts.ci.cpp_inventory import validate_links
+
+    config = {
+        "profiles": [],
+        "components": {
+            "ui": {"build_targets": ["atlas_ui"], "depends_on": ["jobs"]},
+            "jobs": {"build_targets": ["atlas_jobs"]},
+        },
+    }
+    targets = {"atlas_ui": {"links": ["atlas::jobs"], "components": ["ui"]}}
+    with pytest.raises(ValueError, match="atlas_ui.*atlas::jobs.*build_requires"):
+        validate_links(targets, config)
+    config["components"]["ui"].update(build_requires=["jobs"], depends_on=[])
+    with pytest.raises(ValueError, match="atlas_ui.*atlas::jobs.*depends_on"):
+        validate_links(targets, config)
+    config["components"]["ui"]["depends_on"] = ["jobs"]
+    validate_links(targets, config)
+
 
 def test_target_inventory(tmp_path):
     """Separate generated, vendor and installed inputs from shared owned source."""
@@ -19,6 +42,7 @@ foreach(name atlas_tool atlas_tests)
     set_target_properties(${name} PROPERTIES LINKER_LANGUAGE CXX)
     target_include_directories(${name} PRIVATE include "${ATLAS_PREBUILT_ROOT}/include")
 endforeach()
+target_link_libraries(atlas_tests PRIVATE atlas_tool atlas::jobs)
 include("{module}")
 """.replace("{module}", module),
         encoding="utf-8",
@@ -40,6 +64,7 @@ include("{module}")
 
     report = inventory(tmp_path, build, "Debug", {"shared.cpp", "include/atlas/local.hpp"})
     assert report["imports"] == {"vendor": "vendor", "atlas::jobs": "installed"}
+    assert report["targets"]["atlas_tests"]["links"] == ["atlas::jobs", "atlas_tool"]
     assert report["file_debt"] == {
         "shared.cpp": {"throw": 1},
         "include/atlas/local.hpp": {"try": 1},

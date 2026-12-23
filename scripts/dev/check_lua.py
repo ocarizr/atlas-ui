@@ -34,7 +34,7 @@ def lua_formatter():
         "version"
     ]
     if (
-        subprocess.check_output([executable, "--version"], text=True).strip()
+        subprocess.check_output([executable, "--version"], text=True, timeout=15).strip()
         != f"stylua {expected}"
     ):
         raise ValueError("Unexpected StyLua executable version")
@@ -46,7 +46,7 @@ def check_files(root, files):
     root = root.resolve()
     executable = tool_path("luals", "bin/lua-language-server.exe")
     version = read_yaml(root / ".ci/lua_tools.yaml")["luals"]["version"]
-    if version != subprocess.check_output([executable, "--version"], text=True).strip():
+    if version != subprocess.check_output([executable, "--version"], text=True, timeout=15).strip():
         raise ValueError("Unexpected Lua Language Server executable version")
     with tempfile.TemporaryDirectory(prefix="atlas-luals-") as temporary:
         # LuaLS can otherwise register Windows 8.3 and expanded paths as separate libraries.
@@ -73,6 +73,7 @@ def check_files(root, files):
                 f"--logpath={temporary}/logs",
             ],
             check=True,
+            timeout=180,
         )
 
 

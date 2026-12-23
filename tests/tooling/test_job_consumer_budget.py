@@ -64,6 +64,35 @@ def test_invalid_primary_reports_are_rejected(ui_text, before, after, diagnostic
         read_consumer(ui_text.replace(before, after))
 
 
+@pytest.mark.parametrize(
+    ("field", "prefix", "line"),
+    [
+        ("schema=2", "schema=3", 1),
+        ("nodes=27", "nodes=1", 2),
+        ("us=1.0", "us=nan", 3),
+        ("policy=serial", "policy=serial", 3),
+        ("pmr_peak=1024", "pmr_peak=-2", 103),
+    ],
+    ids=["schema", "dimensions", "elapsed", "identical-policy", "memory"],
+)
+def test_duplicate_fields_identify_the_key_and_line(ui_text, field, prefix, line):
+    """A later value must never mask contradictory evidence on the same line."""
+    key = field.partition("=")[0]
+    with pytest.raises(ValueError, match=rf"Duplicate field {key} on line {line}\b"):
+        read_consumer(ui_text.replace(field, f"{prefix} {field}", 1))
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["ui", "renderer"])
+@pytest.mark.parametrize(
+    "load", ["", "stream_load=2", "stream_load=true"], ids=["absent", "two", "word"]
+)
+def test_load_must_be_explicit_and_binary(ui_text, native_text, native, load):
+    """Both producers emit either quiet (0) or loaded (1) runs."""
+    text = native_text if native else ui_text
+    with pytest.raises(ValueError, match="stream_load"):
+        read_consumer(text.replace("stream_load=0", load), native)
+
+
 def test_incomplete_repetitions_do_not_establish_goals(ui_text):
     """One process cannot stand in for the planned repeated comparison."""
     with pytest.raises(ValueError, match="three"):
@@ -76,6 +105,16 @@ def test_mixed_load_provenance_is_rejected(ui_text):
     loaded = read_consumer(ui_text.replace("stream_load=0", "stream_load=1"))
     with pytest.raises(ValueError, match="configuration"):
         summarize([quiet, quiet, loaded])
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["ui", "renderer"])
+def test_spliced_reports_cannot_change_load_mid_matrix(ui_text, native_text, native):
+    """A header between cases must not be silently skipped as a status line."""
+    text = native_text if native else ui_text
+    header = text.splitlines()[0].replace("stream_load=0", "stream_load=1")
+    marker = "case draws=4096" if native else "idle_preview nodes="
+    with pytest.raises(ValueError, match="stream_load.*line"):
+        read_consumer(text.replace(marker, f"{header}\n{marker}", 1), native)
 
 
 def test_one_absolute_limit_failure_is_not_erased_by_a_median(ui_text):
@@ -122,6 +161,23 @@ def test_native_large_case_policy_goals_use_equal_worker_plans(native_text):
         read_consumer(
             native_text.replace("name=chunks command_lists=4", "name=chunks command_lists=5"),
             native=True,
+        )
+
+
+def test_native_adapter_identity_remains_free_text(native_text):
+    """Keep the producer's full adapter identity in provenance, including spaces and equals."""
+    text = native_text.replace("adapter=test", "adapter=Test GPU tier=1 rev=2 / rev=3")
+    report = read_consumer(text, native=True)
+    assert report["configuration"] == text.splitlines()[0]
+    with pytest.raises(ValueError, match="configuration"):
+        summarize([report, report, read_consumer(text.replace("tier=1", "tier=2"), native=True)])
+
+
+def test_native_duplicate_list_count_is_rejected(native_text):
+    """A command-list mismatch cannot be hidden by an appended count."""
+    with pytest.raises(ValueError, match="Duplicate field command_lists on line 3"):
+        read_consumer(
+            native_text.replace("command_lists=1", "command_lists=0 command_lists=1", 1), True
         )
 
 

@@ -5,6 +5,26 @@ import pytest
 from scripts.ci.impact import build_matrix, select_components, validate_components
 
 
+def test_lua_annotation_change_routes_to_scripting_and_consumers():
+    """Annotation selection must continue to reach consumers alongside the Lua editor checks."""
+    from scripts.ci.config import read_yaml
+    from scripts.ci.impact import needs_tooling
+
+    config = read_yaml(".ci/components.yaml")
+    paths = ["tools/lua_api/atlas.lua"]
+    selected = select_components(config, paths)
+    assert {"scripting", "ui-scripting", "editor"} <= selected
+    assert needs_tooling(config, selected, paths)
+    assert not needs_tooling(config, set(), ["docs/editor.md"])
+
+
+@pytest.mark.parametrize("suffix", [".lua", ".hlsl", ".HLSL"])
+def test_executable_asset_needs_an_owner(component_config, suffix):
+    """A content wildcard cannot bypass the code review and build plan."""
+    with pytest.raises(ValueError, match="Unmapped source file: assets/new"):
+        select_components(component_config, ["assets/new" + suffix])
+
+
 @pytest.fixture
 def component_config():
     """Provide an isolated ownership graph for impact-selection tests."""

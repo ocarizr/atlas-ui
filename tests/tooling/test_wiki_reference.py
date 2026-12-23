@@ -30,22 +30,39 @@ def test_doxygen_reference_preserves_contracts_and_symbol_links():
 def test_missing_doxygen_compound_fails_instead_of_publishing_partial_api(tmp_path):
     """A missing XML file invalidates the entire reference snapshot."""
     (tmp_path / "index.xml").write_bytes((DATA / "index.xml").read_bytes())
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError, match=r"classworker\.xml"):
         render_library("jobs", tmp_path, "https://github.com/owner/repo", "a" * 40)
 
 
 @pytest.mark.parametrize(
-    "pages",
+    ("pages", "diagnostic"),
     [
-        {},
-        {"Home.md": "home"},
-        {"Home.md": "[Missing](gone)", "_Sidebar.md": "sidebar"},
-        {"Home.md": "[Missing](Home#absent)", "_Sidebar.md": "sidebar"},
-        {"Home.md": "home", "_Sidebar.md": "sidebar", "../outside.md": "bad"},
+        ({}, "needs Home and _Sidebar"),
+        ({"Home.md": "home"}, "needs Home and _Sidebar"),
+        (
+            {"Home.md": "[Missing](gone)", "_Sidebar.md": "sidebar"},
+            r"Broken wiki link in Home\.md: gone",
+        ),
+        (
+            {"Home.md": "[Missing](Home#absent)", "_Sidebar.md": "sidebar"},
+            r"Broken wiki anchor in Home\.md: Home#absent",
+        ),
+        (
+            {"Home.md": "home", "_Sidebar.md": "sidebar", "../outside.md": "bad"},
+            r"Unsafe wiki page name: \.\./outside\.md",
+        ),
+        ({"Home.md": "home", "_Sidebar.md": " "}, r"Empty wiki page: _Sidebar\.md"),
     ],
-    ids=["empty", "missing-sidebar", "broken-page", "broken-anchor", "unsafe-path"],
+    ids=[
+        "empty",
+        "missing-sidebar",
+        "broken-page",
+        "broken-anchor",
+        "unsafe-path",
+        "empty-sidebar",
+    ],
 )
-def test_invalid_snapshot_is_rejected(pages):
+def test_invalid_snapshot_is_rejected(pages, diagnostic):
     """Reject incomplete generation and broken navigation before modifying the wiki."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=diagnostic):
         validate_pages(pages)

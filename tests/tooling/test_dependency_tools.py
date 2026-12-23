@@ -1,5 +1,6 @@
 """Validate prepared dependency provenance and native build diagnostics."""
 
+import subprocess
 import sys
 
 import pytest
@@ -7,6 +8,52 @@ import pytest
 from scripts.ci.configure import configure_command
 from scripts.ci.dependency_cache import inventory
 from scripts.ci.prepare_dependencies import native_progress, run_logged
+
+
+def test_dependency_deadline_survives_output(tmp_path):
+    """A heartbeat and fresh output must never extend the elapsed time budget."""
+    command = [sys.executable, "-u", "-c", "print('started'); import time; time.sleep(15)"]
+    log = tmp_path / "install.log"
+    with pytest.raises(subprocess.TimeoutExpired, match="timed out"):
+        run_logged(command, log, tmp_path, timeout=2)
+    assert log.read_text(encoding="utf-8").startswith("started")
+    log.unlink()
+
+
+def test_dependency_log_drains_more_than_a_pipe(tmp_path):
+    """Preserve diagnostic output and the tool's exit status under back pressure."""
+    command = [
+        sys.executable,
+        "-c",
+        "print(('a' * 256 + '\\n') * 1024, end=''); raise SystemExit(9)",
+    ]
+    log = tmp_path / "install.log"
+    assert run_logged(command, log, tmp_path, timeout=10) == 9
+    assert log.read_text(encoding="utf-8") == ("a" * 256 + "\n") * 1024
+
+
+def test_failed_log_sink_stops_the_child_and_releases_its_pipe(tmp_path):
+    """Preserve the first error when an output writer fails while a descendant holds stdout."""
+    from scripts.ci.processes import stream
+
+    lock = tmp_path / "child.lock"
+    child = "import sys,time; f=open(sys.argv[1],'w'); print('ready',flush=True); time.sleep(30)"
+    command = [
+        sys.executable,
+        "-c",
+        "import subprocess,sys; subprocess.run([sys.executable,'-c',*sys.argv[1:]],check=True)",
+        child,
+        str(lock),
+    ]
+
+    def fail(line):
+        """Fail only once the child has acquired the file and inherited the pipe."""
+        assert line.strip() == "ready"
+        raise OSError("sink full")
+
+    with pytest.raises(OSError, match="sink full"):
+        stream(command, fail, timeout=10)
+    lock.unlink()
 
 
 def test_configuration_requires_cached_binaries_in_ci():

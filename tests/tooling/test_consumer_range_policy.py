@@ -22,6 +22,7 @@ def fields(line):
     return dict(item.split("=", 1) for item in line.split() if "=" in item)
 
 
+@pytest.mark.ui_probe
 def test_ui_policies_keep_exact_frames_and_record_each_sample(ui_report):
     """Native comparisons must cover all authored scenarios and all three overrides."""
     assert "schema=2" in ui_report[0]
@@ -36,6 +37,7 @@ def test_ui_policies_keep_exact_frames_and_record_each_sample(ui_report):
         assert float(sample["paint_us"]) >= 0
 
 
+@pytest.mark.ui_probe
 def test_streamer_load_is_bounded_verified_and_drained(ui_report):
     """Each scenario joins its external producer and releases every output reservation."""
     loads = [fields(line) for line in ui_report if line.startswith("stream_load ")]
@@ -53,6 +55,7 @@ def test_streamer_load_is_bounded_verified_and_drained(ui_report):
         assert float(observation["p99_us"]) >= float(observation["p50_us"])
 
 
+@pytest.mark.ui_probe
 def test_ui_probe_supports_one_worker_without_blocking_cpu_jobs():
     """The same authored frames and load drain correctly with only one CPU worker."""
     executable = os.environ.get("ATLAS_UI_READINESS_BENCHMARK")
@@ -69,6 +72,7 @@ def test_ui_probe_supports_one_worker_without_blocking_cpu_jobs():
     assert result.stdout.count("stream_load reads=") == 6
 
 
+@pytest.mark.renderer_probe
 def test_renderer_policy_probe_preserves_equal_worker_plans():
     """WARP exact readback checks cover one/four workers without requiring a display."""
     executable = os.environ.get("ATLAS_RENDERER_POLICY_BENCHMARK")

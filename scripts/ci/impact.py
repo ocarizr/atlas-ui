@@ -11,7 +11,8 @@ from scripts.ci.format_selection import formatting_plan
 from scripts.ci.parallel_plan import functional_targets, plan_components
 from scripts.ci.vendor_products import fingerprint, toolchain_identity
 
-SOURCE_SUFFIXES = {".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hxx", ".inl", ".ixx", ".proto"}
+CPP_SUFFIXES = {".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hxx", ".inl", ".ixx"}
+SOURCE_SUFFIXES = CPP_SUFFIXES | {".proto", ".lua", ".hlsl"}
 
 
 def validate_components(config):
@@ -40,7 +41,7 @@ def validate_components(config):
 
 
 def select_components(config, paths, full=False):
-    """Select direct owners and transitive consumers; reject unmapped C++/Protobuf sources."""
+    """Select direct owners and transitive consumers; reject unmapped sources, including executable assets."""
     validate_components(config)
     components = config["components"]
     selected = set(components) if full else set()
@@ -115,7 +116,9 @@ def pr_profiles(config, selected):
     for profile in config["profiles"]:
         excluded = set(profile.get("exclude_components", []))
         affected = {
-            name for name in selected - excluded if functional_targets(config["components"][name])
+            name
+            for name in selected - excluded
+            if functional_targets(config["components"][name], profile)
         }
         if not affected:
             continue
@@ -166,6 +169,13 @@ def repository_files(root):
     return [path for path in result.stdout.splitlines() if (root / path).is_file()]
 
 
+def needs_tooling(config, selected, paths):
+    """Run tooling contracts when native registrations or their annotations change."""
+    return bool({"localization", "scripting"} & selected) or any(
+        matches(path, config["global_paths"]) for path in paths
+    )
+
+
 def main():
     """Compute affected build and formatting plans and emit workflow matrices and product keys."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -204,9 +214,7 @@ def main():
         "has-build": bool(matrix["include"] if args.all else profiles["include"]),
         "profiles": json.dumps(profiles, separators=(",", ":")),
         "configure": bool(selected) or args.all,
-        "tooling": args.all
-        or "localization" in selected
-        or any(matches(path, config["global_paths"]) for path in paths),
+        "tooling": args.all or needs_tooling(config, selected, paths),
         "components": json.dumps(plan["components"]),
         "matrices": json.dumps(plan["matrices"] if args.all else {}),
         "groups": json.dumps(plan["groups"]),

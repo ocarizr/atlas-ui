@@ -7,7 +7,12 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from scripts.dev.job_profile_report import check_configuration, invoke
-from scripts.dev.job_profile_schema import distribution, read_study, validate_trace
+from scripts.dev.job_profile_schema import (
+    allocation_census,
+    distribution,
+    read_study,
+    validate_trace,
+)
 
 
 @pytest.fixture
@@ -86,6 +91,32 @@ def test_report_rejects_invalid_evidence_before_comparison(
     partial_study.find(path).set(field, value)
     with pytest.raises(ValueError, match=diagnostic):
         read_study(ET.tostring(partial_study, encoding="unicode"))
+
+
+@pytest.mark.parametrize(
+    ("mode", "compiled", "events", "dropped", "diagnostic"),
+    [
+        ("capture-complete", 0, 0, 0, None),
+        ("capture-complete", 1, 128, 0, None),
+        ("capture-complete", 1, 127, 1, "Complete capture lost events"),
+        ("capture-saturated", 1, 8, 120, None),
+        ("capture-saturated", 1, 8, 119, "Saturated capture"),
+        ("capture-saturated", 0, 8, 120, "Disabled capture"),
+    ],
+    ids=["compiled-out", "complete", "unexpected-loss", "saturated", "hidden-loss", "disabled"],
+)
+def test_allocation_census_requires_exact_loss(
+    partial_study, mode, compiled, events, dropped, diagnostic
+):
+    """A full queue is valid only when the saturation case reports the exact dropped count."""
+    case = partial_study.find("case")
+    case.find("census").attrib.update(capture_events=str(events), capture_dropped=str(dropped))
+    if diagnostic:
+        with pytest.raises(ValueError, match=diagnostic):
+            allocation_census(case, mode, compiled, 64)
+    else:
+        counts = allocation_census(case, mode, compiled, 64)
+        assert (counts["capture_events"], counts["capture_dropped"]) == (events, dropped)
 
 
 @pytest.mark.parametrize(
@@ -218,5 +249,5 @@ def test_study_fixture_parses_as_xml(tmp_path):
     """Test output paths remain isolated and ordinary XML parse errors remain actionable."""
     path = tmp_path / "truncated.xml"
     path.write_text("<job_overhead_study>", encoding="utf-8")
-    with pytest.raises(ET.ParseError):
+    with pytest.raises(ET.ParseError, match="no element found"):
         read_study(path.read_text(encoding="utf-8"))

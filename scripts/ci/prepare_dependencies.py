@@ -2,17 +2,15 @@
 
 import argparse
 import os
-import queue
 import re
 import shutil
-import subprocess
-import threading
 import time
 from pathlib import Path
 
 import yaml
 
 from scripts.ci.config import read_yaml
+from scripts.ci.processes import stream
 from scripts.ci.vendor_products import (
     OVERLAY_TRIPLETS,
     TOOLCHAIN_METADATA,
@@ -45,54 +43,28 @@ def native_progress(buildtrees):
         return "native logs are rotating during package cleanup"
 
 
-def run_logged(command, destination, buildtrees):
-    """Run a native command, preserve output/exit status and emit periodic progress while it runs."""
+def run_logged(command, destination, buildtrees, *, timeout=100 * 60):
+    """Preserve diagnostics with a deadline shorter than the dependency workflow step."""
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    lines = queue.Queue()
+
+    def heartbeat():
+        """Show progress during quiet native builds."""
+        return (
+            f"Dependency preparation still running ({int(time.monotonic() - started)}s); "
+            f"{native_progress(buildtrees)}\n"
+        )
+
     with destination.open("w", encoding="utf-8") as log:
-        with subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        ) as process:
 
-            def read_output():
-                """Drain process output into the log and shared progress state until the pipe closes."""
-                try:
-                    for line in process.stdout:
-                        lines.put(line)
-                finally:
-                    lines.put(None)
+        def consume(line):
+            """Make partial output visible in both the live log and the retained artifact."""
+            print(line, end="", flush=True)
+            log.write(line)
+            log.flush()
 
-            reader = threading.Thread(target=read_output)
-            reader.start()
-            try:
-                while True:
-                    try:
-                        line = lines.get(timeout=30)
-                    except queue.Empty:
-                        line = (
-                            f"Dependency preparation still running ({int(time.monotonic() - started)}s); "
-                            f"{native_progress(buildtrees)}\n"
-                        )
-                    if line is None:
-                        break
-                    print(line, end="", flush=True)
-                    log.write(line)
-                    log.flush()
-            except BaseException:
-                if process.poll() is None:
-                    process.terminate()
-                raise
-            finally:
-                process.wait()
-                reader.join()
-            return process.returncode
+        return stream(command, consume, timeout=timeout, heartbeat=heartbeat)
 
 
 def main():

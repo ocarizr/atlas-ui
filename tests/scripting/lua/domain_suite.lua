@@ -88,4 +88,42 @@ function domain.test_messages_admit_only_owned_values_in_the_current_frame()
     end)
 end
 
+function domain.test_queued_message_cannot_follow_a_reloaded_instance()
+    with_counter(function(item)
+        atlas.post(item, 1, 1, "receive", 8)
+        local replacement = atlas.reload(item)
+        atlas.deliver_messages("ui")
+        unit.assertEquals({ atlas.call(replacement, "inspect") }, { 0, 0, "", 0 })
+        atlas.post(replacement, 2, 1, "receive", 9)
+        atlas.deliver_messages("ui")
+        unit.assertEquals({ atlas.call(replacement, "inspect") }, { 0, 0, "", 9 })
+    end)
+end
+
+for _, side in ipairs({ "ui", "application" }) do
+    domain["test_" .. side .. "_cannot_use_runner_io"] = function()
+        local peer = side == "ui" and "application" or "ui"
+        atlas.with_fixture(function()
+            publish(peer)
+            publish(side)
+            local restricted = atlas.create(side, "counter")
+            local other = atlas.create(peer, "counter")
+            atlas.begin_frame(1)
+            atlas.call(other, "tick", 4)
+            atlas.call(restricted, "assert_restricted")
+            unit.assertErrorMsgContains("global 'io'", atlas.call, restricted, "try_read")
+            atlas.flush(side)
+            atlas.flush(peer)
+            unit.assertEquals(atlas.read(side, "count"), 0)
+            unit.assertErrorMsgContains("healthy loaded session", atlas.take_requests, side)
+            atlas.reload(restricted)
+            unit.assertEquals(atlas.take_requests(side), 0)
+            unit.assertEquals(atlas.read(peer, "count"), 4)
+            atlas.call(other, "tick", 2)
+            atlas.flush(peer)
+            unit.assertEquals(atlas.read(peer, "count"), 6)
+        end)
+    end
+end
+
 return { { "TestDomain", domain } }

@@ -15,11 +15,27 @@ UI_CASES = {
     "layout_reflow",
 }
 NATIVE_CASES = {f"w{w}/d{d}/p{p}" for w in (1, 4) for d, p in ((64, 1), (4096, 1), (16384, 8))}
+NATIVE_HEADER_FIELDS = {"schema", "samples", "stream_load", "adapter", "compiler"}
 
 
-def fields(line):
-    """Read report fields while retaining the complete header separately for provenance."""
-    return dict(word.split("=", 1) for word in line.split() if "=" in word)
+def fields(line, number=1, *, native_header=False):
+    """Keep the original line for provenance and reject ambiguous field values."""
+    data = {}
+    for word in line.split():
+        key, separator, value = word.partition("=")
+        # Adapter names are unquoted until the next schema field, and may contain '='.
+        if (
+            native_header
+            and "adapter" in data
+            and "compiler" not in data
+            and key not in NATIVE_HEADER_FIELDS
+        ):
+            continue
+        if separator:
+            if key in data:
+                raise ValueError(f"Duplicate field {key} on line {number}")
+            data[key] = value
+    return data
 
 
 def percentiles(samples):
@@ -28,16 +44,14 @@ def percentiles(samples):
     return {f"p{q}": ordered[math.ceil(len(ordered) * q / 100) - 1] for q in (50, 95, 99)}
 
 
-def read_consumer(text, native=False):
-    """Reject smoke, incomplete and malformed reports before interpreting timing goals."""
-    lines = text.splitlines()
-    if not lines:
-        raise ValueError("Missing report header")
-    header = fields(lines[0])
+def validate_header(header, native):
+    """Require primary timing provenance from the matching producer."""
     if header.get("schema") != ("1" if native else "2"):
         raise ValueError("Unsupported consumer schema")
     if header.get("samples") != "100":
         raise ValueError("Primary comparisons require 100 retained samples")
+    if header.get("stream_load") not in {"0", "1"}:
+        raise ValueError("Expected stream_load=0 or stream_load=1 on line 1")
     if not native and any(
         header.get(key) != "0" for key in ("profiling_compiled", "capture_enabled", "jobs_checker")
     ):
@@ -46,11 +60,16 @@ def read_consumer(text, native=False):
         header.get("config") != "Release" or header.get("workers") not in {"1", "4"}
     ):
         raise ValueError("Unsupported primary UI configuration")
-    policies = {"serial", "single_task", "chunks" if native else "candidate"}
+
+
+def parse_cases(lines, native, policies):
+    """Accumulate per-case observations, checking each record at its source."""
     cases = {}
     case = None
-    for line in lines[1:]:
-        data = fields(line)
+    for number, line in enumerate(lines, start=2):
+        data = fields(line, number)
+        if "stream_load" in data:
+            raise ValueError(f"Unexpected stream_load outside header on line {number}")
         if (native and line.startswith("case ")) or (not native and " nodes=" in line):
             if native and not {"workers", "draws", "passes"} <= data.keys():
                 raise ValueError("Missing native case dimensions")
@@ -92,6 +111,11 @@ def read_consumer(text, native=False):
             if peak < 0 or line.split()[0] in case["memory"]:
                 raise ValueError("Invalid memory census")
             case["memory"][line.split()[0]] = peak
+    return cases
+
+
+def validate_cases(cases, native, policies):
+    """Require a complete case matrix before computing any percentiles."""
     if cases.keys() != (NATIVE_CASES if native else UI_CASES):
         raise ValueError("Incomplete consumer case matrix")
     for case in cases.values():
@@ -99,9 +123,6 @@ def read_consumer(text, native=False):
             sample.keys() != set(range(100)) for sample in case["samples"].values()
         ):
             raise ValueError("Incomplete sample indices")
-        case["tails"] = {
-            policy: percentiles(samples.values()) for policy, samples in case["samples"].items()
-        }
         if native:
             if (
                 case["lists"].keys() != policies
@@ -111,6 +132,21 @@ def read_consumer(text, native=False):
                 raise ValueError("Worker command-list plans differ")
         elif case["memory"].keys() != policies:
             raise ValueError("Incomplete memory census")
+
+
+def read_consumer(text, native=False):
+    """Reject smoke, incomplete and malformed reports before interpreting timing goals."""
+    lines = text.splitlines()
+    if not lines:
+        raise ValueError("Missing report header")
+    validate_header(fields(lines[0], native_header=native), native)
+    policies = {"serial", "single_task", "chunks" if native else "candidate"}
+    cases = parse_cases(lines[1:], native, policies)
+    validate_cases(cases, native, policies)
+    for case in cases.values():
+        case["tails"] = {
+            policy: percentiles(samples.values()) for policy, samples in case["samples"].items()
+        }
     return {"configuration": lines[0], "native": native, "cases": cases}
 
 

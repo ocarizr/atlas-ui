@@ -258,9 +258,13 @@ python -m scripts.dev.job_consumer_budget ui_quiet_0.txt ui_quiet_1.txt ui_quiet
 python -m scripts.dev.job_consumer_budget --native renderer_loaded_0.txt renderer_loaded_1.txt renderer_loaded_2.txt
 ```
 
-Run the evaluator separately for each load state. It rejects wrong schemas,
-smoke/truncated/duplicate/nonfinite samples, mixed headers, wrong workload
-dimensions, missing PMR censuses and unequal worker command-list counts. UI
+Run the evaluator separately for each load state. Both schemas require
+`stream_load=0` for quiet runs or `stream_load=1` for loaded runs. Repeated
+field names on one line invalidate the report, even when the values agree.
+Native adapter names remain part of the full header used for comparison.
+The evaluator rejects wrong schemas, smoke/truncated/duplicate/nonfinite samples,
+mixed headers, wrong workload dimensions, missing PMR censuses and unequal
+worker command-list counts. UI
 primary metadata must disable instrumentation. Native headers do not expose all
 instrumentation policies: retain external build/binary provenance. Ratios are
 recomputed from every raw sample; an individual absolute limit violation is

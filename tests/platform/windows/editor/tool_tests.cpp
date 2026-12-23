@@ -76,7 +76,8 @@ void write_fixture(const std::filesystem::path& file, std::string_view bytes)
 }
 
 /// @brief Save a project panel with the authoring persistence path before registering it.
-void project_catalog(const std::filesystem::path& root, jobs::job_system& jobs)
+void project_catalog(const std::filesystem::path& root, jobs::job_system& jobs,
+                     std::string_view commands = {})
 {
     const auto installed = installed_tools_root();
     const auto bytes = read_editor_source(installed / "catalog.xml", jobs, {});
@@ -98,6 +99,11 @@ void project_catalog(const std::filesystem::path& root, jobs::job_system& jobs)
             const auto destination = root / row.source.path;
             save_document(destination, document, {});
             row.byte_size = read_editor_source(destination, jobs, {}).size();
+        }
+        else if (row.source.path == "commands.lua" && !commands.empty())
+        {
+            write_fixture(root / row.source.path, commands);
+            row.byte_size = commands.size();
         }
         else
         {
@@ -150,6 +156,47 @@ TEST(editor_tools, DispatchesAuthoredToolbarAndReopensProjectTool)
     (void)view.snapshot(state, click({350, 60}));
     (void)view.snapshot(state, click({275, 100}));
     EXPECT_EQ(session.document().elements.front().requested.width, 152.f);
+}
+
+/// @brief A project handler can fail after enqueueing while the shell also has pending work.
+TEST(editor_tools, DropsBothPanelsCommandsWhenTheProjectHandlerFails)
+{
+    streaming::tests::temporary_assets files;
+    const auto project = files.path().parent_path() / "editor_tools";
+    jobs::job_system jobs{2};
+    project_catalog(project, jobs, R"lua(
+        local execute = model.action("execute")
+        return {
+            start = function() model.subscribe(execute, "run_command") end,
+            run_command = function(command)
+                native.call("editor.command", command)
+                error("after enqueue")
+            end,
+        }
+    )lua");
+    const tool_registry registry{{installed_tools_root(), project}, jobs, {}};
+    ASSERT_TRUE(registry.shell());
+    ASSERT_EQ(registry.tools().size(), 2U);
+    const auto empty =
+        assets::catalog::compile({assets::parse_namespace("018d0b95cf2673c6a0d7dd8ce5d29b23")});
+    streaming::catalog_streamer storage{jobs, empty, {}};
+    document_session session{new_document(), {storage}};
+    const auto width = session.document().elements.front().requested.width;
+    const window::window_state state{960, 540, 1};
+    editor_view view{session, jobs, files.path(), {}, &registry};
+    (void)view.snapshot(state, click({350, 60}));
+    (void)view.snapshot(state, click({350, 60}));
+    const auto save = click({96, 18});
+    const auto widen = click({275, 100});
+    const std::array both{save[0], save[1], widen[0], widen[1]};
+    (void)view.snapshot(state, both);
+    EXPECT_FALSE(document_exists(files.path()));
+    EXPECT_EQ(session.document().elements.front().requested.width, width);
+    (void)view.snapshot(state, {});
+    EXPECT_FALSE(document_exists(files.path()));
+    (void)view.snapshot(state, save);
+    EXPECT_TRUE(document_exists(files.path()));
+    EXPECT_EQ(session.document().elements.front().requested.width, width);
 }
 
 /// @brief Exercise fallback for failures in registration and in the registered XML.

@@ -362,7 +362,11 @@ tool. Each opened panel gets its own UI and Lua state. Lua can queue
 `native.call("editor.command", command)` during input dispatch. The installed
 shell also has the document lifecycle commands New, Save, Reopen, Undo and
 Redo, and can queue `next_document`, `close_document`, and `recover`.
-These commands run on the editor owner after event routing finishes.
+Each panel can queue up to 32 commands per input phase. The host rejects
+unknown commands and lifecycle requests from project tools. A denial or a
+33rd command cancels the panel's entire batch. Commands run on the editor
+owner after routing and synchronization succeed. A Lua handler failure
+during shared dispatch discards pending commands from both authored panels.
 
 Shipped controls bind both pointer release and semantic `activate`, so keyboard and assistive
 activation enter the same ViewModel/Lua command path. Tool panels keep explicit authored

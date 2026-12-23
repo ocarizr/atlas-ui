@@ -72,10 +72,12 @@ def test_check_mode_leaves_no_reference_outputs(reference_project, monkeypatch, 
 
     monkeypatch.setattr(build_reference.subprocess, "run", doxygen)
     if fail:
-        with pytest.raises(subprocess.CalledProcessError):
+        with pytest.raises(subprocess.CalledProcessError, match="doxygen") as caught:
             build_reference.validate(
                 reference_project, "doxygen", "https://github.com/o/r", "a" * 40
             )
+        assert caught.value.cmd == ["doxygen", "-"]
+        assert caught.value.returncode == 1
     else:
         build_reference.validate(reference_project, "doxygen", "https://github.com/o/r", "a" * 40)
     assert not list((reference_project / "build").rglob("*.xml"))

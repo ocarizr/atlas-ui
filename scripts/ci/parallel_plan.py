@@ -1,8 +1,15 @@
 """Plan independently validated components and their real link prerequisites."""
 
 
-def functional_targets(component):
-    """Exclude benchmark executables from the PR build, including benchmark-only components."""
+def release_probes(profile):
+    """Build benchmark products once, on the native MSVC Release profile."""
+    return profile["configure"] == "windows-msvc" and profile["configuration"] == "Release"
+
+
+def functional_targets(component, profile):
+    """Build all subjects of registered CTest suites when benchmarks are enabled."""
+    if release_probes(profile):
+        return component["build_targets"]
     return [target for target in component["build_targets"] if not target.endswith("_benchmark")]
 
 

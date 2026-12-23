@@ -183,9 +183,12 @@ development protocol.
 CTest drives the real embedded host over TCP for a standalone session and each
 domain selection. The domain tests check that only the selected instance stops
 on a catalog module breakpoint, then inspect its stack, locals and watches and
-exercise step in/out/over and disconnect. Core tests additionally check restricted
-globals, quotas, source names and attachment cleanup after reload/removal. These
-checks do not require VS Code or a system interpreter:
+exercise step in/out/over and disconnect. The smoke driver reads each response
+and verifies the resumed ticks even when Python runs with `-O`. The tooling
+tests exercise malformed replies and early disconnects in both interpreter
+modes. Core tests also check restricted globals, quotas, source names and
+attachment cleanup after reload or removal. Run these checks without VS Code
+or a system interpreter.
 
 ```powershell
 ctest --preset windows-debug -L '^scripting$' --output-on-failure --no-tests=error
@@ -228,6 +231,12 @@ the framework, fixture API and fixture source reader as arguments. Group methods
 start with `test`; use distinct names for parameter cases. Pure functions can be
 tested directly. Place behavior source in `data/` and publish its bytes under a
 catalog identity to exercise it through the embedded runtime.
+
+Only the trusted runner reads fixtures from disk. The domain suites exercise
+UI and application behaviors with file access disabled, including a failed
+read after a staged write and work request. A failed behavior cannot publish
+those operations or interrupt the peer domain. A queued message for a
+retired instance is discarded even if its replacement is already live.
 
 `atlas.with_fixture(function() ... end)` creates two independent domains and
 typed fixture models with integer `count` and `mirror` fields, an integer
