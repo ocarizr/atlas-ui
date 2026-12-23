@@ -4,6 +4,21 @@
 
 namespace atlas::editor
 {
+/// @brief Save and export share the same recovery decision on the authoring thread.
+bool editor_view::impl::save_project()
+{
+    const auto result = projects.save();
+    if (result == project_save_status::saved)
+    {
+        return true;
+    }
+
+    status = result == project_save_status::flow_recovery
+                 ? "Resolve flow recovery before saving the project"
+                 : "Resolve document recovery before saving the project";
+    return false;
+}
+
 /// @brief Admit a single build and report progress through the workspace status line.
 void editor_view::impl::project_build_command(std::string_view target)
 {
@@ -22,12 +37,22 @@ void editor_view::impl::project_build_command(std::string_view target)
     build.packaging = target == "project-package";
     try
     {
-        if (build.packaging && projects.package)
+        if (build.packaging ? !projects.package : !projects.cook)
+        {
+            return;
+        }
+
+        if (projects.save && !save_project())
+        {
+            return;
+        }
+
+        if (build.packaging)
         {
             build.pending = projects.package(build.incremental);
             status = "Cooking content and assembling the package...";
         }
-        else if (!build.packaging && projects.cook)
+        else
         {
             build.pending = projects.cook(build.incremental);
             status = build.incremental ? "Cooking changed project content..."

@@ -22,6 +22,53 @@ class document_test : public testing::Test
     document_session session{new_document(), {storage}};      ///< Isolated editable view.
 };
 
+/// @brief Invalid Inspector edits retain the redo path and do not replace the preview.
+TEST_F(document_test, InvalidInspectorCandidatePreservesHistory)
+{
+    session.mark_saved();
+    ASSERT_TRUE(session.apply(edit_kind::add_child));
+    ASSERT_TRUE(session.undo());
+    const auto revision = session.revision_id();
+    const auto* preview = &session.preview();
+    const auto selection = std::string{session.selected()};
+    EXPECT_FALSE(session.edit_element("element_0",
+                                      [](auto& element)
+                                      {
+                                          element.id = "renamed";
+                                      }));
+    EXPECT_FALSE(session.edit_element("element_0",
+                                      [](auto& element)
+                                      {
+                                          element.horizontal =
+                                              ui_content::sibling_boundary{"missing"};
+                                      }));
+    EXPECT_EQ(session.revision_id(), revision);
+    EXPECT_EQ(session.selected(), selection);
+    EXPECT_EQ(&session.preview(), preview);
+    EXPECT_FALSE(session.dirty());
+    EXPECT_FALSE(session.can_undo());
+    EXPECT_TRUE(session.redo());
+}
+
+/// @brief An edit callback cannot overwrite a newer committed document with its stale copy.
+TEST_F(document_test, InspectorRejectsStaleCandidateAfterNestedCommit)
+{
+    session.mark_saved();
+    const auto before = ui_content::write_xml(session.document());
+    EXPECT_FALSE(session.edit_element("element_0",
+                                      [&](auto& element)
+                                      {
+                                          element.caption = "stale";
+                                          EXPECT_TRUE(session.apply(edit_kind::add_child));
+                                      }));
+    EXPECT_EQ(session.document().elements.size(), 3U);
+    EXPECT_TRUE(session.dirty());
+    ASSERT_TRUE(session.undo());
+    EXPECT_EQ(ui_content::write_xml(session.document()), before);
+    EXPECT_FALSE(session.dirty());
+    EXPECT_FALSE(session.can_undo());
+}
+
 /// @brief Exercise runtime preview pose, base restoration, history and reload.
 TEST_F(document_test, TimelineScrubPreservesSourceAndUndoRestoresTheClip)
 {

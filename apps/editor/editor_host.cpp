@@ -4,10 +4,11 @@
 #include "asset_files.hpp"
 #include "document_file.hpp"
 #include "editor_graphics.hpp"
+#include "editor_launch.hpp"
+#include "editor_project_actions.hpp"
 #include "flow_project.hpp"
 #include "graphics_smoke_watchdog.hpp"
 #include "project_assets.hpp"
-#include "project_commands.hpp"
 #include "project_editor.hpp"
 #include "theme_storage.hpp"
 #include "tool_registry.hpp"
@@ -21,130 +22,6 @@ namespace atlas::editor
 {
 namespace
 {
-/// @brief Explicit document target and graphics preferences.
-struct launch_options
-{
-    std::vector<std::filesystem::path>
-        files;            ///< Selected files, each owning an independent session.
-    bool recover = false; ///< Restore the active document's checkpoint only by explicit request.
-    std::filesystem::path asset_root;              ///< Optional explicit editor content origin.
-    std::filesystem::path project_file;            ///< Explicit external project descriptor.
-    std::filesystem::path flow;                    ///< Independent graph authoring target.
-    std::optional<assets::asset_ref> flow_actions; ///< Optional typed callable entrypoint.
-    bool recover_flow =
-        false;         ///< Explicit graph checkpoint restoration, independent of UI recovery.
-    bool warp = false; ///< Force software rendering.
-    bool workspace_shell = false; ///< Opt-in UX readiness prototype.
-    bool smoke = false;           ///< Hidden bounded native render exercise.
-    bool help = false;            ///< Print command-line usage.
-};
-
-/// @brief Parse editor options before touching native graphics or storage.
-launch_options parse_options(int argc, char** argv)
-{
-    launch_options options;
-    std::optional<bool> shell;
-    for (int i = 1; i < argc; ++i)
-    {
-        const std::string_view argument = argv[i];
-        if (argument == "--document" && i + 1 < argc)
-        {
-            options.files.emplace_back(argv[++i]);
-        }
-        else if (argument == "--recover")
-        {
-            options.recover = true;
-        }
-        else if (argument == "--asset-root" && i + 1 < argc)
-        {
-            options.asset_root = argv[++i];
-        }
-        else if (argument == "--project")
-        {
-            if (i + 1 == argc || std::string_view{argv[i + 1]}.empty() ||
-                std::string_view{argv[i + 1]}.starts_with("--") || !options.project_file.empty())
-            {
-                throw std::invalid_argument("--project requires exactly one descriptor path");
-            }
-
-            options.project_file = argv[++i];
-        }
-        else if (argument == "--flow" && i + 1 < argc)
-        {
-            options.flow = argv[++i];
-        }
-        else if (argument == "--recover-flow")
-        {
-            options.recover_flow = true;
-        }
-        else if (argument == "--flow-actions" && i + 1 < argc)
-        {
-            options.flow_actions =
-                assets::asset_ref{assets::parse_id(argv[++i]), assets::asset_type::script};
-        }
-        else if (argument == "--warp")
-        {
-            options.warp = true;
-        }
-        else if (argument == "--workspace-shell" || argument == "--classic-shell")
-        {
-            shell = argument == "--workspace-shell";
-        }
-        else if (argument == "--graphics-smoke-test")
-        {
-            options.smoke = true;
-        }
-        else if (argument == "--help")
-        {
-            options.help = true;
-        }
-        else
-        {
-            throw std::invalid_argument(ATLAS_RUNTIME_LITERAL("Unknown editor option; use --help"));
-        }
-    }
-
-    options.workspace_shell = shell.value_or(!options.smoke);
-    return options;
-}
-
-/// @brief Resolve explicit project authoring paths before the host starts allocating resources.
-void resolve_launch_paths(launch_options& options, const application::project_descriptor* project)
-{
-    if (!project)
-    {
-        if (options.files.empty())
-        {
-            options.files.emplace_back("atlas-ui.xml");
-        }
-
-        return;
-    }
-
-    if (!options.asset_root.empty())
-    {
-        throw std::invalid_argument("--project and --asset-root cannot be combined");
-    }
-
-    options.asset_root = project->root();
-    if (options.files.empty())
-    {
-        options.files.push_back(project->source_root("ui") / "atlas-ui.xml");
-    }
-
-    for (auto& file : options.files)
-    {
-        file = project_document_path(*project, file);
-        (void)project_document_path(*project, recovery_path(file));
-    }
-
-    const auto graph = options.flow.empty() ? project->source_root("flow") / "atlas-flow.xml"
-                                            : project->root() / options.flow;
-    options.flow = application::authorize_project_source(*project, "flow", graph);
-    (void)application::authorize_project_source(*project, "flow",
-                                                editor_flow::recovery_path(options.flow));
-}
-
 /// @brief Keep pumping native messages during rendering and shutdown.
 void render_frames(window::window& window, editor_view& view, editor_frames::loop& loop,
                    const std::atomic<std::uint64_t>& presented, bool smoke,
@@ -318,79 +195,9 @@ editor_assets_scope open_editor_assets(const launch_options& options,
     return content;
 }
 
-/// @brief Keep graphics smoke tests independent of authored document reads.
-document_storage launch_document_storage(const launch_options& options,
-                                         const application::project_descriptor* project,
-                                         jobs::job_system& workers,
-                                         const diagnostics::services& sinks)
-{
-    auto storage = project ? make_project_document_storage(*project, workers, sinks)
-                           : make_document_storage(workers, sinks);
-    if (options.smoke)
-    {
-        storage.read = [](const auto&) -> std::optional<ui_content::document>
-        {
-            return {};
-        };
-    }
-
-    return storage;
-}
-
-/// @brief Borrow project services for the lifetime of the editor's Ribbon callbacks.
-struct project_action_context
-{
-    const application::project_descriptor* project; ///< Active descriptor, if present.
-    asset_repository* repository;                   ///< Saved project asset catalog.
-    editor_flow::persistence* flow;                 ///< Current Flow Manager document.
-    document_workspace& workspace;                  ///< Open document owners.
-    const std::filesystem::path& asset_root;        ///< Source root for project palette lookup.
-    jobs::job_system& workers;                      ///< Editor's application worker pool.
-    const diagnostics::services& sinks;             ///< Project operation diagnostics.
-    bool warp; ///< Preserve software rendering when opening another editor.
-};
+} // namespace
 
 #ifdef ATLAS_NATIVE_PROJECT_PACKAGING
-/// @brief Expose durable project configuration to the Settings form.
-project_settings_actions make_project_settings_actions(const project_action_context& context)
-{
-    project_settings_actions settings_actions;
-    settings_actions.load = [context]
-    {
-        project_settings_data settings{load_project_package_settings(*context.project), {}};
-        if (context.flow)
-        {
-            settings.flows.emplace_back(assets::asset_id{}, "Current Flow Manager graph");
-        }
-
-        const auto catalog = context.repository->snapshot();
-        for (const auto& record : catalog.document().records)
-        {
-            if (record.reference.type == assets::asset_type::flow)
-            {
-                settings.flows.emplace_back(record.reference.id, record.source.path);
-            }
-        }
-
-        if (settings.flows.size() == 1)
-        {
-            settings.values.launch.flow = settings.flows.front().first;
-        }
-
-        return settings;
-    };
-    settings_actions.save = [context](const auto& settings)
-    {
-        save_project_package_settings(*context.project, settings);
-    };
-    settings_actions.encryption = [context]
-    {
-        edit_project_bundle_settings(*context.project,
-                                     context.repository->snapshot().document().space);
-    };
-    return settings_actions;
-}
-
 /// @brief Capture the current graph and palette on their authoring owner.
 project_package_sources capture_project_build(const project_action_context& context,
                                               assets::asset_id flow)
@@ -416,90 +223,10 @@ project_package_sources capture_project_build(const project_action_context& cont
     return sources;
 }
 
-/// @brief Bind the two Ribbon tools to the same snapshot and async worker boundary.
-void bind_project_build_tools(project_actions& projects, const project_action_context& context)
-{
-    const auto build =
-        [context, save = projects.save, load = projects.settings.load](auto operation)
-    {
-        save();
-        auto settings = load().values;
-        auto sources = capture_project_build(context, settings.launch.flow);
-        return std::async(
-            std::launch::async,
-            [project = std::make_shared<const application::project_descriptor>(*context.project),
-             settings = std::move(settings), sources = std::move(sources), operation]
-            {
-                return operation(*project, settings, sources);
-            });
-    };
-    projects.cook = [build](bool incremental)
-    {
-        return build(
-            [incremental](const auto& project, const auto& settings, const auto& sources)
-            {
-                return cook_project_content(project, settings, sources, incremental);
-            });
-    };
-    projects.package = [build](bool incremental)
-    {
-        return build(
-            [incremental](const auto& project, const auto& settings, const auto& sources)
-            {
-                return export_project_package(project, settings, sources, incremental);
-            });
-    };
-}
 #endif
 
-/// @brief Bind project operations without transferring ownership out of the editor host.
-project_actions make_project_actions(const project_action_context& context)
+namespace
 {
-    project_actions projects;
-    projects.create = [context](const std::filesystem::path& folder)
-    {
-        open_project_window(create_editor_project(folder, context.workers, context.sinks),
-                            context.warp);
-    };
-    projects.open = [context]
-    {
-        if (const auto descriptor = choose_project_descriptor())
-        {
-            if (!context.project ||
-                !std::filesystem::equivalent(context.project->root(), descriptor->parent_path()))
-            {
-                open_project_window(*descriptor, context.warp);
-            }
-        }
-    };
-    if (context.project)
-    {
-        projects.save = [context]
-        {
-            if (context.flow && context.flow->recovery_pending())
-            {
-                throw std::logic_error("Resolve flow recovery before saving the project");
-            }
-
-            context.workspace.save_all();
-            if (context.flow && context.flow->edit().dirty() && !context.flow->pristine_creation())
-            {
-                context.flow->save();
-            }
-        };
-    }
-
-#ifdef ATLAS_NATIVE_PROJECT_PACKAGING
-    if (context.project && context.repository)
-    {
-        projects.settings = make_project_settings_actions(context);
-        bind_project_build_tools(projects, context);
-    }
-#endif
-
-    return projects;
-}
-
 /// @brief Mount the editor's preview catalog and compose one application-owned worker pool.
 ui_content::construction preview_options(streaming::catalog_streamer& storage,
                                          std::shared_ptr<std::pmr::memory_resource> memory,
@@ -552,23 +279,6 @@ void open_workspace_preferences(editor_view& view, const launch_options& options
         diagnostics::write(sinks, diagnostics::log_level::warning, "editor.workspace",
                            error.what());
         view.enable_workspace_shell();
-    }
-}
-
-/// @brief Open each launch target using the explicitly selected recovery policy.
-void open_launch_documents(document_workspace& workspace, const launch_options& options)
-{
-    for (const auto& file : options.files)
-    {
-        const auto absolute = std::filesystem::absolute(file);
-        if (options.recover)
-        {
-            (void)workspace.open_recovery(absolute);
-        }
-        else
-        {
-            (void)workspace.open(absolute);
-        }
     }
 }
 
@@ -649,7 +359,14 @@ int run_editor(int argc, char** argv)
     auto log = std::make_shared<diagnostics::logger>();
     try
     {
-        auto options = parse_options(argc, argv);
+        auto parsed = parse_options({argv + 1, static_cast<std::size_t>(argc - 1)});
+        if (const auto* error = parsed.error_if())
+        {
+            (void)log->write(diagnostics::log_level::error, "editor", *error);
+            return 1;
+        }
+
+        auto& options = *parsed.value_if();
         if (options.help)
         {
             (void)log->write(

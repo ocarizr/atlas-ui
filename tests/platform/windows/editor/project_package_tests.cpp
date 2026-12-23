@@ -104,7 +104,11 @@ TEST(project_package, cooks_the_editor_graph_and_preserves_existing_distribution
     EXPECT_EQ(launch.palette, assets::parse_id(std::string{space} + ":0000000000000003"));
     EXPECT_FALSE(launch.encrypted);
     EXPECT_FALSE(std::filesystem::exists(project.source_root("flow")));
+    write_editor_source(output / "keep.txt", "owned by user");
     EXPECT_THROW((void)export_project_package(project, settings, sources), std::invalid_argument);
+    jobs::job_system workers{1};
+    EXPECT_EQ(read_editor_source(output / "keep.txt", workers, {}), "owned by user");
+    EXPECT_EQ(latest_project_cook(project), next_cook);
     EXPECT_EQ(std::distance(std::filesystem::directory_iterator{settings.destination},
                             std::filesystem::directory_iterator{}),
               1);

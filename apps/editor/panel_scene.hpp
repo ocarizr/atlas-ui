@@ -6,6 +6,8 @@
 
 namespace atlas::editor
 {
+struct preview_caption; ///< Committed preview text and its clipped geometry.
+
 /// @brief Named authored paint ranges prevent exchanging shell and tool contributions.
 struct chrome_paint_sources
 {
@@ -42,6 +44,14 @@ class panel_scene
                  ui::paint_engine& painter); ///< Reuse layout.
 
   private:
+    /// @brief Compose the active preview between chrome surfaces and the Inspector.
+    std::vector<preview_caption> append_preview(editor_frame& result, const panel_plan& plan,
+                                                ui::element_tree& preview,
+                                                ui::layout_engine& layout, ui::paint_engine& paint);
+    /// @brief Shape captions and controls together and record the chrome glyph boundary.
+    std::size_t append_labels(editor_frame& packet, const panel_plan& plan,
+                              std::span<const preview_caption> captions,
+                              const diagnostics::services& sinks);
     /// @brief Populate the chrome tree and its input registrations.
     void create_controls(const panel_plan& plan, ui::element_handle root);
     /// @brief Add theme-owned shallow bevels without changing hit regions or preview paint.

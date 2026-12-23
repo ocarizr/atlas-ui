@@ -11,10 +11,17 @@ set(atlas_workspace_shell_sources apps/editor/workspace_shell.cpp apps/editor/ed
     apps/editor/animation_panel_keys.cpp apps/editor/animation_panel_layout.cpp
     apps/editor/editor_workspace_docks.cpp apps/editor/editor_workspace_commands.cpp
     apps/editor/editor_workspace_layouts.cpp apps/editor/project_prompt.cpp apps/editor/editor_text_field.cpp apps/editor/designer_authoring.cpp
+    apps/editor/designer_hierarchy.cpp apps/editor/designer_controls.cpp apps/editor/designer_input.cpp
+    apps/editor/panel_input.cpp apps/editor/panel_preview.cpp apps/editor/panel_labels.cpp
+    apps/editor/designer_inspector_fields.cpp apps/editor/designer_inspector_view.cpp
     apps/editor/designer_inspector.cpp apps/editor/designer_bindings.cpp apps/editor/designer_widget_library.cpp
     apps/editor/view_model_panel.cpp apps/editor/view_model_declarations.cpp
     apps/editor/view_model_protocols.cpp apps/editor/widget_settings.cpp
     apps/editor/project_settings.cpp apps/editor/project_build_tools.cpp)
+
+# Both editor consumers use the offline build implementation without CLI dispatch.
+set(atlas_editor_content_sources tools/cook/cook.cpp tools/package/package.cpp
+    tools/content/generation.cpp)
 
 # Cache keys change when the preparation implementation or pinned dependencies change.
 if(tools IN_LIST atlas_requested_components OR
@@ -30,7 +37,7 @@ if(tools IN_LIST atlas_requested_components OR
         "${PROJECT_SOURCE_DIR}/libs/ui_mvvm/*"
         "${PROJECT_SOURCE_DIR}/libs/ui_scripting/*"
         "${PROJECT_SOURCE_DIR}/tools/cook/*")
-    list(APPEND atlas_cook_sources tools/content/generation.cpp tools/content/generation.hpp
+    list(APPEND atlas_cook_sources apps/common/content_build.hpp tools/content/generation.cpp tools/content/generation.hpp
         vcpkg.json vcpkg-configuration.json)
     set(atlas_cook_build_inputs "${PROJECT_VERSION}/${CMAKE_CXX_COMPILER_ID}/${CMAKE_CXX_COMPILER_VERSION}")
     foreach(path IN LISTS atlas_cook_sources)
@@ -100,7 +107,8 @@ function(atlas_add_application target source output label argument)
             apps/editor/view_model_document.cpp apps/editor/document_bindings.cpp)
         target_link_libraries(${target} PRIVATE yaml-cpp::yaml-cpp re2::re2)
         target_sources(${target} PRIVATE ${atlas_flow_panel_sources} apps/editor/flow_project.cpp apps/editor/flow_file.cpp apps/editor/document_session.cpp apps/editor/document_animation.cpp apps/editor/document_accessibility.cpp apps/editor/document_drag.cpp apps/editor/document_workspace.cpp
-            apps/editor/document_recovery.cpp apps/editor/editor_host.cpp apps/editor/project_editor.cpp
+            apps/editor/document_recovery.cpp apps/editor/editor_host.cpp apps/editor/editor_launch.cpp
+            apps/editor/editor_project_actions.cpp apps/editor/project_editor.cpp
             apps/editor/asset_repository.cpp apps/editor/asset_transactions.cpp apps/editor/asset_analysis.cpp apps/editor/authored_asset.cpp
             apps/editor/asset_document.cpp apps/editor/asset_panel.cpp apps/editor/asset_panel_commands.cpp
             apps/editor/content_browser.cpp apps/editor/content_browser_commands.cpp apps/editor/content_query.cpp
@@ -110,7 +118,7 @@ function(atlas_add_application target source output label argument)
         target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common"
             "${PROJECT_SOURCE_DIR}/apps/editor")
         target_sources(${target} PRIVATE apps/editor/localization_document.cpp)
-        target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::ui_text atlas::ui_images atlas::renderer_jobs atlas::render_host atlas::memory atlas::localization)
+        target_link_libraries(${target} PRIVATE atlas::result atlas::accessibility_host atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::ui_text atlas::ui_images atlas::renderer_jobs atlas::render_host atlas::memory atlas::localization)
         set(editor_assets "${PROJECT_SOURCE_DIR}/assets/editor_tools")
         set(editor_sources "${editor_assets}/commands.xml" "${editor_assets}/commands.lua"
             "${editor_assets}/shell.xml" "${editor_assets}/width.xml")
@@ -139,7 +147,7 @@ function(atlas_add_application target source output label argument)
                 libs/platform/windows/editor/project_cook.cpp
                 libs/platform/windows/editor/project_package_icon.cpp
                 apps/common/package_launch.cpp
-                tools/cook/cook.cpp tools/package/package.cpp tools/content/generation.cpp
+                ${atlas_editor_content_sources}
                 libs/platform/windows/editor/bundle_settings.rc)
             target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}")
             target_link_libraries(${target} PRIVATE atlas::asset_bundles bcrypt comdlg32 shell32 ole32)
@@ -210,11 +218,11 @@ atlas_add_application(atlas_cook tools/cook/main.cpp atlas_cook tools --help)
 atlas_add_application(atlas_package tools/package/main.cpp atlas_package tools --help)
 if(tools IN_LIST atlas_requested_components)
     foreach(target atlas_cook atlas_package)
+        target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common")
         target_sources(${target} PRIVATE tools/content/commands.cpp tools/content/generation.cpp)
-        target_link_libraries(${target} PRIVATE atlas::asset_bundles)
+        target_link_libraries(${target} PRIVATE atlas::asset_bundles atlas::result)
     endforeach()
     target_sources(atlas_cook PRIVATE tools/cook/cook.cpp apps/common/project_assets.cpp)
-    target_include_directories(atlas_cook PRIVATE "${PROJECT_SOURCE_DIR}/apps/common")
     target_link_libraries(atlas_cook PRIVATE atlas::streaming atlas::ui_content atlas::mvvm_content)
     atlas_enable_incremental_cook(atlas_cook)
     target_sources(atlas_package PRIVATE tools/package/package.cpp)
@@ -284,9 +292,14 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
     target_sources(atlas_editor_tests PRIVATE apps/editor/content_query.cpp tests/editor/content_query_tests.cpp)
     target_sources(atlas_editor_tests PRIVATE apps/editor/localization_document.cpp tests/editor/localization_workspace_tests.cpp)
     target_link_libraries(atlas_editor_tests PRIVATE atlas::localization)
-    target_link_libraries(atlas_editor_tests PRIVATE atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::application atlas::ui_images GTest::gtest_main yaml-cpp::yaml-cpp re2::re2)
+    target_link_libraries(atlas_editor_tests PRIVATE atlas::result atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::application atlas::ui_images GTest::gtest_main yaml-cpp::yaml-cpp re2::re2)
     if(ATLAS_BUILD_WINDOWS_INTEGRATION)
         target_sources(atlas_editor_tests PRIVATE ${atlas_flow_panel_sources} ${atlas_workspace_shell_sources}
+            tests/editor/designer_authoring_tests.cpp tests/editor/launch_tests.cpp apps/editor/editor_launch.cpp
+            tests/platform/windows/editor/workspace_timeline_tests.cpp
+            tests/platform/windows/editor/workspace_designer_tests.cpp
+            tests/platform/windows/editor/workspace_authoring_tests.cpp
+            tests/platform/windows/editor/workspace_navigation_tests.cpp
             tests/platform/windows/editor/workspace_shell_tests.cpp
             tests/platform/windows/editor/workspace_preferences_tests.cpp
             apps/editor/flow_project.cpp apps/editor/flow_file.cpp tests/platform/windows/editor/flow_workspace_tests.cpp tests/platform/windows/editor/flow_preview_tests.cpp tests/platform/windows/editor/flow_recovery_tests.cpp tests/platform/windows/editor/authoring_tests.cpp
@@ -311,7 +324,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/project_package_tests.cpp
             libs/platform/windows/editor/project_package.cpp libs/platform/windows/editor/project_cook.cpp
             libs/platform/windows/editor/project_package_icon.cpp
-            apps/common/package_launch.cpp tools/cook/cook.cpp tools/package/package.cpp tools/content/generation.cpp)
+            apps/common/package_launch.cpp ${atlas_editor_content_sources})
         target_include_directories(atlas_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}")
         target_compile_definitions(atlas_editor_tests PRIVATE
             ATLAS_PACKAGE_TEST_ICON="${PROJECT_SOURCE_DIR}/apps/game/application.ico")

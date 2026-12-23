@@ -289,13 +289,25 @@ consumer of the runtime libraries.
 
 ## Documents and recovery
 
-Repeat `--document` to open several files in one editor window. Each of up
+Repeat `--document` to open several files in one editor window. Each option
+that takes a path or asset ID requires a nonempty value before the next flag. Each of up
 to 32 documents owns its selection, dirty state, undo/redo history and runtime
 preview. The bottom bar shows the current filename. **Next document** cycles
 through open sessions. **New** creates an `untitled-N.xml` target beside
 the active document and rejects occupied source or recovery filenames.
 **Close** checkpoints dirty edits before retiring the current session.
 The window retains one document until application shutdown.
+
+**Save Project**, **Cook Project** and **Package Project** check Flow and all
+open UI tabs for pending recovery before writing any tab or starting a build.
+Resolve each conflict first. In Flow, use **Recover** or **Discard**. In a UI
+tab, use **Recover** or explicitly **Save** the current document. A storage
+failure after those checks can leave earlier tabs saved. Unsaved tabs stay
+dirty and can be retried.
+
+Reloading a dirty UI tab first checkpoints the draft. After the saved source
+loads, that checkpoint remains available through autosave and normal close
+until you resolve it. A failed reload retains the active document and history.
 
 Autosave checkpoints changed dirty revisions every 30 seconds and before
 normal window close. A document `view.xml` has an independent checkpoint

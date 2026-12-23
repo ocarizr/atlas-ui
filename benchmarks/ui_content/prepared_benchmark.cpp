@@ -1,4 +1,5 @@
 /** @file @brief Compare XML and prepared construction from equivalent in-memory assets. */
+#include "fixture_validation.hpp"
 #include <algorithm>
 #include <atlas/ui_content/prepared.hpp>
 #include <chrono>
@@ -33,9 +34,8 @@ flow_document menu_graph(assets::asset_ref source)
 /// @brief Keep the comparison reproducible and outside filesystem and GPU timing.
 class benchmark
 {
-  public:
     /// @brief Build one shared shape template and an authored menu of bounded size.
-    explicit benchmark(std::size_t elements)
+    benchmark_status prepare(std::size_t elements)
     {
         assets::catalog_document data{assets::parse_namespace("018d0b95cf2673c6a0d7dd8ce5d29b23")};
         material_template shape{};
@@ -55,20 +55,86 @@ class benchmark
             node.material = material;
         }
 
+        if (auto valid = fixture_links("menu.xml", check_document_links(document_value));
+            !valid.has_value())
+        {
+            return valid;
+        }
+
         xml_ = write_xml(document_value);
         const auto source = add(data, "menu.xml", assets::asset_type::ui, xml_);
-        flow_xml_ = write_flow_xml(menu_graph(source));
+        const auto graph = menu_graph(source);
+        if (auto valid = fixture_links("flow.xml", check_flow_links(graph)); !valid.has_value())
+        {
+            return valid;
+        }
+
+        flow_xml_ = write_flow_xml(graph);
         const auto flow_source = add(data, "flow.xml", assets::asset_type::flow, flow_xml_);
         mount_ = std::make_unique<streaming::catalog_streamer>(
             jobs_, assets::catalog::compile(std::move(data)), std::move(storage_));
         prepared_ = encode_prepared(prepare_view(source, {*mount_}));
         flow_prepared_ = encode_prepared(prepare_flow(flow_source, {*mount_}));
+        return benchmark_status::success();
     }
 
-    /// @brief Verify semantic output and report decode plus construction separately.
-    void run(std::size_t samples)
+    /// @brief Reject changed content before emitting any timing or constructing a Flow manager.
+    benchmark_status check_parity(const construction& options) const
     {
+        const auto menu = decode_prepared(prepared_);
+        if (auto valid = fixture_links("prepared menu", check_document_links(menu.view));
+            !valid.has_value())
+        {
+            return valid;
+        }
+
+        const auto authored = parse_xml({xml_});
+        if (write_xml(menu.view) != write_xml(authored))
+        {
+            return benchmark_status::failure(std::string{"Prepared menu differs from menu.xml"});
+        }
+
+        const auto original = instance::build(authored, options);
+        const auto cooked = build_prepared(menu, options);
+        if (original->tree().material(original->find("panel_1")) !=
+            cooked->tree().material(cooked->find("panel_1")))
+        {
+            return benchmark_status::failure(
+                std::string{"Prepared menu material differs at panel_1"});
+        }
+
+        const auto flow = decode_prepared_flow(flow_prepared_);
+        if (auto valid = fixture_links("prepared Flow", check_flow_links(flow.graph));
+            !valid.has_value())
+        {
+            return valid;
+        }
+
+        if (write_flow_xml(flow.graph) != write_flow_xml(parse_flow_xml({flow_xml_})))
+        {
+            return benchmark_status::failure(std::string{"Prepared graph differs from flow.xml"});
+        }
+
+        return benchmark_status::success();
+    }
+
+  public:
+    /// @brief Verify semantic output and report decode plus construction separately.
+    benchmark_status run(bool smoke)
+    {
+        const std::size_t elements = smoke ? 16U : 512U;
+        const std::size_t samples = smoke ? 1U : 40U;
+        if (auto ready = prepare(elements); !ready.has_value())
+        {
+            return ready;
+        }
+
         const construction options{*mount_};
+        if (auto parity = check_parity(options); !parity.has_value())
+        {
+            return parity;
+        }
+
         const auto read_xml = [&]
         {
             return parse_xml({xml_});
@@ -85,21 +151,13 @@ class benchmark
         {
             return build_prepared(read_prepared(), options);
         };
-        const auto old = from_xml();
-        const auto cooked = from_prepared();
-        if (write_xml(read_prepared().view) != write_xml(read_xml()) ||
-            old->tree().material(old->find("panel_1")) !=
-                cooked->tree().material(cooked->find("panel_1")))
-        {
-            throw std::runtime_error("Prepared benchmark composition mismatch");
-        }
-
         std::cout << "xml_bytes=" << xml_.size() << " prepared_bytes=" << prepared_.size() << '\n';
         measure("xml_decode", read_xml, samples);
         measure("prepared_decode", read_prepared, samples);
         measure("xml_decode_and_build", from_xml, samples);
         measure("prepared_decode_and_build", from_prepared, samples);
         run_flow(options, samples);
+        return benchmark_status::success();
     }
 
   private:
@@ -114,11 +172,6 @@ class benchmark
         {
             return decode_prepared_flow(flow_prepared_);
         };
-        if (write_flow_xml(prepared().graph) != write_flow_xml(authored()))
-        {
-            throw std::runtime_error("Prepared Flow benchmark mismatch");
-        }
-
         const auto authored_manager = [&]
         {
             return std::make_unique<flow_manager>(authored(), make_flow_loader(options));
@@ -191,8 +244,14 @@ int main(int argc, char** argv)
     try
     {
         const bool smoke = argc == 2 && std::string_view{argv[1]} == "--smoke";
-        atlas::ui_content::benchmark probe{smoke ? std::size_t{16} : std::size_t{512}};
-        probe.run(smoke ? 1U : 40U);
+        atlas::ui_content::benchmark probe;
+        const auto status = probe.run(smoke);
+        if (const auto* error = status.error_if())
+        {
+            std::cerr << *error << '\n';
+            return 1;
+        }
+
         return 0;
     }
     catch (const std::exception& error)

@@ -1,6 +1,6 @@
 /** @file @brief Assemble a relocatable runtime bundle from one cooked generation. */
-#include "../content/commands.hpp"
 #include "../content/generation.hpp"
+#include "content_build.hpp"
 #include <atlas/application/bundle_settings.hpp>
 #include <atlas/streaming/asset_streamer.hpp>
 #include <stdexcept>

@@ -1,10 +1,9 @@
 /** @file @brief Validate the selected runtime kit and publish a complete Windows distribution. */
 #include "project_package.hpp"
+#include "content_build.hpp"
 #include "document_file.hpp"
 #include "project_commands.hpp"
 #include "project_package_icon.hpp"
-#include "tools/content/commands.hpp"
-#include "tools/content/generation.hpp"
 #include <Windows.h>
 #include <algorithm>
 #include <atlas/application/bundle_settings.hpp>

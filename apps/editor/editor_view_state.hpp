@@ -156,6 +156,7 @@ class editor_view::impl
     void compose_project_prompt(panel_plan& plan, ui::layout_rect bounds); ///< Shared chrome form.
     void project_settings_command(std::string_view target); ///< Change the modal settings draft.
     void compose_project_settings(panel_plan& plan, ui::layout_rect bounds); ///< Themed settings.
+    bool save_project(); ///< Report recovery conflicts before saving or starting an export.
     void project_build_command(std::string_view target); ///< Run or configure a Ribbon build tool.
     bool poll_project_build(); ///< Collect the finished build on the editor owner.
     input::text_entry* project_settings_field(std::string_view target); ///< Find a text control.

@@ -1,10 +1,7 @@
 /** @file @brief Measured UI owner frames with an exact sequential reference. */
 #include "../consumer_support/stream_load.hpp"
-#include "../jobs/allocation_counter.hpp"
-#include "../ui/layout_probe.hpp"
-#include "readiness_scenarios.hpp"
+#include "readiness_measurement.hpp"
 #include <algorithm>
-#include <atlas/ui/paint_engine.hpp>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
@@ -13,21 +10,7 @@ namespace atlas::ui_content::readiness
 {
 namespace
 {
-using clock_type = std::chrono::steady_clock;         ///< Monotonic owner-thread wall time.
-constexpr ui::layout_rect viewport{0, 0, 1920, 1080}; ///< Common logical resolution.
-constexpr std::size_t warmups = 5;                    ///< Unretained frames per policy.
-
-/// @brief Separate compositor work from host startup and optional trace capture.
-struct sample
-{
-    double us = 0;       ///< Owner frame wall time through paint completion.
-    double dispatch = 0; ///< Owner model/input mutation interval.
-    double layout = 0;   ///< Capture, layout calculation and geometry publication interval.
-    double paint = 0;    ///< Paint capture, preparation, tessellation, join and packet replacement.
-    std::size_t arranged = 0;    ///< Nodes recalculated in the most recent layout.
-    std::size_t layout_jobs = 0; ///< Joined layout admissions.
-    std::size_t paint_jobs = 0;  ///< Joined paint admissions.
-};
+constexpr std::size_t warmups = 5; ///< Unretained frames per policy.
 
 /// @brief Stable asset identity and one real, in-memory streamer mount for all scenarios.
 struct fixture
@@ -77,99 +60,6 @@ struct fixture
     }
 };
 
-/// @brief Run both policies on independent compositions with the same authored values.
-class policy
-{
-  public:
-    /// @brief Initialize caches and publish input geometry outside the timed interval.
-    policy(const document& source, const construction& options, const jobs::job_dispatcher& workers,
-           update change, bool parallel,
-           jobs::range_execution assignment = jobs::range_execution::chunks)
-        : view_{instance::build(source, options)},
-          layout_{
-              workers,
-              ui::layout_limits{4096, 256, parallel ? 8U : 1U, parallel ? 128U : 0U, assignment},
-              options.memory, options.diagnostics},
-          paint_{workers,
-                 ui::paint_limits{4096, 128, 8,
-                                  parallel ? ui::paint_execution::chunks
-                                           : ui::paint_execution::sequential,
-                                  assignment},
-                 options.memory, options.diagnostics},
-          geometry_{layout_.update(view_->tree(), viewport)}, change_{change}
-    {
-        start(*view_, change);
-    }
-
-    /// @brief Time frame dispatch, ordered writes, layout publication and paint packet replacement.
-    sample frame(std::size_t index)
-    {
-        const auto begin = clock_type::now();
-        dispatch(*view_, geometry_, index + 2);
-        const auto dispatched = clock_type::now();
-        auto bounds = viewport;
-        if (change_ == update::resize && index % 2 == 0)
-        {
-            bounds.width -= 160;
-        }
-
-        auto& tree = view_->tree();
-        const auto previous_revision = geometry_.revision();
-        geometry_ = layout_.update(tree, bounds);
-        if ((change_ == update::material || change_ == update::drawer) &&
-            geometry_.revision() != previous_revision)
-        {
-            throw std::runtime_error("A paint-only animation invalidated layout");
-        }
-
-        const auto laid_out = clock_type::now();
-        packet_ = paint_.calculate(tree.snapshot(), geometry_);
-        const auto end = clock_type::now();
-        const auto layout = layout_.statistics();
-        return {std::chrono::duration<double, std::micro>(end - begin).count(),
-                std::chrono::duration<double, std::micro>(dispatched - begin).count(),
-                std::chrono::duration<double, std::micro>(laid_out - dispatched).count(),
-                std::chrono::duration<double, std::micro>(end - laid_out).count(),
-                layout.arranged_nodes,
-                layout.admitted_jobs,
-                paint_.statistics().admitted_jobs};
-    }
-
-    /// @brief Check numeric geometry and complete painter order across owner identities.
-    void check(const policy& reference, std::size_t expected_ticks) const
-    {
-        const auto geometry_value = [](ui::layout_item item)
-        {
-            item.target.session = 0;
-            return item;
-        };
-        const auto quad_value = [](ui::paint_quad quad)
-        {
-            quad.target.session = 0;
-            return quad;
-        };
-        const auto& model = view_->model("frame");
-        if (model.integer(model.description().field("ticks")) !=
-                static_cast<std::int64_t>(expected_ticks) ||
-            packet_.quads().empty() ||
-            !std::ranges::equal(geometry_.items(), reference.geometry_.items(),
-                                std::ranges::equal_to{}, geometry_value, geometry_value) ||
-            !std::ranges::equal(packet_.quads(), reference.packet_.quads(), std::ranges::equal_to{},
-                                quad_value, quad_value))
-        {
-            throw std::runtime_error("Readiness frame differs from the sequential reference");
-        }
-    }
-
-  private:
-    std::unique_ptr<instance> view_; ///< Owner-affine composition and ordered command source.
-    ui::layout_engine layout_;       ///< Policy-specific persistent geometry cache.
-    ui::paint_engine paint_;         ///< Policy-specific paint scheduler.
-    ui::layout_snapshot geometry_;   ///< Input geometry for the next frame.
-    ui::paint_snapshot packet_;      ///< Retain one consumer packet between frames.
-    update change_;                  ///< Scenario mutation applied on the owner.
-};
-
 /// @brief Emit tails and observed scheduling maxima without imposing timing assertions in CI.
 void report(std::string_view name, std::span<const sample> samples)
 {
@@ -202,68 +92,53 @@ void report(std::string_view name, std::span<const sample> samples)
     }
 }
 
-/// @brief Run an untimed, scoped PMR census and demand complete resource retirement.
-void census(const document& source, construction options, const jobs::job_dispatcher& workers,
-            update change, bool parallel,
-            jobs::range_execution assignment = jobs::range_execution::chunks)
+using fixture_result = result<document, std::string>; ///< Only a verified view enters timing.
+
+/// @brief Exercise both native and serialized authoring before any policy starts a frame.
+fixture_result reopen(const document& authored, const diagnostics::services& sinks)
 {
-    const auto memory = std::make_shared<ui::benchmarks::probe_resource>();
-    options.memory = memory;
+    const auto native = fixture_links("authored view", check_document_links(authored));
+    if (const auto* error = native.error_if())
     {
-        policy measured{source, options, workers, change, parallel, assignment};
-        (void)measured.frame(0);
-        const auto retained = memory->live.load();
-        memory->reset();
-        jobs::workloads::begin_allocation_counting();
-        jobs::workloads::allocation_counts allocations;
-        try
-        {
-            (void)measured.frame(1);
-            allocations = jobs::workloads::end_allocation_counting();
-        }
-        catch (...)
-        {
-            (void)jobs::workloads::end_allocation_counting();
-            throw;
-        }
-
-        const auto name =
-            !parallel
-                ? "serial"
-                : (assignment == jobs::range_execution::single_task ? "single_task" : "candidate");
-        std::cout << name << " pmr_retained_before=" << retained
-                  << " pmr_peak=" << memory->peak.load() << " pmr_calls=" << memory->calls.load()
-                  << " pmr_retained_after=" << memory->live.load()
-                  << " cpp_requests=" << allocations.calls
-                  << " cpp_bytes=" << allocations.requested_bytes << '\n';
+        return fixture_result::failure(std::string{*error});
     }
 
-    if (memory->live.load() != 0)
+    const auto xml = write_xml(authored, sinks);
+    auto source = parse_xml({xml}, sinks);
+    const auto parsed = fixture_links("reopened XML", check_document_links(source));
+    if (const auto* error = parsed.error_if())
     {
-        throw std::runtime_error("Readiness frame leaked host PMR allocations");
+        return fixture_result::failure(std::string{*error});
     }
+
+    if (write_xml(source) != xml)
+    {
+        return fixture_result::failure(std::string{"Readiness authoring round-trip mismatch"});
+    }
+
+    return fixture_result::success(std::move(source));
 }
 
-/// @brief Reopen an authored document, alternate policy order and check every complete frame.
-void run(fixture& assets, scenario shape, std::size_t count, const diagnostics::services& sinks,
-         bool loaded)
+/// @brief Alternate policy order and check every complete frame.
+benchmark_status run(fixture& assets, scenario shape, std::size_t count,
+                     const diagnostics::services& sinks, bool loaded)
 {
     const diagnostics::operation_scope scope{sinks, {shape.name, "readiness"}};
     const auto authored = make_document(
         shape, {.material = assets.source, .model = assets.model, .script = assets.script});
-    const auto xml = write_xml(authored, sinks);
-    const auto source = parse_xml({xml}, sinks);
-    if (write_xml(source) != xml)
+    const auto verified = reopen(authored, sinks);
+    if (const auto* error = verified.error_if())
     {
-        throw std::runtime_error("Readiness authoring round-trip mismatch");
+        return benchmark_status::failure(std::string{*error});
     }
 
+    const auto& source = *verified.value_if();
     const construction options{.storage = assets.mount, .diagnostics = sinks};
     const auto workers = assets.pool.dispatcher();
-    policy serial{source, options, workers, shape.change, false};
-    policy parallel{source, options, workers, shape.change, true};
-    policy single{source, options, workers, shape.change, true, jobs::range_execution::single_task};
-    std::array<std::vector<sample>, 3> samples;
+    policy serial{source, options, workers, shape.change, configurations[0]};
+    policy parallel{source, options, workers, shape.change, configurations[1]};
+    policy single{source, options, workers, shape.change, configurations[2]};
+    std::array<std::vector<sample>, configurations.size()> samples;
     const std::array policies{&serial, &parallel, &single};
     const auto traffic =
         loaded ? std::make_unique<atlas::benchmarks::stream_load>(assets.pool) : nullptr;
@@ -273,15 +148,27 @@ void run(fixture& assets, scenario shape, std::size_t count, const diagnostics::
         {
             const auto index = (frame + step) % policies.size();
             const auto value = policies.at(index)->frame(frame);
+            if (const auto* error = value.error_if())
+            {
+                return benchmark_status::failure(
+                    std::format("{} frame {}: {}", configurations.at(index).name, frame, *error));
+            }
+
             if (frame >= warmups)
             {
-                samples.at(index).push_back(value);
+                samples.at(index).push_back(*value.value_if());
             }
         }
 
-        serial.check(serial, frame + 1);
-        parallel.check(serial, frame + 1);
-        single.check(serial, frame + 1);
+        for (std::size_t index = 0; index < policies.size(); ++index)
+        {
+            const auto parity = policies.at(index)->check(serial, frame + 1);
+            if (const auto* error = parity.error_if())
+            {
+                return benchmark_status::failure(
+                    std::format("{} frame {}: {}", configurations.at(index).name, frame, *error));
+            }
+        }
     }
 
     if (traffic)
@@ -298,17 +185,48 @@ void run(fixture& assets, scenario shape, std::size_t count, const diagnostics::
     if (!sinks.profile || count == 100)
     {
         std::cout << shape.name << " nodes=" << source.elements.size() << '\n';
-        report("serial", samples.front());
-        report("candidate", samples[1]);
-        report("single_task", samples[2]);
+        for (std::size_t index = 0; index < samples.size(); ++index)
+        {
+            report(configurations.at(index).name, samples.at(index));
+        }
+
         if (!sinks.profile)
         {
-            census(source, options, workers, shape.change, false);
-            census(source, options, workers, shape.change, true);
-            census(source, options, workers, shape.change, true,
-                   jobs::range_execution::single_task);
+            for (const auto config : configurations)
+            {
+                if (auto checked = census(source, options, workers, shape.change, config);
+                    !checked.has_value())
+                {
+                    return checked;
+                }
+            }
         }
     }
+
+    return benchmark_status::success();
+}
+
+/// @brief Validate the invocation before allocating workers or creating a profiler.
+benchmark_status check_mode(std::string_view mode, int argc, bool one_worker)
+{
+    if (argc > 3 || (argc == 3 && !one_worker) ||
+        (argc >= 2 && mode != "--smoke" && mode != "--trace" && mode != "--load" &&
+         mode != "--load-smoke" && mode != "--profile" && mode != "--workers=1"))
+    {
+        return benchmark_status::failure(std::string{
+            "use --smoke, --trace, --profile, --load or --load-smoke; optional --workers=1"});
+    }
+
+    if constexpr (!diagnostics::instrumentation_enabled)
+    {
+        if (mode == "--trace" || mode == "--profile")
+        {
+            return benchmark_status::failure(
+                std::string{"trace requires profiling instrumentation"});
+        }
+    }
+
+    return benchmark_status::success();
 }
 } // namespace
 } // namespace atlas::ui_content::readiness
@@ -322,24 +240,15 @@ int main(int argc, char** argv)
         const std::string_view mode = argc >= 2 ? argv[1] : "";
         const bool one_worker =
             mode == "--workers=1" || (argc == 3 && std::string_view{argv[2]} == "--workers=1");
-        if (argc > 3 || (argc == 3 && !one_worker) ||
-            (argc >= 2 && mode != "--smoke" && mode != "--trace" && mode != "--load" &&
-             mode != "--load-smoke" && mode != "--profile" && mode != "--workers=1"))
+        const auto invocation = check_mode(mode, argc, one_worker);
+        if (const auto* error = invocation.error_if())
         {
-            throw std::invalid_argument(
-                "use --smoke, --trace, --profile, --load or --load-smoke; optional --workers=1");
+            std::cerr << *error << '\n';
+            return 1;
         }
 
         const bool trace = mode == "--trace";
         const bool profile = mode == "--profile";
-        if constexpr (!atlas::diagnostics::instrumentation_enabled)
-        {
-            if (trace || profile)
-            {
-                throw std::invalid_argument("trace requires profiling instrumentation");
-            }
-        }
-
         fixture assets{one_worker ? 1U : 4U};
         const auto capture = (trace || profile)
                                  ? std::make_shared<atlas::diagnostics::profiler>(
@@ -371,13 +280,20 @@ int main(int argc, char** argv)
                                            scenario{"clipped_drawer", panels, rows, update::drawer},
                                            scenario{"layout_reflow", panels, rows, update::reflow}})
         {
-            run(assets, shape, count, sinks, loaded);
+            const auto status = run(assets, shape, count, sinks, loaded);
+            if (const auto* error = status.error_if())
+            {
+                std::cerr << shape.name << ": " << *error << '\n';
+                return 1;
+            }
+
             if (profile)
             {
                 const auto stats = capture->statistics();
                 if (stats.dropped != 0 || stats.errors != 0)
                 {
-                    throw std::runtime_error{"consumer policy capture is incomplete"};
+                    std::cerr << "consumer policy capture is incomplete\n";
+                    return 1;
                 }
 
                 std::cout << "capture events=" << stats.recorded << " dropped=" << stats.dropped
@@ -390,7 +306,8 @@ int main(int argc, char** argv)
         {
             if (capture->statistics().dropped != 0 || capture->statistics().errors != 0)
             {
-                throw std::runtime_error("Readiness trace was incomplete");
+                std::cerr << "Readiness trace was incomplete\n";
+                return 1;
             }
 
             capture->write_chrome_trace(std::cout);

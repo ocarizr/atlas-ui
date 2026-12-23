@@ -419,6 +419,7 @@ jobs:
       upstream: ${{ toJSON(needs) }}
   editor:
     needs:
+    - result
     - accessibility-host
     - plan
     - vendor-testing
@@ -448,6 +449,7 @@ jobs:
       upstream: ${{ toJSON(needs) }}
   tools:
     needs:
+    - result
     - plan
     - vendor-ipc
     - vendor-content

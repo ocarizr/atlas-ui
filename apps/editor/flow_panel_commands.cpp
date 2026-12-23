@@ -89,8 +89,9 @@ bool flow_panel::command(std::string_view action, document_session& ui)
     }
     else if (action == "save")
     {
-        document_.save();
-        status_ = "Flow draft saved";
+        status_ = document_.save_if_resolved()
+                      ? "Flow draft saved"
+                      : "Recover or discard the pending Flow draft before saving.";
     }
     else if (action == "undo")
     {

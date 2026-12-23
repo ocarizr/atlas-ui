@@ -1,6 +1,6 @@
 /** @file @brief Capture the selected authored snapshot and prepare typed viewport content. */
-#include "../content/commands.hpp"
 #include "../content/generation.hpp"
+#include "content_build.hpp"
 #include "incremental.hpp"
 #include "project_assets.hpp"
 #include <algorithm>
@@ -310,12 +310,6 @@ cooked_project cook_generation(const arguments& args, const project_sources& sou
     return generated;
 }
 } // namespace
-
-/// @brief Cook the saved catalog roots selected by the content tool.
-void cook(const arguments& args)
-{
-    (void)cook_generation(args, {});
-}
 
 /// @brief Include the editor's captured startup graph and palette in the cooked closure.
 cooked_project cook_project(const arguments& args, const project_sources& sources)

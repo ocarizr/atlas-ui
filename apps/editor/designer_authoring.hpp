@@ -50,6 +50,8 @@ class designer_authoring
     void bind_clipboard(editor_clipboard clipboard); ///< Replace the draft clipboard transport.
 
   private:
+    /// @brief Attach the same hierarchy policy used to validate a released drop.
+    static void configure_drop(control& target, const document_session& session);
     /// @brief Dispatch commands defined by Designer controls.
     void execute_command(std::string_view target, document_session& session, std::string& status);
     bool
