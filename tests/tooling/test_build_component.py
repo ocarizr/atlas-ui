@@ -102,12 +102,18 @@ def test_component_inventory_and_smokes(selected_build):
 
 
 @pytest.fixture
-def coverage_build(selected_build, monkeypatch, tmp_path):
-    """Drive the coverage profile with scripted Ninja output and record each build attempt."""
+def build_profile():
+    """Use Ninja coverage by default and let parametrized cases select MSBuild."""
+    return "windows-coverage"
+
+
+@pytest.fixture
+def scripted_build(selected_build, monkeypatch, tmp_path, build_profile):
+    """Drive a PR profile with scripted build output and record each build attempt."""
     monkeypatch.chdir(tmp_path)
     config = build_component.read_yaml(None)
     config["pr_build_target"] = "atlas_validation"
-    config["profiles"][0]["configure"] = "windows-coverage"
+    config["profiles"][0]["configure"] = build_profile
     monkeypatch.setattr(
         sys,
         "argv",
@@ -116,7 +122,7 @@ def coverage_build(selected_build, monkeypatch, tmp_path):
             "--component",
             "jobs",
             "--configure",
-            "windows-coverage",
+            build_profile,
             "--configuration",
             "Debug",
             "--pr",
@@ -134,6 +140,17 @@ def coverage_build(selected_build, monkeypatch, tmp_path):
             SimpleNamespace(stdout=output.splitlines(keepends=True), wait=lambda: status)
         )
 
+    def run(command, **kwargs):
+        """A build that bypasses streaming must still surface its failure."""
+        if command[:2] == ["cmake", "--build"]:
+            with launch(command, **kwargs) as process:
+                status = process.wait()
+                if status:
+                    raise subprocess.CalledProcessError(status, command)
+        else:
+            selected_build.append(command)
+
+    monkeypatch.setattr(build_component.subprocess, "run", run)
     monkeypatch.setattr(build_component.subprocess, "Popen", launch)
     monkeypatch.setattr(build_component, "collect_coverage", lambda *_: None)
     return results, builds, selected_build
@@ -146,33 +163,90 @@ LOCKED_LINK = (
 )
 
 
-def test_coverage_retries_only_the_locked_build_then_runs_tests_once(coverage_build, capsys):
+DEPLOYMENT_DENIED = r"""  Access is denied.
+Cpp.targets(166,5): error MSB3075: The command "setlocal [ui.vcxproj]
+Cpp.targets(166,5): error MSB3075: tools\vcpkg.exe z-applocal --target-binary=ui.exe --installed-bin-dir=bin [ui.vcxproj]
+Cpp.targets(166,5): error MSB3075: if %errorlevel% neq 0 goto :cmEnd [ui.vcxproj]
+Cpp.targets(166,5): error MSB3075: :VCEnd" exited with code 5. Please verify permissions. [ui.vcxproj]
+"""
+
+RETRY_CASES = [
+    pytest.param("windows-coverage", LOCKED_LINK, id="ninja-sharing-violation"),
+    pytest.param("windows-asan", DEPLOYMENT_DENIED, id="asan-applocal"),
+    pytest.param("windows-analysis", DEPLOYMENT_DENIED, id="analysis-applocal"),
+    pytest.param("windows-msvc", DEPLOYMENT_DENIED, id="msvc-applocal"),
+]
+
+
+@pytest.mark.parametrize(("build_profile", "diagnostic"), RETRY_CASES)
+def test_retry_keeps_target_and_runs_tests_once(scripted_build, capsys, diagnostic):
     """Keep the first diagnostic and the original target without repeating setup or tests."""
-    results, builds, commands = coverage_build
-    results.extend([(1, LOCKED_LINK), (0, "Linked successfully\n")])
+    results, builds, commands = scripted_build
+    results.extend([(1, diagnostic), (0, "Linked successfully\n")])
     build_component.main()
     assert len(builds) == 2
     assert builds[0][0][-1] == "atlas_validation"
     assert builds[1] == (builds[0][0], "1")
     assert builds[0][1] == "4"
     assert [command[0] for command in commands] == ["cmake", sys.executable, "ctest"]
-    assert LOCKED_LINK in capsys.readouterr().out
+    assert diagnostic in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
-    "output",
+    ("build_profile", "output"),
     [
-        pytest.param("FAILED: tests/app.exe\nlld-link: error: undefined symbol\n", id="link-error"),
         pytest.param(
+            "windows-coverage",
+            "FAILED: tests/app.exe\nlld-link: error: undefined symbol\n",
+            id="link-error",
+        ),
+        pytest.param(
+            "windows-coverage",
             LOCKED_LINK.replace("tests/ui_content/Debug/atlas_ui_content_tests.exe", "a.obj"),
             id="compile",
         ),
-        pytest.param(LOCKED_LINK + "FAILED: another.obj\nerror: compile failed\n", id="mixed"),
+        pytest.param(
+            "windows-coverage",
+            LOCKED_LINK + "FAILED: another.obj\nerror: compile failed\n",
+            id="mixed-ninja",
+        ),
+        pytest.param("windows-asan", "Access is denied.\n", id="unrelated-access-denied"),
+        pytest.param(
+            "windows-asan", DEPLOYMENT_DENIED.replace("vcpkg.exe", "other.exe"), id="other-command"
+        ),
+        pytest.param(
+            "windows-asan", DEPLOYMENT_DENIED.replace("code 5.", "code 1."), id="other-exit"
+        ),
+        pytest.param("windows-asan", DEPLOYMENT_DENIED * 2, id="multiple-failures"),
+        pytest.param(
+            "windows-asan",
+            DEPLOYMENT_DENIED + "main.cpp: error C2143: syntax error\n",
+            id="mixed-msbuild",
+        ),
+        pytest.param("windows-asan", DEPLOYMENT_DENIED.replace("ui.exe", "ui.lib"), id="library"),
+        pytest.param(
+            "windows-asan",
+            DEPLOYMENT_DENIED.replace(
+                "5. Please verify permissions. [ui.vcxproj]", "5. [other.vcxproj]"
+            ),
+            id="different-projects",
+        ),
+        pytest.param(
+            "windows-asan",
+            DEPLOYMENT_DENIED.replace("if %errorlevel%", "copy other.dll"),
+            id="extra-command",
+        ),
+        pytest.param(
+            "windows-asan", DEPLOYMENT_DENIED.replace("Access is denied.", ""), id="missing-denial"
+        ),
+        pytest.param(
+            "windows-asan", DEPLOYMENT_DENIED.replace("MSB3075", "MSB3073"), id="other-error"
+        ),
     ],
 )
-def test_coverage_does_not_retry_unrelated_failures(coverage_build, output):
-    """An ordinary failure must stop validation before CTest."""
-    results, builds, commands = coverage_build
+def test_build_rejects_unrelated_diagnostics(scripted_build, output):
+    """An ordinary build failure must stop validation before CTest."""
+    results, builds, commands = scripted_build
     results.append((7, output))
     with pytest.raises(subprocess.CalledProcessError, match="exit status 7"):
         build_component.main()
@@ -180,19 +254,21 @@ def test_coverage_does_not_retry_unrelated_failures(coverage_build, output):
     assert not any(command[0] == "ctest" for command in commands)
 
 
-def test_persistent_coverage_lock_stops_after_one_retry(coverage_build):
+@pytest.mark.parametrize(("build_profile", "diagnostic"), RETRY_CASES)
+def test_persistent_lock_stops_after_one_retry(scripted_build, diagnostic):
     """Surface the retry exit code and never test stale binaries."""
-    results, builds, commands = coverage_build
-    results.extend([(1, LOCKED_LINK), (9, LOCKED_LINK)])
+    results, builds, commands = scripted_build
+    results.extend([(1, diagnostic), (9, diagnostic)])
     with pytest.raises(subprocess.CalledProcessError, match="exit status 9"):
         build_component.main()
     assert len(builds) == 2
     assert not any(command[0] == "ctest" for command in commands)
 
 
-def test_coverage_test_failure_never_restarts_the_build(coverage_build, monkeypatch):
+@pytest.mark.parametrize(("build_profile", "diagnostic"), RETRY_CASES)
+def test_ctest_failure_never_restarts_the_build(scripted_build, monkeypatch, diagnostic):
     """Even the same diagnostic during CTest must fail without a second invocation."""
-    results, builds, _ = coverage_build
+    results, builds, _ = scripted_build
     results.append((0, ""))
     suites = []
 
@@ -200,7 +276,7 @@ def test_coverage_test_failure_never_restarts_the_build(coverage_build, monkeypa
         """Simulate a failing test after successful configuration and linking."""
         if command[0] == "ctest":
             suites.append(command)
-            raise subprocess.CalledProcessError(8, command, output=LOCKED_LINK)
+            raise subprocess.CalledProcessError(8, command, output=diagnostic)
 
     monkeypatch.setattr(build_component.subprocess, "run", run)
     with pytest.raises(subprocess.CalledProcessError, match="exit status 8"):
@@ -209,9 +285,9 @@ def test_coverage_test_failure_never_restarts_the_build(coverage_build, monkeypa
 
 
 @pytest.mark.parametrize("behavior", [True, False], ids=["mixed", "compatibility-only"])
-def test_coverage_isolation(coverage_build, monkeypatch, behavior):
+def test_coverage_isolation(scripted_build, monkeypatch, behavior):
     """Shared executables must contribute separate profiles and filtered inventories."""
-    results, builds, _ = coverage_build
+    results, builds, _ = scripted_build
     results.append((0, ""))
     config = build_component.read_yaml(None)
     labels = ["compatibility-ipc"]

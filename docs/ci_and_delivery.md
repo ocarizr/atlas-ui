@@ -38,8 +38,11 @@ A failed matrix job cancels its remaining siblings. The native job timeout is
 
 If Ninja reports a single failed executable output with a Windows sharing
 violation, the coverage profile retries the incremental build once with one
-build worker. The original diagnostic stays in the log. Configuration and
-tests run once. A failed retry stops validation before any tests run.
+build worker. Visual Studio PR builds (MSVC, ASan and analysis) use the same
+retry when MSBuild reports a single access denial during executable DLL
+deployment by `vcpkg z-applocal` (MSB3075, exit code 5). Other build errors
+and mixed failures stop immediately. The original diagnostic stays in the log.
+Configuration and tests run once. A failed retry stops validation before CTest.
 
 For a global change the current map schedules 38 jobs for each static analyzer,
 five grouped builds and the targeted renderer build, for 82 native jobs. Independent runners can repeat
