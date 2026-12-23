@@ -32,6 +32,9 @@ class virtual_generation_focus : public testing::Test
                                 [](entry_context& context)
                             {
                                 context.bind(context.root(), {}, {true, true, false});
+                                const auto child = context.tree().create(context.root());
+                                context.name("button", child);
+                                context.bind(child, {}, {true, true, true});
                             }},
                            policy);
         session.set_viewport(host, {.height = 30});
@@ -90,6 +93,61 @@ TEST_F(virtual_generation_focus, RevealAndKeyboardUseLogicalItems)
     session.synchronize();
     EXPECT_EQ(session.focused(host), source.item(0));
     EXPECT_FLOAT_EQ(session.statistics(host).offset, 0);
+}
+
+/// @brief A performed action on the proxy starts at the first item and accumulates queued keys.
+TEST_F(virtual_generation_focus, ProxyNavigationStartsWithoutALogicalSelection)
+{
+    const auto source = model->capture(collection);
+    session.configure_navigation(host, {.next = 12});
+    open();
+    input.focus(viewport);
+    const std::array events{
+        ui::input_event{.kind = ui::input_kind::action,
+                        .action = input::action_event{.action = 12,
+                                                      .phase = input::action_phase::performed,
+                                                      .frame = frame}},
+        ui::input_event{ui::input_kind::key_down, {}, static_cast<unsigned>(input::key::down)}};
+    input.process(events);
+    EXPECT_FALSE(session.focused(host));
+    EXPECT_EQ(input.focused(), viewport);
+    finish();
+    session.synchronize();
+    EXPECT_EQ(session.focused(host), source.item(1));
+}
+
+/// @brief Recycle an entire entry and restore its named descendant after an ignored action.
+TEST_F(virtual_generation_focus, CancelledNavigationPreservesDescendantAcrossRecycling)
+{
+    const auto source = model->capture(collection);
+    session.configure_navigation(host, {.last = 14});
+    const auto original = session.entries(host).front();
+    open();
+    input.focus(session.find(original, "button"));
+    input.process({});
+    finish();
+
+    auto scroll = std::get<ui::scroll_layout>(tree.panel(viewport));
+    scroll.offset.y = 20;
+    tree.set_panel(viewport, scroll);
+    session.synchronize();
+    EXPECT_FALSE(session.accepts(original));
+    open();
+    EXPECT_EQ(input.focused(), viewport);
+    input.process(std::array{ui::input_event{
+        .kind = ui::input_kind::action,
+        .action = input::action_event{
+            .action = 14, .phase = input::action_phase::cancelled, .frame = frame}}});
+    finish();
+
+    scroll.offset.y = 0;
+    tree.set_panel(viewport, scroll);
+    session.synchronize();
+    EXPECT_EQ(session.focused(host), source.item(0));
+    open();
+    EXPECT_EQ(input.focused(), session.find(session.entries(host).front(), "button"));
+    input.process({});
+    finish();
 }
 
 /// @brief Removing every present record retires the identity and restores one safe focus proxy.

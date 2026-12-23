@@ -36,11 +36,14 @@ void validate_value(input_value value)
 input_system::impl::impl(input_limits policy, std::shared_ptr<std::pmr::memory_resource> resource,
                          diagnostics::services services)
     : limits(policy), memory(std::move(resource)), destinations(std::move(services)),
-      actions(0, memory.get()), contexts(0, memory.get()), order(0, memory.get()),
-      bindings(0, memory.get()), controls(0, memory.get()), scratch_controls(0, memory.get()),
-      devices(0, memory.get()), scratch_devices(0, memory.get()), pending(0, memory.get())
+      actions(0, memory.get()), transitions(0, memory.get()), contexts(0, memory.get()),
+      order(0, memory.get()), bindings(0, memory.get()), controls(0, memory.get()),
+      scratch_controls(0, memory.get()), devices(0, memory.get()), scratch_devices(0, memory.get()),
+      pending(0, memory.get())
 {
     actions.reserve(limits.max_actions);
+    // Replacing an active mapping can cancel the old action, start and resolve the new one.
+    transitions.reserve(3 * limits.max_actions);
     contexts.reserve(limits.max_contexts);
     order.reserve(limits.max_contexts);
     bindings.reserve(limits.max_bindings);
@@ -107,6 +110,7 @@ input_system::~input_system()
 /// @brief Retain definitions while clearing physical/interaction state.
 void input_system::impl::neutralize()
 {
+    transitions.clear();
     controls.clear();
     devices.clear();
     pending.clear();

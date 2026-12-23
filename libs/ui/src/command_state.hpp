@@ -61,14 +61,27 @@ class command_buffer::impl
         }
     } ///< Check affinity before reading any mutable producer state.
 
-    void require_capacity(std::size_t writes) const
+    /// @brief History includes sealed writes, which keep their charge until the next frame.
+    command_capacity capacity_for(std::size_t writes) const noexcept
     {
         if (ordinal >= limits.max_batches)
+        {
+            return command_capacity::batches;
+        }
+
+        return writes > limits.max_commands - history.size() ? command_capacity::commands
+                                                             : command_capacity::available;
+    }
+
+    void require_capacity(std::size_t writes) const
+    {
+        const auto capacity = capacity_for(writes);
+        if (capacity == command_capacity::batches)
         {
             throw std::overflow_error("UI frame batch capacity exhausted");
         }
 
-        if (writes > limits.max_commands - history.size())
+        if (capacity == command_capacity::commands)
         {
             throw std::overflow_error("UI frame command capacity exhausted");
         }

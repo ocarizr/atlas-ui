@@ -1,5 +1,8 @@
 /** @file @brief Ready-job acquisition, cancellation and retained byte accounting. */
 #include "image_test_support.hpp"
+#include <algorithm>
+#include <atlas/ui/element_tree.hpp>
+#include <atlas/ui_images/image_renderer.hpp>
 #include <semaphore>
 
 namespace atlas::ui_images::tests
@@ -19,6 +22,35 @@ TEST_F(cache_test, ReadyPixelsRemainChargedUntilTheLastFrameIsReleased)
     EXPECT_EQ(cache.statistics().reserved_bytes, 4);
     ready = {};
     EXPECT_EQ(cache.statistics().reserved_bytes, 0);
+}
+
+/// @brief Cache cancellation cannot rewrite a retained render packet or a replay of its source.
+TEST_F(cache_test, RetainedImageAndPaintSurviveRetirement)
+{
+    const auto key = cache.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_NO_FATAL_FAILURE(settle(key));
+    ui::element_tree tree;
+    const auto target = tree.create();
+    ui::paint_style style;
+    style.fill = true;
+    style.texture = key;
+    tree.set_paint(target, style);
+    tree.set_viewport({0, 0, 80, 60});
+    const auto source = tree.snapshot();
+    ui::layout_engine layout{workers.dispatcher()};
+    ui::paint_engine paint{workers.dispatcher()};
+    const frame_payload frame{paint.calculate(source, layout.calculate(source)), cache.snapshot()};
+    ASSERT_EQ(frame.geometry().quads.size(), 1U);
+    EXPECT_EQ(frame.geometry().quads.front().texture, key);
+    cache.release(key);
+    tree.remove(target);
+    EXPECT_EQ(cache.snapshot().find(key), nullptr);
+    ASSERT_NE(frame.images.find(key), nullptr);
+    EXPECT_EQ(frame.images.find(key)->status, image_status::decoded);
+    EXPECT_EQ(intrinsic_size(*frame.images.find(key)), (ui::layout_extent{1, 1}));
+    const auto replay = paint.calculate(source, layout.calculate(source));
+    EXPECT_TRUE(std::ranges::equal(frame.geometry().quads, replay.quads()));
+    EXPECT_EQ(frame.geometry().viewport, replay.viewport());
 }
 
 /// @brief Missing sources preserve the original error while cancellation suppresses decoded data.

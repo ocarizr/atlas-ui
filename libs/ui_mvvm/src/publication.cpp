@@ -3,42 +3,74 @@
 
 namespace atlas::ui_mvvm
 {
-/// @brief Validate conversions/live identities before any UI command; stale targets retire safely.
+/// @brief Preserve the original overflow diagnostics for callers requiring immediate publication.
 void binding_session::publish()
 {
-    impl_->check();
-    const operation_guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.mvvm.publish", "ui.cpu"}};
-    impl_->prepared.clear();
-    for (auto& binding : impl_->state->bindings)
+    (void)impl_->publish(false);
+}
+
+/// @brief A full command frame leaves the complete dirty group pending for a later frame.
+ui::command_capacity binding_session::try_publish()
+{
+    return impl_->publish(true);
+}
+
+/// @brief All live values are converted before checking space for the entire dirty group.
+ui::command_capacity binding_session::impl::publish(bool defer_on_pressure)
+{
+    check();
+    const operation_guard guard{busy};
+    const diagnostics::operation_scope scope{destinations, {"ui.mvvm.publish", "ui.cpu"}};
+    prepared.clear();
+    for (auto& binding : state->bindings)
     {
         if (!binding.active)
         {
             continue;
         }
 
-        if (!impl_->tree.contains(binding.target))
+        if (!tree.contains(binding.target))
         {
-            impl_->retire(binding);
+            retire(binding);
             continue;
         }
 
         if (binding.dirty)
         {
-            impl_->prepared.push_back({binding.target, binding.property,
-                                       to_ui(*impl_->model, binding.field, binding.property),
-                                       impl_->producer, 0});
+            prepared.push_back({binding.target, binding.property,
+                                to_ui(*model, binding.field, binding.property), producer, 0});
         }
     }
 
-    for (const auto& write : impl_->prepared)
+    if (prepared.empty())
     {
-        impl_->tree.commands().set(write.target, write.field, write.value, write.producer);
+        return ui::command_capacity::available;
     }
 
-    for (auto& binding : impl_->state->bindings)
+    auto& commands = tree.commands();
+    if (defer_on_pressure)
+    {
+        const auto capacity = commands.capacity_for(prepared.size());
+        if (capacity != ui::command_capacity::available)
+        {
+            return capacity;
+        }
+    }
+    else
+    {
+        commands.require_capacity(prepared.size());
+    }
+
+    for (auto& write : prepared)
+    {
+        commands.set(write.target, write.field, std::move(write.value), write.producer);
+    }
+
+    for (auto& binding : state->bindings)
     {
         binding.dirty = false;
     }
+
+    return ui::command_capacity::available;
 }
 } // namespace atlas::ui_mvvm

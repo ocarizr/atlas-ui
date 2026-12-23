@@ -18,10 +18,14 @@ TEST_F(input_fixture, AccessibilityFrameRetainsUnchangedPublication)
     first.publish();
     const auto snapshot = channel.read();
     ASSERT_EQ(snapshot->nodes().size(), 1);
+    first.publish();
+    EXPECT_EQ(snapshot, channel.read());
     EXPECT_EQ(snapshot->nodes().front().bounds.x, -100);
     accessibility_frame second{channel, {.x = -100, .y = 30, .scale = 2}};
     second.route(input);
     second.capture(input);
+    second.publish();
+    EXPECT_EQ(second.checkpoint(), 0U);
     second.publish();
     EXPECT_EQ(snapshot, channel.read());
     accessibility_frame hidden{channel};

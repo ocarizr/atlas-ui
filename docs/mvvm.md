@@ -248,7 +248,7 @@ generations, then writes into the tree's open command frame using a caller-reser
 nonzero producer ID. Removed/reused elements retire their bindings. Visibility
 requires boolean; width/height/opacity require numeric sources. Integer conversion
 must be exact in float; doubles explicitly narrow to UI float, with overflow and
-property-domain checks. Strings need future text-widget bindings. Duplicate target
+property-domain checks. Text bindings validate up to 4096 UTF-8 bytes. Duplicate target
 properties in one adapter are errors. Two-way `write_back` queues an explicit model
 demand; it rejects implicit truncation, invalid types and automatic-size sentinels.
 Equality suppression prevents repeated equal writes from causing an echo loop.
@@ -262,10 +262,15 @@ remains in UI. It creates no custom native class per authored ViewModel.
 An application can begin the model frame, process UI input/lifecycle events, flush
 model demands, publish dirty bindings, seal/apply UI commands and join dependent
 layout/paint work. Repeat this sequence at chosen sync points. `input_session`
-already opens the tree's command frame; do not begin it a second time. Conversion
-failure is detected before any binding command is emitted. Command-buffer failure
-can leave partially queued unsealed writes; abort/discard that UI boundary according
-to its command contract. UI XML persistence of these descriptors belongs to
+already opens the tree's command frame. Conversion and capacity checks cover
+the entire dirty group before its first write. On overflow, earlier producers'
+commands remain intact and the bindings stay dirty for retry. Sealed writes still
+count against the frame. Use `try_publish()` to distinguish `command_capacity::commands`
+from `command_capacity::batches` and defer the group. A clean group returns
+`available` without needing a batch. The original `publish()` reports overflow
+by exception. Both entry points still enforce owner and value conversion rules.
+
+UI XML persistence of these descriptors belongs to
 [#75](https://github.com/ocarizr/atlas-ui/issues/75). [Lua behavior](scripting.md)
 uses this runtime; visual authoring belongs to
 [#77](https://github.com/ocarizr/atlas-ui/issues/77).

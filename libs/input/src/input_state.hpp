@@ -90,13 +90,14 @@ class input_system::impl
     void
     apply_to(const event& value, std::pmr::vector<control_record>& controls,
              std::pmr::vector<device_record>& devices); ///< Shared admission simulation kernel.
+    void aggregate();               ///< Collect physical contributions in context priority order.
     void recompute(bool cancelled); ///< Aggregate priorities/bindings and advance trigger memory.
     void transition(action_record& action, bool cancelled); ///< Deterministic action phases.
-    void emit(action_record& action, action_phase phase, input_value value); ///< Owner callbacks.
+    void emit(action_record& action, action_phase phase, input_value value); ///< Stage one phase.
     void raw(const event& value); ///< Normalized packet callback before its action transitions.
-    void callback_budget();       ///< Shared raw/action delivery bound.
-    void fail() noexcept;         ///< Latch, neutralize and preserve original exception.
-    void neutralize();            ///< Clear physical/interaction state, retain definitions.
+    void callback_budget(std::size_t count); ///< Shared raw/action delivery bound.
+    void fail() noexcept;                    ///< Latch, neutralize and preserve original exception.
+    void neutralize(); ///< Clear physical/interaction state, retain definitions.
 
     /// @brief Restore a synchronous reentry flag on every scope exit.
     struct guard
@@ -122,9 +123,10 @@ class input_system::impl
     std::shared_ptr<std::pmr::memory_resource> memory; ///< Outlives all PMR storage.
     diagnostics::services destinations;                ///< Optional shared diagnostics.
     std::pmr::vector<action_record> actions;           ///< Stable action indexes.
-    std::pmr::vector<context_record> contexts;         ///< Configuration remains owned.
-    std::pmr::vector<std::size_t> order;               ///< Sorted context indexes.
-    std::pmr::vector<binding_record> bindings;         ///< Bounded copied definitions.
+    std::pmr::vector<action_event> transitions; ///< One complete recomputation before delivery.
+    std::pmr::vector<context_record> contexts;  ///< Configuration remains owned.
+    std::pmr::vector<std::size_t> order;        ///< Sorted context indexes.
+    std::pmr::vector<binding_record> bindings;  ///< Bounded copied definitions.
     std::pmr::vector<control_record> controls,
         scratch_controls;                                     ///< Sorted state/preflight scratch.
     std::pmr::vector<device_record> devices, scratch_devices; ///< Device admission accounting.

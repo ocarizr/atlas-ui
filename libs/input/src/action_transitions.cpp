@@ -4,28 +4,25 @@
 namespace atlas::input
 {
 /// @brief Raw and semantic events share one hard callback-attempt limit.
-void input_system::impl::callback_budget()
+void input_system::impl::callback_budget(std::size_t count)
 {
-    if (stats.callbacks == limits.max_callbacks)
+    if (count > limits.max_callbacks - stats.callbacks)
     {
         throw std::overflow_error("input callback capacity exhausted");
     }
-
-    ++stats.callbacks;
 }
 
-/// @brief A borrowed listener is invoked synchronously on the dispatch owner.
+/// @brief Keep phases private until all processors, triggers and callback limits agree.
 void input_system::impl::emit(action_record& action, action_phase phase, input_value value)
 {
-    callback_budget();
-    const guard delivery{delivering};
-    listener->on_action({action.id, action.type, phase, value, stats.frame});
+    transitions.push_back({action.id, action.type, phase, value, stats.frame});
 }
 
 /// @brief Sources never invoke application/UI listeners themselves.
 void input_system::impl::raw(const event& value)
 {
-    callback_budget();
+    callback_budget(1);
+    ++stats.callbacks;
     const guard delivery{delivering};
     listener->on_input(value);
 }

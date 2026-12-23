@@ -93,6 +93,11 @@ session/generation identities across independent trees and publishes only change
 window owner carries the reported keyboard-domain identity into the following frame; native
 queries never retain these input sessions. At most 256 active-view contributions are admitted.
 
+Publication consumes the captured group even when its contents match the previous
+snapshot. Repeating `publish()` preserves that snapshot until another capture or
+explicit `clear()`. Capture all participating views before publishing the group.
+A rejected group cannot become an empty replacement by repeating publication.
+
 The editor includes native chrome and currently visible authored tools. An authoring canvas is
 an inert visual preview, so it does not advertise executable controls. An explicitly running Flow
 preview supplies active menu/submenu/popup semantics through `flow_frame_options::accessibility`.

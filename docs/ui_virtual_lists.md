@@ -111,8 +111,11 @@ focused item uses the viewport as physical proxy. Moving focus outside the list
 releases logical focus.
 
 Up/Down and Home/End navigate logical order. `configure_navigation` supplies
-optional semantic action IDs for keyboard/gamepad input. Navigation queues work
-for the next safe boundary; further keyboard/action activation in the frozen
+optional semantic action IDs for keyboard/gamepad input. Both native and generated
+lists call `resolve_virtual_direction` for key presses and performed actions.
+Releases, other action phases, zero IDs and unknown IDs leave logical focus
+unchanged. Each list retains its own focus and recycling policy. Navigation queues
+work for the next safe boundary. Further keyboard/action activation in the frozen
 batch is suppressed until realization, and is not replayed against stale rows.
 Pointer interaction uses captured visible geometry. Row handlers supply their
 normal click/focus responses through `row.bind`.

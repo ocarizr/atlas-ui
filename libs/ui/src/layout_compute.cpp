@@ -4,6 +4,31 @@
 
 namespace atlas::ui
 {
+namespace
+{
+/// @brief Compare every geometry input, excluding appearance and resource ownership.
+bool matches(const detail::layout_source& previous, const detail::layout_source& current)
+{
+    return previous.nodes == current.nodes && previous.slots == current.slots &&
+           previous.stack_slots == current.stack_slots &&
+           previous.grid_slots == current.grid_slots && previous.boundaries == current.boundaries;
+}
+
+/// @brief Restore stable public slot order from independently calculated roots.
+void flatten(const detail::layout_forest& forest, std::span<const detail::arrange_output> branches,
+             detail::layout_snapshot_data& output)
+{
+    for (const auto& root : forest.roots)
+    {
+        const auto& branch = branches[root->nodes[0].target.index];
+        for (const auto& item : branch->items)
+        {
+            output.items[forest.records[item.target.index]] = item;
+        }
+    }
+}
+} // namespace
+
 /// @brief Failed preparation/measure/arrange/flattening preserves the previously committed cache.
 std::shared_ptr<const detail::layout_snapshot_data>
 layout_engine::impl::compute(const element_snapshot& snapshot, const jobs::job_options& options)
@@ -47,11 +72,7 @@ layout_engine::impl::compute(const element_snapshot& snapshot, const jobs::job_o
     {
         const auto index = root->nodes[0].target.index;
         if (reusable && index < cache.size() && cache[index] &&
-            cache[index]->measured->source->nodes == root->nodes &&
-            cache[index]->measured->source->slots == root->slots &&
-            cache[index]->measured->source->stack_slots == root->stack_slots &&
-            cache[index]->measured->source->grid_slots == root->grid_slots &&
-            cache[index]->measured->source->boundaries == root->boundaries)
+            matches(*cache[index]->measured->source, *root))
         {
             next[index] = cache[index];
             ++stats.cached_roots;
@@ -79,14 +100,7 @@ layout_engine::impl::compute(const element_snapshot& snapshot, const jobs::job_o
     output->viewport = snapshot.viewport();
     output->root_count = forest.roots.size();
     output->items.resize(snapshot.elements().size());
-    for (const auto& root : forest.roots)
-    {
-        const auto& branch = next[root->nodes[0].target.index];
-        for (const auto& item : branch->items)
-        {
-            output->items[forest.records[item.target.index]] = item;
-        }
-    }
+    flatten(forest, next, *output);
 
     if (options.cancellation.stop_requested())
     {

@@ -56,6 +56,52 @@ TEST_F(binding_fixture, PreflightsAllDirtyValuesBeforePublishingAnyCommands)
     EXPECT_FLOAT_EQ(tree.requested(opacity).opacity, 0.25F);
 }
 
+/// @brief Running out of space must preserve other producers and all dirty bindings.
+TEST_F(binding_fixture, RetriesTheCompleteGroupAfterCommandPressure)
+{
+    ui::element_tree small{{.commands = {.max_commands = 2}}};
+    const auto target = small.create();
+    binding_session source{small, model, 42};
+    source.bind(target, {"width", ui::property::width});
+    source.bind(target, {"opacity", ui::property::opacity});
+    auto& commands = small.commands();
+    commands.begin_frame(1);
+    commands.set(target, ui::property::visible, false, 7);
+    EXPECT_EQ(source.try_publish(), ui::command_capacity::commands);
+    ASSERT_EQ(commands.pending(), 1U);
+    const auto previous = commands.seal();
+    ASSERT_EQ(previous.writes().size(), 1U);
+    EXPECT_EQ(previous.writes().front().producer, 7U);
+    small.apply(previous);
+    EXPECT_EQ(source.try_publish(), ui::command_capacity::commands);
+    EXPECT_EQ(commands.pending(), 0U);
+    commands.begin_frame(2);
+    source.publish();
+    ASSERT_EQ(commands.pending(), 2U);
+    small.apply(commands.seal());
+    EXPECT_FLOAT_EQ(small.requested(target).opacity, 0.5F);
+    EXPECT_FALSE(small.requested(target).visible);
+}
+
+/// @brief The sync boundary limit is independent of remaining write slots.
+TEST_F(binding_fixture, RetriesAfterTheFinalBatchWithoutLosingDirtyValues)
+{
+    ui::element_tree small{{.commands = {.max_batches = 1}}};
+    binding_session source{small, model, 42};
+    const auto target = small.create();
+    source.bind(target, {"opacity", ui::property::opacity});
+    auto& commands = small.commands();
+    commands.begin_frame(1);
+    small.apply(commands.seal());
+    EXPECT_EQ(source.try_publish(), ui::command_capacity::batches);
+    EXPECT_EQ(commands.pending(), 0U);
+    commands.begin_frame(2);
+    EXPECT_EQ(source.try_publish(), ui::command_capacity::available);
+    EXPECT_EQ(commands.pending(), 1U);
+    small.apply(commands.seal());
+    EXPECT_EQ(source.try_publish(), ui::command_capacity::available);
+}
+
 /// @brief Reverse numeric bindings cannot truncate into an integer or erase automatic sizing.
 TEST_F(binding_fixture, ReverseConversionsRejectLossAndPreserveTheSource)
 {
