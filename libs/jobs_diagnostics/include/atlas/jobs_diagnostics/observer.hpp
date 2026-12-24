@@ -4,9 +4,21 @@
  */
 
 #pragma once
-#include <atlas/diagnostics/logging.hpp>
-#include <atlas/diagnostics/profiling.hpp>
-#include <atlas/jobs/job_system.hpp>
+#include <memory>
+
+namespace atlas::diagnostics
+{
+/// @brief Optional structured log destination retained by the observer.
+class logger;
+/// @brief Optional timing destination retained by the observer.
+class profiler;
+} // namespace atlas::diagnostics
+
+namespace atlas::jobs
+{
+/// @brief Scheduler callback interface implemented by the diagnostics adapter.
+class job_observer;
+} // namespace atlas::jobs
 
 namespace atlas::jobs_diagnostics
 {

@@ -1,5 +1,7 @@
 /** @file @brief Known CPU/jobs/queue/pass chain on one calibrated capture timeline. */
 #include "resource_test_support.hpp"
+#include <atlas/diagnostics/profiling.hpp>
+#include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs_diagnostics/observer.hpp>
 #include <atlas/renderer/passes.hpp>
 #include <atlas/renderer_jobs/executor.hpp>

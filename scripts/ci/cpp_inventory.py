@@ -32,16 +32,14 @@ def inventory(root, build, configuration, files):
         """Scan each shared input only once."""
         source = (root / file).read_text(encoding="utf-8")
         lines, sites = scan(source)
-        return INCLUDE.findall("\n".join(lines)), Counter(
-            word for line in sites.values() for _, word in line
-        )
+        return INCLUDE.findall("\n".join(lines)), [site for line in sites.values() for site in line]
 
     for row in inputs[1:]:
         kind, name, *fields = row.split("|")
         if kind == "import":
             imports[name] = "installed" if name.startswith("atlas::") else "vendor"
             continue
-        directory, sources, includes, links = fields
+        directory, sources, includes, links, disabled = fields
         search = [Path(p) for p in includes.split(";") if p]
         pending = []
         generated = set()
@@ -80,7 +78,10 @@ def inventory(root, build, configuration, files):
                 continue
             seen.add(file)
             headers, uses = read(file)
-            debt.update(uses)
+            if disabled == "1" and uses:
+                number, word = uses[0]
+                raise ValueError(f"{name}: {file}:{number}: {word} in exception-free target")
+            debt.update(word for _, word in uses)
             for delimiter, header in headers:
                 for include_dir in [path.parent, *search] if delimiter == '"' else search:
                     candidate = Path(os.path.normpath(include_dir / header))
@@ -97,6 +98,9 @@ def inventory(root, build, configuration, files):
                 {link for link in links.split(";") if link.startswith(("atlas_", "atlas::"))}
             ),
             "category": role,
+            "exceptions": "disabled"
+            if disabled == "1"
+            else ("generated" if name == "atlas_protocol" else "pending"),
             "sources": sorted(direct),
             "generated": sorted(generated),
             "vendor": sorted(external),
@@ -110,7 +114,9 @@ def inventory(root, build, configuration, files):
     return {
         "imports": imports,
         "targets": targets,
-        "file_debt": {file: counts for file in files if (counts := read(file)[1])},
+        "file_debt": {
+            file: Counter(word for _, word in uses) for file in files if (uses := read(file)[1])
+        },
         "outside_configuration": sorted(remaining),
     }
 
@@ -179,8 +185,13 @@ def main():
     validate_links(report["targets"], config)
     output = args.build / f"cpp_inventory_{args.configuration}.json"
     output.write_text(json.dumps(report, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    modes = Counter(target["exceptions"] for target in report["targets"].values())
     print(
         f"C++ inventory: {len(report['targets'])} targets, {len(report['outside_configuration'])} other inputs in {output}"
+    )
+    print(
+        f"Exception handling: {modes['disabled']} disabled, {modes['pending']} pending, "
+        f"{modes['generated']} generated targets"
     )
 
 

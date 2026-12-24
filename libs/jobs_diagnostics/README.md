@@ -4,7 +4,17 @@ An optional C++20 integration between independent `atlas::jobs` and
 `atlas::diagnostics` packages. Jobs itself keeps its standard-library-only
 dependency surface. Diagnostics has no scheduler dependency.
 
+The adapter headers now forward-declare the observer, snapshot and
+diagnostic destinations. Include the headers for the objects you create
+or inspect directly. In particular, include `<atlas/jobs/job_trace.hpp>`
+for a complete snapshot and `<atlas/jobs/job_system.hpp>` to submit work.
+A client with unwinding disabled can carry an observer or borrow a
+snapshot. Creating the adapter and exporting a trace can still throw.
+
 ```cpp
+#include <atlas/diagnostics/logging.hpp>
+#include <atlas/diagnostics/profiling.hpp>
+#include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs_diagnostics/observer.hpp>
 
 auto log = std::make_shared<atlas::diagnostics::logger>();

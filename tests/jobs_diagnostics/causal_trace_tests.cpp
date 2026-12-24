@@ -1,5 +1,6 @@
 /** @file @brief Causal export preserves dependency, join, identity and incomplete-capture evidence.
  */
+#include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs_diagnostics/causal_trace.hpp>
 #include <gtest/gtest.h>
 #include <sstream>

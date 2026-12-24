@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -57,11 +58,12 @@ include("{modules}/atlas_cpp_inventory.cmake")
     assert diagnostic in result.stdout + result.stderr
 
 
-def test_installed_jobs_preserves_consumer_rtti(tmp_path):
-    """Compile and run both consumer modes against the same installed library."""
+@pytest.mark.parametrize("compiler", ["cl", "clang-cl"] if sys.platform == "win32" else ["c++"])
+def test_installed_jobs_preserves_consumer_modes(tmp_path, compiler):
+    """Exercise legacy scheduler clients and a nonthrowing client of the same jobs kit."""
     build = tmp_path / "jobs"
     prefix = tmp_path / "installed kit"
-    consumer = tmp_path / "consumer"
+    options = ["-G", "Ninja", f"-DCMAKE_CXX_COMPILER={compiler}"]
     subprocess.run(
         [
             "cmake",
@@ -69,8 +71,7 @@ def test_installed_jobs_preserves_consumer_rtti(tmp_path):
             "libs/jobs",
             "-B",
             build,
-            "-G",
-            "Ninja",
+            *options,
             "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
             f"-DCMAKE_INSTALL_PREFIX={prefix}",
         ],
@@ -87,30 +88,59 @@ cmake_minimum_required(VERSION 3.25)
 project(consumer LANGUAGES CXX)
 find_package(atlas_jobs 1.1.0 CONFIG REQUIRED)
 enable_testing()
-foreach(mode default disabled)
+if(NO_UNWIND)
+    add_compile_definitions(EXPECT_NO_UNWIND)
+    if(MSVC)
+        string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+        add_compile_options(/EHs-c- /WX)
+    else()
+        add_compile_options(-fno-exceptions -Werror)
+    endif()
+endif()
+foreach(mode default no_rtti)
     add_executable(${mode} main.cpp)
     target_link_libraries(${mode} PRIVATE atlas::jobs)
     add_test(NAME ${mode} COMMAND ${mode})
 endforeach()
-target_compile_definitions(disabled PRIVATE EXPECT_DISABLED)
+target_compile_definitions(no_rtti PRIVATE EXPECT_NO_RTTI)
 if(MSVC)
-    target_compile_options(disabled PRIVATE /GR-)
+    target_compile_options(no_rtti PRIVATE /GR-)
 else()
-    target_compile_options(disabled PRIVATE -fno-rtti)
+    target_compile_options(no_rtti PRIVATE -fno-rtti)
 endif()
 """,
         encoding="utf-8",
     )
     (tmp_path / "main.cpp").write_text(
         """
+#ifdef _HAS_EXCEPTIONS
+#error Atlas exported an STL exception setting
+#endif
 #include <atlas/jobs/execution.hpp>
+#include <atlas/jobs/job_result.hpp>
+#ifndef EXPECT_NO_UNWIND
 #include <atlas/jobs/job_system.hpp>
+#endif
 #if defined(_CPPRTTI) || defined(__GXX_RTTI)
-#ifdef EXPECT_DISABLED
+#ifdef EXPECT_NO_RTTI
 #error Expected disabled RTTI
 #endif
-#elif !defined(EXPECT_DISABLED)
-#error Atlas changed the consumer default
+#elif !defined(EXPECT_NO_RTTI)
+#error Atlas changed the consumer RTTI default
+#endif
+#if defined(_CPPUNWIND) || defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+#ifdef EXPECT_NO_UNWIND
+#error Expected disabled exceptions
+#endif
+#elif !defined(EXPECT_NO_UNWIND)
+#error Atlas changed the consumer exception default
+#endif
+#ifdef __clang__
+#ifdef EXPECT_NO_UNWIND
+static_assert(!__has_feature(cxx_exceptions));
+#else
+static_assert(__has_feature(cxx_exceptions));
+#endif
 #endif
 int main() {
     {
@@ -118,6 +148,14 @@ int main() {
         if (atlas::jobs::is_coordinator_thread()) return 2;
     }
     if (!atlas::jobs::is_coordinator_thread()) return 3;
+#ifdef EXPECT_NO_UNWIND
+    using namespace atlas::jobs;
+    static_assert(noexcept(nonblocking_scope{}));
+    static_assert(noexcept(is_coordinator_thread()));
+    static_assert(noexcept(job_result::failure(job_failure{job_errc::callback_failed, 7})));
+    const auto outcome = job_result::failure(job_failure{job_errc::callback_failed, 7});
+    return outcome.error_if() && outcome.error_if()->detail == 7 ? 0 : 1;
+#else
     int result = 0;
     atlas::jobs::job_system workers{1};
     workers.wait(workers.submit([&] { result = 42; }));
@@ -127,15 +165,27 @@ int main() {
     });
     const auto outcome = task.wait_result();
     return result == 42 && outcome.error_if() && outcome.error_if()->detail == 7 ? 0 : 1;
+#endif
 }
 """,
         encoding="utf-8",
     )
-    subprocess.run(
-        ["cmake", "-S", tmp_path, "-B", consumer, "-G", "Ninja", f"-DCMAKE_PREFIX_PATH={prefix}"],
-        check=True,
-    )
-    subprocess.run(["cmake", "--build", consumer], check=True)
-    subprocess.run(
-        ["ctest", "--test-dir", consumer, "--no-tests=error", "--timeout", "30"], check=True
-    )
+    for no_unwind in ("OFF", "ON"):
+        consumer = tmp_path / f"consumer-no-unwind-{no_unwind}"
+        subprocess.run(
+            [
+                "cmake",
+                "-S",
+                tmp_path,
+                "-B",
+                consumer,
+                *options,
+                f"-DCMAKE_PREFIX_PATH={prefix}",
+                f"-DNO_UNWIND={no_unwind}",
+            ],
+            check=True,
+        )
+        subprocess.run(["cmake", "--build", consumer], check=True)
+        subprocess.run(
+            ["ctest", "--test-dir", consumer, "--no-tests=error", "--timeout", "30"], check=True
+        )

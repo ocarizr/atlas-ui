@@ -1,5 +1,7 @@
 /** @file @brief CPU jobs prepare aligned payloads before coordinator-owned GPU upload. */
 #include <array>
+#include <atlas/diagnostics/profiling.hpp>
+#include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs_diagnostics/observer.hpp>
 #include <atlas/memory/memory_resource.hpp>
 #include <atlas/renderer/passes.hpp>

@@ -3,9 +3,15 @@
  * @brief Caller-owned combined causal export from bounded native scheduler snapshots.
  */
 #pragma once
-#include <atlas/jobs/job_system.hpp>
+#include <cstdint>
 #include <iosfwd>
 #include <span>
+
+namespace atlas::jobs
+{
+/// @brief Snapshot borrowed by the synchronous trace exporter.
+struct job_trace_report;
+} // namespace atlas::jobs
 
 namespace atlas::jobs_diagnostics
 {

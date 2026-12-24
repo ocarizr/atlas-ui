@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <array>
 #include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/logging.hpp>
+#include <atlas/diagnostics/profiling.hpp>
+#include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs/scheduler_profile.hpp>
 #include <atlas/jobs_diagnostics/observer.hpp>
 #include <barrier>

@@ -1,6 +1,7 @@
 /** @file @brief Chrome causal flows from immutable native captures, outside scheduler hot paths. */
 #include "causal_json.hpp"
 #include <algorithm>
+#include <atlas/jobs/job_trace.hpp>
 #include <atlas/jobs_diagnostics/causal_trace.hpp>
 #include <locale>
 #include <map>

@@ -28,7 +28,11 @@ the same naming and platform boundaries as other owned sources.
 Native configuration [checks RTTI](windows_development.md#runtime-type-information)
 with the selected compiler. Each owned C++ compilation checks the final macro
 state. Tooling tests also install the standalone jobs library and run clients
-with both default and disabled RTTI. When localization is selected, quality
+with all four RTTI and exception mode combinations. The clients without
+unwinding use the execution and result headers. Scheduler submission still
+requires unwinding. The [exception policy](windows_development.md#exception-handling)
+also checks converted targets and their private compiler options.
+When localization is selected, quality
 also runs the installed [catalog validation](localization.md#read-only-validation)
 test. It builds the isolated validator and C++20 consumer with exceptions and
 RTTI disabled on MSVC and clang-cl. Positive compile controls accompany

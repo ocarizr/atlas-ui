@@ -170,8 +170,9 @@ def repository_files(root):
 
 
 def needs_tooling(config, selected, paths):
-    """Run tooling contracts when native registrations or their annotations change."""
-    return bool({"localization", "scripting"} & selected) or any(
+    """Run compiler, installed-client and API checks when the relevant owners change."""
+    contracts = {"jobs-diagnostics", "localization", "result", "scripting", "windows"}
+    return bool(contracts & selected) or any(
         matches(path, config["global_paths"]) for path in paths
     )
 
