@@ -28,7 +28,7 @@ jobs:
         run: python -m scripts.ci.validate_assets
       - name: Test validation tooling
         if: inputs.tooling
-        run: python -m pytest --junitxml=reports/pytest.xml
+        run: python -m pytest -m "not (jobs_probe or ui_probe or renderer_probe)" --junitxml=reports/pytest.xml
       - name: Lint GitHub Actions workflows
         if: inputs.tooling
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color

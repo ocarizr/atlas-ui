@@ -6,6 +6,8 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
+pytestmark = pytest.mark.jobs_probe
+
 
 @pytest.fixture
 def storage_report():

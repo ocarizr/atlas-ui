@@ -9,6 +9,33 @@ import pytest
 from scripts.ci.coverage import collect_coverage, coverage_executables
 
 
+def test_change_report_counts_each_branch_and_only_modified_lines(tmp_path):
+    """A covered test harness cannot compensate for an uncovered library branch."""
+    from scripts.ci.coverage import changed_coverage
+
+    diff = "+++ b/libs/a.cpp\n@@ -1 +2,2 @@ fn\n+++ b/tests/a.cpp\n@@ -0,0 +5 @@"
+    lines = [
+        f"SF:{tmp_path / 'libs/a.cpp'}",
+        "DA:1,3",
+        "DA:2,0",
+        "DA:3,9",
+        "BRDA:3,0,0,9",
+        "BRDA:3,0,1,-",
+        "end_of_record",
+        f"SF:{tmp_path / 'tests/a.cpp'}",
+        "DA:5,8",
+        "end_of_record",
+        f"SF:{tmp_path / 'build/vendor/a.cpp'}",
+        "DA:1,20",
+        "end_of_record",
+    ]
+    report = changed_coverage(tmp_path, diff, lines)
+    assert report["libs/a.cpp"] == {"group": "library", "lines": [1, 2], "branches": [1, 2]}
+    assert report["tests/a.cpp"]["group"] == "harness"
+    assert report["tests/a.cpp"]["lines"] == [1, 1]
+    assert "build/vendor/a.cpp" not in report
+
+
 def test_native_harness_uses_owned_child_instead_of_python(tmp_path):
     """A Python protocol driver contributes its instrumented native child to LLVM reports."""
     build = tmp_path / "build"

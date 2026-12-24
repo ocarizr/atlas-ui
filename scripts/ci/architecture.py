@@ -29,6 +29,7 @@ def direct_read(relative, source):
 
 OWNED_ROOTS = {
     "libs",
+    "benchmarks",
     "apps",
     "tools",
     "tests",
@@ -63,6 +64,32 @@ WINDOWS_HEADERS = {
 }
 
 
+NATIVE_TYPES = re.compile(
+    r"\b(?:HWND|HINSTANCE|HRESULT|HANDLE|DWORD|WPARAM|LPARAM|LRESULT|ID3D\w+|IDXGI\w+)\b"
+)
+
+
+def boundary_errors(relative, source, includes):
+    """Keep application dependencies and SDK symbols out of shared interfaces."""
+    path = relative.as_posix()
+    headers = [header.replace("\\", "/").lower().split("/") for header in includes]
+    if path.startswith("libs/") and any("apps" in parts for parts in headers):
+        yield f"Application dependency in library: {path}"
+    if path.startswith(("libs/platform/windows/", "tests/platform/windows/")):
+        return
+    if any(
+        "/".join(parts) in WINDOWS_HEADERS
+        or parts[-1] in WINDOWS_HEADERS
+        or "platform/windows/" in "/".join(parts) + "/"
+        for parts in headers
+    ):
+        yield f"Platform header outside Windows boundary: {path}"
+    if path.startswith("libs/") and "include" in relative.parts:
+        code = TOKEN.sub(lambda match: match["word"] or " ", source)
+        if match := NATIVE_TYPES.search(code):
+            yield f"Native type {match[0]} in public interface: {path}"
+
+
 def validate_architecture(root):
     """Reject owned naming violations and native SDK includes outside the Windows boundary."""
     errors = []
@@ -93,12 +120,6 @@ def validate_architecture(root):
                 source,
                 re.MULTILINE,
             )
-            if WINDOWS_HEADERS.intersection(header.lower() for header in includes):
-                if not relative.as_posix().startswith(
-                    ("libs/platform/windows/", "tests/platform/windows/")
-                ):
-                    errors.append(
-                        f"Platform header outside Windows boundary: {relative.as_posix()}"
-                    )
+            errors.extend(boundary_errors(relative, source, includes))
     if errors:
         raise ValueError("\n".join(errors))

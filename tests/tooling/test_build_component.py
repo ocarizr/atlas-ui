@@ -2,12 +2,26 @@
 
 import subprocess
 import sys
-from contextlib import nullcontext
-from types import SimpleNamespace
 
 import pytest
 
 from scripts.ci import build_component
+
+
+@pytest.mark.parametrize(
+    "case,reason",
+    [
+        ("", "Missing required"),
+        ('<testcase name="lua_behavior_suites"><skipped/></testcase>', "skipped"),
+    ],
+    ids=["missing", "skipped"],
+)
+def test_another_case_cannot_hide_missing_lua_execution(tmp_path, case, reason):
+    """The behavior suite must run even if another scripting test has passed."""
+    report = tmp_path / "tests.xml"
+    report.write_text(f'<testsuite><testcase name="other"/>{case}</testsuite>', encoding="utf-8")
+    with pytest.raises(ValueError, match=reason):
+        build_component.require_cases(report, {"lua_behavior_suites"})
 
 
 @pytest.fixture
@@ -132,26 +146,25 @@ def scripted_build(selected_build, monkeypatch, tmp_path, build_profile):
     results = []
     builds = []
 
-    def launch(command, **kwargs):
+    def launch(command, consume, **kwargs):
         """Each build streams its own output and returns a distinct exit code."""
         builds.append((command, kwargs["env"]["CMAKE_BUILD_PARALLEL_LEVEL"]))
         status, output = results.pop(0)
-        return nullcontext(
-            SimpleNamespace(stdout=output.splitlines(keepends=True), wait=lambda: status)
-        )
+        for line in output.splitlines(keepends=True):
+            consume(line)
+        return status
 
     def run(command, **kwargs):
         """A build that bypasses streaming must still surface its failure."""
         if command[:2] == ["cmake", "--build"]:
-            with launch(command, **kwargs) as process:
-                status = process.wait()
-                if status:
-                    raise subprocess.CalledProcessError(status, command)
+            status = launch(command, lambda _: None, **kwargs)
+            if status:
+                raise subprocess.CalledProcessError(status, command)
         else:
             selected_build.append(command)
 
     monkeypatch.setattr(build_component.subprocess, "run", run)
-    monkeypatch.setattr(build_component.subprocess, "Popen", launch)
+    monkeypatch.setattr(build_component, "stream", launch)
     monkeypatch.setattr(build_component, "collect_coverage", lambda *_: None)
     return results, builds, selected_build
 

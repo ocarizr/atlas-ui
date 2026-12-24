@@ -4,7 +4,6 @@ import json
 import os
 import subprocess
 import sys
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -36,7 +35,11 @@ def test_global_pr_splits_only_static_analysis_profiles(config):
         ]
         expected = sorted(
             set(plan["components"])
-            - {"jobs-benchmark"}
+            - (
+                set()
+                if preset == "windows-msvc" and profile["configuration"] == "Release"
+                else {"jobs-benchmark"}
+            )
             - set(profile.get("exclude_components", []))
         )
         split = preset in {"windows-analysis", "windows-tidy"}
@@ -53,12 +56,45 @@ def test_global_pr_splits_only_static_analysis_profiles(config):
 
 @pytest.mark.parametrize(
     "selected",
-    [set(), {"core"}, {"jobs-benchmark"}],
-    ids=["documentation", "no-targets", "benchmark-only"],
+    [set(), {"core"}],
+    ids=["documentation", "no-targets"],
 )
 def test_no_native_pr_jobs_for_empty_profiles(config, selected):
     """Empty selections cannot trigger a default full CMake build."""
     assert impact.pr_profiles(config, selected) == {"include": []}
+
+
+def test_benchmark_only_change_executes_the_release_contract(config):
+    """A benchmark change must exercise the compiled Python contracts even without library edits."""
+    rows = impact.pr_profiles(config, {"jobs-benchmark"})["include"]
+    assert [(row["configure"], row["configuration"], row["components"]) for row in rows] == [
+        ("windows-msvc", "Release", ["jobs-benchmark"])
+    ]
+    assert "jobs" in rows[0]["prerequisites"]
+
+
+def test_release_probes_use_build_products(commands, monkeypatch):
+    """The selected native target must reach the Python test phase after successful CTest."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build_component",
+            "--pr",
+            "--component",
+            "ui-content",
+            "--configure",
+            "windows-msvc",
+            "--configuration",
+            "Release",
+        ],
+    )
+    build_component.main()
+    assert "-DATLAS_BUILD_BENCHMARKS=ON" in commands[0]
+    assert any("atlas_ui_readiness_benchmark" in arg for arg in commands[0])
+    assert "scripts.ci.benchmark_checks" in commands[-1]
+    assert "ui-content" in commands[-1]
+    assert commands[-2][0] == "ctest"
 
 
 def test_pr_separates_affected_consumers_from_reusable_prerequisites(config):
@@ -129,12 +165,12 @@ def commands(monkeypatch, tmp_path):
     )
     calls = []
 
-    def launch(command, **_):
+    def launch(command, consume, **_):
         """Record streamed builds without launching a real CMake process."""
         calls.append(command)
-        return nullcontext(SimpleNamespace(stdout=(), wait=lambda: 0))
+        return 0
 
-    monkeypatch.setattr(build_component.subprocess, "Popen", launch)
+    monkeypatch.setattr(build_component, "stream", launch)
     monkeypatch.setattr(
         build_component.subprocess, "run", lambda command, **_: calls.append(command)
     )

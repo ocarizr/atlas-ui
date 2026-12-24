@@ -24,10 +24,87 @@ def next_message(stream):
 def until(stream, command, stack=False):
     """Ignore unrelated logging/acknowledgements while bounding unexpected protocol traffic."""
     for _ in range(100):
-        message = next_message(stream)
+        try:
+            message = next_message(stream)
+        except (ValueError, OSError) as error:
+            raise ValueError(f"Failed while waiting for LuaPanda {command}: {error}") from error
+        if not isinstance(message, dict) or not isinstance(message.get("cmd"), str):
+            raise ValueError(f"Missing cmd while waiting for LuaPanda {command}")
         if message["cmd"] == command and (not stack or "stack" in message):
             return message
     raise ValueError(f"Missing LuaPanda message: {command}")
+
+
+def observations(stream, command, key):
+    """Validate the shape of LuaPanda's returned stack or variable entries."""
+    message = until(stream, command, stack=key == "stack")
+    entries = message.get(key)
+    if (
+        not isinstance(entries, list)
+        or not entries
+        or not all(isinstance(entry, dict) for entry in entries)
+    ):
+        raise ValueError(f"LuaPanda {command} expected a nonempty {key} list")
+    if key == "stack" and not any(
+        isinstance(frame.get("file"), str) and frame["file"] for frame in entries
+    ):
+        raise ValueError(f"LuaPanda {command} stack has no source file")
+    return entries
+
+
+def check_protocol(connection, stream, source, expected):
+    """Advance each request only after checking the preceding observation."""
+    exchange(
+        connection,
+        "initSuccess",
+        {
+            "luaFileExtension": "lua",
+            "TempFilePath": "",
+            "cwd": Path(source).parent.as_posix(),
+            "useCHook": "false",
+            "stopOnEntry": "false",
+            "autoPathMode": "false",
+            "logLevel": "2",
+            "adapterVersion": "3.3.0",
+        },
+    )
+    until(stream, "initSuccess")
+    exchange(connection, "setBreakPoint", {"path": source, "bks": [{"line": 9, "type": 2}]})
+    stack = observations(stream, "stopOnBreakpoint", "stack")
+    if not any(
+        isinstance(frame.get("file"), str) and frame["file"].lower() == source.lower()
+        for frame in stack
+    ):
+        raise ValueError(f"LuaPanda stopOnBreakpoint did not stop in {source}")
+    exchange(connection, "getVariable", {"varRef": "10000", "stackId": "2"})
+    local_values = observations(stream, "getVariable", "info")
+    if not any(
+        entry.get("name") == "answer" and entry.get("value") == expected for entry in local_values
+    ):
+        raise ValueError(f"LuaPanda getVariable expected local answer={expected}")
+    exchange(connection, "getWatchedVariable", {"varName": "answer", "stackId": "2"})
+    watched = observations(stream, "getWatchedVariable", "info")
+    if not any(entry.get("value") == expected for entry in watched):
+        raise ValueError(f"LuaPanda getWatchedVariable expected answer={expected}")
+    for command in ("stopOnStepIn", "stopOnStepOut", "stopOnStep"):
+        exchange(connection, command)
+        observations(stream, command, "stack")
+    exchange(connection, "continue")
+    until(stream, "continue")
+
+
+def check_ticks(output, domain):
+    """Verify that the selected owner and its peers resumed after disconnect."""
+    if domain:
+        expected = [
+            "Completed UI sibling tick",
+            f"Completed {'application' if domain == 'ui' else 'UI'} peer tick",
+            f"Completed {domain} domain tick",
+        ]
+        if output.splitlines() != expected:
+            raise ValueError(f"Expected {expected!r}, received {output!r}")
+    elif "Completed owner-thread tick" not in output:
+        raise ValueError(f"Expected Completed owner-thread tick, received {output!r}")
 
 
 def run(host, agent, script, domain=None):
@@ -41,71 +118,21 @@ def run(host, agent, script, domain=None):
         if domain:
             command.append(domain)
         expected = "71" if domain == "application" else "41"
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        try:
-            with listener.accept()[0] as connection:
-                connection.settimeout(10)
-                with connection.makefile("rb") as stream:
-                    exchange(
-                        connection,
-                        "initSuccess",
-                        {
-                            "luaFileExtension": "lua",
-                            "TempFilePath": "",
-                            "cwd": Path(script).resolve().parent.as_posix(),
-                            "useCHook": "false",
-                            "stopOnEntry": "false",
-                            "autoPathMode": "false",
-                            "logLevel": "2",
-                            "adapterVersion": "3.3.0",
-                        },
-                    )
-                    until(stream, "initSuccess")
-                    exchange(
-                        connection,
-                        "setBreakPoint",
-                        {"path": source, "bks": [{"line": 9, "type": 2}]},
-                    )
-                    stopped = until(stream, "stopOnBreakpoint", stack=True)
-                    assert any(
-                        frame["file"].lower() == source.lower() for frame in stopped["stack"]
-                    ), stopped
-                    exchange(connection, "getVariable", {"varRef": "10000", "stackId": "2"})
-                    locals_message = until(stream, "getVariable")
-                    assert any(
-                        entry["name"] == "answer" and entry["value"] == expected
-                        for entry in locals_message["info"]
-                    ), locals_message
-                    exchange(
-                        connection, "getWatchedVariable", {"varName": "answer", "stackId": "2"}
-                    )
-                    watched = until(stream, "getWatchedVariable")
-                    assert any(entry["value"] == expected for entry in watched["info"]), watched
-                    for command in ("stopOnStepIn", "stopOnStepOut", "stopOnStep"):
-                        exchange(connection, command)
-                        assert until(stream, command, stack=True)["stack"]
-                    exchange(connection, "continue")
-                    until(stream, "continue")
-            output, errors = process.communicate(timeout=10)
+        with subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        ) as process:
+            try:
+                with listener.accept()[0] as connection:
+                    connection.settimeout(10)
+                    with connection.makefile("rb") as stream:
+                        check_protocol(connection, stream, source, expected)
+                output, errors = process.communicate(timeout=10)
+            finally:
+                if process.poll() is None:
+                    process.kill()
             if process.returncode:
                 raise RuntimeError(f"Lua debug host failed: {output}\n{errors}")
-            if domain:
-                assert output.splitlines() == [
-                    "Completed UI sibling tick",
-                    f"Completed {'application' if domain == 'ui' else 'UI'} peer tick",
-                    f"Completed {domain} domain tick",
-                ], output
-            else:
-                assert "Completed owner-thread tick" in output, output
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.communicate()
+            check_ticks(output, domain)
     print(
         "Embedded Lua 5.5.1 C++: breakpoints, locals, watch, stack, step in/out/over and disconnect passed"
     )

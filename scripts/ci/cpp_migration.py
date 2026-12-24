@@ -11,9 +11,9 @@ from pathlib import Path
 import yaml
 
 from scripts.ci.config import ConfigLoader, matches, read_yaml
-from scripts.ci.impact import SOURCE_SUFFIXES, repository_files
+from scripts.ci.impact import CPP_SUFFIXES, repository_files
 
-SUFFIXES = (SOURCE_SUFFIXES - {".proto"}) | {
+SUFFIXES = CPP_SUFFIXES | {
     ".inc",
     ".ipp",
     ".tpp",

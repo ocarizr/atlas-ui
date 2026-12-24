@@ -8,6 +8,29 @@ from scripts.ci.architecture import validate_architecture
 
 
 @pytest.mark.parametrize(
+    "path,source,reason",
+    [
+        ("benchmarks/jobs/probe.cpp", "#include <windows.h>", "Platform header"),
+        ("libs/jobs/src/job.cpp", '#include "../../../apps/editor/view.hpp"', "Application"),
+        ("libs/jobs/include/atlas/job.hpp", "struct view { HWND owner; };", "Native type"),
+        (
+            "libs/jobs/include/atlas/job.hpp",
+            '#include "platform/windows/job.hpp"',
+            "Platform header",
+        ),
+    ],
+    ids=["benchmark", "reverse-dependency", "native-alias", "indirect-sdk"],
+)
+def test_component_boundaries(tmp_path, path, source, reason):
+    """Application or platform dependencies cannot be smuggled through public contracts."""
+    target = tmp_path / path
+    target.parent.mkdir(parents=True)
+    target.write_text(source, encoding="utf-8")
+    with pytest.raises(ValueError, match=reason):
+        validate_architecture(tmp_path)
+
+
+@pytest.mark.parametrize(
     "statement",
     [
         pytest.param("std::ifstream input{path};", id="cpp-stream"),

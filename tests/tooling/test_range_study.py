@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.jobs_probe
+
 
 @pytest.fixture
 def report():

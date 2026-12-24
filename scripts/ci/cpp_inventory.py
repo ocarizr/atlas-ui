@@ -11,6 +11,7 @@ from pathlib import Path
 from scripts.ci.config import matches, read_yaml
 from scripts.ci.cpp_migration import owned, scan
 from scripts.ci.impact import repository_files
+from scripts.ci.parallel_plan import plan_components
 
 INCLUDE = re.compile(r'^\s*#\s*include\s*([<"])([^>"\n]+)[>"]', re.M)
 
@@ -40,7 +41,7 @@ def inventory(root, build, configuration, files):
         if kind == "import":
             imports[name] = "installed" if name.startswith("atlas::") else "vendor"
             continue
-        directory, sources, includes = fields
+        directory, sources, includes, links = fields
         search = [Path(p) for p in includes.split(";") if p]
         pending = []
         generated = set()
@@ -92,6 +93,9 @@ def inventory(root, build, configuration, files):
         remaining -= seen
         targets[name] = {
             "directory": folder,
+            "links": sorted(
+                {link for link in links.split(";") if link.startswith(("atlas_", "atlas::"))}
+            ),
             "category": role,
             "sources": sorted(direct),
             "generated": sorted(generated),
@@ -111,6 +115,36 @@ def inventory(root, build, configuration, files):
     }
 
 
+def validate_links(targets, config):
+    """Every cross-component Atlas link needs both build and change propagation paths."""
+    components = config["components"]
+    prerequisites = plan_components(config, set(components))["prerequisites"]
+    owners = {target: name for name, item in components.items() for target in item["build_targets"]}
+    # This interface-only library has no native build target of its own.
+    owners["atlas_result"] = "result"
+
+    def impacts(name):
+        """Collect the behavioral inputs that trigger validation of this owner."""
+        reached, pending = set(), [name]
+        while pending:
+            current = pending.pop()
+            if current not in reached:
+                reached.add(current)
+                pending.extend(components[current].get("depends_on", []))
+        return reached
+
+    for target, info in targets.items():
+        for link in info["links"]:
+            dependency = owners.get(link.replace("atlas::", "atlas_"))
+            if not dependency or dependency in info["components"]:
+                continue
+            for owner in info["components"]:
+                if dependency not in prerequisites[owner]:
+                    raise ValueError(f"{target} links {link} without a build_requires path")
+                if dependency not in impacts(owner):
+                    raise ValueError(f"{target} links {link} without a depends_on path")
+
+
 def main():
     """Write a reproducible report in the build tree."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -120,7 +154,8 @@ def main():
     root = Path.cwd()
     files = {file for file in repository_files(root) if owned(file)}
     report = inventory(root, args.build, args.configuration, files)
-    components = read_yaml(root / ".ci/components.yaml")["components"]
+    config = read_yaml(root / ".ci/components.yaml")
+    components = config["components"]
     report["owners"] = {
         file: sorted(name for name, item in components.items() if matches(file, item["paths"]))
         for file in files
@@ -141,6 +176,7 @@ def main():
             )
         if not target["components"]:
             raise ValueError(f"Missing component owner for {name}")
+    validate_links(report["targets"], config)
     output = args.build / f"cpp_inventory_{args.configuration}.json"
     output.write_text(json.dumps(report, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     print(

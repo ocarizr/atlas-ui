@@ -58,9 +58,18 @@ return {
     end,
     assert_restricted = function()
         -- These globals are deliberately absent inside the production domain.
+        assert(type(require) == "function" and type(native.call) == "function")
+        assert(actions == nil and navigation_conditions == nil and diagnostic == nil)
+        assert(load == nil and loadfile == nil and dofile == nil)
         ---@diagnostic disable-next-line: undefined-global
         assert(io == nil and os == nil and debug == nil and package == nil and pcall == nil)
         ---@diagnostic disable-next-line: undefined-global
         assert(atlas_test == nil and luaunit == nil)
+    end,
+    try_read = function()
+        model.set(count, 99)
+        model.request("decode", "pending")
+        ---@diagnostic disable-next-line: undefined-global
+        io.open("fixture.lua", "r")
     end,
 }

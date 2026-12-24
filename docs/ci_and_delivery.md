@@ -14,7 +14,16 @@ changes outside the native build matrix. Each component build also produces a
 labels run separately with nonempty discovery. LLVM collects profiles and discovers
 executables separately for each group. Atlas behavior writes `coverage/report.txt`
 and compatibility checks write `coverage/compatibility/report.txt`. A smoke-only
-job produces just the latter. CI retains both when present.
+job produces just the latter. CI retains both when present. Each PR report
+also lists covered and total changed lines and branch outcomes for files
+observed by LLVM. It separates libraries, applications, tools, benchmarks
+and test harnesses. Generated and vendor inputs are outside this comparison.
+An absent file or a zero denominator supplies no coverage evidence.
+
+The inventory checks configured Atlas links against both the compiled
+prerequisite graph and the impact graph. New Lua and HLSL files require
+component owners even under asset directories. Benchmark code follows
+the same naming and platform boundaries as other owned sources.
 
 Native configuration [checks RTTI](windows_development.md#runtime-type-information)
 with the selected compiler. Each owned C++ compilation checks the final macro
@@ -49,12 +58,23 @@ five grouped builds and the targeted renderer build, for 82 native jobs. Indepen
 compilation of shared link dependencies. Measure elapsed time on hosted runners,
 including vendor preparation, queueing and the slowest job.
 
-PRs set `ATLAS_BUILD_BENCHMARKS=OFF` and omit targets ending in `_benchmark`.
-This removes benchmark executables, their CTest probes and native performance
-studies. Keep functional tests in the regular suites even when they share
-fixture code with a benchmark. Local builds and delivery enable benchmarks by
-default. Register any new benchmark in `cmake/atlas_benchmarks.cmake` and keep
-its delivery target in the component map.
+PRs enable benchmarks for the MSVC Release profile only. A change confined
+to the jobs benchmark still schedules this profile. Other PR profiles omit
+targets ending in `_benchmark`. Local builds and delivery enable benchmarks
+by default. Register new benchmarks in `cmake/atlas_benchmarks.cmake` and
+keep their targets in the component map.
+
+The tooling job deselects the three compiled probe groups. After CTest,
+the MSVC Release build runs the selected jobs, UI readiness and renderer
+pytest contracts against the products in that build tree. Missing binaries,
+missing required cases and skips fail the probe run. CTest also checks the
+JUnit results of the selected Lua, debugger, editor tool and content CLI
+contracts. The portable profile omits Windows integration cases.
+
+The dependency heartbeat reports quiet periods every 30 seconds. The
+dependency command and each build attempt have a 100-minute deadline.
+CTest has a 20-minute limit per invocation. Version queries for Lua tools
+have 15 seconds. The workflow and individual test limits still apply.
 
 Pull requests also require independent Doxygen reference generation, without wiki
 credentials. The separate `documentation.yml` workflow generates and publishes
