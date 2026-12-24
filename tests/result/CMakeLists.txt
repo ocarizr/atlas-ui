@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_result_tests result_tests.cpp)
 target_link_libraries(atlas_result_tests PRIVATE atlas::result GTest::gtest_main)
 atlas_configure_test(atlas_result_tests)

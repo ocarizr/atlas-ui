@@ -81,7 +81,7 @@ not a completed code-quality audit. See the [complete style guide](source_style.
 
 clang-tidy needs actual compiler includes/defines. Ninja exports compile commands. Selected diagnostics fail the check; suppressions need a concrete reason. Keep tool versions aligned between local use and CI.
 
-MSVC analysis excludes imported external headers through `/analyze:external-`; owned code remains analyzed with warnings as errors. Test targets alone disable C6326 because GoogleTest assertion macros expand constant comparisons at their call sites. clang-tidy receives `/EHsc` explicitly so its Windows driver matches the compiler's exception mode.
+MSVC analysis excludes imported external headers through `/analyze:external-`. Owned code remains analyzed with warnings as errors. Test targets alone disable C6326 because GoogleTest assertion macros expand constant comparisons at their call sites. clang-tidy receives the target's exception mode explicitly.
 
 ## Sanitizers
 
@@ -174,8 +174,8 @@ cannot distinguish identical lines preserved by a diff.
 Atlas compiles owned C++ targets with private `/GR-` on MSVC and clang-cl,
 including tests, applications, tools, scripting variants and benchmarks.
 Standalone jobs, diagnostics and jobs-diagnostics builds use the same flags.
-Virtual dispatch, templates, RAII and the existing exception model remain
-available. Do not use RTTI to inspect objects crossing the library boundary,
+Virtual dispatch, templates and RAII remain available.
+Do not use RTTI to inspect objects crossing the library boundary,
 even in clients that enable RTTI. Installed targets retain public C++20
 requirements and leave the client's RTTI mode alone.
 
@@ -195,6 +195,48 @@ equivalent of clang-cl `/GR-`. This preserves the static type information
 required by the Microsoft STL for GoogleTest's unconditional `std::any`
 printer. Clang can still define `__cpp_rtti` in that mode. Both flag sets
 must pass the same compile checks. The supported Clang presets use clang-cl.
+
+### Exception handling
+
+The catalog validation library, result tests and Windows API compatibility
+tests compile with exception handling disabled. Other targets still need
+migration. The full localization library, for example, still handles
+exceptions from parsing and observers. Keep recoverable failures explicit
+and verify cleanup before converting a target or adding `noexcept`.
+
+In a leaf directory containing only converted Atlas targets, call
+`atlas_exception_free_directory()` before configuring the targets. This
+removes CMake's inherited `/EHsc` locally. For a mixed directory, pass
+`NO_EXCEPTIONS` to `atlas_configure_target` or `atlas_configure_test` for
+one target. The private C++ option is `/EHs-c-` on MSVC and clang-cl or
+`-fno-exceptions` with a GNU-style driver. A forced header rejects
+`_CPPUNWIND`, `__EXCEPTIONS`, `__cpp_exceptions` and Clang's
+`cxx_exceptions` feature after all options have been applied.
+
+MSVC can still compile a bare throw. Run the configured source inventory
+before the build, as CI does. It rejects exception syntax, transport and
+throw assertions in converted targets and their reachable owned headers.
+The report records `exceptions` as `disabled`, `pending` or `generated`.
+The inventory follows literal includes. It cannot prove that a vendor call
+or an allocation will never unwind.
+
+Use a separate build directory for strict validation. The following
+example requires every configured owned target to have the policy.
+Applying the option to the full project will reject pending targets.
+
+```powershell
+cmake --preset windows-msvc -B build/strict -DATLAS_REQUIRE_NO_EXCEPTIONS=ON '-DATLAS_COMPONENTS=result;windows'
+python -m scripts.ci.cpp_inventory build/strict Debug
+cmake --build build/strict --config Debug
+ctest --test-dir build/strict -C Debug --no-tests=error --output-on-failure
+```
+
+MSVC's GoogleTest message formatting instantiates stream handlers that
+trigger C4530 without unwinding. Only converted MSVC test targets use
+private `_HAS_EXCEPTIONS=0`. Libraries, generated IPC, vendor packages and
+installed consumers retain their own STL configuration. Keep such test
+boundaries narrow and check [dependency compatibility](dependency_compatibility.md)
+before extending them.
 
 ### Configured inventory
 

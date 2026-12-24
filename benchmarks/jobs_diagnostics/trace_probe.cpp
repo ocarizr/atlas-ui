@@ -1,6 +1,7 @@
 /** @file @brief Combined runtime graphs with explicit chains, fan-in and descendant joins. */
 #include "overhead_study.hpp"
 #include <array>
+#include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs_diagnostics/causal_trace.hpp>
 
 namespace atlas::jobs_diagnostics::benchmarks

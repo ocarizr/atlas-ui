@@ -1,6 +1,7 @@
 /** @file @brief Representative contention/queue/join capture with immutable seeded range work. */
 #include "../jobs/range_strategies.hpp"
 #include "overhead_study.hpp"
+#include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs_diagnostics/causal_trace.hpp>
 #include <barrier>
 #include <thread>

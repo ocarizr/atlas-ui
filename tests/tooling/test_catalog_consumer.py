@@ -22,12 +22,6 @@ project(validation LANGUAGES CXX)
 include("{root}/cmake/atlas_target_options.cmake")
 include("{root}/cmake/atlas_exports.cmake")
 add_library(atlas::instrumentation INTERFACE IMPORTED)
-string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${{CMAKE_CXX_FLAGS}}")
-if(MSVC)
-    add_compile_options(/EHs-c- /D_HAS_EXCEPTIONS=0)
-else()
-    add_compile_options(-fno-exceptions)
-endif()
 add_subdirectory("{root}/libs/result" result)
 add_subdirectory("{root}/libs/localization/validation" validation)
 install(EXPORT atlas_localization_exports FILE localization.cmake
@@ -54,6 +48,8 @@ install(DIRECTORY "{root}/libs/localization/include/" DESTINATION include)
             assert {"/GR-", "/EHs-c-"} <= set(flags) or {"-fno-rtti", "-fno-exceptions"} <= set(
                 flags
             )
+            if build == producer:
+                assert not any("_HAS_EXCEPTIONS" in flag for flag in flags)
             assert "/EHsc" not in flags
         subprocess.run(["cmake", "--build", build], check=True)
         if build == producer:

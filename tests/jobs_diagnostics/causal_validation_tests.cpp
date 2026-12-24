@@ -1,4 +1,5 @@
 /** @file @brief Invalid snapshots and incomplete live captures cannot fabricate causal evidence. */
+#include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs_diagnostics/causal_trace.hpp>
 #include <gtest/gtest.h>
 #include <semaphore>

@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_catalog_validation STATIC validation.cpp fields.cpp)
 add_library(atlas::catalog_validation ALIAS atlas_catalog_validation)
 target_include_directories(atlas_catalog_validation PUBLIC

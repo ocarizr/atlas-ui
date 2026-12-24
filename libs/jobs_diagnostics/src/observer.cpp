@@ -4,6 +4,9 @@
  */
 
 #include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/logging.hpp>
+#include <atlas/diagnostics/profiling.hpp>
+#include <atlas/jobs/job_observer.hpp>
 #include <atlas/jobs_diagnostics/observer.hpp>
 
 #include <stdexcept>

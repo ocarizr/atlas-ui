@@ -4,6 +4,7 @@
  */
 
 #include <atlas/application/entry_point.hpp>
+#include <atlas/diagnostics/logging.hpp>
 #include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs_diagnostics/observer.hpp>
 #include <atlas/memory/memory_resource.hpp>
