@@ -132,6 +132,31 @@ TEST_F(encrypted_package, rejects_modified_manifest_and_truncated_member_before_
     EXPECT_THROW((streaming::catalog_streamer{workers, config()}), std::invalid_argument);
 }
 
+/// @brief A valid manifest cannot authorize bytes opened with the wrong payload credential.
+TEST_F(encrypted_package, rejects_unauthenticated_bytes_before_copying_to_the_reader)
+{
+    profile.codec = compression::none;
+    ASSERT_NO_FATAL_FAILURE(publish(build()));
+    auto settings = config();
+    settings.keys = [keys = settings.keys](asset_crypto::key_id id)
+    {
+        return keys(id == text_key ? project_key : id);
+    };
+    streaming::catalog_streamer mount{workers, settings};
+    const auto rejected =
+        mount
+            .read({locale, 0, 4, 1},
+                  [](streaming::read_stamp, const streaming::read_result& result)
+                  {
+                      EXPECT_TRUE(std::holds_alternative<streaming::read_failure>(result));
+                  })
+            .wait();
+    ASSERT_TRUE(rejected.delivered());
+    EXPECT_EQ(rejected.failure, streaming::read_errc::invalid_data);
+    EXPECT_EQ(mount.statistics().bundle_temporary_bytes, 0U);
+    EXPECT_EQ(mount.statistics().resident_bytes, 0U);
+}
+
 /// @brief Discard private output on failures and release both reservation types.
 TEST_F(encrypted_package, discards_a_range_when_the_second_chunk_is_damaged_or_cancelled)
 {

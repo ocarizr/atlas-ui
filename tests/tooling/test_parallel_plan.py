@@ -16,6 +16,13 @@ def configuration():
     return read_yaml(".ci/components.yaml")
 
 
+def test_asset_crypto_restores_the_result_kit(configuration):
+    """The public cipher API needs the installed result headers in isolated builds."""
+    plan = plan_components(configuration, {"asset-crypto"})
+    assert plan["prerequisites"]["asset-crypto"] == ["result"]
+    assert plan["components"] == ["asset-crypto", "result"]
+
+
 def test_jobs_producer_needs_testing_but_not_grpc(configuration):
     """Verify jobs producer needs testing but not grpc."""
     plan = plan_components(configuration, {"jobs"})
@@ -153,6 +160,7 @@ def test_result_selects_jobs_graphics_and_other_consumers(configuration):
     } <= job_consumers
     assert affected == job_consumers | {
         "result",
+        "asset-crypto",
         "localization",
         "memory",
         "memory-integration",

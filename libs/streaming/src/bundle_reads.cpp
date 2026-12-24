@@ -138,7 +138,9 @@ void copy_chunk(read_operation& read, std::span<const std::uint8_t> transfer,
         {
             asset_crypto::tag proof{};
             std::ranges::copy(std::as_bytes(transformed.last(proof.size())), proof.begin());
-            chunk.cipher->open(chunk.counter, {}, std::as_writable_bytes(bytes), proof);
+            const auto opened =
+                chunk.cipher->open(chunk.counter, {}, std::as_writable_bytes(bytes), proof);
+            require_chunk(opened.has_value(), read, chunk);
         }
 
         if (chunk.frame_size)

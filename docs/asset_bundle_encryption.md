@@ -30,6 +30,29 @@ asset encryption. For release distribution, keep private symbol files off
 the client. Exported ABI names and literal text required at runtime may still
 be observable.
 
+## C++ consumer migration
+
+The `atlas::asset_crypto` API now returns `cipher_result<T>`, an
+`atlas::result<T, cipher_error>`. Rebuild consumers and load the installed
+`result.cmake` export before `asset_crypto.cmake`. The static library still
+requires `OpenSSL::Crypto`. Exception settings remain private to the producer.
+Existing package bytes and policy spellings are unchanged.
+
+- Check `parse_suite`, `suite_name` and `fresh_salt` before using their values.
+  The plaintext policy `none` is valid in settings. It cannot create a cipher.
+- Replace direct construction with `bundle_cipher::create(algorithm, key, salt, id)`.
+  On success, move the unique owner out of `*result.value_if()` or borrow the
+  cipher while the result lives. Cache only successful derivations.
+- Check `seal` before appending its tag. Discard the private output on failure.
+  Check `open` before decoding or publishing any bytes. Every failed open
+  erases the supplied payload, including failures before authentication.
+  Use `error_if()` to inspect the error while the result lives.
+
+The writer, settings loader and manifest loader still report rejected
+inputs through their existing validation APIs. The streaming read path
+reports rejected payloads as `read_errc::invalid_data` and releases its
+reservations without delivering asset bytes.
+
 ## Configure and use a package
 
 1. In the editor's Project tab, open **Project Settings**. Choose the suite

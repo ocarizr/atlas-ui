@@ -211,7 +211,7 @@ jobs:
       keys: ${{ needs.plan.outputs.keys }}
       upstream: ${{ toJSON(needs) }}
   asset-crypto:
-    needs: [plan, vendor-testing, vendor-ipc]
+    needs: [plan, vendor-testing, vendor-ipc, result]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'asset-crypto') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
