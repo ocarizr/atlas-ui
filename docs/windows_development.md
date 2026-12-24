@@ -198,8 +198,9 @@ must pass the same compile checks. The supported Clang presets use clang-cl.
 
 ### Exception handling
 
-The catalog validation library, result tests and Windows API compatibility
-tests compile with exception handling disabled. Other targets still need
+The catalog validation library, [asset crypto library and its tests](asset_bundle_encryption.md#c-consumer-migration),
+result tests and Windows API compatibility tests compile with exception
+handling disabled. Other targets still need
 migration. The full localization library, for example, still handles
 exceptions from parsing and observers. Keep recoverable failures explicit
 and verify cleanup before converting a target or adding `noexcept`.
@@ -225,7 +226,7 @@ example requires every configured owned target to have the policy.
 Applying the option to the full project will reject pending targets.
 
 ```powershell
-cmake --preset windows-msvc -B build/strict -DATLAS_REQUIRE_NO_EXCEPTIONS=ON '-DATLAS_COMPONENTS=result;windows'
+cmake --preset windows-msvc -B build/strict -DATLAS_REQUIRE_NO_EXCEPTIONS=ON '-DATLAS_COMPONENTS=result;windows;asset-crypto'
 python -m scripts.ci.cpp_inventory build/strict Debug
 cmake --build build/strict --config Debug
 ctest --test-dir build/strict -C Debug --no-tests=error --output-on-failure
@@ -263,7 +264,7 @@ files independently. Embedded projects retain their own build policy.
 | --- | --- | --- |
 | Asset catalog, diagnostics and memory | Validation, PMR and vendor adapters still throw | Use typed errors, [bounded reservations](../libs/memory/README.md#recoverable-reservations) and [emergency reporting](../libs/diagnostics/README.md#emergency-memory-reports) before publishing state |
 | Jobs and jobs diagnostics | Workers transport failure to waiters | Preserve completion, ordering and cleanup with explicit results |
-| Streaming, bundles and asset crypto | Partial reads and rejected content require rollback | Propagate read and validation results through consumers |
+| Streaming and bundles | Partial reads and rejected content require rollback | Propagate typed cipher, read and validation failures through consumers |
 | Window, render host and renderer family | Native calls can fail during frame or device transitions | Prove resource release and frame recovery on each failure |
 | MVVM, scripting, input, accessibility, localization and UI | Callbacks and updates can reject state | Convert boundaries before composition, content and editor flows |
 | Application, editor, game, tools and benchmarks | Clients report upstream failures | Convert after their dependencies and verify exit behavior |

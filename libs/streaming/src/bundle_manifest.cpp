@@ -139,15 +139,16 @@ struct protection
                                                                const bundle_mount& mount)
     {
         require(id != 0, "Invalid bundle credential ID");
-        auto [slot, inserted] = keys.try_emplace(id);
-        if (inserted)
+        if (const auto slot = keys.find(id); slot != keys.end())
         {
-            const auto key = mount.keys(id);
-            require(bool(key), "Missing bundle encryption credential");
-            slot->second = std::make_shared<asset_crypto::bundle_cipher>(suite, *key, salt, id);
+            return slot->second;
         }
 
-        return slot->second;
+        const auto key = mount.keys(id);
+        require(bool(key), "Missing bundle encryption credential");
+        auto derived = asset_crypto::bundle_cipher::create(suite, *key, salt, id);
+        require(derived.has_value(), "Bundle cryptography or authentication failure");
+        return keys.emplace(id, std::move(*derived.value_if())).first->second;
     }
 };
 
@@ -174,8 +175,10 @@ protection authenticate(byte_span& bytes, const header& common, const bundle_mou
     std::ranges::copy(std::as_bytes(footer.take(result.salt.size())), result.salt.begin());
     asset_crypto::tag proof{};
     std::ranges::copy(std::as_bytes(footer.take(proof.size())), proof.begin());
-    result.resolve(key, mount)
-        ->open(0, std::as_bytes(bytes.first(bytes.size() - proof.size())), {}, proof);
+    const auto verified =
+        result.resolve(key, mount)
+            ->open(0, std::as_bytes(bytes.first(bytes.size() - proof.size())), {}, proof);
+    require(verified.has_value(), "Bundle cryptography or authentication failure");
     bytes = bytes.first(bytes.size() - asset_crypto::trailer_bytes);
     return {result.suite, result.salt, std::move(result.keys)};
 }

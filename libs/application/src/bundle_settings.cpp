@@ -12,15 +12,21 @@ namespace
 /// @brief Maximum accepted public settings document size.
 constexpr std::size_t settings_limit = 4096;
 
-/// @brief Enforce the relationship between the suite and configured credential versions.
-void validate(const bundle_settings& settings)
+/// @brief Report rejected policy fields through the settings API.
+void require_policy(bool valid)
 {
-    if (settings.algorithm == asset_crypto::suite::none
-            ? settings.default_key || !settings.type_keys.empty()
-            : !asset_crypto::supported(settings.algorithm) || !settings.default_key)
+    if (!valid)
     {
         throw std::invalid_argument("Invalid project bundle encryption policy");
     }
+}
+
+/// @brief Enforce the relationship between the suite and configured credential versions.
+void validate(const bundle_settings& settings)
+{
+    require_policy(settings.algorithm == asset_crypto::suite::none
+                       ? !settings.default_key && settings.type_keys.empty()
+                       : asset_crypto::supported(settings.algorithm) && settings.default_key);
 }
 } // namespace
 
@@ -79,7 +85,9 @@ bundle_settings parse_bundle_settings(std::string_view yaml)
             throw std::invalid_argument("Unsupported project bundle settings version");
         }
 
-        bundle_settings result{asset_crypto::parse_suite(fields.at("suite").as<std::string>())};
+        const auto algorithm = asset_crypto::parse_suite(fields.at("suite").as<std::string>());
+        require_policy(algorithm.has_value());
+        bundle_settings result{*algorithm.value_if()};
         fields.erase("version");
         fields.erase("suite");
         if (const auto key = fields.extract("default_key"); !key.empty())
@@ -129,9 +137,11 @@ bundle_settings parse_bundle_settings(std::string_view yaml)
 std::string write_bundle_settings(const bundle_settings& settings)
 {
     validate(settings);
+    const auto name = asset_crypto::suite_name(settings.algorithm);
+    require_policy(name.has_value());
     YAML::Emitter output;
     output << YAML::BeginMap << YAML::Key << "version" << YAML::Value << 1 << YAML::Key << "suite"
-           << YAML::Value << std::string{asset_crypto::suite_name(settings.algorithm)};
+           << YAML::Value << std::string{*name.value_if()};
     if (settings.default_key)
     {
         output << YAML::Key << "default_key" << YAML::Value << settings.default_key;

@@ -31,10 +31,10 @@ components:
     vendors: [testing, content]
   asset-crypto:
     paths: [libs/asset_crypto/**, tests/asset_crypto/**, docs/asset_bundle_encryption.md]
-    depends_on: []
+    depends_on: [result]
     build_targets: [atlas_asset_crypto, atlas_asset_crypto_tests]
     test_labels: [asset-crypto]
-    build_requires: []
+    build_requires: [result]
     vendors: [testing, ipc]
   asset-bundles:
     paths: [libs/asset_bundles/**, tests/asset_bundles/**, tests/streaming/temporary_assets.hpp, docs/asset_bundle_compression.md, docs/asset_bundle_wire.md]

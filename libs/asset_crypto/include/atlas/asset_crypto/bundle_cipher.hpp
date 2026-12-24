@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <array>
+#include <atlas/result/result.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -55,21 +56,36 @@ struct secret
 /// @brief The caller supplies keys from outside the bundle and binds this callback to the project.
 using key_provider = std::function<std::shared_ptr<const secret>(key_id)>;
 
+/// @brief Recoverable adapter failures without provider internals or credential material.
+enum class cipher_error : std::uint8_t
+{
+    unsupported_suite,    ///< Unknown policy or a plaintext profile used for encryption.
+    invalid_key_id,       ///< Credential version zero is reserved.
+    allocation_failed,    ///< Storage for the package-local cipher was unavailable.
+    provider_failure,     ///< A provider operation could not complete.
+    invalid_size,         ///< An extent exceeds the provider's integer length limit.
+    authentication_failed ///< The provider could not verify the supplied proof.
+};
+
+/// @brief Checked outcome of a bundle policy or authenticated extent operation.
+template <class T> using cipher_result = atlas::result<T, cipher_error>;
+
 /// @brief Recognize the supported authenticated wire suites.
 [[nodiscard]] bool supported(suite algorithm) noexcept;
 /// @brief Read the portable policy spelling of an encryption suite.
-[[nodiscard]] suite parse_suite(std::string_view name);
+[[nodiscard]] cipher_result<suite> parse_suite(std::string_view name) noexcept;
 /// @brief Format the stable policy spelling of a suite.
-[[nodiscard]] std::string_view suite_name(suite algorithm);
+[[nodiscard]] cipher_result<std::string_view> suite_name(suite algorithm) noexcept;
 /// @brief Obtain a fresh random derivation salt.
-[[nodiscard]] salt fresh_salt();
+[[nodiscard]] cipher_result<salt> fresh_salt() noexcept;
 
 /// @brief Immutable package-local key. Each operation creates its own EVP context.
 class bundle_cipher
 {
   public:
     /// @brief Derive a package-local subkey from a provisioned version.
-    bundle_cipher(suite algorithm, const secret& key, const salt& package_salt, key_id id);
+    [[nodiscard]] static cipher_result<std::unique_ptr<bundle_cipher>>
+    create(suite algorithm, const secret& key, const salt& package_salt, key_id id) noexcept;
     /// @brief Erase the owned derived key.
     ~bundle_cipher();
     /// @brief Keep each cipher object tied to one owner.
@@ -78,17 +94,26 @@ class bundle_cipher
     bundle_cipher& operator=(const bundle_cipher&) = delete;
 
     /// @brief Encrypt a private buffer with a counter never previously used by this derived key.
-    [[nodiscard]] tag seal(std::uint64_t counter, std::span<const std::byte> metadata,
-                           std::span<std::byte> payload) const;
+    [[nodiscard]] cipher_result<tag> seal(std::uint64_t counter,
+                                          std::span<const std::byte> metadata,
+                                          std::span<std::byte> payload) const noexcept;
 
     /// @brief Authenticate and decrypt a private buffer. Erase it on failure.
-    void open(std::uint64_t counter, std::span<const std::byte> metadata,
-              std::span<std::byte> payload, tag proof) const;
+    [[nodiscard]] cipher_result<void> open(std::uint64_t counter,
+                                           std::span<const std::byte> metadata,
+                                           std::span<std::byte> payload, tag proof) const noexcept;
 
   private:
+    /// @brief Only the factory may initialize a cipher before derivation.
+    explicit bundle_cipher(suite algorithm) noexcept : algorithm_{algorithm}
+    {
+    }
+
     /// @brief Run one authenticated operation with private caller-owned scratch.
-    void transform(bool encrypt, std::uint64_t counter, std::span<const std::byte> metadata,
-                   std::span<std::byte> payload, tag& proof) const;
+    [[nodiscard]] cipher_result<void> transform(bool encrypt, std::uint64_t counter,
+                                                std::span<const std::byte> metadata,
+                                                std::span<std::byte> payload,
+                                                tag& proof) const noexcept;
 
     /// @brief Select the EVP implementation for each operation.
     suite algorithm_;
