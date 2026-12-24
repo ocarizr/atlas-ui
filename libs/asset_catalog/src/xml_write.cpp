@@ -1,6 +1,7 @@
 /** @file @brief Deterministic XML serialization of a validated central asset catalog. */
 #include "catalog_limits.hpp"
 #include <atlas/assets/catalog.hpp>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <pugixml.hpp>
 #include <sstream>
 #include <stdexcept>

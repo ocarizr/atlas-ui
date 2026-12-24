@@ -1,5 +1,6 @@
 /** @file @brief One bounded attached frontier joins before coordinator-only ancestor reduction. */
 #include "layout_partition.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atomic>
 
 namespace atlas::ui::detail

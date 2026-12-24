@@ -1,5 +1,6 @@
 /** @file @brief Bounded public entry point for text layout and grayscale coverage. */
 #include "layout_backend.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 #include <stdexcept>
 

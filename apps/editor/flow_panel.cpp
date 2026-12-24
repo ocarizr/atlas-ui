@@ -2,6 +2,7 @@
 #include "flow_panel.hpp"
 #include "flow_values.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::editor
 {

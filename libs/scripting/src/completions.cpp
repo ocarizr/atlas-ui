@@ -1,6 +1,7 @@
 /** @file @brief Native worker completion transport and deterministic owner-phase acceptance. */
 #include "session_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <stdexcept>
 
 namespace atlas::scripting::detail

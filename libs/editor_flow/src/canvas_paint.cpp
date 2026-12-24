@@ -1,6 +1,7 @@
 /** @file @brief Clipped Atlas graph nodes and elbow connections reuse persistent tree storage. */
 #include "canvas_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::editor_flow

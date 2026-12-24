@@ -1,6 +1,7 @@
 /** @file @brief Owner lifecycle, transactional VM reload and explicit model frame boundaries. */
 #include "session_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <limits>
 #include <stdexcept>
 

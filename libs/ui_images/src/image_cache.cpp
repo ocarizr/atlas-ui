@@ -1,6 +1,7 @@
 /** @file @brief Nonblocking owner state transitions over streamer ready-job image requests. */
 #include "cache_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::ui_images

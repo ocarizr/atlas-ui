@@ -1,6 +1,7 @@
 /** @file @brief Atomic source saves and recovery checkpoint ownership. */
 #include "document_workspace.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::editor
 {

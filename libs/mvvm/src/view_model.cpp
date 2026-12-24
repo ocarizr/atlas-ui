@@ -1,6 +1,7 @@
 /** @file @brief Instance construction, typed direct reads and explicit frame/recovery lifecycle. */
 #include "runtime_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::mvvm
 {

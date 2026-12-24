@@ -1,6 +1,7 @@
 /** @file @brief Transactional workspace lifecycle and bounded recovery checkpoints. */
 #include "document_workspace.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cwctype>
 #include <limits>
 

@@ -1,6 +1,7 @@
 /** @file @brief Parent-first mapped layout and closed owner phases for composed Flow UI. */
 #include "flow_viewport_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::ui_content

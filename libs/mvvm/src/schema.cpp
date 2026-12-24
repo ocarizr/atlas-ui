@@ -1,6 +1,7 @@
 /** @file @brief Compile editor/generated definitions into immutable typed slot metadata. */
 #include "schema_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::mvvm
 {

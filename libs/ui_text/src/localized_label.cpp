@@ -1,4 +1,5 @@
 /** @file @brief Cleanup-safe localization bridge into native glyph and retained metric updates. */
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/ui_text/localized_label.hpp>
 #include <stdexcept>
 #include <thread>

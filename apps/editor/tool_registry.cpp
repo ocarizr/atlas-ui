@@ -1,6 +1,7 @@
 /** @file @brief Load typed tool catalogs without passing filesystem paths to Lua or UI. */
 #include "tool_registry.hpp"
 #include <array>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::editor
 {

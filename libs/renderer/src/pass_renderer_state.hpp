@@ -2,6 +2,7 @@
 #pragma once
 #include "pass_backend.hpp"
 #include "resource_store_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::renderer
 {

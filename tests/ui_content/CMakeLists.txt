@@ -1,13 +1,7 @@
-add_executable(atlas_ui_content_fixture_generator ../mvvm_content/generate_fixture.cpp)
-target_link_libraries(atlas_ui_content_fixture_generator PRIVATE atlas::mvvm_content)
-atlas_configure_target(atlas_ui_content_fixture_generator)
+include(../mvvm_content/fixture_generator.cmake)
 set(model_fixture "${CMAKE_CURRENT_SOURCE_DIR}/../mvvm_content/data/hud.xml")
 set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>/model.cpp")
-add_custom_command(OUTPUT "${generated}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>"
-    COMMAND $<TARGET_FILE:atlas_ui_content_fixture_generator> "${model_fixture}" "${generated}" make_ui_content_fixture
-    DEPENDS atlas_ui_content_fixture_generator "${model_fixture}"
-    VERBATIM)
+atlas_generate_model_fixture("${generated}" "${model_fixture}" make_ui_content_fixture)
 add_executable(atlas_ui_content_tests focus_navigation_tests.cpp xml_tests.cpp composition_tests.cpp composition_failure_tests.cpp
     animation_tests.cpp animation_transform_tests.cpp animation_transition_tests.cpp
     material_tests.cpp material_asset_tests.cpp event_action_tests.cpp flow_tests.cpp flow_runtime_tests.cpp

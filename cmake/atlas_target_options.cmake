@@ -43,6 +43,17 @@ else()
     set(atlas_force_guard -include "${atlas_rtti_guard}")
 endif()
 
+# In mixed directories, restore the inherited default only on targets still using it.
+# This avoids passing conflicting /EH options to MSVC and clang-cl.
+function(atlas_mixed_exception_directory)
+    if(MSVC AND CMAKE_CXX_FLAGS MATCHES "(^| )[/-]EHsc( |$)")
+        string(REGEX REPLACE "(^| )[/-]EHsc( |$)" " " flags "${CMAKE_CXX_FLAGS}")
+        set(CMAKE_CXX_FLAGS "${flags}" PARENT_SCOPE)
+        add_compile_options(
+            "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<BOOL:$<TARGET_PROPERTY:ATLAS_NO_EXCEPTIONS>>>>:/EHsc>")
+    endif()
+endfunction()
+
 # Leaf directories containing only converted targets can drop CMake's inherited MSVC
 # default without editing the cache or changing flags in sibling and vendor directories.
 function(atlas_exception_free_directory)

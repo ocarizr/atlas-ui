@@ -1,5 +1,6 @@
 /** @file @brief Compile bounded semantic tables and publish compatible owner selections. */
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/ui/palette.hpp>
 #include <cmath>
 #include <limits>

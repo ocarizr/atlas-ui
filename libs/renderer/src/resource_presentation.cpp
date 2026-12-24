@@ -1,5 +1,6 @@
 /** @file @brief Resource-to-surface presentation with fence-protected source ownership. */
 #include "resource_store_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::renderer
 {

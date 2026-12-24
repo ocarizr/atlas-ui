@@ -1,5 +1,6 @@
 /** @file @brief Safe cleanup and bounded serial callback delivery. */
 #include "input_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

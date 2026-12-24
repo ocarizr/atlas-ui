@@ -29,7 +29,13 @@ input_session::impl::impl(element_tree& source, input_limits policy,
 void input_session::impl::check() const
 {
     jobs::require_coordinator_thread();
-    if (owner != std::this_thread::get_id() || busy)
+    require_input_owner(owner == std::this_thread::get_id() && !busy);
+}
+
+/// @brief Both input and semantic ingress belong to the serial frame owner.
+void require_input_owner(bool permitted)
+{
+    if (!permitted)
     {
         throw std::logic_error("UI input requires its non-reentrant owner");
     }
@@ -49,7 +55,13 @@ void input_session::impl::idle() const
 void input_session::impl::open() const
 {
     check();
-    if (terminal || stats.closed || stats.failed)
+    require_open_input(!terminal && !stats.closed && !stats.failed);
+}
+
+/// @brief Retired input phases and channels cannot accept publication.
+void require_open_input(bool open)
+{
+    if (!open)
     {
         throw std::logic_error("UI input requires an open successful frame");
     }

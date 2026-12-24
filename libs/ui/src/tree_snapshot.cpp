@@ -1,5 +1,6 @@
 /** @file @brief Failure-safe copied inputs without worker access to the live registry. */
 #include "tree_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

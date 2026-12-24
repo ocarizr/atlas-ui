@@ -1,5 +1,6 @@
 /** @file @brief Read user preferences via the streamer; write with durable atomic replacement. */
 #include "theme_storage.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::editor
 {

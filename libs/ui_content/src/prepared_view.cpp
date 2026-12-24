@@ -3,6 +3,7 @@
 #include "material_validation.hpp"
 #include "prepared_binary.hpp"
 #include "storage.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/mvvm_content/document.hpp>
 #include <map>
 #include <ranges>

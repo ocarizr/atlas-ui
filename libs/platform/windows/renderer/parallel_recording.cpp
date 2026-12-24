@@ -1,5 +1,6 @@
 /** @file @brief Joined CPU recording and deterministic direct-queue submission. */
 #include "native_passes.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::renderer::detail
 {

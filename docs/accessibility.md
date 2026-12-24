@@ -16,20 +16,38 @@ read EnTT, call Lua, resolve localization, perform storage I/O or block a CPU jo
 Successful request admission means queued, not completed. The owner revalidates the target and
 state before executing it during the input phase.
 
+Use the default constructor for standard budgets. For custom budgets,
+`channel::create(limits, sinks)` returns a checked shared endpoint and rejects invalid limits
+before reserving any queue storage. The `channel_result<T>` alias carries either a value or
+a `channel_error`. Check validation, publication, request draining and shutdown before using
+their outcomes. Only notify the adapter after a successful publication or close.
+
 ```cpp
-auto channel = std::make_shared<atlas::accessibility::channel>();
+auto channel = std::make_shared<atlas::accessibility::channel>(diagnostics);
 atlas::accessibility_host::adapter host{window, channel, diagnostics};
-// Destroy host before window. Publish only when input has a successful open frame.
-const auto screen = host.coordinates();
-atlas::ui::accessibility_view view{screen.x, screen.y, screen.scale, active_modal};
-channel->publish(input.accessibility_nodes(view, resolve_accessible_text));
-const auto requests = channel->take_requests();
-input.process_accessibility(requests, active_modal);
-// Normal input processing also occurs in this frame, before tick/late_tick/end_frame.
-channel->publish(input.accessibility_nodes(view, resolve_accessible_text));
-host.notify();
+// Call once per open input frame. The first drain succeeds with no requests.
+const auto publish_frame = [&]() -> atlas::accessibility::channel_result<void> {
+    const auto requests = channel->take_requests();
+    if (const auto* error = requests.error_if()) {
+        return atlas::accessibility::channel_result<void>::failure(*error);
+    }
+    input.process_accessibility(*requests.value_if(), active_modal);
+    // Process normal input here before tick, late_tick and end_frame.
+    const auto screen = host.coordinates();
+    atlas::ui::accessibility_view view{screen.x, screen.y, screen.scale, active_modal};
+    return channel->publish(input.accessibility_nodes(view, resolve_accessible_text));
+};
+if (const auto frame = publish_frame(); frame.has_value()) {
+    host.notify();
+} else {
+    report_error(*frame.error_if());
+}
 // On owner shutdown, cancel pending requests and disconnect before releasing the window.
-channel->close();
+if (const auto closed = channel->close(); closed.has_value()) {
+    host.notify();
+} else {
+    report_error(*closed.error_if());
+}
 ```
 
 The application supplies the active modal subtree and client-to-screen transform. Refresh the
@@ -120,7 +138,10 @@ it does not eliminate the cost of owner capture itself.
 The channel bounds node count, total text bytes and pending requests. Full identities contain
 session, slot and generation. Removed/recycled nodes cannot reuse an old provider or queued
 request. Invalid hierarchy, malformed UTF-8, numeric geometry/ranges or publication budget
-failure preserve the prior snapshot. Retained snapshots own their strings and remain readable
+failure preserve the prior snapshot and pending requests. A non-owner publication, drain or
+close returns `wrong_thread` without changing the channel. Owner close is idempotent, clears
+the queue and rejects subsequent valid publications with `closed`. Draining a closed channel
+on its owner returns an empty batch. Retained snapshots own their strings and remain readable
 after owner disconnection; retained providers then report element unavailable.
 
 Virtualized lists expose their realized semantic nodes. The adapter does not allocate a widget

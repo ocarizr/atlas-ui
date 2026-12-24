@@ -1,6 +1,7 @@
 /** @file @brief Atomic namespaced registry publication and immutable Lua source generations. */
 #include "domain_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <limits>
 
 namespace atlas::scripting

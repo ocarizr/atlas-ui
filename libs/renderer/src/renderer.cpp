@@ -1,5 +1,6 @@
 /** @file @brief Generic renderer contracts and ownership. */
 #include "renderer_backend.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/renderer/renderer.hpp>
 #include <atomic>
 #include <cmath>

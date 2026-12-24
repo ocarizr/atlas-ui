@@ -1,5 +1,6 @@
 /** @file @brief Authored UI owner access and explicit model/behavior frame coordination. */
 #include "instance_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui_content
 {

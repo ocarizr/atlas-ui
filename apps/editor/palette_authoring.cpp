@@ -1,6 +1,7 @@
 /** @file @brief Owner-only project palette drafts preserve accepted state on validation failure. */
 #include "palette_authoring.hpp"
 #include "editor_theme.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::editor
 {

@@ -1,5 +1,6 @@
 /** @file @brief Owner-thread UI event/action mapping with prevalidated constant protocols. */
 #include "binding_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/ui_mvvm/action_handler.hpp>
 #include <stdexcept>
 

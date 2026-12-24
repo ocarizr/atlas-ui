@@ -1,6 +1,7 @@
 /** @file @brief Joined numeric phases over independent dirty roots on the shared pool. */
 #include "layout_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

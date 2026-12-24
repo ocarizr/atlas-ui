@@ -1,5 +1,6 @@
 /** @file @brief Public resource operations and bounded fence-based reclamation. */
 #include "resource_store_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <bit>
 
 namespace atlas::renderer

@@ -1,6 +1,7 @@
 /** @file @brief Copy-on-write publication of bounded, already prepared authoring output. */
 #include "asset_repository.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <exception>
 
 namespace atlas::editor

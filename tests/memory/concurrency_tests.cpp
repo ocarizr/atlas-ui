@@ -1,76 +1,91 @@
-/** @file @brief Concurrent allocation and cross-thread release contracts for shared PMR resources.
- */
+/** @file @brief Concurrent allocation and cross-thread release contracts for shared resources. */
 #include <algorithm>
 #include <array>
 #include <atlas/memory/memory_resource.hpp>
-#include <barrier>
-#include <future>
+#include <chrono>
+#include <condition_variable>
 #include <gtest/gtest.h>
+#include <mutex>
+#include <optional>
 #include <thread>
+#include <utility>
 
 namespace atlas::memory::tests
 {
 /// @brief Each caller can allocate concurrently without requiring user-managed thread heaps.
 TEST(memory_concurrency_tests, shares_resource_across_concurrent_owners)
 {
-    const auto resource = make_resource({true});
-    std::barrier start{4};
-    std::array<std::jthread, 4> workers;
-    std::size_t started{0};
-    try
+    memory_resource resource{{true}};
+    std::mutex mutex;
+    std::condition_variable_any start;
+    constexpr std::size_t worker_count = 4;
+    std::size_t started = 0;
+    std::array<bool, worker_count> ready{};
+    const auto work = [&](std::stop_token stop, std::size_t worker)
     {
-        for (std::size_t worker = 0; worker < workers.size(); ++worker)
         {
-            workers[worker] = std::jthread{[&, worker]
-                                           {
-                                               start.arrive_and_wait();
-                                               for (std::size_t index = 0; index < 1000; ++index)
-                                               {
-                                                   const auto size = 64 + (index + worker) % 512;
-                                                   auto* pointer = resource->allocate(size, 64);
-                                                   std::fill_n(static_cast<std::byte*>(pointer),
-                                                               size, std::byte{0x25});
-                                                   resource->deallocate(pointer, size, 64);
-                                               }
-                                           }};
+            std::unique_lock lock{mutex};
             ++started;
+            start.notify_all();
+            ready[worker] = start.wait_for(lock, std::move(stop), std::chrono::seconds{5},
+                                           [&]
+                                           {
+                                               return started == worker_count;
+                                           });
+            if (!ready[worker])
+            {
+                return;
+            }
         }
-    }
-    catch (...)
-    {
-        for (std::size_t missing = started; missing < workers.size(); ++missing)
+        for (std::size_t index = 0; index < 1000; ++index)
         {
-            start.arrive_and_drop();
+            const auto size = 64 + (index + worker) % 512;
+            auto attempt = resource.try_allocate(size, 64);
+            if (!attempt.has_value())
+            {
+                return;
+            }
+
+            std::ranges::fill(attempt.value_if()->bytes(), std::byte{0x25});
         }
+    };
 
-        throw;
-    }
-
-    for (auto& worker : workers)
+    std::array<std::jthread, worker_count> workers;
+    for (std::size_t worker = 0; worker < workers.size(); ++worker)
     {
-        worker.join();
+        workers[worker] = std::jthread{work, worker};
     }
 
-    const auto report = resource->statistics();
+    for (std::size_t worker = 0; worker < workers.size(); ++worker)
+    {
+        workers[worker].join();
+        EXPECT_TRUE(ready[worker]) << "Worker " << worker << " timed out at the start gate";
+    }
+
+    const auto report = resource.statistics();
     EXPECT_EQ(report.allocation_calls, 4000);
     EXPECT_EQ(report.deallocation_calls, 4000);
     EXPECT_EQ(report.live_requested_bytes, 0);
 }
 
-/// @brief Ownership can cross threads without freeing through a different allocator.
+/// @brief Joining publishes ownership to the coordinator, which releases through the same resource.
 TEST(memory_concurrency_tests, releases_worker_allocation_on_coordinator)
 {
-    const auto resource = make_resource({true});
-    std::promise<void*> ready;
-    auto future = ready.get_future();
+    memory_resource resource{{true}};
+    std::optional<allocation> storage;
     std::jthread worker{[&]
                         {
-                            ready.set_value(resource->allocate(4096, 256));
+                            auto attempt = resource.try_allocate(4096, 256);
+                            if (auto* owned = attempt.value_if())
+                            {
+                                storage.emplace(std::move(*owned));
+                            }
                         }};
-    auto* pointer = future.get();
     worker.join();
-    EXPECT_EQ(resource->statistics().live_requested_bytes, 4096);
-    resource->deallocate(pointer, 4096, 256);
-    EXPECT_EQ(resource->statistics().live_requested_bytes, 0);
+    ASSERT_TRUE(storage.has_value());
+    EXPECT_EQ(resource.statistics().live_requested_bytes, 4096);
+    storage.reset();
+    EXPECT_EQ(resource.statistics().live_requested_bytes, 0);
+    EXPECT_EQ(resource.statistics().deallocation_calls, 1U);
 }
 } // namespace atlas::memory::tests

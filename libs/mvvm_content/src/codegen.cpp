@@ -1,6 +1,7 @@
 /** @file @brief Generate native factories that share the validated runtime layout without XML
  * parsing. */
 #include "content_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <bit>
 #include <limits>
 #include <stdexcept>

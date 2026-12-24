@@ -1,6 +1,7 @@
 /** @file @brief Preserve bounded submenu identities and focus without retaining hidden views. */
 #include "flow_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui_content
 {

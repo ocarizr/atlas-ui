@@ -1,5 +1,6 @@
 /** @file @brief Exclusive render-thread handler execution and original-failure propagation. */
 #include "loop_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::render_host::detail
 {

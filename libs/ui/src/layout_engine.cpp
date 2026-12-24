@@ -1,5 +1,6 @@
 /** @file @brief Owner-thread layout lifecycle, cancellation and atomic live publication. */
 #include "layout_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/jobs/execution.hpp>
 #include <atlas/ui/element_tree.hpp>
 

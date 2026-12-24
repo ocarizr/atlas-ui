@@ -43,8 +43,7 @@ class virtual_walkthrough
         }
 
         atlas::window::window window{{"Atlas Virtual List Walkthrough", 720, 540}};
-        const auto channel =
-            std::make_shared<atlas::accessibility::channel>(atlas::accessibility::limits{}, sinks);
+        const auto channel = std::make_shared<atlas::accessibility::channel>(sinks);
         atlas::accessibility_host::adapter host{window, channel, sinks};
         bool closed = false;
         while (!window.poll_events().close_requested && !closed)
@@ -64,12 +63,20 @@ class virtual_walkthrough
             window.wait_for_events(16);
         }
 
-        channel->close();
-        host.notify();
+        const auto disconnected = channel->close();
+        if (disconnected.has_value())
+        {
+            host.notify();
+        }
+        else
+        {
+            std::cerr << "Accessibility shutdown requires the channel owner.\n";
+        }
+
         list_->detach();
         input_.shutdown(++frame_);
         tree_.apply(tree_.commands().seal());
-        return 0;
+        return disconnected.has_value() ? 0 : 1;
     }
 
   private:

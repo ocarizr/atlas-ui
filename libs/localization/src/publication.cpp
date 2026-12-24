@@ -1,6 +1,7 @@
 /** @file @brief Atomic owner publication and deterministic cancellation-aware notifications. */
 #include "state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <limits>
 #include <stdexcept>
 

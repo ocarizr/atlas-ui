@@ -2,6 +2,7 @@
 #include "command_state.hpp"
 #include <algorithm>
 #include <array>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cstdio>
 #include <tuple>
 

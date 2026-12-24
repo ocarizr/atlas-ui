@@ -12,7 +12,7 @@ TEST_F(native_accessibility_test, TabsPermitTransientEmptySelection)
     button.kind = accessibility::role::tab;
     button.invoke = false;
     button.select = true;
-    channel->publish({group, button});
+    ASSERT_TRUE(channel->publish({group, button}).has_value());
     Microsoft::WRL::ComPtr<detail::provider> tabs;
     tabs.Attach(new detail::provider{endpoint, group.id});
     BOOL required = TRUE;
@@ -32,11 +32,13 @@ TEST_F(native_accessibility_test, TabsPermitTransientEmptySelection)
     EXPECT_EQ(SafeArrayGetUBound(selection, 1, &upper), S_OK);
     EXPECT_EQ(upper, -1);
     button.selected = true;
-    channel->publish({group, button});
+    ASSERT_TRUE(channel->publish({group, button}).has_value());
     required = TRUE;
     ASSERT_EQ(tabs->get_IsSelectionRequired(&required), S_OK);
     EXPECT_FALSE(required);
-    EXPECT_TRUE(channel->take_requests().empty());
+    const auto pending = channel->take_requests();
+    ASSERT_TRUE(pending.has_value());
+    EXPECT_TRUE(pending.value_if()->empty());
 }
 
 /// @brief Tabs expose selection instead of Invoke and return retained selected-child interfaces.
@@ -48,7 +50,7 @@ TEST_F(native_accessibility_test, TabsExposeSingleSelectionWithoutInvoke)
     button.invoke = false;
     button.select = true;
     button.selected = true;
-    channel->publish({group, button});
+    ASSERT_TRUE(channel->publish({group, button}).has_value());
     Microsoft::WRL::ComPtr<detail::provider> root;
     root.Attach(new detail::provider{endpoint, group.id});
     SAFEARRAY* selected = nullptr;
@@ -70,8 +72,9 @@ TEST_F(native_accessibility_test, TabsExposeSingleSelectionWithoutInvoke)
     EXPECT_EQ(pattern.Get(), nullptr);
     EXPECT_EQ(tab->Select(), S_OK);
     const auto requests = channel->take_requests();
-    ASSERT_EQ(requests.size(), 1);
-    EXPECT_EQ(requests.front().operation, accessibility::action::select);
+    ASSERT_TRUE(requests.has_value());
+    ASSERT_EQ(requests.value_if()->size(), 1);
+    EXPECT_EQ(requests.value_if()->front().operation, accessibility::action::select);
 }
 
 /// @brief Checking changes stay on the owner; the reader receives the published checked state.
@@ -79,14 +82,16 @@ TEST_F(native_accessibility_test, CheckboxToggleQueuesItsAuthoredAction)
 {
     button.kind = accessibility::role::checkbox;
     button.checked = true;
-    channel->publish({button});
+    ASSERT_TRUE(channel->publish({button}).has_value());
     Microsoft::WRL::ComPtr<detail::provider> control;
     control.Attach(new detail::provider{endpoint, button.id});
     ToggleState state = ToggleState_Off;
     EXPECT_EQ(control->get_ToggleState(&state), S_OK);
     EXPECT_EQ(state, ToggleState_On);
     EXPECT_EQ(control->Toggle(), S_OK);
-    EXPECT_EQ(channel->take_requests().size(), 1);
+    const auto admitted = channel->take_requests();
+    ASSERT_TRUE(admitted.has_value());
+    EXPECT_EQ(admitted.value_if()->size(), 1);
 }
 
 /// @brief Read-only numeric values report bounds but reject mutation without enqueuing work.
@@ -96,7 +101,7 @@ TEST_F(native_accessibility_test, NumericRangeReportsReadOnlyValueAndRejectsWrit
     button.invoke = false;
     button.number = 5;
     button.maximum = 10;
-    channel->publish({button});
+    ASSERT_TRUE(channel->publish({button}).has_value());
     Microsoft::WRL::ComPtr<detail::provider> control;
     control.Attach(new detail::provider{endpoint, button.id});
     double value = 0;
@@ -108,6 +113,8 @@ TEST_F(native_accessibility_test, NumericRangeReportsReadOnlyValueAndRejectsWrit
     EXPECT_EQ(control->get_IsReadOnly(&read_only), S_OK);
     EXPECT_TRUE(read_only);
     EXPECT_EQ(control->SetValue(6.0), UIA_E_INVALIDOPERATION);
-    EXPECT_TRUE(channel->take_requests().empty());
+    const auto pending = channel->take_requests();
+    ASSERT_TRUE(pending.has_value());
+    EXPECT_TRUE(pending.value_if()->empty());
 }
 } // namespace atlas::accessibility_host::tests

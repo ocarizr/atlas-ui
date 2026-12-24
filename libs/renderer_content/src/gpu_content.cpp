@@ -1,5 +1,6 @@
 /** @file @brief Fenced texture ownership and exact-description pipeline reuse. */
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/renderer_content/gpu_content.hpp>
 
 namespace atlas::renderer_content

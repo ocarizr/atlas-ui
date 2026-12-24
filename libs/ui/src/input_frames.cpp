@@ -1,6 +1,7 @@
 /** @file @brief Increasing input frames and ordered serial event/work boundaries. */
 #include "drag_metadata.hpp"
 #include "input_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::ui

@@ -1,23 +1,33 @@
 /** @file @brief Build-time fixture generator; filesystem access belongs to this test tool only. */
 #include <atlas/mvvm_content/document.hpp>
+#include <cstdio>
 #include <fstream>
-#include <iostream>
 #include <iterator>
+
+namespace
+{
+/// @brief Return a failing process status even when reporting the error fails.
+int reject(const char* message) noexcept
+{
+    std::fprintf(stderr, "%s\n", message);
+    return 1;
+}
+} // namespace
 
 /// @brief Generate a real compiled test factory from the checked-in XML fixture.
 int main(int argc, char** argv)
 {
+    if (argc != 3 && argc != 4)
+    {
+        return reject("expected XML input and generated C++ output");
+    }
+
     try
     {
-        if (argc != 3 && argc != 4)
-        {
-            throw std::invalid_argument("expected XML input and generated C++ output");
-        }
-
         std::ifstream input{argv[1], std::ios::binary};
         if (!input)
         {
-            throw std::runtime_error("cannot read XML fixture");
+            return reject("cannot read XML fixture");
         }
 
         const std::string xml{std::istreambuf_iterator<char>{input},
@@ -26,28 +36,20 @@ int main(int argc, char** argv)
             atlas::mvvm_content::parse_xml(xml), argc == 4 ? argv[3] : "make_fixture");
         std::ofstream output{argv[2], std::ios::binary};
         output << source;
+        output.close();
         if (!output)
         {
-            throw std::runtime_error("cannot write generated fixture");
+            return reject("cannot write generated fixture");
         }
 
         return 0;
     }
     catch (const std::exception& error)
     {
-        try
-        {
-            std::cerr << error.what() << '\n';
-        }
-        catch (...)
-        {
-            return 1;
-        }
-
-        return 1;
+        return reject(error.what());
     }
     catch (...)
     {
-        return 1;
+        return reject("cannot generate XML fixture");
     }
 }

@@ -3,7 +3,10 @@
  * @brief Reusable semantic snapshots and bounded asynchronous assistive requests.
  */
 #pragma once
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
+#include <atlas/result/result.hpp>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
@@ -95,6 +98,25 @@ struct limits
     std::size_t max_requests = 256;         ///< Pending action queue capacity.
 };
 
+/// @brief Recoverable failures of channel creation, validation and owner operations.
+enum class channel_error : std::uint8_t
+{
+    invalid_limits,     ///< A configured budget falls outside the supported interval.
+    wrong_thread,       ///< Only the creating thread may publish, drain or close.
+    closed,             ///< Publication attempted after disconnection.
+    node_limit,         ///< Too many entries in the publication.
+    text_limit,         ///< Combined text payload exceeds the byte budget.
+    duplicate_identity, ///< The same identity occurs more than once.
+    invalid_hierarchy,  ///< Invalid identity, role or parent order.
+    invalid_bounds,     ///< Invalid screen bounds or clipping rectangle.
+    invalid_range,      ///< Non-finite or inconsistent numeric range.
+    invalid_text,       ///< Malformed UTF-8 or embedded NUL.
+    invalid_focus       ///< Focus is ambiguous, disabled or unsupported.
+};
+
+/// @brief Checked outcome of a semantic operation.
+template <class T> using channel_result = atlas::result<T, channel_error>;
+
 /// @brief Owned immutable version safe for concurrent native queries.
 class snapshot
 {
@@ -110,20 +132,29 @@ class snapshot
 class channel
 {
   public:
-    explicit channel(limits bounds = {}, diagnostics::services sinks = {}); ///< Validate budgets.
+    explicit channel(diagnostics::services sinks = {}); ///< Use the default budgets.
+    /// @brief Validate custom budgets before allocating the endpoint or its queue.
+    [[nodiscard]] static channel_result<std::shared_ptr<channel>>
+    create(limits bounds, diagnostics::services sinks = {});
     ~channel();                                  ///< Disconnect native clients; no callbacks.
     channel(const channel&) = delete;            ///< One publication owner.
     channel& operator=(const channel&) = delete; ///< One publication owner.
-    void publish(std::vector<node> nodes);       ///< Validate then atomically replace current view.
+    /// @brief Atomically replace the current view. Rejection preserves pending requests.
+    [[nodiscard]] channel_result<void> publish(std::vector<node> nodes);
     std::shared_ptr<const snapshot> read() const; ///< Any-thread immutable observation.
     bool request(accessibility::request value); ///< Any-thread bounded admission; false if invalid.
-    std::vector<accessibility::request> take_requests(); ///< Owner drain revalidates latest state.
-    void close(); ///< Owner disconnect cancels queued work and rejects future publication.
+    /// @brief Revalidate and drain on the owner. Wrong-thread attempts preserve the queue.
+    [[nodiscard]] channel_result<std::vector<accessibility::request>> take_requests();
+    /// @brief Idempotent owner disconnect cancels queued work and rejects future publication.
+    [[nodiscard]] channel_result<void> close();
+
   private:
+    channel(limits bounds, diagnostics::services sinks); ///< Known valid budgets.
     class impl;                  ///< Synchronization, limits and owner identity.
     std::unique_ptr<impl> impl_; ///< No platform dependencies.
 };
 
-void validate(std::span<const node> nodes, limits bounds); ///< Hierarchy, numeric and text checks.
+/// @brief Check hierarchy, numeric data, text and focus against the supplied budgets.
+[[nodiscard]] channel_result<void> validate(std::span<const node> nodes, limits bounds);
 bool supports(const node& source, action operation) noexcept; ///< State-aware capability check.
 } // namespace atlas::accessibility

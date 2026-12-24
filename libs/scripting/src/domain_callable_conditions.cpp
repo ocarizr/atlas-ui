@@ -1,5 +1,6 @@
 /** @file @brief Preflight every branch before evaluating deterministic bounded AND/NOT groups. */
 #include "domain_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::scripting
 {

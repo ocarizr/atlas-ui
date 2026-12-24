@@ -4,6 +4,7 @@
 #include <CommCtrl.h>
 #include <algorithm>
 #include <atlas/accessibility_host/adapter.hpp>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <map>
 #include <thread>
 #include <tuple>

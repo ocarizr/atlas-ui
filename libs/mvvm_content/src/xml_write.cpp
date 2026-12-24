@@ -1,5 +1,6 @@
 /** @file @brief Canonical editor serialization without filesystem ownership. */
 #include "content_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <stdexcept>
 
 namespace atlas::mvvm_content

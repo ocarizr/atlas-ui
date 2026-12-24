@@ -3,7 +3,7 @@
  * @brief Portable validated string tables and cardinal plural categories.
  */
 #pragma once
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/localization/definition.hpp>
 #include <functional>
 #include <string_view>

@@ -2,6 +2,7 @@
 #include "editor_graphics.hpp"
 #include "drag_feedback.hpp"
 #include "panels.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/renderer_content/images.hpp>
 
 namespace atlas::editor

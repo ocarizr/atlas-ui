@@ -3,6 +3,7 @@
 #include "owner_scope.hpp"
 #include "preview_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::editor_flow
 {

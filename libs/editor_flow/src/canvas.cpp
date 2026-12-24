@@ -1,6 +1,7 @@
 /** @file @brief Standard Atlas input capture drives bounded graph gestures after dispatch. */
 #include "canvas_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <ranges>
 #include <utility>
 

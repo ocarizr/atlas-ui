@@ -62,6 +62,39 @@ TEST_P(instrumentation_logging_test, preserves_exception_with_optional_capture_d
 
 INSTANTIATE_TEST_SUITE_P(outputs, instrumentation_logging_test, ::testing::Bool());
 
+/// @brief Explicit failure records one error even when marked twice and without unwinding.
+TEST(instrumentation_tests, records_explicit_failure_once)
+{
+    auto output = std::make_shared<instrumentation_output>();
+    logging_options options;
+    options.asynchronous = false;
+    const auto log = std::make_shared<logger>(options, output);
+    services destinations{log, {}};
+    {
+        operation_measurement measured{destinations, {"checked.operation", "test.cpu"}};
+        measured.fail();
+        measured.fail();
+    }
+    const auto position = output->text.find("checked.operation");
+    ASSERT_NE(position, std::string::npos);
+    EXPECT_EQ(output->text.find("checked.operation", position + 1), std::string::npos);
+    EXPECT_EQ(log->statistics().errors, 0U);
+}
+
+/// @brief A checked failure reaches the trace only when profiling is compiled in.
+TEST(instrumentation_tests, records_explicit_failure_in_enabled_trace)
+{
+    services destinations{{}, std::make_shared<profiler>()};
+    {
+        operation_measurement measured{destinations, {"checked.operation", "test.cpu"}};
+        measured.fail();
+    }
+    std::ostringstream trace;
+    destinations.profile->write_chrome_trace(trace);
+    EXPECT_EQ(trace.str().find("failed") != std::string::npos, instrumentation_enabled);
+    EXPECT_EQ(destinations.profile->statistics().recorded, instrumentation_enabled ? 1U : 0U);
+}
+
 /// @brief Enabled probes retain labeled CPU intervals; disabled probes produce no events.
 TEST(instrumentation_tests, respects_build_policy_and_explicit_destination)
 {

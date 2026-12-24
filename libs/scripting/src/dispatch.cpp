@@ -1,6 +1,7 @@
 /** @file @brief Protected owner dispatch commits producer demands only after successful Lua return.
  */
 #include "session_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <optional>
 #include <stdexcept>
 

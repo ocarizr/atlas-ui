@@ -1,6 +1,7 @@
 /** @file @brief Generation-bound event/condition bridges resolved privately before publication. */
 #include "preview_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::editor_flow
 {

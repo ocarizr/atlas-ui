@@ -1,6 +1,7 @@
 /** @file @brief Typed explicit-frame ingress between independent coordinator-owned domains. */
 #include "domain_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <stdexcept>
 
 namespace atlas::scripting

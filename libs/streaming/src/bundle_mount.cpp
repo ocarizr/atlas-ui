@@ -1,6 +1,7 @@
 /** @file @brief Validate authorized file generations before publishing a package catalog. */
 #include "bundle_manifest.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/jobs/execution.hpp>
 #include <atlas/streaming/bootstrap.hpp>
 

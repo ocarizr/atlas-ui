@@ -61,6 +61,7 @@ void render_frames(window::window& window, editor_view& view, editor_frames::loo
 
             const auto input = window.take_input();
             view.accessibility_coordinates(accessible.coordinates());
+            bool published = true;
             if (!state.minimized && state.width != 0 && state.height != 0)
             {
                 if (loop.try_submit({frame, state, view.snapshot(state, input.values())}))
@@ -68,12 +69,17 @@ void render_frames(window::window& window, editor_view& view, editor_frames::loo
                     ++frame;
                 }
             }
-            else if (!accessible.source()->read()->nodes().empty())
+            else if (const auto previous = accessible.source()->read();
+                     !previous || !previous->nodes().empty())
             {
-                accessible.source()->publish({});
+                // Hiding a window replaces its publication without draining owner input.
+                published = accessible.source()->publish({}).has_value();
             }
 
-            accessible.notify();
+            if (published)
+            {
+                accessible.notify();
+            }
 
             window.wait_for_events(state.minimized ? 16U : 1U);
             if (smoke && watchdog.expired(std::chrono::steady_clock::now(),

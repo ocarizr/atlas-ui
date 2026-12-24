@@ -2,6 +2,7 @@
  * @brief Ready-job dispatch, exact retirement and persistent disk acquisition.
  */
 #include "streamer_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <ios>
 #include <limits>
 #include <stdexcept>

@@ -4,7 +4,7 @@
  */
 
 #pragma once
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 #include <atlas/jobs/job_system.hpp>
 

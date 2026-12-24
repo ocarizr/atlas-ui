@@ -1,6 +1,7 @@
 /** @file @brief Bounded upload admission and fence-safe reclamation of unwanted image owners. */
 #include "residency_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui_images
 {

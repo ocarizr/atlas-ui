@@ -1,6 +1,7 @@
 /** @file @brief Validate mount routes and forward stamped typed reads to the existing streamer. */
 #include "bundle_routes.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/jobs/execution.hpp>
 #include <atomic>
 #include <limits>

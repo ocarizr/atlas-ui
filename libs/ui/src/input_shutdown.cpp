@@ -1,5 +1,6 @@
 /** @file @brief Best-effort terminal lifecycle, preserving the first cleanup failure. */
 #include "input_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

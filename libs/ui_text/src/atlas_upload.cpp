@@ -1,5 +1,6 @@
 /** @file @brief Upload immutable atlas pages and retire them through resource-store fences. */
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/ui_text/paint.hpp>
 #include <limits>
 

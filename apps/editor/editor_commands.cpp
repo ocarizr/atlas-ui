@@ -1,6 +1,7 @@
 /** @file @brief Document commands and timed checkpointing outside UI dispatch. */
 #include "document_file.hpp"
 #include "editor_view_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::editor
 {

@@ -3,6 +3,7 @@
 #include "animation_values.hpp"
 #include "instance_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 #include <set>
 #include <utility>

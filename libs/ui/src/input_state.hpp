@@ -9,6 +9,13 @@
 
 namespace atlas::ui
 {
+/// @brief Preserve the UI input failure contract for the owner and semantic frame bridge.
+void require_input_owner(bool permitted);
+/// @brief Reject a closed input or semantic publication phase.
+void require_open_input(bool open);
+/// @brief Translate a checked semantic rejection at the existing UI boundary.
+void require_accessibility(const accessibility::channel_result<void>& outcome);
+
 struct input_lifetime
 {
     input_session* owner = nullptr; ///< Zeroed before the input owner is destroyed.
@@ -35,8 +42,10 @@ class input_session::impl
     impl(element_tree& tree, input_limits limits, std::shared_ptr<std::pmr::memory_resource> memory,
          diagnostics::services destinations);
     ///< Reserve bounded bindings without acquiring another scheduler.
-    void check() const;   ///< Owner check precedes mutable observation.
-    void idle() const;    ///< Configuration only between frames or before the first frame.
+    void check() const; ///< Owner check precedes mutable observation.
+    void idle() const;  ///< Configuration only between frames or before the first frame.
+    /// @brief Admit a descriptor after the owner and live target checks.
+    void set_accessibility(element_handle target, accessible_element value);
     void open() const;    ///< Require an admitted successful nonterminal frame.
     void fail() noexcept; ///< Preserve original failure and discard only unsealed commands.
     input_binding* find(element_handle target);             ///< Exact generation/session identity.
