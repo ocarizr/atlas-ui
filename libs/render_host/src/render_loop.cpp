@@ -1,6 +1,7 @@
 /** @file @brief Persistent application coordinator and bounded snapshot admission. */
 #include "loop_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::render_host::detail
 {

@@ -1,5 +1,6 @@
 /** @file @brief Sparse validated scrollbar links stay outside the controlled content subtree. */
 #include "tree_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

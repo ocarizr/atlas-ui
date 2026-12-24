@@ -4,6 +4,7 @@
 #include "asset_reader.hpp"
 #include "streamer_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <stdexcept>
 
 namespace atlas::streaming::detail

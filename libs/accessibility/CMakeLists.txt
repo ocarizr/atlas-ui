@@ -1,7 +1,12 @@
+atlas_exception_free_directory()
 add_library(atlas_accessibility STATIC src/channel.cpp src/validation.cpp)
 add_library(atlas::accessibility ALIAS atlas_accessibility)
 target_include_directories(atlas_accessibility PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 target_compile_features(atlas_accessibility PUBLIC cxx_std_20)
-target_link_libraries(atlas_accessibility PUBLIC atlas::diagnostics)
+target_link_libraries(atlas_accessibility PUBLIC atlas::diagnostics atlas::result)
 atlas_configure_target(atlas_accessibility)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    # The MSVC chrono implementation instantiates handlers even for clock-only consumers.
+    target_compile_definitions(atlas_accessibility PRIVATE _HAS_EXCEPTIONS=0)
+endif()
 atlas_export_library(atlas_accessibility accessibility accessibility)

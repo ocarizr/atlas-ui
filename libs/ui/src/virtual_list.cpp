@@ -1,5 +1,6 @@
 /** @file @brief Owner-affine bounded list API and explicit lifetime boundaries. */
 #include "virtual_list_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::ui

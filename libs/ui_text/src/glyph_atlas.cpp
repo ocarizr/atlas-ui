@@ -1,5 +1,6 @@
 /** @file @brief Deterministic shelf packing and mask deduplication across UI labels. */
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/ui_text/glyph_atlas.hpp>
 #include <cmath>
 #include <map>

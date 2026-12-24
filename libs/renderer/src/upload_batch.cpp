@@ -1,5 +1,6 @@
 /** @file @brief Validate complete upload batches before publishing any resource state. */
 #include "resource_store_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::renderer
 {

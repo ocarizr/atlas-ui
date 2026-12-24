@@ -1,5 +1,6 @@
 /** @file @brief Transactional owner invocation and bounded native/Lua predicate execution. */
 #include "domain_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <limits>
 
 namespace atlas::scripting

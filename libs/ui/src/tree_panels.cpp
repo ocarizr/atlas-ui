@@ -3,6 +3,7 @@
 #include "grid_validation.hpp"
 #include "stack_validation.hpp"
 #include "tree_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

@@ -2,6 +2,7 @@
 #include "catalog_limits.hpp"
 #include <algorithm>
 #include <atlas/assets/catalog.hpp>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <set>
 #include <stdexcept>
 

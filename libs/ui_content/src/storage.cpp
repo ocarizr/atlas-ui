@@ -2,6 +2,7 @@
 #include "storage.hpp"
 #include "document_validation.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/jobs/execution.hpp>
 
 namespace atlas::ui_content::detail

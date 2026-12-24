@@ -1,5 +1,6 @@
 /** @file @brief Render-thread UI consumer with bounded streamed-image residency. */
 #pragma once
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/ui_images/image_renderer.hpp>
 
 namespace atlas::application

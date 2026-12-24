@@ -1,5 +1,6 @@
 /** @file @brief Monotonic, bounded owner dispatch with deferred mapping activation. */
 #include "input_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::input

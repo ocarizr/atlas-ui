@@ -16,6 +16,12 @@ def configuration():
     return read_yaml(".ci/components.yaml")
 
 
+def test_accessibility_imports_result_for_checked_publications(configuration):
+    """Build channel consumers against both public prerequisites."""
+    plan = plan_components(configuration, {"accessibility"})
+    assert plan["prerequisites"]["accessibility"] == ["diagnostics", "result"]
+
+
 def test_asset_crypto_restores_the_result_kit(configuration):
     """The public cipher API needs the installed result headers in isolated builds."""
     plan = plan_components(configuration, {"asset-crypto"})
@@ -160,6 +166,8 @@ def test_result_selects_jobs_graphics_and_other_consumers(configuration):
     } <= job_consumers
     assert affected == job_consumers | {
         "result",
+        "accessibility",
+        "accessibility-host",
         "asset-crypto",
         "localization",
         "memory",

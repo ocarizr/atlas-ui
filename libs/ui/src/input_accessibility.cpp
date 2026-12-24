@@ -1,8 +1,17 @@
 /** @file @brief Sparse owner semantic configuration and revalidated action delivery. */
 #include "input_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {
+namespace
+{
+/// @brief Check admission and semantic publication against the same UI constraints.
+void require_accessibility_target(bool valid);
+/// @brief Reject exhausted metadata or publication storage.
+void require_accessibility_capacity(bool available);
+} // namespace
+
 /// @brief Reuse the independent semantic validator for bounded UTF-8 and role checking.
 void validate_accessibility(const accessible_element& source)
 {
@@ -29,11 +38,11 @@ void validate_accessibility(const accessible_element& source)
     }
 
     const std::array values{value};
-    accessibility::validate(values, {});
+    require_accessibility(accessibility::validate(values, {}));
     for (const auto& key : {source.name_key, source.description_key})
     {
         const std::array keys{accessibility::node{{0, 1, 1}, {}, accessibility::role::text, key}};
-        accessibility::validate(keys, {});
+        require_accessibility(accessibility::validate(keys, {}));
     }
 
     if ((!source.name.empty() && !source.name_key.empty()) ||
@@ -47,41 +56,80 @@ void validate_accessibility(const accessible_element& source)
 void input_session::configure_accessibility(element_handle target, accessible_element value)
 {
     impl_->idle();
-    if (!impl_->tree.contains(target))
+    require_accessibility_target(impl_->tree.contains(target));
+    impl_->set_accessibility(target, std::move(value));
+}
+
+namespace
+{
+/// @brief A target must identify a valid semantic element.
+void require_accessibility_target(bool valid)
+{
+    if (!valid)
     {
         throw std::invalid_argument("invalid accessibility target");
     }
+}
 
+} // namespace
+
+/// @brief Replace an existing descriptor or admit a new one within the session budget.
+void input_session::impl::set_accessibility(element_handle target, accessible_element value)
+{
     validate_accessibility(value);
     if ((value.invoke_action || value.select_action) && value.name.empty() &&
         value.name_key.empty())
     {
-        diagnostics::write(impl_->destinations, diagnostics::log_level::warning, "ui.accessibility",
+        diagnostics::write(destinations, diagnostics::log_level::warning, "ui.accessibility",
                            "interactive element has no accessible name");
     }
 
-    std::erase_if(impl_->accessible,
+    std::erase_if(accessible,
                   [&](const auto& entry)
                   {
-                      return !impl_->tree.contains(entry.first);
+                      return !tree.contains(entry.first);
                   });
-    const auto found = std::ranges::lower_bound(impl_->accessible, target.index, {},
+    const auto found = std::ranges::lower_bound(accessible, target.index, {},
                                                 [](const auto& entry)
                                                 {
                                                     return entry.first.index;
                                                 });
-    if (found != impl_->accessible.end() && found->first == target)
+    if (found != accessible.end() && found->first == target)
     {
         found->second = std::move(value);
         return;
     }
 
-    if (impl_->accessible.size() == impl_->limits.max_nodes)
+    require_accessibility_capacity(accessible.size() < limits.max_nodes);
+    accessible.insert(found, std::pair{target, std::move(value)});
+}
+
+namespace
+{
+/// @brief Apply the same limit failure to active metadata and published entries.
+void require_accessibility_capacity(bool available)
+{
+    if (!available)
     {
         throw std::length_error("UI accessibility metadata limit exhausted");
     }
+}
 
-    impl_->accessible.insert(found, std::pair{target, std::move(value)});
+} // namespace
+
+/// @brief Preserve the existing UI boundary until the input session adopts checked results.
+void require_accessibility(const accessibility::channel_result<void>& outcome)
+{
+    using accessibility::channel_error;
+    if (const auto* reason = outcome.error_if())
+    {
+        require_input_owner(*reason != channel_error::wrong_thread);
+        require_open_input(*reason != channel_error::closed);
+        require_accessibility_capacity(*reason != channel_error::node_limit &&
+                                       *reason != channel_error::text_limit);
+    }
+
+    require_accessibility_target(outcome.has_value());
 }
 
 /// @brief Sorted sparse metadata needs no map allocation in the input/capture hot paths.

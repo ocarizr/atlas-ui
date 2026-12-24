@@ -25,7 +25,7 @@ class native_accessibility_test : public ::testing::Test
         endpoint->source = channel;
         button.focusable = true;
         button.invoke = true;
-        channel->publish({button});
+        ASSERT_TRUE(channel->publish({button}).has_value());
     } ///< Publish independently of any GPU or active user session.
 };
 

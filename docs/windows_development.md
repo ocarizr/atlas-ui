@@ -198,18 +198,26 @@ must pass the same compile checks. The supported Clang presets use clang-cl.
 
 ### Exception handling
 
-The catalog validation library, [asset crypto library and its tests](asset_bundle_encryption.md#c-consumer-migration),
-result tests and Windows API compatibility tests compile with exception
-handling disabled. Other targets still need
-migration. The full localization library, for example, still handles
-exceptions from parsing and observers. Keep recoverable failures explicit
-and verify cleanup before converting a target or adding `noexcept`.
+The following targets compile with exception handling disabled.
+
+- Catalog validation, [asset crypto](asset_bundle_encryption.md#c-consumer-migration)
+  and the [accessibility channel](accessibility.md#ownership-and-frame-integration).
+- Tests for result, Windows API compatibility, asset crypto, accessibility,
+  accessibility host, memory, vendor dependencies and IPC.
+- The [checked memory allocation benchmark](../libs/memory/README.md).
+
+The memory library still implements the standard throwing PMR interface.
+The interactive accessibility walkthrough, native adapter, XML fixture
+generator and benchmarks calling throwing APIs retain their failure handlers.
+Generated protocol sources keep their upstream compiler settings.
 
 In a leaf directory containing only converted Atlas targets, call
 `atlas_exception_free_directory()` before configuring the targets. This
-removes CMake's inherited `/EHsc` locally. For a mixed directory, pass
+removes CMake's inherited `/EHsc` locally. In a mixed directory, call
+`atlas_mixed_exception_directory()` before declaring targets and pass
 `NO_EXCEPTIONS` to `atlas_configure_target` or `atlas_configure_test` for
-one target. The private C++ option is `/EHs-c-` on MSVC and clang-cl or
+converted targets. The helper restores an inherited `/EHsc` only for
+targets that still need it. The private C++ option is `/EHs-c-` on MSVC and clang-cl or
 `-fno-exceptions` with a GNU-style driver. A forced header rejects
 `_CPPUNWIND`, `__EXCEPTIONS`, `__cpp_exceptions` and Clang's
 `cxx_exceptions` feature after all options have been applied.
@@ -232,12 +240,12 @@ cmake --build build/strict --config Debug
 ctest --test-dir build/strict -C Debug --no-tests=error --output-on-failure
 ```
 
-MSVC's GoogleTest message formatting instantiates stream handlers that
-trigger C4530 without unwinding. Only converted MSVC test targets use
-private `_HAS_EXCEPTIONS=0`. Libraries, generated IPC, vendor packages and
-installed consumers retain their own STL configuration. Keep such test
-boundaries narrow and check [dependency compatibility](dependency_compatibility.md)
-before extending them.
+MSVC's GoogleTest message formatting and chrono headers instantiate
+handlers that trigger C4530 without unwinding. The converted MSVC test
+harnesses, accessibility library and memory benchmark set `_HAS_EXCEPTIONS=0`
+privately. Generated IPC, vendor packages and installed consumers retain
+their own STL settings. Check [dependency compatibility](dependency_compatibility.md)
+before extending this policy.
 
 ### Configured inventory
 

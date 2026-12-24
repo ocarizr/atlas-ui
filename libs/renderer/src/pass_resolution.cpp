@@ -1,5 +1,6 @@
 /** @file @brief Whole-frame validation and prospective resource-state simulation. */
 #include "pass_renderer_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::renderer

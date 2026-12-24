@@ -1,6 +1,7 @@
 /** @file @brief Sparse grid placement lifetime and checked owner-thread edits. */
 #include "grid_validation.hpp"
 #include "tree_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

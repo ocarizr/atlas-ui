@@ -1,6 +1,7 @@
 /** @file @brief Aggregate all-host generation planning and allocation-free owner publication. */
 #include "generation_plan.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <limits>
 
 namespace atlas::ui_content

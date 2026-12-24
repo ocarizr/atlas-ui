@@ -1,6 +1,7 @@
 /** @file @brief Frame lifecycle, validation and owner-thread serial dispatch. */
 #include "frame_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

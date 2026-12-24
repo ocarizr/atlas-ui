@@ -19,7 +19,8 @@ heap is exposed or managed by consumers.
 `ATLAS_MEMORY_BACKEND` selects `auto`, `mimalloc` or `system`:
 
 - `auto` uses mimalloc in normal builds and the system backend with native ASan.
-- `system` uses `std::pmr::new_delete_resource` for comparison and sanitizer checks.
+- `system` uses `std::pmr::new_delete_resource` for PMR and paired aligned
+  nonthrowing allocation and delete for checked requests.
 - Explicit mimalloc with native ASan is rejected until that vendor/toolchain
   combination has a separately validated instrumentation contract.
 
@@ -62,6 +63,34 @@ pointer through its original resource with the original size/alignment. Resource
 compare equal only by identity. Never mix a PMR allocation with CRT `free`, raw
 `delete` or another resource's accounting. Empty allocations remain paired, and
 requests exceeding `PTRDIFF_MAX` fail with `std::bad_alloc` before backend admission.
+
+## Checked allocations
+
+For a single heap allocation that can fail, use `memory_resource::try_allocate`.
+It calls the configured backend directly and returns a move-only `allocation` or
+an `allocation_errc`. Both paths share the resource's optional counters with PMR.
+
+```cpp
+atlas::memory::memory_resource resource;
+auto attempt = resource.try_allocate(4096, 64);
+if (const auto* error = attempt.error_if())
+{
+    return outcome::failure(*error);
+}
+auto bytes = attempt.value_if()->bytes();
+// Use bytes while the allocation and its resource are alive.
+```
+
+A size above `PTRDIFF_MAX` yields `invalid_size`. Alignment must be a power of
+two no larger than `PTRDIFF_MAX`, otherwise the request yields `invalid_alignment`.
+A backend refusal yields `exhausted`. Zero bytes still acquire storage and count
+as one allocation. The owner returns storage automatically, including on early
+return or after moving it to another thread. Keep the original resource alive
+through release. Never manually deallocate the borrowed span.
+
+The memory tests and benchmark compile without exception support. The library
+retains unwinding for the standard PMR contract. A checked request does not
+extend recovery to container growth, thread creation or shared ownership.
 
 ## Recoverable reservations
 
@@ -119,11 +148,13 @@ pages, alignment overhead and unrelated allocations. They measure ownership of
 requested bytes, not total memory pressure or fragmentation. Streamer admission
 budgets and job scratch budgets remain separate responsibilities.
 
-The Release `atlas_memory_benchmark` compares the system baseline with the configured
-resource, with counters disabled. It measures batches of sixteen allocations/frees,
+The Release `atlas_memory_benchmark` compares aligned nonthrowing system allocation
+with `try_allocate` on the configured resource, with counters disabled.
+It measures batches of sixteen allocations/frees,
 touching only endpoints, at 64 B, 4 KiB, 64 KiB and 4 MiB. After warmup it reports
 the median of five samples of 64 batches. `--smoke` shortens the run for CTest and
-asserts usable storage/checksums, never a timing threshold. This is allocation churn,
+checks usable storage and checksums. A refusal releases the partial batch and
+exits with status 1. There is no timing threshold. This is allocation churn,
 not disk throughput, full-buffer initialization or a fragmentation/working-set study.
 
 ```powershell
@@ -131,8 +162,9 @@ cmake --build --preset windows-release --target atlas_memory_benchmark
 ./build/windows-msvc/benchmarks/memory/Release/atlas_memory_benchmark.exe
 ```
 
-One local Windows x64 / MSVC Release run observed these median nanoseconds per
-allocation/free pair with counters disabled:
+The following historical Windows x64 / MSVC Release medians measured the earlier
+PMR entry points in nanoseconds per allocation/free pair with counters disabled.
+The checked benchmark includes ownership transfer and requires a fresh baseline.
 
 | Requested bytes | System baseline | Mimalloc resource |
 | --- | ---: | ---: |

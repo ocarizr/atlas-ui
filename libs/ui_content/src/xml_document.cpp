@@ -5,6 +5,7 @@
 #include "navigation_content.hpp"
 #include "presentation_xml.hpp"
 #include "xml_fields.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui_content
 {

@@ -2,6 +2,7 @@
 #include "prepared_binary.hpp"
 #include "prepared_flow_loader.hpp"
 #include "storage.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <map>
 #include <set>
 

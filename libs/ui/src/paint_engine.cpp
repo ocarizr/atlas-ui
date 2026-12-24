@@ -1,5 +1,6 @@
 /** @file @brief Owner-affine paint lifecycle and failure-atomic immutable packet publication. */
 #include "paint_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/jobs/execution.hpp>
 
 namespace atlas::ui

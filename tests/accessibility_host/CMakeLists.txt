@@ -1,3 +1,4 @@
+atlas_mixed_exception_directory()
 add_executable(atlas_accessibility_host_tests contract_tests.cpp)
 target_link_libraries(atlas_accessibility_host_tests PRIVATE atlas::accessibility_host GTest::gtest_main)
 if(ATLAS_TARGET_PLATFORM STREQUAL "windows" AND ATLAS_BUILD_WINDOWS_INTEGRATION)
@@ -6,7 +7,7 @@ if(ATLAS_TARGET_PLATFORM STREQUAL "windows" AND ATLAS_BUILD_WINDOWS_INTEGRATION)
     target_compile_definitions(atlas_accessibility_host_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX ATLAS_HAS_WINDOWS_ACCESSIBILITY)
     target_link_libraries(atlas_accessibility_host_tests PRIVATE uiautomationcore oleaut32 ole32 user32)
 endif()
-atlas_configure_test(atlas_accessibility_host_tests)
+atlas_configure_test(atlas_accessibility_host_tests NO_EXCEPTIONS)
 
 add_executable(atlas_accessibility_walkthrough walkthrough.cpp)
 target_link_libraries(atlas_accessibility_walkthrough PRIVATE atlas::accessibility_host)

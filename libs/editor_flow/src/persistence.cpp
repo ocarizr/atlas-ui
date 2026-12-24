@@ -1,5 +1,6 @@
 /** @file @brief Separate atomic source/checkpoint writes and explicit recovery decisions. */
 #include "owner_scope.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/editor_flow/persistence.hpp>
 
 namespace atlas::editor_flow

@@ -1,6 +1,7 @@
 /** @file @brief UI event dispatch produces model demands without entering Lua from worker jobs. */
 #include "drag_protocol.hpp"
 #include <array>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/ui_scripting/event_handler.hpp>
 #include <stdexcept>
 

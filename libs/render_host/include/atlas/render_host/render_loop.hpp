@@ -3,7 +3,7 @@
  * @brief Application-owned render coordination with bounded immutable frame handoff.
  */
 #pragma once
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/result/result.hpp>
 #include <atlas/window/window.hpp>
 #include <functional>

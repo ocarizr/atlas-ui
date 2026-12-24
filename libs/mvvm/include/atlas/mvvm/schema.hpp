@@ -2,7 +2,7 @@
  * @file
  * @brief Editable ViewModel definitions and immutable validated runtime schemas. */
 #pragma once
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cstdint>
 #include <memory_resource>
 #include <optional>

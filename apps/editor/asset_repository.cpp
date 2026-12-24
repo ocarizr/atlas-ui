@@ -1,6 +1,7 @@
 /** @file @brief Bounded catalog views and revision-stamped source preparation. */
 #include "asset_repository.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <limits>
 
 namespace atlas::editor

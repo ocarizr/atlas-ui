@@ -1,6 +1,7 @@
 /** @file @brief Runtime semantic capture and read-only navigation diagnostics. */
 #include "accessibility_workspace.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <charconv>
 
 namespace atlas::editor

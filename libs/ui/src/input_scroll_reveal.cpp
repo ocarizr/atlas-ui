@@ -1,6 +1,7 @@
 /** @file @brief Minimal deterministic nested reveal, independent of Lua and navigation device. */
 #include "input_state.hpp"
 #include "snapshot_lookup.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::ui

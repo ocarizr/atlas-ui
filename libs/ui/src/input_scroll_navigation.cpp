@@ -1,6 +1,7 @@
 /** @file @brief Device-independent ordered list focus movement with automatic scroll reveal. */
 #include "input_state.hpp"
 #include "snapshot_lookup.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/input/key.hpp>
 #include <tuple>
 

@@ -1,5 +1,6 @@
 /** @file @brief Publish dirty model values only at a caller-selected UI command boundary. */
 #include "binding_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui_mvvm
 {

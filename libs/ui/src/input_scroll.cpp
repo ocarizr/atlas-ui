@@ -1,6 +1,7 @@
 /** @file @brief Sparse coalesced scroll requests publish through the existing command boundary. */
 #include "input_state.hpp"
 #include "snapshot_lookup.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::ui

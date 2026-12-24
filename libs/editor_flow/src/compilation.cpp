@@ -1,5 +1,6 @@
 /** @file @brief Runtime topology/catalog validation remains separate from editable drafts. */
 #include "owner_scope.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/editor_flow/session.hpp>
 
 namespace atlas::editor_flow

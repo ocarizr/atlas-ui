@@ -1,110 +1,115 @@
-/** @file @brief Repeatable allocation churn probe; timings are observations, never speed
- * assertions. */
+/** @file @brief Repeatable allocation churn probe. Timings are observations. */
 #include <algorithm>
 #include <array>
 #include <atlas/memory/memory_resource.hpp>
 #include <chrono>
 #include <cstdio>
-#include <exception>
-#include <memory_resource>
-#include <stdexcept>
+#include <memory>
+#include <new>
+#include <optional>
 #include <string_view>
+#include <utility>
 
 namespace
 {
-/// @brief Release every live slot even if an allocation fails partway through a batch.
-struct allocation_batch
+constexpr std::size_t batch_size = 16; ///< Simultaneous live allocations per round.
+constexpr std::size_t alignment = 64;  ///< Identical alignment for the baseline and resource.
+
+/// @brief Pair each system allocation with the matching aligned deallocation.
+struct system_release
 {
-    /// @brief Borrow the resource while retaining the exact deallocation parameters.
-    allocation_batch(std::pmr::memory_resource& resource, std::size_t bytes)
-        : resource{resource}, bytes{bytes}
+    /// @brief Release one live slot on every exit path.
+    void operator()(std::byte* pointer) const noexcept
     {
+        ::operator delete(pointer, std::align_val_t{alignment});
     }
-
-    /// @brief Allocation ownership cannot be duplicated between batches.
-    allocation_batch(const allocation_batch&) = delete;
-    /// @brief Prevent replacing live allocations with another batch's pointer array.
-    allocation_batch& operator=(const allocation_batch&) = delete;
-
-    /// @brief Paired deallocation never depends on allocation order or a successful full batch.
-    ~allocation_batch()
-    {
-        for (auto* pointer : pointers)
-        {
-            if (pointer)
-            {
-                resource.deallocate(pointer, bytes, 64);
-            }
-        }
-    }
-
-    /// @brief Allocator under observation; caller retains its lifetime.
-    std::pmr::memory_resource& resource;
-    /// @brief Exact payload bytes per allocation.
-    std::size_t bytes;
-    /// @brief Fixed metadata avoids using the measured allocator for the benchmark harness.
-    std::array<void*, 16> pointers{};
 };
+
+/// @brief Hold the system baseline's bytes until the entire batch ends.
+using system_slot = std::unique_ptr<std::byte, system_release>;
+
+/// @brief A checked allocation already remembers its resource and deallocation parameters.
+using configured_slot = std::optional<atlas::memory::allocation>;
 
 /// @brief Explicit sample dimensions keep allocation size separate from repetition count.
 struct sample_options
 {
-    /// @brief Requested bytes per allocation.
-    std::size_t bytes;
-    /// @brief Number of complete allocate/free batches.
-    std::size_t rounds;
+    std::size_t bytes;  ///< Requested bytes per allocation.
+    std::size_t rounds; ///< Number of complete allocate/free batches.
 };
 
 /// @brief Touch endpoints to validate usable storage without measuring full-buffer initialization.
-double sample(std::pmr::memory_resource& resource, sample_options options)
+template <class Slot, class Allocate>
+atlas::result<double, const char*> sample(const Allocate& allocate, sample_options options)
 {
+    /// @brief Carry a timing or a static diagnostic without allocating on error.
+    using outcome = atlas::result<double, const char*>;
     const auto [bytes, rounds] = options;
     std::size_t checksum{0};
     const auto start = std::chrono::steady_clock::now();
     for (std::size_t round = 0; round < rounds; ++round)
     {
-        allocation_batch batch{resource, bytes};
-        for (auto& pointer : batch.pointers)
+        std::array<Slot, batch_size> batch{};
+        for (auto& slot : batch)
         {
-            pointer = resource.allocate(bytes, 64);
-            auto* data = static_cast<unsigned char*>(pointer);
-            data[0] = 17;
-            data[bytes - 1] = 25;
-            checksum += data[0] + data[bytes - 1];
+            auto* data = allocate(slot, bytes);
+            if (!data)
+            {
+                return outcome::failure("Allocation refused");
+            }
+
+            data[0] = std::byte{17};
+            data[bytes - 1] = std::byte{25};
+            checksum +=
+                std::to_integer<unsigned>(data[0]) + std::to_integer<unsigned>(data[bytes - 1]);
         }
     }
 
     const auto elapsed = std::chrono::steady_clock::now() - start;
-    if (checksum != rounds * 16 * 42)
+    if (checksum != rounds * batch_size * 42)
     {
-        throw std::runtime_error{"Allocation probe checksum mismatch"};
+        return outcome::failure("Allocation probe checksum mismatch");
     }
 
-    return std::chrono::duration<double, std::nano>{elapsed}.count() /
-           static_cast<double>(rounds * 16);
+    return outcome::success(std::chrono::duration<double, std::nano>{elapsed}.count() /
+                            static_cast<double>(rounds * batch_size));
 }
 
-/// @brief Report median batch-allocation/free latency after warmup for this particular process/run.
-void report(std::string_view name, std::pmr::memory_resource& resource, bool smoke)
+/// @brief Report the median after warmup only when every sample succeeds.
+template <class Slot, class Allocate>
+bool report(std::string_view name, const Allocate& allocate, bool smoke)
 {
     for (const auto size :
          {std::size_t{64}, std::size_t{4096}, std::size_t{65536}, std::size_t{4} * 1024 * 1024})
     {
-        (void)sample(resource, {.bytes = size, .rounds = 2});
         std::array<double, 5> samples{};
-        for (auto& timing : samples)
+        for (std::size_t index = 0; index <= samples.size(); ++index)
         {
-            timing = sample(resource, {.bytes = size, .rounds = smoke ? 1U : 64U});
+            const auto rounds = index == 0 ? 2U : (smoke ? 1U : 64U);
+            const auto timing = sample<Slot>(allocate, {.bytes = size, .rounds = rounds});
+            if (const auto* error = timing.error_if())
+            {
+                std::fprintf(stderr, "%.*s, %zu bytes: %s\n", static_cast<int>(name.size()),
+                             name.data(), size, *error);
+                return false;
+            }
+
+            if (index != 0)
+            {
+                samples[index - 1] = *timing.value_if();
+            }
         }
 
         std::sort(samples.begin(), samples.end());
         std::printf("%.*s,%zu,%.1f\n", static_cast<int>(name.size()), name.data(), size,
                     samples[2]);
     }
+
+    return true;
 }
 } // namespace
 
-/// @brief Compare the system baseline and configured PMR resource without changing global heaps.
+/// @brief Compare checked system and configured allocations without changing global heaps.
 int main(int argc, char** argv)
 {
     const bool smoke = argc == 2 && std::string_view{argv[1]} == "--smoke";
@@ -113,18 +118,27 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    try
+    atlas::memory::memory_resource configured;
+    const auto baseline = [](system_slot& slot, std::size_t bytes)
     {
-        const auto configured = atlas::memory::make_resource();
-        std::puts("backend,bytes,median_ns_per_allocation_and_free");
-        report("system", *std::pmr::new_delete_resource(), smoke);
-        report(configured->backend_name(), *configured, smoke);
-    }
-    catch (const std::exception& error)
+        slot.reset(static_cast<std::byte*>(
+            ::operator new(bytes, std::align_val_t{alignment}, std::nothrow)));
+        return slot.get();
+    };
+    const auto checked = [&](configured_slot& slot, std::size_t bytes) -> std::byte*
     {
-        std::fprintf(stderr, "%s\n", error.what());
-        return 1;
-    }
+        auto attempt = configured.try_allocate(bytes, alignment);
+        if (!attempt.has_value())
+        {
+            return nullptr;
+        }
 
-    return 0;
+        return slot.emplace(std::move(*attempt.value_if())).bytes().data();
+    };
+
+    std::puts("backend,bytes,median_ns_per_allocation_and_free");
+    return report<system_slot>("system", baseline, smoke) &&
+                   report<configured_slot>(configured.backend_name(), checked, smoke)
+               ? 0
+               : 1;
 }

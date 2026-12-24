@@ -1,6 +1,7 @@
 /** @file @brief Bounded focus search and guarded owner publication using existing focus/reveal. */
 #include "input_navigation_search.hpp"
 #include "input_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

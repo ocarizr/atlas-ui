@@ -1,5 +1,6 @@
 /** @file @brief Immutable graph revisions with bounded history and explicit runtime publication. */
 #include "owner_scope.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/editor_flow/session.hpp>
 #include <atomic>
 #include <limits>

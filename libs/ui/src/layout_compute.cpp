@@ -1,6 +1,7 @@
 /** @file @brief Exact root reuse and two joined phases commit only a complete result/cache. */
 #include "layout_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

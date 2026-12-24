@@ -10,10 +10,10 @@ components:
     vendors: [testing, content]
   accessibility:
     paths: [libs/accessibility/**, tests/accessibility/**]
-    depends_on: [diagnostics]
+    depends_on: [diagnostics, result]
     build_targets: [atlas_accessibility, atlas_accessibility_tests]
     test_labels: [accessibility]
-    build_requires: [diagnostics]
+    build_requires: [diagnostics, result]
     vendors: [testing, content]
   result:
     paths: [libs/result/**, tests/result/**]

@@ -1,6 +1,7 @@
 /** @file @brief Sparse stack ordering/weight metadata follows the parent-child relationship. */
 #include "stack_validation.hpp"
 #include "tree_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

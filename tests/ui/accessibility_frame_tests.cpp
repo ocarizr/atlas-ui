@@ -42,7 +42,7 @@ TEST_F(input_fixture, AccessibilityFrameDeliversQueuedFocusOnItsOwner)
     input.configure_accessibility(target, {.role = accessibility::role::button, .name = "Apply"});
     begin();
     accessibility::channel channel;
-    channel.publish(input.accessibility_nodes());
+    ASSERT_TRUE(channel.publish(input.accessibility_nodes()).has_value());
     const auto id = channel.read()->nodes().front().id;
     ASSERT_TRUE(channel.request({id, accessibility::action::focus}));
     accessibility_frame frame{channel};
@@ -52,7 +52,9 @@ TEST_F(input_fixture, AccessibilityFrameDeliversQueuedFocusOnItsOwner)
     EXPECT_EQ(frame.focus_owner(), target.session);
     EXPECT_TRUE(channel.read()->nodes().front().focused);
     EXPECT_EQ(count(event_kind::activate), 0);
-    EXPECT_TRUE(channel.take_requests().empty());
+    const auto pending = channel.take_requests();
+    ASSERT_TRUE(pending.has_value());
+    EXPECT_TRUE(pending.value_if()->empty());
 }
 
 /// @brief Independent windows and hidden/retired trees cannot redirect requests by slot index.
@@ -63,7 +65,7 @@ TEST_F(input_fixture, AccessibilityFrameRejectsRemovedSourceRequests)
     input.configure_accessibility(target, {.role = accessibility::role::button, .name = "Old"});
     begin();
     accessibility::channel channel;
-    channel.publish(input.accessibility_nodes());
+    ASSERT_TRUE(channel.publish(input.accessibility_nodes()).has_value());
     ASSERT_TRUE(
         channel.request({channel.read()->nodes().front().id, accessibility::action::invoke}));
     tree.remove(target);

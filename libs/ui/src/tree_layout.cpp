@@ -1,6 +1,7 @@
 /** @file @brief Validated layout input mutation and all-or-nothing computed-state publication. */
 #include "layout_validation.hpp"
 #include "tree_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

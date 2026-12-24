@@ -1,5 +1,6 @@
 /** @file @brief Weak input leases and bounded retained drag callback delivery. */
 #include "drag_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

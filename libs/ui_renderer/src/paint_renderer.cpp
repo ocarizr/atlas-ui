@@ -2,6 +2,7 @@
 #include "material_shader.hpp"
 #include "paint_draws.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 #include <thread>
 #include <vector>

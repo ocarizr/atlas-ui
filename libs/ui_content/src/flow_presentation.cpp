@@ -1,6 +1,7 @@
 /** @file @brief Resolve popup defaults and validate typed region-host contracts before commit. */
 #include "flow_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui_content
 {

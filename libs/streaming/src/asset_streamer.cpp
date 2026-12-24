@@ -3,6 +3,7 @@
  */
 #include "streamer_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/jobs/execution.hpp>
 #include <atlas/streaming/asset_streamer.hpp>
 #include <stdexcept>

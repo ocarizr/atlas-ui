@@ -1,5 +1,6 @@
 /** @file @brief Bounded attached ranges with joined cleanup before publication or rethrow. */
 #include "frame_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atomic>
 
 namespace atlas::ui

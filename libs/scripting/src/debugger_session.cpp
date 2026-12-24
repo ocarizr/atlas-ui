@@ -1,5 +1,6 @@
 /** @file @brief Guarded development attachment never exposes a Lua pointer to consumers. */
 #include "session_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <stdexcept>
 
 namespace atlas::scripting

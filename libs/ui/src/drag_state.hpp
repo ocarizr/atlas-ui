@@ -1,6 +1,7 @@
 /** @file @brief Private owner-affine gesture state and checked weak view leases. */
 #pragma once
 #include "input_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/input/key.hpp>
 
 namespace atlas::ui

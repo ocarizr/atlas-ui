@@ -1,5 +1,6 @@
 /** @file @brief Immutable per-generation source and project-service capability snapshots. */
 #include "domain_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <stdexcept>
 
 namespace atlas::scripting

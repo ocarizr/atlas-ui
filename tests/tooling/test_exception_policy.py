@@ -13,6 +13,41 @@ MODULES = Path("cmake").resolve().as_posix()
 COMPILERS = ["cl", "clang-cl"] if sys.platform == "win32" else ["c++"]
 
 
+@pytest.mark.parametrize("compiler", COMPILERS)
+def test_public_services_do_not_import_unwinding(tmp_path, compiler):
+    """A client of service-bearing APIs can measure failure without the legacy scope."""
+    source = tmp_path / "services.cpp"
+    source.write_text(
+        """
+#include <atlas/accessibility/channel.hpp>
+#include <atlas/assets/catalog.hpp>
+#include <atlas/input/input_system.hpp>
+#include <atlas/localization/catalog.hpp>
+#include <atlas/mvvm/schema.hpp>
+#include <atlas/render_host/render_loop.hpp>
+#include <atlas/renderer/renderer.hpp>
+#include <atlas/ui/palette.hpp>
+
+// The old scope must remain incomplete until a legacy caller opts in.
+namespace atlas::diagnostics { class operation_scope; }
+template <class T> concept complete = requires { sizeof(T); };
+static_assert(!complete<atlas::diagnostics::operation_scope>);
+void record(const atlas::diagnostics::services& services) noexcept {
+    atlas::diagnostics::operation_measurement scope{services, {"attempt", "test"}};
+    scope.fail();
+}
+""",
+        encoding="utf-8",
+    )
+    options = (
+        ["/nologo", "/std:c++20", "/Zs", "/WX", "/EHs-c-", "/GR-", "/D_HAS_EXCEPTIONS=0"]
+        if sys.platform == "win32"
+        else ["-std=c++20", "-fsyntax-only", "-Werror", "-fno-exceptions", "-fno-rtti"]
+    )
+    includes = [f"-I{path}" for path in sorted(Path("libs").glob("*/include"))]
+    subprocess.run([compiler, *options, *includes, source], check=True, timeout=60)
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -95,6 +130,7 @@ cmake_minimum_required(VERSION 3.25)
 project(probe LANGUAGES CXX)
 add_library(atlas::instrumentation INTERFACE IMPORTED)
 include("{MODULES}/atlas_target_options.cmake")
+atlas_mixed_exception_directory()
 add_library(owned STATIC owned.cpp)
 atlas_configure_target(owned NO_EXCEPTIONS)
 add_library(harness STATIC owned.cpp)
@@ -139,6 +175,8 @@ def test_private_exception_policy(tmp_path, compiler):
     assert len(entries) == 3
     for entry in entries:
         flags = entry["command"].split()
+        if sys.platform == "win32":
+            assert ("/EHsc" in flags) == entry["file"].endswith("external.cpp")
         assert bool({"/EHs-c-", "-fno-exceptions"}.intersection(flags)) == entry["file"].endswith(
             "owned.cpp"
         )

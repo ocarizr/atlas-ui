@@ -3,6 +3,7 @@
 #include <atlas/accessibility/channel.hpp>
 #include <cmath>
 #include <numeric>
+#include <string_view>
 #include <tuple>
 
 namespace atlas::accessibility
@@ -83,11 +84,11 @@ bool supports(const node& source, action operation) noexcept
 }
 
 /// @brief Parent-before-child unique identities make cycles impossible without recursive walks.
-void validate(std::span<const node> nodes, limits bounds)
+channel_result<void> validate(std::span<const node> nodes, limits bounds)
 {
     if (nodes.size() > bounds.max_nodes)
     {
-        throw std::length_error("accessibility node limit exhausted");
+        return channel_result<void>::failure(channel_error::node_limit);
     }
 
     const auto key = [](identity id)
@@ -107,7 +108,7 @@ void validate(std::span<const node> nodes, limits bounds)
                                        return nodes[left].id == nodes[right].id;
                                    }) != order.end())
     {
-        throw std::invalid_argument("duplicate accessibility identity");
+        return channel_result<void>::failure(channel_error::duplicate_identity);
     }
 
     const auto position = [&](identity id)
@@ -128,7 +129,7 @@ void validate(std::span<const node> nodes, limits bounds)
             (value.parent != identity{} && position(value.parent) >= index) ||
             value.kind > role::scroll_container)
         {
-            throw std::invalid_argument("invalid accessibility identity or hierarchy");
+            return channel_result<void>::failure(channel_error::invalid_hierarchy);
         }
 
         const auto valid_bounds = [](const rectangle& box)
@@ -139,26 +140,26 @@ void validate(std::span<const node> nodes, limits bounds)
         };
         if (!valid_bounds(value.bounds) || (value.clipped && !valid_bounds(value.clip)))
         {
-            throw std::invalid_argument("invalid accessibility bounds or clip");
+            return channel_result<void>::failure(channel_error::invalid_bounds);
         }
 
         if (!std::isfinite(value.number) || !std::isfinite(value.minimum) ||
             !std::isfinite(value.maximum) || value.minimum > value.maximum ||
             value.number < value.minimum || value.number > value.maximum)
         {
-            throw std::invalid_argument("invalid accessible numeric range");
+            return channel_result<void>::failure(channel_error::invalid_range);
         }
 
         for (const auto* text : {&value.name, &value.description, &value.value})
         {
             if (text->size() > bounds.max_text_bytes - bytes)
             {
-                throw std::length_error("accessibility text limit exhausted");
+                return channel_result<void>::failure(channel_error::text_limit);
             }
 
             if (!valid_text(*text))
             {
-                throw std::invalid_argument("invalid accessibility UTF-8 text");
+                return channel_result<void>::failure(channel_error::invalid_text);
             }
 
             bytes += text->size();
@@ -166,8 +167,10 @@ void validate(std::span<const node> nodes, limits bounds)
 
         if (value.focused && (!value.focusable || !value.enabled || ++focused > 1))
         {
-            throw std::invalid_argument("invalid accessibility focus state");
+            return channel_result<void>::failure(channel_error::invalid_focus);
         }
     }
+
+    return channel_result<void>::success();
 }
 } // namespace atlas::accessibility

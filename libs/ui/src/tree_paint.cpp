@@ -1,6 +1,7 @@
 /** @file @brief Sparse paint state changes invalidate descendants without changing geometry. */
 #include "tree_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::ui

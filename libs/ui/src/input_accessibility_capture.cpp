@@ -1,5 +1,6 @@
 /** @file @brief Capture semantic values from the exact frozen input/paint presentation. */
 #include "input_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::ui
@@ -121,7 +122,8 @@ input_session::accessibility_nodes(accessibility_view view, const accessible_tex
         output.push_back(std::move(node));
     }
 
-    accessibility::validate(output, {.max_nodes = impl_->limits.max_nodes});
+    require_accessibility(accessibility::validate(output, {.max_nodes = impl_->limits.max_nodes}));
+
     return output;
 }
 } // namespace atlas::ui

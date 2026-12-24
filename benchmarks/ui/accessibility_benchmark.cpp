@@ -1,6 +1,7 @@
 /** @file @brief Full semantic capture/publication latency and separate allocation census. */
 #include "../jobs/allocation_counter.hpp"
 #include "layout_probe.hpp"
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/jobs/job_system.hpp>
 #include <atlas/ui/input_session.hpp>
 #include <atlas/ui/layout_engine.hpp>
@@ -48,9 +49,10 @@ class accessibility_probe
 
     void step()
     {
-        output.publish(input.accessibility_nodes());
+        const auto published = output.publish(input.accessibility_nodes());
         const auto view = output.read();
-        if (!view || view->nodes().size() != count_ || view->nodes().front().name.empty())
+        if (!published.has_value() || !view || view->nodes().size() != count_ ||
+            view->nodes().front().name.empty())
         {
             throw std::runtime_error("accessibility publication reference mismatch");
         }
@@ -95,11 +97,16 @@ int run_accessibility_benchmark(bool smoke)
         std::cout << "  <case nodes=\"" << count << "\" mean_us=\"" << elapsed / samples
                   << "\" cpp_calls=\"" << census.calls << "\" requested_bytes=\""
                   << census.requested_bytes << "\"/>\n";
-        probe.output.close();
+        const auto disconnected = probe.output.close();
         probe.input.tick();
         probe.input.late_tick();
         probe.input.end_frame();
         probe.tree.apply(probe.tree.commands().seal());
+        if (!disconnected.has_value())
+        {
+            std::cerr << "Accessibility benchmark failed to close its channel.\n";
+            return 1;
+        }
     }
 
     std::cout << "</accessibility_benchmark>\n";

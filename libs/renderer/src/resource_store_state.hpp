@@ -2,6 +2,7 @@
 #pragma once
 #include "resource_backend.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <limits>
 #include <type_traits>
 

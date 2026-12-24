@@ -1,5 +1,6 @@
 /** @file @brief Iterative state publication and bounded serial observer dispatch. */
 #include "runtime_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::mvvm
 {

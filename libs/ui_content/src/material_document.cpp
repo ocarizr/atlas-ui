@@ -1,6 +1,7 @@
 /** @file @brief Material descriptor invariants and canonical typed XML. */
 #include "material_validation.hpp"
 #include "xml_fields.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <bitset>
 
 namespace atlas::ui_content

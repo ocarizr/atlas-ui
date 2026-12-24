@@ -1,6 +1,7 @@
 /** @file @brief Checked per-context key resolution and cardinal translation selection. */
 #include "state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 #include <limits>
 #include <stdexcept>

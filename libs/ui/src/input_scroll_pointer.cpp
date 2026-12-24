@@ -2,6 +2,7 @@
  * scroll_owner. */
 #include "input_state.hpp"
 #include "snapshot_lookup.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::ui

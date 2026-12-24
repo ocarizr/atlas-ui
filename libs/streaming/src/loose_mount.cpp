@@ -1,5 +1,6 @@
 /** @file @brief Resolve trusted source-root configuration at the storage boundary. */
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/streaming/catalog_streamer.hpp>
 #include <map>
 #include <set>

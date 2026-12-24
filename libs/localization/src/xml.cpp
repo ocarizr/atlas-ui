@@ -1,6 +1,7 @@
 /** @file @brief Strict byte-only XML string-table loading with bounded decoded state. */
 #include "state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <pugixml.hpp>
 #include <set>
 #include <sstream>

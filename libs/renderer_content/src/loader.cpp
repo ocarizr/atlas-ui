@@ -1,5 +1,6 @@
 /** @file @brief Decode ready streamer buffers on its existing jobs and publish owned results. */
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/renderer_content/loader.hpp>
 
 namespace atlas::renderer_content

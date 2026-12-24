@@ -1,6 +1,7 @@
 /** @file @brief Deterministic bounded clock traversal and owner notification delivery. */
 #include "instance_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <limits>
 
 namespace atlas::ui_content

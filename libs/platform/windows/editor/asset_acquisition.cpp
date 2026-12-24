@@ -2,6 +2,7 @@
 #include "asset_acquisition.hpp"
 #include "asset_analysis.hpp"
 #include <Windows.h>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <bcrypt.h>
 #include <optional>
 

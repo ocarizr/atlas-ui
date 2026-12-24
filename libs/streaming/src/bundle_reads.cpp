@@ -2,6 +2,7 @@
 #include "streamer_state.hpp"
 #include <algorithm>
 #include <array>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <zstd.h>
 
 namespace atlas::streaming::detail

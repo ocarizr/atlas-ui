@@ -1,5 +1,6 @@
 /** @file @brief Deserialize editable definitions from bounded streamer-provided UTF-8 buffers. */
 #include "content_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <stdexcept>
 
 namespace atlas::mvvm_content

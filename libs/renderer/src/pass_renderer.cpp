@@ -1,5 +1,6 @@
 /** @file @brief Pipeline admission, retirement and atomic frame submission. */
 #include "pass_renderer_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::renderer
 {

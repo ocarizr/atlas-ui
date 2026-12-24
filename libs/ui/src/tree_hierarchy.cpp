@@ -1,5 +1,6 @@
 /** @file @brief Validated hierarchy edits and iterative conservative invalidation. */
 #include "tree_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui
 {

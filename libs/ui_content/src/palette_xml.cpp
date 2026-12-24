@@ -1,6 +1,7 @@
 /** @file @brief Bounded sRGB authoring colors with strict XML schema validation. */
 #include "document_validation.hpp"
 #include "xml_fields.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/ui_content/palette.hpp>
 #include <cmath>
 

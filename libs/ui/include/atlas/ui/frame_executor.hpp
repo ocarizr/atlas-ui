@@ -3,7 +3,7 @@
  * @brief Owner-thread named phases with bounded joined jobs and a sequential small-work path.
  */
 #pragma once
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/ui/detail/phase_work.hpp>
 #include <string_view>
 

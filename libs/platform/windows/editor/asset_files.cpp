@@ -5,6 +5,7 @@
 #include "project_assets.hpp"
 #include <Windows.h>
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <random>
 
 namespace atlas::editor

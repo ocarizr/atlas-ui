@@ -3,6 +3,7 @@
 #include "document_validation.hpp"
 #include "material_validation.hpp"
 #include "storage.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atomic>
 
 namespace atlas::ui_content::detail

@@ -2,6 +2,7 @@
 #include "asset_files.hpp"
 #include "editor_view_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::editor
 {

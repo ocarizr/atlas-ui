@@ -1,4 +1,5 @@
 #include "drag_content.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 /** @file @brief Prepare a complete tree, model graph and shared-domain candidate. */
 #include "accessibility_content.hpp"
 #include "document_validation.hpp"

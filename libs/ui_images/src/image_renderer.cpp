@@ -1,6 +1,7 @@
 /** @file @brief Immutable frame image resolution with automatic last-use fence recording. */
 #include "residency_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui_images
 {

@@ -1,4 +1,5 @@
 /** @file @brief Serial accessible publication shares the normal UI owner phase. */
+#include "input_state.hpp"
 #include <algorithm>
 #include <atlas/ui/accessibility_frame.hpp>
 #include <iterator>
@@ -8,9 +9,12 @@ namespace atlas::ui
 /// @brief Drain bounded native requests once for this window owner frame.
 accessibility_frame::accessibility_frame(accessibility::channel& channel,
                                          accessibility_view coordinates, std::uint64_t focus_owner)
-    : channel_{channel}, coordinates_{coordinates}, requests_{channel.take_requests()},
-      focus_owner_{focus_owner}
+    : channel_{channel}, coordinates_{coordinates}, focus_owner_{focus_owner}
 {
+    auto pending = channel.take_requests();
+    require_input_owner(pending.has_value());
+
+    requests_ = std::move(*pending.value_if());
 }
 
 /// @brief Clear another domain's focus before delivering generation-checked queued requests.
@@ -100,7 +104,7 @@ void accessibility_frame::publish()
         return;
     }
 
-    channel_.publish(std::move(nodes_));
+    require_accessibility(channel_.publish(std::move(nodes_)));
 }
 
 /// @brief Report the exclusive domain to retain across application frames.

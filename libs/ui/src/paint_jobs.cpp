@@ -1,5 +1,6 @@
 /** @file @brief Bounded joined tessellation over resolved independent painter ranges. */
 #include "paint_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atomic>
 
 namespace atlas::ui::detail

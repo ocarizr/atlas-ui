@@ -1,6 +1,7 @@
 /** @file @brief Public owner-thread Flow Manager and deferred navigation commands. */
 #include "flow_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::ui_content

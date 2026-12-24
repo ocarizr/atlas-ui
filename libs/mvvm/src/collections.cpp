@@ -1,6 +1,7 @@
 /** @file @brief Bounded transactional collection admission and owner publication. */
 #include "runtime_state.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::mvvm
 {

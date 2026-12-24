@@ -3,6 +3,7 @@
 #include "document_workspace.hpp"
 #include "widget_preview.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::editor
 {

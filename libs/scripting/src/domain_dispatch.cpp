@@ -1,6 +1,7 @@
 /** @file @brief Explicit coordinator phases route ordered domain events through the Lua director.
  */
 #include "domain_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <stdexcept>
 
 namespace atlas::scripting

@@ -4,7 +4,7 @@
  */
 #pragma once
 #include <array>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cstdint>
 #include <memory>
 #include <memory_resource>

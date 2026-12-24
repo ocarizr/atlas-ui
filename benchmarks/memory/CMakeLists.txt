@@ -1,6 +1,11 @@
+atlas_exception_free_directory()
 add_executable(atlas_memory_benchmark main.cpp)
 target_link_libraries(atlas_memory_benchmark PRIVATE atlas::memory)
 atlas_configure_target(atlas_memory_benchmark)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    # MSVC's chrono header otherwise instantiates exception handlers in this target.
+    target_compile_definitions(atlas_memory_benchmark PRIVATE _HAS_EXCEPTIONS=0)
+endif()
 if(BUILD_TESTING)
     add_test(NAME memory_benchmark.smoke COMMAND atlas_memory_benchmark --smoke)
     set_tests_properties(memory_benchmark.smoke PROPERTIES LABELS memory TIMEOUT 20)

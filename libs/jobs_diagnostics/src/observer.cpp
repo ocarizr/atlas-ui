@@ -3,9 +3,9 @@
  * @brief Optional adaptation of terminal jobs into independent logging and profiling destinations.
  */
 
-#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/diagnostics/logging.hpp>
 #include <atlas/diagnostics/profiling.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/jobs/job_observer.hpp>
 #include <atlas/jobs_diagnostics/observer.hpp>
 

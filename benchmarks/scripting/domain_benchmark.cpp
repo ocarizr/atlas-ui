@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
-#include <stdexcept>
+#include <optional>
 
 namespace
 {
@@ -63,8 +63,22 @@ sample measure(Function&& dispatch, lua_resource& memory, std::size_t count, std
             0, memory.allocations - before};
 }
 
+/// @brief Reject script errors and malformed replies outside the measured interval.
+bool completed(const atlas::scripting::script_result<std::vector<atlas::mvvm::value>>& reply,
+               std::size_t iterations) noexcept
+{
+    const auto* values = reply.value_if();
+    if (!values || values->size() != 1)
+    {
+        return false;
+    }
+
+    const auto* count = std::get_if<std::int64_t>(&values->front());
+    return count && *count == static_cast<std::int64_t>(64 + iterations);
+}
+
 /// @brief Identical source/context/workload makes interpreter composition the measured variable.
-sample run_case(std::size_t count, bool shared, std::size_t iterations)
+std::optional<sample> run_case(std::size_t count, bool shared, std::size_t iterations)
 {
     auto memory = std::make_shared<lua_resource>();
     auto model = std::make_shared<atlas::mvvm::view_model>(atlas::mvvm::compile({"benchmark"}));
@@ -96,10 +110,9 @@ sample run_case(std::size_t count, bool shared, std::size_t iterations)
             },
             *memory, count, iterations);
         result.lua_bytes = runtime.inspect().lua_bytes;
-        if (std::get<std::int64_t>(runtime.call(first, "read").at(0)) !=
-            static_cast<std::int64_t>(64 + iterations))
+        if (!completed(runtime.try_call(first, "read"), iterations))
         {
-            throw std::runtime_error("domain benchmark did not execute every iteration");
+            return std::nullopt;
         }
 
         return result;
@@ -128,10 +141,9 @@ sample run_case(std::size_t count, bool shared, std::size_t iterations)
         result.lua_bytes += session->inspect().lua_bytes;
     }
 
-    if (std::get<std::int64_t>(sessions.front()->call("read").at(0)) !=
-        static_cast<std::int64_t>(64 + iterations))
+    if (!completed(sessions.front()->try_call("read"), iterations))
     {
-        throw std::runtime_error("standalone benchmark did not execute every iteration");
+        return std::nullopt;
     }
 
     return result;
@@ -147,7 +159,7 @@ enum class trace_mode : std::uint8_t
 };
 
 /// @brief Print per-call cost and actual recorded events for each capture policy.
-void measure_trace(const char* label, trace_mode mode)
+bool measure_trace(const char* label, trace_mode mode)
 {
     constexpr std::size_t iterations = 2000;
     auto memory = std::make_shared<lua_resource>();
@@ -178,43 +190,55 @@ void measure_trace(const char* label, trace_mode mode)
     const auto recorded = profile->statistics().recorded;
     const auto expected =
         policy.enabled && atlas::diagnostics::instrumentation_enabled ? 2 * (64 + iterations) : 0;
-    if (recorded != expected || std::get<std::int64_t>(runtime.call("read").at(0)) !=
-                                    static_cast<std::int64_t>(64 + iterations))
+    if (recorded != expected || !completed(runtime.try_call("read"), iterations))
     {
-        throw std::runtime_error(
-            "diagnostic benchmark did not execute or record the expected calls");
+        std::fprintf(stderr, "%s: unexpected call or diagnostic count\n", label);
+        return false;
     }
 
     std::cout << label << ',' << atlas::diagnostics::instrumentation_enabled << ','
               << result.nanoseconds << ',' << recorded << '\n';
+    return true;
 }
 } // namespace
 
 /// @brief Deterministic workload; elapsed times are observations, never pass/fail thresholds.
 int main(int argc, char** argv)
 {
+    const std::string_view mode = argc == 2 ? argv[1] : "";
+    if (argc > 2 || (argc == 2 && mode != "--smoke" && mode != "--diagnostics"))
+    {
+        std::fputs("usage: atlas_scripting_benchmark [--smoke | --diagnostics]\n", stderr);
+        return 2;
+    }
+
     try
     {
-        if (argc == 2 && std::string_view{argv[1]} == "--diagnostics")
+        if (mode == "--diagnostics")
         {
             std::cout << "mode,probes_compiled,ns_per_call,captured_events\n";
-            measure_trace("direct", trace_mode::direct);
-            measure_trace("disabled", trace_mode::disabled);
-            measure_trace("captured", trace_mode::captured);
-            return 0;
+            const bool valid = measure_trace("direct", trace_mode::direct) &&
+                               measure_trace("disabled", trace_mode::disabled) &&
+                               measure_trace("captured", trace_mode::captured);
+            return valid ? 0 : 1;
         }
 
-        const std::size_t iterations =
-            argc == 2 && std::string_view{argv[1]} == "--smoke" ? 16 : 2000;
+        const std::size_t iterations = mode == "--smoke" ? 16 : 2000;
         std::cout << "instances,mode,ns_per_behavior,lua_live_bytes,hot_lua_allocations\n";
         for (const auto count : {std::size_t{1}, std::size_t{16}, std::size_t{64}})
         {
             for (const auto shared : {false, true})
             {
                 const auto result = run_case(count, shared, iterations);
+                if (!result)
+                {
+                    std::fputs("Lua benchmark iteration count mismatch\n", stderr);
+                    return 1;
+                }
+
                 std::cout << count << ',' << (shared ? "shared" : "standalone") << ','
-                          << result.nanoseconds << ',' << result.lua_bytes << ','
-                          << result.hot_allocations << '\n';
+                          << result->nanoseconds << ',' << result->lua_bytes << ','
+                          << result->hot_allocations << '\n';
             }
         }
 

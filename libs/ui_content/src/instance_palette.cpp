@@ -1,5 +1,6 @@
 /** @file @brief Sparse semantic tint dependencies resolved once and applied on the UI owner. */
 #include "instance_state.hpp"
+#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::ui_content
 {

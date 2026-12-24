@@ -20,7 +20,7 @@ double quantile(std::vector<double> values, double fraction)
 }
 
 /// @brief Validate each strategy independently outside its measured interval.
-void verify(atlas::renderer::resource_store& store,
+bool verify(atlas::renderer::resource_store& store,
             std::span<const atlas::renderer::resource_upload> requests,
             const std::vector<std::byte>& expected)
 {
@@ -34,13 +34,22 @@ void verify(atlas::renderer::resource_store& store,
             request.destination);
         if (actual != expected)
         {
-            throw std::runtime_error("small-asset readback differs from the upload snapshot");
+            return false;
         }
     }
+
+    return true;
+}
+
+/// @brief Return the specific rejection before printing a timing report.
+int reject(const char* message) noexcept
+{
+    std::fprintf(stderr, "%s\n", message);
+    return 1;
 }
 
 /// @brief Rotate strategies after warmup; gate all reports on exact bytes and clean validation.
-void run(bool smoke)
+int run(bool smoke)
 {
     using namespace atlas::renderer;
     device graphics{{adapter_preference::software}};
@@ -97,7 +106,7 @@ void run(bool smoke)
             if (store.statistics().upload_submissions - before != assets / sizes[mode] ||
                 store.statistics().staging_allocations != 1)
             {
-                throw std::runtime_error("unexpected submission or staging allocation count");
+                return reject("unexpected submission or staging allocation count");
             }
 
             if (sample >= 4)
@@ -108,19 +117,22 @@ void run(bool smoke)
                     std::chrono::duration<double, std::micro>(finished - start).count());
             }
 
-            if (sample == 0)
+            if (sample == 0 && !verify(store, requests, bytes))
             {
-                verify(store, requests, bytes);
+                return reject("small-asset readback differs from the upload snapshot");
             }
         }
     }
 
-    verify(store, requests, bytes);
+    if (!verify(store, requests, bytes))
+    {
+        return reject("small-asset readback differs from the upload snapshot");
+    }
 
     graphics.wait_idle();
     if (graphics.debug_error_count() != 0)
     {
-        throw std::runtime_error("upload study emitted native validation errors");
+        return reject("upload study emitted native validation errors");
     }
 
     std::cout
@@ -132,30 +144,29 @@ void run(bool smoke)
                   << latency << ',' << quantile(completion[mode], 0.95) << ','
                   << static_cast<double>(assets) * 1e6 / latency << '\n';
     }
+
+    return 0;
 }
 } // namespace
 
 /// @brief Accept only an optional short smoke run; failures produce a nonzero process status.
 int main(int argc, char** argv)
 {
+    if (argc > 2 || (argc == 2 && std::string_view{argv[1]} != "--smoke"))
+    {
+        return reject("usage: atlas_renderer_upload_study [--smoke]");
+    }
+
     try
     {
-        if (argc > 2 || (argc == 2 && std::string_view{argv[1]} != "--smoke"))
-        {
-            throw std::invalid_argument("usage: atlas_renderer_upload_study [--smoke]");
-        }
-
-        run(argc == 2);
-        return 0;
+        return run(argc == 2);
     }
     catch (const std::exception& error)
     {
-        std::fprintf(stderr, "%s\n", error.what());
-        return 1;
+        return reject(error.what());
     }
     catch (...)
     {
-        std::fputs("unknown upload study failure\n", stderr);
-        return 1;
+        return reject("unknown upload study failure");
     }
 }

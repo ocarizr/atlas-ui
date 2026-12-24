@@ -2,6 +2,7 @@
 #include "../consumer_support/stream_load.hpp"
 #include "readiness_measurement.hpp"
 #include <algorithm>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 #include <cstdio>
 #include <iostream>

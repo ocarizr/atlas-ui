@@ -5,6 +5,19 @@ Public headers expose standard C++ types only. spdlog and yaml-cpp are private
 implementation dependencies; no Atlas application, jobs, storage or Windows SDK
 dependency is required.
 
+## Reporting a checked operation
+
+Include `<atlas/diagnostics/services.hpp>` for service destinations, labels,
+logging and `operation_measurement`. Keep the destinations and label strings
+alive until the scope ends. Call `fail()` before returning an error. A failed
+scope records one error and, when enabled, one failed CPU interval. Calling
+`fail()` again does not duplicate the report.
+
+Legacy code that depends on automatic failure reporting during unwinding
+must include `<atlas/diagnostics/instrumentation.hpp>` directly for
+`operation_scope`. Service-bearing public headers no longer import that
+scope. Rebuild consumers when upgrading.
+
 ## Emergency memory reports
 
 Use `<atlas/diagnostics/emergency.hpp>` for memory failures. The application

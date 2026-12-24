@@ -11,7 +11,7 @@ jobs:
     with:
       full: true
   accessibility:
-    needs: [plan, vendor-testing, vendor-content, diagnostics]
+    needs: [plan, vendor-testing, vendor-content, diagnostics, result]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'accessibility') }}
     uses: ./.github/workflows/reusable_build.yml
     with:

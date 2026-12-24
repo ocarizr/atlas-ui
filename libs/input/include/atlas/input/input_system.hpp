@@ -3,7 +3,7 @@
  * @brief Owner-driven action events, prioritized mapping contexts and bounded source processing.
  */
 #pragma once
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/input/processors.hpp>
 #include <string_view>
 

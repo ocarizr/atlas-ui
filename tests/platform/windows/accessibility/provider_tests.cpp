@@ -33,11 +33,15 @@ TEST_F(native_accessibility_test, NativeInvokeQueuesAndOldProvidersCannotHitRecy
     Microsoft::WRL::ComPtr<detail::provider> child;
     child.Attach(new detail::provider{endpoint, button.id});
     EXPECT_EQ(child->Invoke(), S_OK);
-    EXPECT_EQ(channel->take_requests().size(), 1);
+    const auto admitted = channel->take_requests();
+    ASSERT_TRUE(admitted.has_value());
+    EXPECT_EQ(admitted.value_if()->size(), 1);
     ++button.id.generation;
-    channel->publish({button});
+    ASSERT_TRUE(channel->publish({button}).has_value());
     EXPECT_EQ(child->Invoke(), UIA_E_ELEMENTNOTAVAILABLE);
-    EXPECT_TRUE(channel->take_requests().empty());
+    const auto pending = channel->take_requests();
+    ASSERT_TRUE(pending.has_value());
+    EXPECT_TRUE(pending.value_if()->empty());
 }
 
 /// @brief Verify retained providers disconnect and reject null outputs.
@@ -61,7 +65,9 @@ TEST_F(native_accessibility_test, FragmentNavigationUsesSemanticParents)
     ASSERT_EQ(root->Navigate(NavigateDirection_FirstChild, &child), S_OK);
     ASSERT_NE(child.Get(), nullptr);
     EXPECT_EQ(child->SetFocus(), S_OK);
-    ASSERT_EQ(channel->take_requests().size(), 1);
+    const auto admitted = channel->take_requests();
+    ASSERT_TRUE(admitted.has_value());
+    ASSERT_EQ(admitted.value_if()->size(), 1);
     Microsoft::WRL::ComPtr<IRawElementProviderFragment> parent;
     EXPECT_EQ(child->Navigate(NavigateDirection_Parent, &parent), S_OK);
     EXPECT_NE(parent.Get(), nullptr);
@@ -76,10 +82,10 @@ TEST_F(native_accessibility_test, AdapterAttachesPublishesAndRestoresNativeDispa
     EXPECT_GT(coordinates.scale, 0);
     host.notify();
     button.focused = true;
-    channel->publish({button});
+    ASSERT_TRUE(channel->publish({button}).has_value());
     host.notify();
     EXPECT_EQ(target.state().width, original.width);
-    channel->close();
+    ASSERT_TRUE(channel->close().has_value());
     host.notify();
 }
 
@@ -89,8 +95,8 @@ TEST_F(native_accessibility_test, BoundsChangeNotificationPreservesPublishedCoor
     adapter host{target, channel};
     host.notify();
     button.bounds = {12, 24, 48, 36};
-    channel->publish({button});
-    EXPECT_NO_THROW(host.notify());
+    ASSERT_TRUE(channel->publish({button}).has_value());
+    host.notify();
     Microsoft::WRL::ComPtr<detail::provider> child;
     child.Attach(new detail::provider{endpoint, button.id});
     UiaRect bounds{};
@@ -175,10 +181,11 @@ TEST_F(native_accessibility_test, UiAutomationClientFindsAndInvokesThePublishedB
     client.join();
     EXPECT_EQ(result.load(), S_OK);
     const auto pending = channel->take_requests();
-    EXPECT_EQ(std::ranges::count(pending, accessibility::action::invoke,
+    ASSERT_TRUE(pending.has_value());
+    EXPECT_EQ(std::ranges::count(*pending.value_if(), accessibility::action::invoke,
                                  &accessibility::request::operation),
               1);
-    for (const auto& request : pending)
+    for (const auto& request : *pending.value_if())
     {
         EXPECT_EQ(request.target, button.id);
         EXPECT_TRUE(request.operation == accessibility::action::invoke ||

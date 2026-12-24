@@ -25,11 +25,20 @@ class walkthrough
         }
 
         atlas::window::window window{{"Atlas Accessibility Walkthrough", 720, 540}};
-        const auto source = std::make_shared<semantics::channel>(semantics::limits{}, sinks);
+        const auto source = std::make_shared<semantics::channel>(sinks);
         atlas::accessibility_host::adapter host{window, source, sinks};
+        int status = 0;
         while (!window.poll_events().close_requested && !closed_)
         {
-            for (const auto& request : source->take_requests())
+            const auto pending = source->take_requests();
+            if (!pending.has_value())
+            {
+                std::cerr << "Accessibility request drain requires the channel owner.\n";
+                status = 1;
+                break;
+            }
+
+            for (const auto& request : *pending.value_if())
             {
                 ++native_requests_;
                 std::cout << "Native request " << static_cast<int>(request.operation) << " for "
@@ -56,16 +65,29 @@ class walkthrough
             const auto prior = source->read();
             if (!prior || !std::ranges::equal(prior->nodes(), nodes))
             {
-                source->publish(std::move(nodes));
+                const auto published = source->publish(std::move(nodes));
+                if (const auto* error = published.error_if())
+                {
+                    std::cerr << "Accessibility publication rejected with code "
+                              << static_cast<int>(*error) << '\n';
+                    status = 1;
+                    break;
+                }
+
                 host.notify();
             }
 
             window.wait_for_events(16);
         }
 
-        source->close();
+        if (!source->close().has_value())
+        {
+            std::cerr << "Accessibility shutdown requires the channel owner.\n";
+            return 1;
+        }
+
         host.notify();
-        return 0;
+        return status;
     }
 
   private:

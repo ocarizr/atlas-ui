@@ -1,6 +1,7 @@
 /** @file @brief Windows editor file metadata and durable sibling-temp replacement. */
 #include "document_file.hpp"
 #include <Windows.h>
+#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/jobs/execution.hpp>
 #include <atlas/streaming/bootstrap.hpp>
 #include <atomic>
