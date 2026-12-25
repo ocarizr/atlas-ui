@@ -37,20 +37,20 @@ components:
     build_requires: [result]
     vendors: [testing, ipc]
   asset-bundles:
-    paths: [libs/asset_bundles/**, tests/asset_bundles/**, tests/streaming/temporary_assets.hpp, docs/asset_bundle_compression.md, docs/asset_bundle_wire.md]
-    depends_on: [asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
+    paths: [libs/asset_bundles/**, tests/asset_bundles/**, tests/streaming/temporary_assets.hpp, tests/streaming/temporary_directory.hpp, docs/asset_bundle_compression.md, docs/asset_bundle_wire.md]
+    depends_on: [result, asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
     build_targets: [atlas_asset_bundles, atlas_asset_bundles_tests]
     test_labels: [asset-bundles]
-    build_requires: [asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
+    build_requires: [result, asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
     vendors: [testing, content, ipc]
   asset-catalog:
     paths:
     - libs/asset_catalog/**
     - tests/asset_catalog/**
-    depends_on: [diagnostics]
+    depends_on: [diagnostics, result]
     build_targets: [atlas_asset_catalog, atlas_asset_catalog_tests]
     test_labels: [asset-catalog]
-    build_requires: [diagnostics]
+    build_requires: [diagnostics, result]
     vendors: [testing, content]
   scripting:
     paths:
@@ -270,6 +270,7 @@ components:
     - tests/mvvm/**
     depends_on:
     - diagnostics
+    - result
     build_targets:
     - atlas_mvvm
     - atlas_mvvm_tests
@@ -278,6 +279,7 @@ components:
     - mvvm
     build_requires:
     - diagnostics
+    - result
     vendors:
     - testing
     - content
@@ -306,6 +308,7 @@ components:
     - apps/common/demo_interaction.hpp
     - tests/ui/**
     - benchmarks/ui/**
+    - benchmarks/consumer_support/probe_resource.hpp
     # UI probes reuse the jobs benchmark's allocation census, not its workload library.
     - benchmarks/jobs/allocation_counter.cpp
     - benchmarks/jobs/allocation_counter.hpp
@@ -505,7 +508,7 @@ components:
     - testing
     - memory
     - ipc # gRPC transport and RE2 Content Browser search.
-    - content # XML content and yaml-cpp editor theme preferences.
+    - content # XML content and libyaml editor theme preferences.
     - graphics
   tools:
     paths:
@@ -549,11 +552,14 @@ components:
     - docs/job_task_storage.md
     - docs/job_task_storage_measurements.md
     - benchmarks/jobs/phased_workload.*
+    - benchmarks/allocation_runtime/**
+    - cmake/atlas_allocation_runtime.cmake
     - libs/jobs/**
     - tests/jobs/**
     depends_on: [result]
     build_targets:
     - atlas_jobs
+    - atlas_allocation_runtime
     - atlas_jobs_tests
     - atlas_jobs_storage_failure_tests
     test_labels:
@@ -577,6 +583,7 @@ components:
     - dependencies
     - diagnostics
     - asset-catalog
+    - result
     build_targets:
     - atlas_streaming
     - atlas_streaming_tests
@@ -587,6 +594,7 @@ components:
     - jobs
     - diagnostics
     - asset-catalog
+    - result
     vendors:
     - ipc
     - testing
@@ -650,7 +658,7 @@ components:
     - memory
     - testing
     - ipc
-    - content # yaml-cpp project descriptors.
+    - content # libyaml project descriptors and launch metadata.
   window:
     paths:
     - libs/window/**
@@ -659,6 +667,7 @@ components:
     - tests/platform/windows/window/**
     depends_on:
     - input
+    - result
     build_targets:
     - atlas_window
     - atlas_window_tests
@@ -666,6 +675,7 @@ components:
     - window
     build_requires:
     - input
+    - result
     vendors:
     - testing
     - content
@@ -785,12 +795,12 @@ components:
     - tests/renderer_readiness/**
     - tests/platform/windows/renderer_readiness/**
     - benchmarks/renderer/readiness_benchmark.cpp
+    - benchmarks/consumer_support/probe_resource.hpp
     depends_on:
     - renderer
     - render-host
     - renderer-content
     - renderer-jobs
-    - memory
     build_targets:
     - atlas_renderer_readiness_tests
     - atlas_renderer_readiness_benchmark
@@ -801,13 +811,11 @@ components:
     - render-host
     - renderer-content
     - renderer-jobs
-    - memory
     vendors:
     - ipc
     - testing
     - graphics
     - content
-    - memory
 formatting_contexts:
   tooling:
   - scripts/**/*.py

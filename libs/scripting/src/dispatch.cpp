@@ -1,45 +1,74 @@
 /** @file @brief Protected owner dispatch commits producer demands only after successful Lua return.
  */
 #include "session_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <optional>
-#include <stdexcept>
 
 namespace atlas::scripting
 {
+namespace
+{
+/// @brief Reject an invalid protocol response before its producer batch becomes visible.
+bool rejected_response(const result_validator& validate, std::span<const mvvm::value> results,
+                       std::span<const mvvm::value_type> types, detail::failure_slot failure)
+{
+    if (!types.empty())
+    {
+        if (results.size() > types.size())
+        {
+            detail::reject(failure, "script returned too many protocol values");
+            return true;
+        }
+
+        for (std::size_t i = 0; i < results.size(); ++i)
+        {
+            if (mvvm::type_of(results[i]) != types[i])
+            {
+                detail::reject(failure, "script result type mismatch");
+                return true;
+            }
+        }
+    }
+
+    if (!validate || validate(results))
+    {
+        return false;
+    }
+
+    if (failure)
+    {
+        failure->emplace();
+    }
+
+    return true;
+}
+} // namespace
+
 /// @brief Protect one call and atomically admit its model and native-work demands.
 std::vector<mvvm::value>
 session::impl::call(std::string_view name, std::span<const mvvm::value> args,
                     std::uint64_t native_request, std::span<const mvvm::value_type> result_types,
                     const result_validator& validate, detail::failure_slot failure)
 {
-    if (!native_request)
+    if ((!native_request && !available()) || !vm || stats.failed || !stats.frame ||
+        model->inspect().frame != stats.frame || model->inspect().failed)
     {
-        check();
+        detail::reject(failure, "scripting needs a healthy admitted frame");
+        return {};
     }
 
-    if (!vm || stats.failed || !stats.frame || model->inspect().frame != stats.frame ||
-        model->inspect().failed)
+    if (name.empty() || !mvvm::validate_text(name, 128) || result_types.size() > 32 ||
+        !detail::validate_values(args, limits.max_text_bytes))
     {
-        throw std::logic_error("scripting needs a healthy admitted frame");
-    }
-
-    mvvm::validate_text(name, 128);
-    if (name.empty())
-    {
-        throw std::invalid_argument("empty script handler name");
-    }
-
-    detail::validate_values(args, limits.max_text_bytes);
-    if (result_types.size() > 32)
-    {
-        throw std::invalid_argument("invalid script result type contract");
+        detail::reject(failure, "invalid script call protocol");
+        return {};
     }
 
     const detail::busy_guard guard{busy};
     if (interpreter && interpreter->dispatching)
     {
-        throw std::logic_error("shared Lua dispatch is reentrant");
+        detail::reject(failure, "shared Lua dispatch is reentrant");
+        return {};
     }
 
     std::optional<detail::busy_guard> shared_guard;
@@ -48,13 +77,16 @@ session::impl::call(std::string_view name, std::span<const mvvm::value> args,
         shared_guard.emplace(interpreter->dispatching);
     }
 
-    const diagnostics::operation_scope scope{
+    diagnostics::operation_measurement scope{
         destinations, {vm->debugging() ? "script.call.debug" : "script.call", "script.cpu"}};
-    try
+
     {
         if (stats.calls == limits.max_calls)
         {
-            throw std::overflow_error("script frame call budget exhausted");
+            scope.fail();
+            fail();
+            detail::reject(failure, "script frame call budget exhausted");
+            return {};
         }
 
         ++stats.calls;
@@ -69,43 +101,35 @@ session::impl::call(std::string_view name, std::span<const mvvm::value> args,
         auto results = vm->call(name, args, failure);
         if (failure && *failure)
         {
+            scope.fail();
             fail();
             return {};
         }
 
-        if (!result_types.empty())
-        {
-            if (results.size() > result_types.size())
-            {
-                throw std::invalid_argument("script returned too many protocol values");
-            }
-
-            for (std::size_t i = 0; i < results.size(); ++i)
-            {
-                if (mvvm::type_of(results[i]) != result_types[i])
-                {
-                    throw std::invalid_argument("script result type mismatch");
-                }
-            }
-        }
-
         if (model->inspect().frame != stats.frame || model->inspect().failed)
         {
-            throw std::logic_error("model frame changed during script dispatch");
+            scope.fail();
+            fail();
+            detail::reject(failure, "model frame changed during script dispatch");
+            return {};
         }
 
-        if (validate)
+        if (rejected_response(validate, results, result_types, failure))
         {
-            validate(results);
+            scope.fail();
+            fail();
+            return {};
         }
 
-        admit();
+        if (!admit())
+        {
+            scope.fail();
+            fail();
+            detail::reject(failure, "model or work admission failed");
+            return {};
+        }
+
         return results;
-    }
-    catch (...)
-    {
-        fail();
-        throw;
     }
 }
 } // namespace atlas::scripting

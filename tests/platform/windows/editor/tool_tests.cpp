@@ -19,6 +19,7 @@ TEST(editor_tools, ExposesAndInvokesAuthoredShellCommands)
     ui::paint_engine paint{workers.dispatcher()};
     (void)shell.paint({0, 0, 960, 540}, layout, paint);
     const auto pointer_phase = shell.begin_input(true);
+    ASSERT_TRUE(pointer_phase);
     const auto nodes = shell.input().accessibility_nodes();
     const auto found = std::ranges::find(nodes, "Save", &accessibility::node::name);
     ASSERT_NE(found, nodes.end());
@@ -30,9 +31,10 @@ TEST(editor_tools, ExposesAndInvokesAuthoredShellCommands)
     const auto result = shell.finish_input();
     ASSERT_EQ(result.commands.size(), 1);
     EXPECT_EQ(result.commands.front().kind, control_kind::save);
-    shell.region_visible("inspector_controls", false);
+    ASSERT_TRUE(shell.region_visible("inspector_controls", false));
     (void)shell.paint({0, 0, 960, 540}, layout, paint);
     const auto keyboard_phase = shell.begin_input(true);
+    ASSERT_TRUE(keyboard_phase);
     const auto hidden = shell.input().accessibility_nodes();
     EXPECT_EQ(std::ranges::find(hidden, "+ Width", &accessibility::node::name), hidden.end());
     const auto save = std::ranges::find(hidden, "Save", &accessibility::node::name);
@@ -71,7 +73,7 @@ void write_fixture(const std::filesystem::path& file, std::string_view bytes)
     output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     if (!output)
     {
-        throw std::runtime_error("Cannot write editor tool test fixture");
+        FAIL() << "Cannot write editor tool test fixture";
     }
 }
 
@@ -94,7 +96,13 @@ void project_catalog(const std::filesystem::path& root, jobs::job_system& jobs,
         if (row.source.path == "width.xml")
         {
             row.source.path = "project_width.xml";
-            auto document = open_document(original, jobs, {});
+            auto opened = open_document(original, jobs, {});
+            if (!opened)
+            {
+                FAIL() << "Expected opened";
+            }
+
+            auto& document = *opened;
             document.elements.back().caption = "Widen project selection";
             const auto destination = root / row.source.path;
             save_document(destination, document, {});
@@ -265,7 +273,13 @@ TEST(editor_tools, EnforcesPalettePolicyForInstalledAndProjectTools)
     const auto project = files.path().parent_path() / "editor_tools";
     jobs::job_system jobs{1};
     project_catalog(project, jobs);
-    auto source = open_document(project / "project_width.xml", jobs, {});
+    auto opened = open_document(project / "project_width.xml", jobs, {});
+    if (!opened)
+    {
+        FAIL() << "Expected opened";
+    }
+
+    auto& source = *opened;
     source.elements.back().color_key.clear();
     save_document(project / "project_width.xml", source, {});
     auto catalog =
@@ -282,14 +296,15 @@ TEST(editor_tools, EnforcesPalettePolicyForInstalledAndProjectTools)
     const tool_registry registry{{installed_tools_root(), project}, jobs, {}};
     ASSERT_EQ(registry.tools().size(), 2);
     const auto colors = std::make_shared<ui::palette_context>(editor_preset("dark"));
-    EXPECT_NO_THROW((tool_panel{registry.tools()[0], false, {}, colors}));
-    EXPECT_THROW((tool_panel{registry.tools()[1], false, {}, colors}), std::invalid_argument);
+    EXPECT_TRUE((tool_panel{registry.tools()[0], false, {}, colors}).valid());
+    EXPECT_FALSE((tool_panel{registry.tools()[1], false, {}, colors}).valid());
     auto wrong = editor_preset("dark")->definition();
     wrong.contract = "project";
-    EXPECT_THROW((tool_panel{registry.tools()[0],
-                             false,
-                             {},
-                             std::make_shared<ui::palette_context>(ui::palette::compile(wrong))}),
-                 std::invalid_argument);
+    EXPECT_FALSE(
+        (tool_panel{registry.tools()[0],
+                    false,
+                    {},
+                    std::make_shared<ui::palette_context>(ui::palette::try_compile(wrong))})
+            .valid());
 }
 } // namespace atlas::editor::tests

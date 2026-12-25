@@ -12,7 +12,7 @@ decoded_lease::decoded_lease(std::shared_ptr<decoded_budget> budget, std::size_t
     {
         if (bytes > budget_->limit - current)
         {
-            throw std::overflow_error("UI decoded image budget exhausted");
+            return;
         }
     } while (!budget_->current.compare_exchange_weak(current, current + bytes));
 
@@ -30,36 +30,45 @@ decoded_lease::~decoded_lease()
 }
 
 /// @brief Charge actual vector capacity, not merely the meaningful RGBA payload size.
-void decoded_lease::shrink(std::size_t actual)
+bool decoded_lease::shrink(std::size_t actual) noexcept
 {
     if (actual > bytes_)
     {
-        throw std::length_error("decoder exceeded reserved pixel capacity");
+        return false;
     }
 
     budget_->current.fetch_sub(bytes_ - actual);
     bytes_ = actual;
+    return true;
 }
 
 /// @brief Returned aliases keep the reservation even after requests, cache and old frames change.
-std::shared_ptr<const renderer_content::image_data>
-leased_decoder::decode(std::span<const std::uint8_t> encoded, renderer_content::image_limits limits,
-                       std::shared_ptr<std::pmr::memory_resource> memory,
-                       std::stop_token stop) const
+renderer_content::decoded_image leased_decoder::decode(
+    std::span<const std::uint8_t> encoded, const renderer_content::image_limits& limits,
+    std::shared_ptr<std::pmr::memory_resource> memory, std::stop_token stop) const
 {
-    auto image = decoder_->decode(encoded, limits, std::move(memory), stop);
-    if (!image)
+    auto result = decoder_->decode(encoded, limits, std::move(memory), stop);
+    if (!result.has_value())
     {
-        throw std::runtime_error("decoder returned no UI image");
+        return result;
     }
 
-    image->validate(limits);
+    auto& image = *result.value_if();
+    if (!image || !image->try_validate(limits).has_value())
+    {
+        return renderer_content::decoded_image::failure(
+            renderer_content::decode_errc::invalid_output);
+    }
+
     if (stop.stop_requested())
     {
-        throw jobs::job_cancelled{};
+        return renderer_content::decoded_image::failure(renderer_content::decode_errc::cancelled);
     }
 
-    lease_->shrink(image->pixels.capacity());
+    if (!lease_->shrink(image->pixels.capacity()))
+    {
+        return renderer_content::decoded_image::failure(renderer_content::decode_errc::over_budget);
+    }
 
     struct pixel_owner
     {
@@ -70,6 +79,6 @@ leased_decoder::decode(std::span<const std::uint8_t> encoded, renderer_content::
 
     auto owner = std::make_shared<pixel_owner>(pixel_owner{lease_, std::move(image)});
     const auto* pixels = owner->image.get();
-    return {std::move(owner), pixels};
+    return renderer_content::decoded_image::success(std::move(owner), pixels);
 }
 } // namespace atlas::ui_images::detail

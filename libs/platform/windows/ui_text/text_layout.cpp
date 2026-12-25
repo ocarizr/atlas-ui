@@ -1,7 +1,7 @@
 /** @file @brief DirectWrite shaping and logical layout over installed system fonts. */
 #include "../../../ui_text/src/layout_backend.hpp"
 #include "glyph_capture.hpp"
-#include <stdexcept>
+
 #include <string>
 
 namespace atlas::ui_text::detail
@@ -11,60 +11,76 @@ namespace
 using Microsoft::WRL::ComPtr;
 
 /// @brief Convert exact UTF-8, rejecting invalid input before passing it to the layout engine.
-std::wstring utf16(std::string_view input)
+std::optional<std::wstring> utf16(std::string_view input) noexcept
 {
     const auto needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input.data(),
                                             static_cast<int>(input.size()), nullptr, 0);
     if (needed <= 0)
     {
-        throw std::invalid_argument("Invalid UTF-8 in UI text or font options");
+        return std::nullopt;
     }
 
     std::wstring result(static_cast<std::size_t>(needed), L'\0');
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input.data(),
                             static_cast<int>(input.size()), result.data(), needed) != needed)
     {
-        throw std::invalid_argument("Cannot convert UI text to UTF-16");
+        return std::nullopt;
     }
 
     return result;
 }
 
-/// @brief Use the shared OS font cache without retaining application-specific resources.
-const ComPtr<IDWriteFactory4>& factory()
+/// @brief Ask for the shared factory on each call so a failed startup can be retried.
+std::optional<text_error> factory(ComPtr<IDWriteFactory4>& value) noexcept
 {
-    static const auto value = []
-    {
-        ComPtr<IDWriteFactory4> result;
-        check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory4),
-                                  reinterpret_cast<IUnknown**>(result.GetAddressOf())),
-              "create DirectWrite factory");
-        return result;
-    }();
-    return value;
+    return check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory4),
+                                     reinterpret_cast<IUnknown**>(value.GetAddressOf())),
+                 "create DirectWrite factory");
 }
 
 /// @brief Replace an unavailable requested family with the tool UI's default family.
-std::wstring font_family(IDWriteFactory4& source, std::wstring name, text_layout& result)
+std::optional<text_error> font_family(IDWriteFactory4& source, std::wstring& name,
+                                      text_layout& output) noexcept
 {
     ComPtr<IDWriteFontCollection> fonts;
-    check(source.GetSystemFontCollection(fonts.GetAddressOf()), "load system fonts");
+    if (const auto error =
+            check(source.GetSystemFontCollection(fonts.GetAddressOf()), "load system fonts"))
+    {
+        return error;
+    }
+
     UINT32 index = 0;
     BOOL exists = FALSE;
-    check(fonts->FindFamilyName(name.c_str(), &index, &exists), "find requested family");
-    result.family_substituted = exists == FALSE;
-    return exists ? std::move(name) : std::wstring{L"Segoe UI"};
+    if (const auto error =
+            check(fonts->FindFamilyName(name.c_str(), &index, &exists), "find requested family"))
+    {
+        return error;
+    }
+
+    if (!exists)
+    {
+        output.family_substituted = true;
+        name = L"Segoe UI";
+    }
+
+    return std::nullopt;
+}
+
+/// @brief Configure a native ellipsis only for explicitly trimmed labels.
+std::optional<text_error> apply_ellipsis(IDWriteFactory4& source, IDWriteTextFormat& format,
+                                         IDWriteTextLayout& layout) noexcept
+{
+    const DWRITE_TRIMMING options{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+    ComPtr<IDWriteInlineObject> sign;
+    if (const auto error = check(source.CreateEllipsisTrimmingSign(&format, sign.GetAddressOf()),
+                                 "create ellipsis"))
+    {
+        return error;
+    }
+
+    return check(layout.SetTrimming(&options, sign.Get()), "trim UI text");
 }
 } // namespace
-
-/// @brief Preserve the failing DirectWrite operation and HRESULT in diagnostics.
-void check(HRESULT status, const char* action)
-{
-    if (FAILED(status))
-    {
-        throw std::runtime_error(std::string{action} + " failed (" + std::to_string(status) + ")");
-    }
-}
 
 /// @brief The selected Windows build supports native shaping.
 bool backend_available() noexcept
@@ -73,54 +89,99 @@ bool backend_available() noexcept
 }
 
 /// @brief DirectWrite chooses runs, fallback, wrapping and base-direction positioning.
-text_layout shape_native(const text_request& request)
+shaped_text shape_native(const text_request& request) noexcept
 {
     const auto text = utf16(request.text);
     const auto locale = utf16(request.locale);
-    auto& source = *factory().Get();
+    auto family = utf16(request.family);
+    if (!text || !locale || !family)
+    {
+        return shaped_text::failure(text_error{text_errc::encoding, "convert UTF-8 text"});
+    }
+
+    ComPtr<IDWriteFactory4> shared;
+    if (const auto error = factory(shared))
+    {
+        return shaped_text::failure(*error);
+    }
+
+    auto& source = *shared.Get();
     text_layout result;
-    const auto family = font_family(source, utf16(request.family), result);
+    if (const auto error = font_family(source, *family, result))
+    {
+        return shaped_text::failure(*error);
+    }
 
     ComPtr<IDWriteTextFormat> format;
-    check(source.CreateTextFormat(family.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                                  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                  request.size, locale.c_str(), format.GetAddressOf()),
-          "create text format");
-    check(format->SetWordWrapping(request.wrap ? DWRITE_WORD_WRAPPING_WRAP
-                                               : DWRITE_WORD_WRAPPING_NO_WRAP),
-          "set text wrapping");
+    if (const auto error =
+            check(source.CreateTextFormat(family->c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                          request.size, locale->c_str(), format.GetAddressOf()),
+                  "create text format"))
+    {
+        return shaped_text::failure(*error);
+    }
+
+    if (const auto error =
+            check(format->SetWordWrapping(request.wrap ? DWRITE_WORD_WRAPPING_WRAP
+                                                       : DWRITE_WORD_WRAPPING_NO_WRAP),
+                  "set text wrapping"))
+    {
+        return shaped_text::failure(*error);
+    }
+
     if (request.right_to_left)
     {
-        check(format->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT),
-              "set paragraph direction");
+        if (const auto error =
+                check(format->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT),
+                      "set paragraph direction"))
+        {
+            return shaped_text::failure(*error);
+        }
     }
 
     ComPtr<IDWriteTextLayout> layout;
-    check(source.CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format.Get(),
-                                  request.width, 32768.f, layout.GetAddressOf()),
-          "shape UI text");
+    if (const auto error = check(
+            source.CreateTextLayout(text->data(), static_cast<UINT32>(text->size()), format.Get(),
+                                    request.width, 32768.f, layout.GetAddressOf()),
+            "shape UI text"))
+    {
+        return shaped_text::failure(*error);
+    }
+
     if (request.ellipsis)
     {
-        const DWRITE_TRIMMING options{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-        ComPtr<IDWriteInlineObject> sign;
-        check(source.CreateEllipsisTrimmingSign(format.Get(), sign.GetAddressOf()),
-              "create ellipsis");
-        check(layout->SetTrimming(&options, sign.Get()), "trim UI text");
+        if (const auto error = apply_ellipsis(source, *format.Get(), *layout.Get()))
+        {
+            return shaped_text::failure(*error);
+        }
     }
 
     DWRITE_TEXT_METRICS metrics{};
-    check(layout->GetMetrics(&metrics), "measure UI text");
+    if (const auto error = check(layout->GetMetrics(&metrics), "measure UI text"))
+    {
+        return shaped_text::failure(*error);
+    }
+
     result.size = {metrics.widthIncludingTrailingWhitespace, metrics.height};
     result.lines = metrics.lineCount;
     const auto capture = Microsoft::WRL::Make<glyph_capture>(source, request.dpi / 96.f, result);
     if (!capture)
     {
-        throw std::bad_alloc{};
+        return shaped_text::failure(text_error{text_errc::storage, "create glyph capture"});
     }
 
     const auto drawn = layout->Draw(nullptr, capture.Get(), 0, 0);
-    capture->rethrow_failure();
-    check(drawn, "capture shaped glyphs");
-    return result;
+    if (const auto error = capture->failure())
+    {
+        return shaped_text::failure(*error);
+    }
+
+    if (const auto error = check(drawn, "capture shaped glyphs"))
+    {
+        return shaped_text::failure(*error);
+    }
+
+    return shaped_text::success(std::move(result));
 }
 } // namespace atlas::ui_text::detail

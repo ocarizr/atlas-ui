@@ -24,7 +24,7 @@ class palette_authoring_test : public testing::Test
                               {
                                   if (source != id)
                                   {
-                                      throw std::invalid_argument("missing");
+                                      return std::shared_ptr<const ui::palette>{};
                                   }
 
                                   return saved;
@@ -33,20 +33,21 @@ class palette_authoring_test : public testing::Test
                               {
                                   if (fail_save)
                                   {
-                                      throw std::runtime_error("write failed");
+                                      return std::optional<assets::asset_ref>{};
                                   }
 
-                                  saved = ui::palette::compile(value.definition());
-                                  return id;
+                                  saved = ui::palette::try_compile(value.definition());
+                                  return std::optional{id};
                               },
                               [&](auto, auto value)
                               {
                                   if (fail_select)
                                   {
-                                      throw std::runtime_error("selection failed");
+                                      return false;
                                   }
 
                                   selected = std::move(value);
+                                  return true;
                               }}}; ///< Production authoring state over deterministic storage.
 };
 
@@ -57,15 +58,19 @@ TEST_F(palette_authoring_test, CreatesEditsSavesAndSelectsIndependentProjectColo
     auto definition = editor.definition();
     definition.contract = "project.custom";
     definition.colors.push_back({"primary", {1, 0, 0, 1}});
-    editor.replace(std::move(definition));
-    EXPECT_THROW(editor.use(), std::logic_error);
+    ASSERT_TRUE(editor.replace(std::move(definition)));
+    EXPECT_FALSE(editor.use());
     editor.save("custom");
     EXPECT_FALSE(selected);
     EXPECT_FALSE(editor.dirty());
     editor.use();
-    ASSERT_TRUE(selected);
+    if (!selected)
+    {
+        FAIL() << "Expected selected";
+    }
+
     EXPECT_EQ(selected->definition().contract, "project.custom");
-    EXPECT_EQ(selected->color(selected->find("primary")), (ui::rgba{1, 0, 0, 1}));
+    EXPECT_EQ(*selected->try_color(*selected->try_find("primary")), (ui::rgba{1, 0, 0, 1}));
     editor.open(id);
     EXPECT_FALSE(editor.dirty());
     EXPECT_EQ(editor.definition().contract, "project.custom");
@@ -79,15 +84,15 @@ TEST_F(palette_authoring_test, FailuresPreserveSavedAndSelectedState)
     const auto previous = selected;
     auto definition = editor.definition();
     definition.colors.front().value = {1, 0, 0, 1};
-    editor.replace(definition);
+    ASSERT_TRUE(editor.replace(definition));
     fail_save = true;
-    EXPECT_THROW(editor.save("custom"), std::runtime_error);
+    EXPECT_FALSE(editor.save("custom"));
     EXPECT_TRUE(editor.dirty());
     EXPECT_EQ(selected, previous);
     fail_save = false;
     editor.save("custom");
     fail_select = true;
-    EXPECT_THROW(editor.use(), std::runtime_error);
+    EXPECT_FALSE(editor.use());
     EXPECT_EQ(selected, previous);
     EXPECT_FALSE(editor.dirty());
 }
@@ -99,10 +104,10 @@ TEST_F(palette_authoring_test, RejectsInvalidEditsWithoutDiscardingTheDraft)
     const auto contract = editor.definition().contract;
     auto invalid = editor.definition();
     invalid.colors.push_back(invalid.colors.front());
-    EXPECT_THROW(editor.replace(std::move(invalid)), std::invalid_argument);
+    EXPECT_FALSE(editor.replace(std::move(invalid)));
     auto missing = id;
     ++missing.id.local;
-    EXPECT_THROW(editor.open(missing), std::invalid_argument);
+    EXPECT_FALSE(editor.open(missing));
     EXPECT_EQ(editor.definition().contract, contract);
     EXPECT_TRUE(editor.dirty());
 }

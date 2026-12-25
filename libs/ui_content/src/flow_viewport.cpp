@@ -1,7 +1,7 @@
 /** @file @brief Parent-first mapped layout and closed owner phases for composed Flow UI. */
 #include "flow_viewport_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 
 namespace atlas::ui_content
@@ -9,13 +9,13 @@ namespace atlas::ui_content
 namespace
 {
 /// @brief Reject invalid deltas before integral animation-clock conversion can overflow.
-animation_time elapsed(float seconds)
+std::optional<animation_time> elapsed(float seconds)
 {
     const auto nanos = static_cast<long double>(seconds) * 1'000'000'000.L;
     if (!std::isfinite(seconds) || seconds < 0 ||
         nanos >= static_cast<long double>(animation_time::max().count()))
     {
-        throw std::invalid_argument("Invalid Flow frame/animation delta");
+        return std::nullopt;
     }
 
     return animation_time{static_cast<animation_time::rep>(nanos)};
@@ -32,7 +32,7 @@ flow_viewport::flow_viewport(flow_manager& flow, ui::layout_engine& layout, ui::
 flow_viewport::~flow_viewport() = default; ///< No borrowed presentation survives a frame.
 
 /// @brief Invisible hosts suspend input without destroying the submenu's independent model.
-void flow_viewport::impl::activate(layer& entry, std::uint64_t frame, float seconds)
+bool flow_viewport::impl::activate(layer& entry, std::uint64_t frame, float seconds)
 {
     auto& view = *entry.item.view;
     if (!entry.item.input)
@@ -45,28 +45,35 @@ void flow_viewport::impl::activate(layer& entry, std::uint64_t frame, float seco
                 bookmarks[std::string{entry.item.screen}] = view.authored_id(focused);
             }
 
-            view.begin_models(frame);
-            view.input().suspend(frame);
-            view.synchronize();
-            view.tree().apply(view.tree().commands().seal());
+            return view.begin_models(frame) && view.input().suspend(frame) && view.synchronize() &&
+                   view.tree().apply(view.tree().commands().seal());
         }
 
-        return;
+        return true;
     }
 
     input_sessions.insert(entry.source.session());
-    view.begin_models(frame);
-    view.input().begin_frame(frame, entry.source, entry.geometry, seconds);
-    view.synchronize();
+    if (!view.begin_models(frame) ||
+        !view.input().begin_frame(frame, entry.source, entry.geometry, seconds) ||
+        !view.synchronize())
+    {
+        return false;
+    }
+
     flow.restore_focus(view);
     view.restore_generated_focus();
-    view.input().process({});
+    return static_cast<bool>(view.input().process({}));
 }
 
 /// @brief Open matching owner frames, then choose the frontmost eligible keyboard scope.
-void flow_viewport::impl::begin(std::uint64_t frame, float seconds)
+bool flow_viewport::impl::begin(std::uint64_t frame, float seconds)
 {
     const auto delta = elapsed(seconds);
+    if (!delta)
+    {
+        return false;
+    }
+
     std::erase_if(input_sessions,
                   [&](auto id)
                   {
@@ -78,8 +85,11 @@ void flow_viewport::impl::begin(std::uint64_t frame, float seconds)
                   });
     for (auto& entry : layers)
     {
-        entry.item.view->advance_animation(delta);
-        activate(entry, frame, seconds);
+        entry.item.view->advance_animation(*delta);
+        if (!activate(entry, frame, seconds))
+        {
+            return false;
+        }
     }
 
     const auto top = std::find_if(layers.rbegin(), layers.rend(),
@@ -91,7 +101,7 @@ void flow_viewport::impl::begin(std::uint64_t frame, float seconds)
     {
         keyboard.clear();
         front.clear();
-        return;
+        return true;
     }
 
     const bool new_front = front != top->item.screen;
@@ -106,10 +116,11 @@ void flow_viewport::impl::begin(std::uint64_t frame, float seconds)
     focus(new_front || selected == layers.end()
               ? last
               : static_cast<std::size_t>(selected - layers.begin()));
+    return true;
 }
 
 /// @brief Complete every serial producer before publishing tree commands.
-void flow_viewport::impl::finish()
+bool flow_viewport::impl::finish()
 {
     for (auto& layer : layers)
     {
@@ -119,74 +130,95 @@ void flow_viewport::impl::finish()
         }
 
         auto& view = *layer.item.view;
-        view.input().tick();
-        view.synchronize();
-        view.input().late_tick();
-        view.input().end_frame();
+        if (!view.input().tick() || !view.synchronize() || !view.input().late_tick() ||
+            !view.input().end_frame())
+        {
+            return false;
+        }
+
         view.dispatch_animation_events();
-        view.synchronize();
+        if (!view.synchronize())
+        {
+            return false;
+        }
+
         view.publish_animation();
-        view.tree().apply(view.tree().commands().seal());
+        if (!view.tree().apply(view.tree().commands().seal()))
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 
 /// @brief Finish every opened input session even if a script or action fails.
-std::vector<ui::paint_quad> flow_viewport::frame(std::uint64_t frame, ui::layout_rect bounds,
-                                                 std::span<const ui::input_event> events,
-                                                 const flow_frame_options& options)
+std::optional<std::vector<ui::paint_quad>>
+flow_viewport::frame(std::uint64_t frame, ui::layout_rect bounds,
+                     std::span<const ui::input_event> events, const flow_frame_options& options)
 {
-    const diagnostics::operation_scope scope{impl_->sinks, {"ui.flow.viewport", "ui.content"}};
-    if (events.size() > 256)
+    diagnostics::operation_measurement scope{impl_->sinks, {"ui.flow.viewport", "ui.content"}};
+    if (events.size() > 256 || !ui::validate_input_events(events) || !impl_->arrange(bounds))
     {
-        throw std::length_error("Flow replay/input event budget exhausted");
+        scope.fail();
+        return std::nullopt;
     }
 
-    ui::validate_input_events(events);
-
-    impl_->arrange(bounds);
     impl_->viewport = bounds;
-    try
+    impl_->routed = impl_->begin(frame, options.delta_seconds);
+    if (impl_->routed)
     {
-        impl_->begin(frame, options.delta_seconds);
         impl_->accessibility_begin(options);
         for (const auto& event : events)
         {
             impl_->accessibility_route(event, options);
+            if (!impl_->routed)
+            {
+                break;
+            }
         }
 
-        impl_->accessibility_capture(options);
-
-        impl_->finish();
+        if (impl_->routed)
+        {
+            impl_->accessibility_capture(options);
+        }
     }
-    catch (...)
+
+    if (!impl_->routed || !impl_->finish())
     {
         for (auto& layer : impl_->layers)
         {
             auto& view = *layer.item.view;
-            if (!view.input().statistics().closed)
+            if (!view.input().statistics().closed &&
+                (!view.input().suspend(frame + 1) ||
+                 !view.tree().apply(view.tree().commands().seal())))
             {
-                try
-                {
-                    view.input().suspend(frame + 1);
-                    view.tree().apply(view.tree().commands().seal());
-                }
-                catch (...)
-                {
-                    diagnostics::write(impl_->sinks, diagnostics::log_level::warning,
-                                       "ui.flow.viewport",
-                                       "Input cleanup failed while preserving the original error");
-                }
+                diagnostics::write(impl_->sinks, diagnostics::log_level::warning,
+                                   "ui.flow.viewport", "Input cleanup failed");
             }
         }
 
-        throw;
+        impl_->layers.clear();
+        scope.fail();
+        return std::nullopt;
     }
 
-    impl_->arrange(bounds);
+    if (!impl_->arrange(bounds))
+    {
+        scope.fail();
+        return std::nullopt;
+    }
+
     std::vector<ui::paint_quad> result;
     for (const auto& layer : impl_->layers)
     {
         const auto packet = impl_->paint.calculate(layer.source, layer.geometry);
+        if (!packet.status())
+        {
+            scope.fail();
+            return std::nullopt;
+        }
+
         for (auto quad : packet.quads())
         {
             quad.clip = ui::intersect_clip(quad.clip, layer.bounds);

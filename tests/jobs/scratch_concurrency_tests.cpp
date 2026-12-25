@@ -37,44 +37,61 @@ TEST(scratch_tests, descendants_can_allocate_concurrently_from_a_borrowed_parent
             {
                 /// @brief Scenario-owned resource used to observe behavior and cleanup without
                 /// sharing mutable state between tests.
-                std::pmr::memory_resource* resource;
+                scratch_allocator* resource;
                 /// @brief Scenario-owned shared used to observe behavior and cleanup without
                 /// sharing mutable state between tests.
                 input shared;
             };
             for (int index = 0; index < 2; ++index)
             {
-                context.spawn("child", child_input{&context.scratch(), data},
+                context.spawn("child", child_input{context.try_scratch(), data},
                               [](job_context&, child_input& child)
                               {
                                   child.shared.start->arrive_and_wait();
+                                  ASSERT_NE(child.resource, nullptr);
                                   for (int allocation = 0; allocation < 32; ++allocation)
                                   {
                                       auto* value =
-                                          static_cast<int*>(child.resource->allocate(64, 64));
+                                          static_cast<int*>(child.resource->try_allocate(64, 64));
+                                      ASSERT_NE(value, nullptr);
                                       std::construct_at(value, 1);
                                       child.shared.count->fetch_add(*value);
                                   }
                               });
             }
         });
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     EXPECT_EQ(count->load(), 64);
-    EXPECT_EQ(root.scratch_usage().allocation_calls, 64U);
-    EXPECT_EQ(root.scratch_usage().block_count, 1U);
+    if (const auto observed = root.scratch_usage())
+    {
+        EXPECT_EQ(observed->allocation_calls, 64U);
+        EXPECT_EQ(observed->block_count, 1U);
+    }
+    else
+    {
+        ADD_FAILURE() << "Completed task has no scratch usage";
+    }
 }
 
 /// @brief Verify invalid scratch configuration is rejected before starting workers.
 TEST(scratch_tests, invalid_scratch_configuration_is_rejected_before_starting_workers)
 {
+    const auto rejects = [](const job_system_options& config)
+    {
+        job_system disabled{config};
+        const auto status = disabled.initialization();
+        ASSERT_NE(status.error_if(), nullptr);
+        EXPECT_EQ(status.error_if()->code, job_errc::invalid_scratch);
+        EXPECT_EQ(disabled.statistics().workers, 0U);
+    };
     job_system_options options;
     options.scratch.block_size = 0;
-    EXPECT_THROW((job_system{options}), std::invalid_argument);
+    rejects(options);
     options.scratch.block_size = 64;
     options.scratch.max_reserved_bytes = 0;
-    EXPECT_THROW((job_system{options}), std::invalid_argument);
+    rejects(options);
     options.scratch.max_reserved_bytes = 64;
     options.scratch.upstream = nullptr;
-    EXPECT_THROW((job_system{options}), std::invalid_argument);
+    rejects(options);
 }
 } // namespace atlas::jobs::tests

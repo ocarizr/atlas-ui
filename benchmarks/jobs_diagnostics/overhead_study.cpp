@@ -5,9 +5,9 @@
 #include "producer_workload.hpp"
 #include <algorithm>
 #include <array>
-#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/diagnostics/logging.hpp>
 #include <atlas/diagnostics/profiling.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs/scheduler_profile.hpp>
 #include <atlas/jobs_diagnostics/observer.hpp>
@@ -28,12 +28,14 @@ using detail::tasks_per_producer;        ///< Fixed logical work per producer.
 class sink final : public diagnostics::log_output
 {
   public:
-    void append(std::string_view) override
+    bool append(std::string_view) noexcept override
     {
+        return true;
     } ///< Logger serialization is included; no external I/O.
 
-    void flush() override
+    bool flush() noexcept override
     {
+        return true;
     } ///< No buffered data remains in this counting-free destination.
 };
 
@@ -92,8 +94,32 @@ void report_workers_and_metrics(std::ostream& out, const jobs::job_trace_report&
     }
 }
 
+/// @brief Discard three warmups and publish only completed producer waves.
+bool measure_samples(std::ostream& out, producers& clients, diagnostics::profiler& capture,
+                     std::size_t samples)
+{
+    for (std::size_t index = 0; index < samples + 3; ++index)
+    {
+        capture.clear();
+        const auto wave = clients.wave();
+        if (!wave.has_value())
+        {
+            return false;
+        }
+
+        const auto [elapsed, submission] = *wave.value_if();
+        if (index >= 3)
+        {
+            out << "<sample elapsed_ns=\"" << elapsed << "\" submission_ns=\"" << submission
+                << "\"/>\n";
+        }
+    }
+
+    return true;
+}
+
 /// @brief One configuration with persistent workers/producers, warmup and an untimed census.
-void run(std::ostream& out, study_case configuration)
+bool run(std::ostream& out, study_case configuration)
 {
     const auto [mode, workers, count, rounds, samples] = configuration;
     diagnostics::profiling_options capture_options;
@@ -132,34 +158,28 @@ void run(std::ostream& out, study_case configuration)
     out << "<case mode=\"" << mode << "\" workers=\"" << workers << "\" producers=\"" << count
         << "\" rounds=\"" << rounds << "\" tasks=\"" << count * tasks_per_producer
         << "\" startup_ns=\"" << startup_ns << "\">\n";
-    for (std::size_t index = 0; index < samples + 3; ++index)
+    if (!measure_samples(out, clients, *capture, samples))
     {
-        capture->clear();
-        const auto [elapsed, submission] = clients.wave();
-        if (index >= 3)
-        {
-            out << "<sample elapsed_ns=\"" << elapsed << "\" submission_ns=\"" << submission
-                << "\"/>\n";
-        }
+        return false;
     }
 
     capture->clear();
     jobs::workloads::begin_allocation_counting();
-    try
+    const auto census = clients.wave();
+    const auto allocations = jobs::workloads::end_allocation_counting();
+    if (!census.has_value())
     {
-        (void)clients.wave();
-    }
-    catch (...)
-    {
-        (void)jobs::workloads::end_allocation_counting();
-        throw;
+        return false;
     }
 
-    const auto allocations = jobs::workloads::end_allocation_counting();
     const auto stats = capture->statistics();
     const auto logging_stats = log->statistics();
     const auto native = pool.trace_report();
-    pool.shutdown();
+    if (!pool.try_shutdown().has_value())
+    {
+        return false;
+    }
+
 #ifdef ATLAS_OVERHEAD_BASELINE
     const jobs::scheduler_profile_report profile{};
 #else
@@ -189,17 +209,22 @@ void run(std::ostream& out, study_case configuration)
     if (stats.errors || logging_stats.errors || logging_stats.dropped || native.dropped ||
         native.pending || !pool.sanitizer_report().diagnostics.empty())
     {
-        throw std::runtime_error{"Overhead study encountered instrumentation errors"};
+        return false;
     }
 
     out << "</case>\n";
+    return out.good();
 }
 } // namespace
 
 /// @brief Rotate mode order by configuration; retain all samples and make no CI speed assertions.
-void overhead_study(std::ostream& output, bool smoke)
+bool overhead_study(std::ostream& output, bool smoke)
 {
-    jobs::workloads::verify_allocation_counter();
+    if (!jobs::workloads::verify_allocation_counter())
+    {
+        return false;
+    }
+
     output << "<job_overhead_study schema_version=\"1\" compiler=\"" << ATLAS_OVERHEAD_COMPILER
            << "\" configuration=\"" << ATLAS_OVERHEAD_CONFIGURATION << "\" profiling_compiled=\""
            << diagnostics::instrumentation_enabled << "\" jobs_checker=\"" << ATLAS_JOBS_SANITIZER
@@ -216,7 +241,10 @@ void overhead_study(std::ostream& output, bool smoke)
             {
                 for (const auto mode : modes)
                 {
-                    run(output, {mode, workers, count, rounds, smoke ? 1U : 100U});
+                    if (!run(output, {mode, workers, count, rounds, smoke ? 1U : 100U}))
+                    {
+                        return false;
+                    }
                 }
 
                 std::rotate(modes.begin(), modes.begin() + 1, modes.end());
@@ -225,5 +253,6 @@ void overhead_study(std::ostream& output, bool smoke)
     }
 
     output << "</job_overhead_study>\n";
+    return output.good();
 }
 } // namespace atlas::jobs_diagnostics::benchmarks

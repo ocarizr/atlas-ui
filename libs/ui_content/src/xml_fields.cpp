@@ -11,7 +11,7 @@ pugi::xml_attribute fields::take(const char* name, bool required)
     const auto attribute = node_.attribute(name);
     if (required && !attribute)
     {
-        throw std::invalid_argument(std::string{"Missing UI XML attribute: "} + name);
+        reject();
     }
 
     return attribute;
@@ -22,16 +22,31 @@ void fields::reference(const char* name, assets::asset_ref& data, assets::asset_
 {
     if (reading_)
     {
-        data = {assets::parse_id(take(name, true).value()), type};
+        const auto parsed = assets::try_parse_id(take(name, true).value());
+        if (!parsed.has_value())
+        {
+            reject();
+            return;
+        }
+
+        data = {*parsed.value_if(), type};
         return;
     }
 
     if (data.type != type)
     {
-        throw std::invalid_argument("Wrong UI document asset reference type");
+        reject();
+        return;
     }
 
-    node_.append_attribute(name).set_value(assets::format_id(data.id).c_str());
+    const auto id = assets::try_format_id(data.id);
+    if (!id.has_value())
+    {
+        reject();
+        return;
+    }
+
+    node_.append_attribute(name).set_value(id.value_if()->c_str());
 }
 
 /// @brief The optional field shares the required reference representation.
@@ -42,7 +57,14 @@ void fields::reference(const char* name, std::optional<assets::asset_ref>& data,
     {
         if (const auto attribute = take(name, false))
         {
-            data = assets::asset_ref{assets::parse_id(attribute.value()), type};
+            const auto parsed = assets::try_parse_id(attribute.value());
+            if (!parsed.has_value())
+            {
+                reject();
+                return;
+            }
+
+            data = assets::asset_ref{*parsed.value_if(), type};
         }
     }
     else if (data)
@@ -52,11 +74,16 @@ void fields::reference(const char* name, std::optional<assets::asset_ref>& data,
 }
 
 /// @brief Every provided attribute must appear exactly once in the declared field set.
-void fields::finish() const
+bool fields::finish() const
 {
+    if (!valid_)
+    {
+        return false;
+    }
+
     if (!reading_)
     {
-        return;
+        return true;
     }
 
     std::set<std::string_view> seen;
@@ -65,21 +92,24 @@ void fields::finish() const
         const std::string_view name = attribute.name();
         if (std::ranges::find(known_, name) == known_.end() || !seen.insert(name).second)
         {
-            throw std::invalid_argument("Unknown or duplicate UI XML attribute: " +
-                                        std::string{name});
+            return false;
         }
     }
+
+    return true;
 }
 
 /// @brief Permit comments between declarations without ignoring other XML node types.
-void expect_empty(pugi::xml_node node)
+bool expect_empty(pugi::xml_node node)
 {
     for (auto child : node.children())
     {
         if (child.type() != pugi::node_comment)
         {
-            throw std::invalid_argument(std::string{"Unexpected content in "} + node.name());
+            return false;
         }
     }
+
+    return true;
 }
 } // namespace atlas::ui_content::detail

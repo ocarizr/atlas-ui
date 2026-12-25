@@ -63,7 +63,7 @@ TEST(frame_execution, serial_dispatch_surrounds_joined_work)
                       {
                           EXPECT_EQ(std::this_thread::get_id(), owner);
                           inputs[0] = 4;
-                          EXPECT_THROW(executor.end_frame(), std::logic_error);
+                          EXPECT_EQ(executor.end_frame().code, frame_errc::wrong_thread);
                       });
     const auto result = executor.run_phase<int>("prepare", std::span<const int>{inputs}, transform);
     executor.dispatch("publish",
@@ -76,11 +76,13 @@ TEST(frame_execution, serial_dispatch_surrounds_joined_work)
     executor.end_frame();
     EXPECT_TRUE(executor.statistics().closed);
     EXPECT_EQ(executor.statistics().phases, 3U);
-    EXPECT_THROW(executor.dispatch("late",
-                                   []
-                                   {
-                                   }),
-                 std::logic_error);
+    EXPECT_EQ(executor
+                  .dispatch("late",
+                            []
+                            {
+                            })
+                  .code,
+              frame_errc::invalid_state);
 }
 
 /// @brief Empty work has a phase identity but does not submit jobs or invoke a kernel.

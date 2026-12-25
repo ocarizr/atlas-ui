@@ -11,15 +11,36 @@ namespace
 class paint_consumer final : public atlas::ui_renderer::paint_frames::handler
 {
   public:
-    void render(const atlas::ui_renderer::paint_frames::snapshot& frame) override
+    bool render(const atlas::ui_renderer::paint_frames::snapshot& frame) noexcept override
     {
-        ASSERT_NE(frame.content, nullptr);
+        if (!frame.content)
+        {
+            return false;
+        }
+
         const auto quads = frame.content->paint.quads();
-        ASSERT_EQ(quads.size(), 1);
+        if (quads.size() != 1)
+        {
+            return false;
+        }
+
         EXPECT_EQ(quads[0].bounds, (atlas::ui::layout_rect{0, 0, 100, 80}));
+        return true;
     } ///< No authoring tree or job pool survives admission.
 };
 } // namespace
+
+/// @brief Reject invalid public paint inputs without entering native recording.
+TEST(UiFramePayload, RejectsMalformedGeometryAndMaterial)
+{
+    atlas::ui::material_style invalid;
+    invalid.tint[0] = -1;
+    EXPECT_FALSE(atlas::ui::valid_material(invalid));
+    const auto clipped = atlas::ui::try_intersect_clip({0, 0, -1, 1}, {0, 0, 1, 1});
+    EXPECT_FALSE(clipped);
+    const auto empty = atlas::ui::try_intersect_clip({0, 0, 1, 1}, {2, 2, 1, 1});
+    EXPECT_EQ(empty, (atlas::ui::layout_rect{2, 2, 0, 0}));
+}
 
 /// @brief Verify empty payload is an immutable render host packet.
 TEST(UiFramePayload, EmptyPayloadIsAnImmutableRenderHostPacket)
@@ -51,15 +72,16 @@ TEST(UiFramePayload, RetainsGeometryAfterAuthoringAndWorkerShutdown)
         return std::make_shared<const atlas::ui_renderer::frame_payload>(
             paint.calculate(source, layout.calculate(source)));
     }();
-    atlas::ui_renderer::paint_frames::loop loop{[]
+    atlas::ui_renderer::paint_frames::loop loop{[]() noexcept
                                                 {
                                                     return std::make_unique<paint_consumer>();
                                                 }};
     frame.id = 1;
     ASSERT_TRUE(loop.try_submit(std::move(frame)));
-    loop.stop_and_join(
-        []
-        {
-        });
+    EXPECT_TRUE(loop.try_stop_and_join(
+                        []() noexcept
+                        {
+                        })
+                    .has_value());
     EXPECT_EQ(loop.statistics().completed, 1U);
 }

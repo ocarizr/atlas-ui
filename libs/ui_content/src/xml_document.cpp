@@ -5,7 +5,7 @@
 #include "navigation_content.hpp"
 #include "presentation_xml.hpp"
 #include "xml_fields.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui_content
 {
@@ -40,14 +40,14 @@ bool valid_entity(std::string_view name)
 }
 
 /// @brief Reject invalid escapes before the parser can truncate a decoded attribute at NUL.
-void validate_entities(std::string_view bytes)
+bool validate_entities(std::string_view bytes)
 {
     while (!bytes.empty())
     {
         const auto ampersand = bytes.find_first_of("<&");
         if (ampersand == bytes.npos)
         {
-            return;
+            return true;
         }
 
         bytes.remove_prefix(ampersand);
@@ -56,7 +56,7 @@ void validate_entities(std::string_view bytes)
             const auto end = bytes.find("-->", 4);
             if (end == bytes.npos)
             {
-                throw std::invalid_argument("Unterminated UI XML comment");
+                return false;
             }
 
             bytes.remove_prefix(end + 3);
@@ -66,7 +66,7 @@ void validate_entities(std::string_view bytes)
             const auto end = bytes.find(';', 1);
             if (end == bytes.npos || !valid_entity(bytes.substr(1, end - 1)))
             {
-                throw std::invalid_argument("Invalid UI XML entity");
+                return false;
             }
 
             bytes.remove_prefix(end + 1);
@@ -76,10 +76,12 @@ void validate_entities(std::string_view bytes)
             bytes.remove_prefix(1);
         }
     }
+
+    return true;
 }
 
 /// @brief Identify the one supported root and reject processing instructions and DTDs.
-pugi::xml_node root_of(const pugi::xml_document& xml)
+std::optional<pugi::xml_node> root_of(const pugi::xml_document& xml)
 {
     pugi::xml_node root;
     for (auto node : xml.children())
@@ -92,7 +94,7 @@ pugi::xml_node root_of(const pugi::xml_document& xml)
 
         if (root || node.type() != pugi::node_element)
         {
-            throw std::invalid_argument("Expected a single XML document root");
+            return {};
         }
 
         root = node;
@@ -100,7 +102,7 @@ pugi::xml_node root_of(const pugi::xml_document& xml)
 
     if (!root)
     {
-        throw std::invalid_argument("Missing XML document root");
+        return {};
     }
 
     return root;
@@ -114,20 +116,23 @@ void model_fields(detail::fields& xml, model_context& model)
 }
 
 /// @brief Use the same strict fields in both directions for the widget-level behavior contract.
-void widget_behavior_fields(pugi::xml_node node, widget_behavior& value, bool reading)
+bool widget_behavior_fields(pugi::xml_node node, widget_behavior& value, bool reading)
 {
     detail::fields fields{node, reading};
     fields.reference("asset", value.script.source, assets::asset_type::script);
     fields.value("model", value.script.model, true);
-    fields.finish();
+    if (!fields.finish())
+    {
+        return false;
+    }
+
     const auto serialize_route = [reading](pugi::xml_node element, widget_event_route& route)
     {
         detail::fields xml{element, reading};
         xml.value("model", route.model, true);
         xml.value("event", route.event, true);
         xml.value("handler", route.handler, true);
-        xml.finish();
-        detail::expect_empty(element);
+        return xml.finish() && detail::expect_empty(element);
     };
 
     if (reading)
@@ -142,27 +147,32 @@ void widget_behavior_fields(pugi::xml_node node, widget_behavior& value, bool re
             if (child.type() != pugi::node_element ||
                 std::string_view{child.name()} != "event-route" || value.events.size() == 64)
             {
-                throw std::invalid_argument("Invalid widget Event route or limit exceeded");
+                return false;
             }
 
-            serialize_route(child, value.events.emplace_back());
+            if (!serialize_route(child, value.events.emplace_back()))
+            {
+                return false;
+            }
         }
     }
     else
     {
         for (auto& route : value.events)
         {
-            serialize_route(node.append_child("event-route"), route);
+            if (!serialize_route(node.append_child("event-route"), route))
+            {
+                return false;
+            }
         }
     }
+
+    return true;
 }
 
-/// @brief Enforce the version and per-document limits while converting the source.
-document read_document(pugi::xml_node root)
+/// @brief Decode bounded child sections allowed by the declared format version.
+bool read_sections(pugi::xml_node root, document& result, std::string_view version)
 {
-    document result;
-    result.presentation = detail::read_presentation(root);
-    detail::read_generation_document(root, result);
     for (auto node : root.children())
     {
         if (node.type() == pugi::node_comment)
@@ -170,82 +180,113 @@ document read_document(pugi::xml_node root)
             continue;
         }
 
-        try
+        const std::string_view name = node.name();
+        if (node.type() == pugi::node_element &&
+            (name == "entry-template" || name == "item-context"))
         {
-            const std::string_view name = node.name();
-            if (node.type() == pugi::node_element &&
-                (name == "entry-template" || name == "item-context"))
-            {
-                continue;
-            }
+            continue;
+        }
 
-            if (node.type() == pugi::node_element && name == "navigation-input" &&
-                !result.focus_input)
+        if (node.type() == pugi::node_element && name == "navigation-input" && !result.focus_input)
+        {
+            detail::fields xml{node, true};
+            detail::navigation_input_fields(xml, result.focus_input.emplace());
+            if (!xml.finish() || !detail::expect_empty(node))
             {
-                detail::fields xml{node, true};
-                detail::navigation_input_fields(xml, result.focus_input.emplace());
-                xml.finish();
-                detail::expect_empty(node);
-            }
-            else if (node.type() == pugi::node_element && name == "model" &&
-                     result.models.size() < detail::max_models)
-            {
-                detail::fields xml{node, true};
-                model_fields(xml, result.models.emplace_back());
-                xml.finish();
-                detail::expect_empty(node);
-            }
-            else if (node.type() == pugi::node_element && name == "element" &&
-                     result.elements.size() < detail::max_elements)
-            {
-                detail::read_element(node, result.elements.emplace_back(),
-                                     result.item_context ? &*result.item_context : nullptr);
-            }
-            else if (node.type() == pugi::node_element && name == "widget-behavior" &&
-                     !result.script && std::string_view{root.attribute("version").value()} >= "6")
-            {
-                widget_behavior_fields(node, result.script.emplace(), true);
-            }
-            else if (node.type() == pugi::node_element && name == "animation" &&
-                     std::string_view{root.attribute("version").value()} == "8" &&
-                     result.animations.size() < detail::max_animation_clips)
-            {
-                detail::animation_xml(node, result.animations.emplace_back(), true);
-            }
-            else
-            {
-                throw std::invalid_argument("Unexpected UI declaration or document limit exceeded");
+                return false;
             }
         }
-        catch (const std::invalid_argument& error)
+        else if (node.type() == pugi::node_element && name == "model" &&
+                 result.models.size() < detail::max_models)
         {
-            throw std::invalid_argument("UI declaration at byte " +
-                                        std::to_string(node.offset_debug()) + ": " + error.what());
+            detail::fields xml{node, true};
+            model_fields(xml, result.models.emplace_back());
+            if (!xml.finish() || !detail::expect_empty(node))
+            {
+                return false;
+            }
+        }
+        else if (node.type() == pugi::node_element && name == "element" &&
+                 result.elements.size() < detail::max_elements)
+        {
+            if (!detail::read_element(node, result.elements.emplace_back(),
+                                      result.item_context ? &*result.item_context : nullptr))
+            {
+                return false;
+            }
+        }
+        else if (node.type() == pugi::node_element && name == "widget-behavior" && !result.script &&
+                 version >= "6")
+        {
+            if (!widget_behavior_fields(node, result.script.emplace(), true))
+            {
+                return false;
+            }
+        }
+        else if (node.type() == pugi::node_element && name == "animation" && version == "8" &&
+                 result.animations.size() < detail::max_animation_clips)
+        {
+            if (!detail::animation_xml(node, result.animations.emplace_back(), true))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            return false;
         }
     }
 
+    return true;
+}
+
+/// @brief Enforce the version and per-document limits while converting the source.
+std::optional<document> read_document(pugi::xml_node root)
+{
+    document result;
+    const auto presentation = detail::read_presentation(root);
+    if (!presentation)
+    {
+        return {};
+    }
+
+    result.presentation = *presentation;
+    if (!detail::read_generation_document(root, result))
+    {
+        return {};
+    }
+
     const std::string_view version = root.attribute("version").value();
+    if (!read_sections(root, result, version))
+    {
+        return {};
+    }
+
     if (detail::has_generation(result) && version < "3")
     {
-        throw std::invalid_argument("generation descriptors require UI XML version 3");
+        return {};
     }
 
     if (detail::has_virtual_generation(result) && version < "4")
     {
-        throw std::invalid_argument("virtual generation requires UI XML version 4");
+        return {};
     }
 
     if (detail::has_widget_instances(result) && version < "5")
     {
-        throw std::invalid_argument("widget instance placements require UI XML version 5");
+        return {};
     }
 
     if (version < "7" && detail::has_text_bindings(result))
     {
-        throw std::invalid_argument("text bindings require UI XML version 7");
+        return {};
     }
 
-    detail::validate(result);
+    if (!detail::validate(result))
+    {
+        return {};
+    }
+
     return result;
 }
 
@@ -258,63 +299,69 @@ class bounded_writer final : public pugi::xml_writer
     {
         if (size > detail::max_document_bytes - bytes.size())
         {
-            throw std::overflow_error("UI XML output limit exceeded");
+            failed = true;
+            return;
         }
 
         bytes.append(static_cast<const char*>(data), size);
     }
 
+    bool failed{};     ///< Output exceeded the same limit used by the reader.
     std::string bytes; ///< Owned canonical document output.
 };
 } // namespace
 
 /// @brief Preserve strict entity and root handling for each authored document type.
-pugi::xml_node detail::read_root(pugi::xml_document& xml, std::string_view source,
-                                 std::size_t maximum)
+std::optional<pugi::xml_node> detail::read_root(pugi::xml_document& xml, std::string_view source,
+                                                std::size_t maximum)
 {
-    mvvm::validate_text(source, maximum);
-    validate_entities(source);
+    if (source.size() > maximum || mvvm::invalid_text_byte(source) || !validate_entities(source))
+    {
+        return {};
+    }
+
     const auto parsed = xml.load_buffer(
         source.data(), source.size(), pugi::parse_full | pugi::parse_fragment, pugi::encoding_utf8);
     if (!parsed)
     {
-        throw std::invalid_argument("XML byte " + std::to_string(parsed.offset) + ": " +
-                                    parsed.description());
+        return {};
     }
 
     return root_of(xml);
 }
 
 /// @brief Attach source identity to syntax and document-local validation failures.
-document parse_xml(xml_source source, const diagnostics::services& sinks)
+std::optional<document> parse_xml(xml_source source, const diagnostics::services& sinks)
 {
-    const diagnostics::operation_scope scope{sinks, {"ui.content.parse", "ui.content"}};
-    try
+    diagnostics::operation_measurement scope{sinks, {"ui.content.parse", "ui.content"}};
+    pugi::xml_document xml;
+    const auto root = detail::read_root(xml, source.bytes, detail::max_document_bytes);
+    auto result =
+        root && std::string_view{root->name()} == "ui" ? read_document(*root) : std::nullopt;
+    if (source.diagnostic)
     {
-        pugi::xml_document xml;
-        const auto root = detail::read_root(xml, source.bytes, detail::max_document_bytes);
-        if (std::string_view{root.name()} != "ui")
-        {
-            throw std::invalid_argument("Expected UI document root");
-        }
+        *source.diagnostic =
+            result ? std::string{} : std::string{source.name} + ": invalid UI XML or descriptor";
+    }
 
-        return read_document(root);
-    }
-    catch (const std::invalid_argument& error)
+    if (!result)
     {
-        throw std::invalid_argument(std::string{source.name} + ": " + error.what());
+        scope.fail();
     }
-    catch (const std::overflow_error& error)
-    {
-        throw std::invalid_argument(std::string{source.name} + ": " + error.what());
-    }
+
+    return result;
 }
 
 /// @brief Save authored order and normalized numeric representations.
 std::string write_xml(const document& source, const diagnostics::services& sinks)
 {
-    const diagnostics::operation_scope scope{sinks, {"ui.content.save", "ui.content"}};
-    detail::validate(source);
+    diagnostics::operation_measurement scope{sinks, {"ui.content.save", "ui.content"}};
+    if (!detail::validate(source))
+    {
+        scope.fail();
+        return {};
+    }
+
     pugi::xml_document xml;
     auto root = xml.append_child("ui");
     detail::write_presentation(root, source.presentation);
@@ -335,38 +382,71 @@ std::string write_xml(const document& source, const diagnostics::services& sinks
         }
     }
 
-    detail::write_generation_document(root, source);
+    if (!detail::write_generation_document(root, source))
+    {
+        scope.fail();
+        return {};
+    }
+
     if (source.focus_input)
     {
         auto value = *source.focus_input;
         detail::fields fields{root.append_child("navigation-input"), false};
         detail::navigation_input_fields(fields, value);
+        if (!fields.finish())
+        {
+            scope.fail();
+            return {};
+        }
     }
 
     for (auto model : source.models)
     {
         detail::fields fields{root.append_child("model"), false};
         model_fields(fields, model);
+        if (!fields.finish())
+        {
+            scope.fail();
+            return {};
+        }
     }
 
     if (source.script)
     {
         auto behavior = *source.script;
-        widget_behavior_fields(root.append_child("widget-behavior"), behavior, false);
+        if (!widget_behavior_fields(root.append_child("widget-behavior"), behavior, false))
+        {
+            scope.fail();
+            return {};
+        }
     }
 
     for (const auto& element : source.elements)
     {
-        detail::write_element(root.append_child("element"), element);
+        if (!detail::write_element(root.append_child("element"), element))
+        {
+            scope.fail();
+            return {};
+        }
     }
 
     for (auto animation : source.animations)
     {
-        detail::animation_xml(root.append_child("animation"), animation, false);
+        if (!detail::animation_xml(root.append_child("animation"), animation, false))
+        {
+            scope.fail();
+            return {};
+        }
     }
 
     bounded_writer writer;
     xml.save(writer, "  ", pugi::format_default, pugi::encoding_utf8);
+    if (writer.failed)
+    {
+        scope.fail();
+        return {};
+    }
+
     return std::move(writer.bytes);
 }
 } // namespace atlas::ui_content

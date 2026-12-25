@@ -20,6 +20,9 @@ struct flow_index
 /// @brief Validate all edges before planning a route or inspecting presentation policy.
 link_result index_flow(const flow_document& source, flow_index& graph);
 
+/// @brief Validate both topology and presentation before accepting a prepared Flow.
+bool valid_flow(const flow_document& source);
+
 /// @brief Traverse the checked graph, optionally applying authored gate defaults.
 using flow_paths = std::map<std::string_view, std::vector<std::string>>;
 flow_paths walk_flow(const flow_document& source, const flow_index& graph, std::string_view from,

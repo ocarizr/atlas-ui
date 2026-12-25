@@ -23,30 +23,48 @@ a `channel_error`. Check validation, publication, request draining and shutdown 
 their outcomes. Only notify the adapter after a successful publication or close.
 
 ```cpp
+using atlas::accessibility_host::adapter_status;
 auto channel = std::make_shared<atlas::accessibility::channel>(diagnostics);
 atlas::accessibility_host::adapter host{window, channel, diagnostics};
-// Call once per open input frame. The first drain succeeds with no requests.
-const auto publish_frame = [&]() -> atlas::accessibility::channel_result<void> {
-    const auto requests = channel->take_requests();
-    if (const auto* error = requests.error_if()) {
-        return atlas::accessibility::channel_result<void>::failure(*error);
-    }
-    input.process_accessibility(*requests.value_if(), active_modal);
-    // Process normal input here before tick, late_tick and end_frame.
-    const auto screen = host.coordinates();
-    atlas::ui::accessibility_view view{screen.x, screen.y, screen.scale, active_modal};
-    return channel->publish(input.accessibility_nodes(view, resolve_accessible_text));
-};
-if (const auto frame = publish_frame(); frame.has_value()) {
-    host.notify();
-} else {
-    report_error(*frame.error_if());
+if (host.status() != adapter_status::ready) {
+    report_error(host.status());
+    return;
 }
-// On owner shutdown, cancel pending requests and disconnect before releasing the window.
-if (const auto closed = channel->close(); closed.has_value()) {
-    host.notify();
+
+// Call once per open input frame, after input processing and layout.
+const auto publish_frame = [&]() {
+    const auto coordinates = host.coordinates();
+    if (const auto* error = coordinates.error_if()) {
+        report_error(*error);
+        return;
+    }
+    const auto& screen = *coordinates.value_if();
+    atlas::ui::accessibility_view view{screen.x, screen.y, screen.scale, active_modal};
+    const auto published = channel->publish(input.accessibility_nodes(view, resolve_accessible_text));
+    if (const auto* error = published.error_if()) {
+        report_error(*error);
+        return;
+    }
+    if (const auto status = host.notify(); status != adapter_status::ready) {
+        report_error(status);
+    }
+};
+
+// Drain before normal input, tick, late_tick and end_frame.
+const auto requests = channel->take_requests();
+if (const auto* error = requests.error_if()) {
+    report_error(*error);
 } else {
+    input.process_accessibility(*requests.value_if(), active_modal);
+    // Finish the frame before publication.
+    publish_frame();
+}
+
+// On shutdown, disconnect before releasing the window.
+if (const auto closed = channel->close(); !closed.has_value()) {
     report_error(*closed.error_if());
+} else if (const auto status = host.notify(); status != adapter_status::ready) {
+    report_error(status);
 }
 ```
 

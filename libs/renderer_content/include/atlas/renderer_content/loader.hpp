@@ -9,11 +9,37 @@
 
 namespace atlas::renderer_content
 {
+/// @brief Stage at which content preparation stopped.
+enum class content_errc : std::uint8_t
+{
+    invalid_request,  ///< Moved or already consumed.
+    wrong_thread,     ///< Requires a coordinator.
+    unavailable,      ///< No image decoder installed.
+    admission,        ///< Refused before storage was scheduled.
+    delivery,         ///< Callback dispatch or execution failed.
+    acquisition,      ///< Streamer failed to provide bytes.
+    decode,           ///< Decoder or returned pixels failed validation.
+    cancelled,        ///< Stop requested before consumption.
+    empty_shader,     ///< Empty source, including BOM-only data.
+    oversized_shader, ///< Exceeds the source budget.
+    embedded_nul      ///< Shader contains a NUL byte.
+};
+
+/// @brief Preserve the original cause for the stage that failed.
+struct content_error
+{
+    content_errc code;                                    ///< Terminal stage.
+    std::optional<streaming::admission_errc> admission{}; ///< Streamer refusal.
+    std::optional<streaming::read_errc> acquisition{};    ///< Storage failure.
+    std::optional<decode_errc> decode{};                  ///< Codec failure.
+    std::optional<streaming::read_outcome> delivery{};    ///< Failed dispatch or callback.
+};
+
 /// @brief Callback-owned result survives loader/request destruction while accepted work drains.
 template <class T> struct content_result
 {
-    std::stop_source cancellation;                  ///< Shared cooperative cancellation signal.
-    std::optional<streaming::read_failure> failure; ///< Translate only at the coordinator boundary.
+    std::stop_source cancellation;        ///< Shared cooperative cancellation signal.
+    std::optional<content_error> failure; ///< Terminal refusal or worker failure.
     T value{}; ///< Published before the streamer's completion ticket becomes ready.
 };
 
@@ -28,12 +54,12 @@ template <class T> class content_request
 
     bool valid() const noexcept
     {
-        return completion_.valid();
+        return static_cast<bool>(state_);
     } ///< Whether completion can still be consumed.
 
     bool ready() const
     {
-        return completion_.ready();
+        return valid() && (!completion_.valid() || completion_.ready());
     } ///< Nonblocking observation; a ready request may still have failed.
 
     /// @brief Poll acquisition and decode independently without joining the callback.
@@ -50,27 +76,46 @@ template <class T> class content_request
         }
     } ///< Request storage cancellation and cooperative decode cancellation.
 
-    T get()
+    using response = result<T, content_error>; ///< Single-consumption payload or failure.
+
+    /// @brief Consume once on a coordinator. A rejected worker wait leaves ownership intact.
+    [[nodiscard]] response get()
     {
-        jobs::require_coordinator_thread();
-        if (!valid())
+        if (!jobs::is_coordinator_thread())
         {
-            return {};
+            return response::failure(content_error{content_errc::wrong_thread});
         }
 
-        completion_.get();
-        if (const auto& failure = state_->failure)
+        if (!state_)
         {
-            failure->rethrow();
+            return response::failure(content_error{content_errc::invalid_request});
         }
 
-        if (state_->cancellation.stop_requested())
+        auto state = std::move(state_);
+        auto ticket = std::move(completion_);
+        if (ticket.valid())
         {
-            throw jobs::job_cancelled{};
+            const auto outcome = ticket.wait();
+            if (!outcome.delivered())
+            {
+                return response::failure(
+                    content_error{.code = content_errc::delivery, .delivery = outcome});
+            }
+
+            if (state->cancellation.stop_requested())
+            {
+                return response::failure(content_error{content_errc::cancelled});
+            }
         }
 
-        return std::move(state_->value);
-    } ///< Consume once on a coordinator. Empty or moved-from requests return an empty value.
+        if (state->failure)
+        {
+            return response::failure(*state->failure);
+        }
+
+        return response::success(std::move(state->value));
+    }
+
   private:
     std::shared_ptr<content_result<T>> state_; ///< Worker-written until completion publication.
     streaming::read_ticket
@@ -91,7 +136,7 @@ class content_loader
                    diagnostics::services destinations =
                        {}); ///< Borrow storage and retain reentrant decode/allocator services.
     image_request read_image(
-        streaming::read_request request, image_limits limits = {},
+        streaming::read_request request, const image_limits& limits = {},
         jobs::job_priority priority =
             jobs::job_priority::background); ///< Admit one bounded image decode on ready delivery.
     shader_request

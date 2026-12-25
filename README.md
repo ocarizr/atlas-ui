@@ -56,7 +56,7 @@ placeholders. Gameplay belongs outside this reusable-technology repository.
 | Graphics | Direct3D 12, DXC, D3D12 Memory Allocator |
 | CPU allocation | Application-selected shared PMR, mimalloc or system backend |
 | Data policy | XML content, YAML configuration, Protobuf/gRPC IPC |
-| Dependencies | Pinned vcpkg baseline; EnTT, spdlog, pugixml, yaml-cpp |
+| Dependencies | Pinned vcpkg baseline; EnTT, pugixml, libyaml, yaml-cpp |
 | Media dependencies | AV1/dav1d, Opus/libopus, WebM/libwebm; Windows XAudio2 2.9 |
 | Tests | GoogleTest/CTest and pytest |
 

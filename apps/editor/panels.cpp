@@ -86,7 +86,7 @@ void inspector(panel_plan& result, const document_session& session, ui::layout_r
     const auto selected = std::ranges::find(elements, session.selected(), &ui_content::element::id);
     if (selected == elements.end())
     {
-        throw std::logic_error("Editor inspector selection is unavailable");
+        return;
     }
 
     const float x = bounds.x + 8;

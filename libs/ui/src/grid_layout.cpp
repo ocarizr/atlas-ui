@@ -7,7 +7,12 @@ namespace atlas::ui
 /// @brief Policy validation precedes allocation/publication of shared track ownership.
 grid_layout::grid_layout(grid_definition definition)
 {
-    detail::validate_grid(definition);
+    valid_ = detail::validate_grid(definition);
+    if (!valid_)
+    {
+        return;
+    }
+
     definition_ = std::make_shared<const grid_definition>(std::move(definition));
 }
 
@@ -21,20 +26,21 @@ const grid_definition& grid_layout::definition() const
 /// @brief Equivalent re-created definitions do not spuriously invalidate layout caches.
 bool grid_layout::operator==(const grid_layout& other) const
 {
-    return definition_ == other.definition_ || definition() == other.definition();
+    return valid_ == other.valid_ &&
+           (definition_ == other.definition_ || definition() == other.definition());
 }
 
 /// @brief Reuse the same numeric guards in runtime and content authoring boundaries.
-void validate_grid_slot(const grid_slot& slot, const grid_layout& parent)
+bool validate_grid_slot(const grid_slot& slot, const grid_layout& parent)
 {
-    detail::validate_grid_slot(slot, parent.definition());
+    return parent.valid() && detail::validate_grid_slot(slot, parent.definition());
 }
 } // namespace atlas::ui
 
 namespace atlas::ui::detail
 {
 /// @brief Explicit cells cannot request an unbounded occupancy map or invalid track arithmetic.
-void validate_grid(const grid_definition& value)
+bool validate_grid(const grid_definition& value)
 {
     if ((value.columns.empty() && value.rows.empty()) || value.columns.size() > max_grid_cells ||
         value.rows.size() > max_grid_cells ||
@@ -42,7 +48,7 @@ void validate_grid(const grid_definition& value)
         !std::isfinite(value.column_gap) || value.column_gap < 0 || !std::isfinite(value.row_gap) ||
         value.row_gap < 0)
     {
-        throw std::invalid_argument("invalid grid topology or spacing");
+        return false;
     }
 
     for (const auto& tracks :
@@ -55,14 +61,16 @@ void validate_grid(const grid_definition& value)
                 (track.unit == grid_unit::fraction && track.value == 0) ||
                 (track.unit == grid_unit::automatic && track.value != 0))
             {
-                throw std::invalid_argument("invalid grid track policy");
+                return false;
             }
         }
     }
+
+    return true;
 }
 
 /// @brief Validate local placement before any sparse metadata or layout revision changes.
-void validate_grid_slot(const grid_slot& value, const grid_definition& parent)
+bool validate_grid_slot(const grid_slot& value, const grid_definition& parent)
 {
     const auto row = value.position.value_or(grid_cell{}).row;
     const auto column = value.position.value_or(grid_cell{}).column;
@@ -74,7 +82,9 @@ void validate_grid_slot(const grid_slot& value, const grid_definition& parent)
         (!parent.columns.empty() &&
          std::uint64_t{column} + value.column_span > parent.columns.size()))
     {
-        throw std::invalid_argument("grid slot is outside its track topology");
+        return false;
     }
+
+    return true;
 }
 } // namespace atlas::ui::detail

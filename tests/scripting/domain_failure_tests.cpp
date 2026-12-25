@@ -11,18 +11,20 @@ TEST(script_domain_failures, GlobalsAndLibrariesAreIsolated)
 {
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
     domain ui;
-    ui.bind_context("hud", model);
-    ui.register_source({"main", 1, "@main.lua", R"(
+    ASSERT_TRUE(ui.bind_context("hud", model));
+    ASSERT_TRUE(ui.register_source({"main", 1, "@main.lua", R"(
         assert(marker==nil)
         return {poison=function() marker=1;math.abs=nil;string.sub=nil end,
                 probe=function() assert(marker==nil and math.abs(-1)==1 and ('text'):sub(1,1)=='t') end}
-    )"});
+    )"}));
     auto first = ui.create({"main", "hud"});
+    ASSERT_NE(first.sequence, 0U);
     auto second = ui.create({"main", "hud"});
+    ASSERT_NE(second.sequence, 0U);
     model->begin_frame(1);
-    ui.begin_frame(1);
-    ui.call(first, "poison");
-    EXPECT_NO_THROW(ui.call(second, "probe"));
+    ASSERT_TRUE(ui.begin_frame(1));
+    ASSERT_TRUE(ui.try_call(first, "poison").has_value());
+    EXPECT_TRUE(ui.try_call(second, "probe").has_value());
 }
 
 /// @brief A failed reload preserves both the original behavior generation and its native mailbox.
@@ -31,33 +33,43 @@ TEST(script_domain_failures, FailedReloadPreservesWorkAndSuccessfulReloadCancels
     auto model =
         std::make_shared<mvvm::view_model>(mvvm::compile({"state", {{"count", std::int64_t{0}}}}));
     domain ui;
-    ui.bind_context("hud", model);
+    ASSERT_TRUE(ui.bind_context("hud", model));
     const std::string text = "local count=model.field('count');return "
                              "{tick=function()model.request('load')end,on_result=function(id,ok,v)"
                              "model.set(count,v)end}";
-    ui.register_source({"main", 1, "@main.lua", text});
+    ASSERT_TRUE(ui.register_source({"main", 1, "@main.lua", text}));
     auto instance = ui.create({"main", "hud"});
+    ASSERT_NE(instance.sequence, 0U);
     model->begin_frame(1);
-    ui.begin_frame(1);
-    ui.call(instance, "tick");
+    ASSERT_TRUE(ui.begin_frame(1));
+    ASSERT_TRUE(ui.try_call(instance, "tick").has_value());
     auto work = ui.take_requests();
     ASSERT_EQ(work.size(), 1);
-    ui.register_source({"main", 2, "@main.lua", "invalid Lua"});
-    EXPECT_THROW(ui.reload(instance), std::runtime_error);
+    ASSERT_TRUE(ui.register_source({"main", 2, "@main.lua", "invalid Lua"}));
+    {
+        const auto failure = ui.try_reload(instance);
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::lua);
+    }
     const std::array<mvvm::value, 1> values{std::int64_t{7}};
     EXPECT_TRUE(work[0].work.complete(values));
-    ui.deliver_results();
+    ASSERT_TRUE(ui.deliver_results());
     model->flush();
     EXPECT_EQ(model->integer(model->description().field("count")), 7);
-    ui.call(instance, "tick");
+    ASSERT_TRUE(ui.try_call(instance, "tick").has_value());
     work = ui.take_requests();
     ASSERT_EQ(work.size(), 1);
-    ui.register_source({"main", 3, "@main.lua", text});
+    ASSERT_TRUE(ui.register_source({"main", 3, "@main.lua", text}));
     auto replacement = ui.reload(instance);
+    ASSERT_NE(replacement.sequence, 0U);
     EXPECT_TRUE(work[0].work.cancellation.stop_requested());
     EXPECT_FALSE(work[0].work.complete(values));
-    EXPECT_THROW(ui.call(instance, "tick"), std::invalid_argument);
-    EXPECT_NO_THROW(ui.call(replacement, "tick"));
+    {
+        const auto failure = ui.try_call(instance, "tick");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::host);
+    }
+    EXPECT_TRUE(ui.try_call(replacement, "tick").has_value());
 }
 
 /// @brief Failed producers cannot publish their staged model writes or listener registrations.
@@ -66,21 +78,26 @@ TEST(script_domain_failures, ListenerAndModelDemandsRollBackTogether)
     auto model =
         std::make_shared<mvvm::view_model>(mvvm::compile({"state", {{"count", std::int64_t{0}}}}));
     domain ui;
-    ui.bind_context("hud", model);
-    ui.register_source({"main", 1, "@main.lua", R"(
+    ASSERT_TRUE(ui.bind_context("hud", model));
+    ASSERT_TRUE(ui.register_source({"main", 1, "@main.lua", R"(
         local count=model.field('count')
         return {tick=function()model.subscribe(count,'changed');model.set(count,99);error('failed producer')end,
                 changed=function()error('must never run')end}
-    )"});
+    )"}));
     auto instance = ui.create({"main", "hud"});
+    ASSERT_NE(instance.sequence, 0U);
     model->begin_frame(1);
-    ui.begin_frame(1);
-    EXPECT_THROW(ui.call(instance, "tick"), std::runtime_error);
+    ASSERT_TRUE(ui.begin_frame(1));
+    {
+        const auto failure = ui.try_call(instance, "tick");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::lua);
+    }
     EXPECT_EQ(model->inspect().commands, 0);
-    ui.set_enabled(instance, false);
-    ui.synchronize();
+    ASSERT_TRUE(ui.set_enabled(instance, false));
+    ASSERT_TRUE(ui.synchronize());
     model->set(model->description().field("count"), std::int64_t{1});
-    EXPECT_NO_THROW(model->flush());
+    EXPECT_TRUE(model->flush());
 }
 
 /// @brief Separate domain lifetimes do not relax the coordinator's fixed thread affinity.
@@ -89,8 +106,13 @@ TEST(script_domain_failures, ForeignThreadCannotEnterDomain)
     domain ui;
     std::jthread other{[&]
                        {
-                           EXPECT_THROW(ui.inspect(), std::logic_error);
-                           EXPECT_THROW(ui.begin_frame(1), std::logic_error);
+                           EXPECT_FALSE(ui.valid());
+                           EXPECT_EQ(ui.inspect().instances, 0U);
+                           {
+                               const auto failure = ui.try_begin_frame(1);
+                               ASSERT_NE(failure.error_if(), nullptr);
+                               EXPECT_EQ(failure.error_if()->code, script_error::host);
+                           }
                        }};
     other.join();
     EXPECT_EQ(ui.inspect().instances, 0);
@@ -107,14 +129,26 @@ TEST_P(invalid_domain_module, RejectsMissingCyclicOrValuelessModule)
 {
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
     domain ui;
-    ui.bind_context("hud", model);
-    ui.register_source({"bad", 1, "@bad.lua", GetParam()});
-    ui.register_source({"main", 1, "@main.lua", "return {tick=function() require('bad') end}"});
+    ASSERT_TRUE(ui.bind_context("hud", model));
+    ASSERT_TRUE(ui.register_source({"bad", 1, "@bad.lua", GetParam()}));
+    ASSERT_TRUE(ui.register_source(
+        {"main", 1, "@main.lua", "return {tick=function() require('bad') end}"}));
     auto instance = ui.create({"main", "hud"});
+    ASSERT_NE(instance.sequence, 0U);
     model->begin_frame(1);
-    ui.begin_frame(1);
-    EXPECT_THROW(ui.call(instance, "tick"), std::invalid_argument);
-    EXPECT_TRUE(ui.inspect(instance).failed);
+    ASSERT_TRUE(ui.begin_frame(1));
+    {
+        const auto failure = ui.try_call(instance, "tick");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::host);
+    }
+    const auto instance_stats = ui.inspect(instance);
+    if (!instance_stats)
+    {
+        FAIL() << "Expected instance stats";
+    }
+
+    EXPECT_TRUE(instance_stats->failed);
 }
 
 INSTANTIATE_TEST_SUITE_P(catalog, invalid_domain_module,

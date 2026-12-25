@@ -1,7 +1,7 @@
 /** @file @brief Material descriptor invariants and canonical typed XML. */
 #include "material_validation.hpp"
 #include "xml_fields.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <bitset>
 
 namespace atlas::ui_content
@@ -9,44 +9,63 @@ namespace atlas::ui_content
 namespace
 {
 /// @brief Check identities in prepared descriptors using the same types as XML.
-void require_type(assets::asset_ref value, assets::asset_type type)
+bool require_type(assets::asset_ref value, assets::asset_type type)
 {
     if (value.type != type)
     {
-        throw std::invalid_argument("Incompatible material asset reference type");
+        return false;
     }
 
-    (void)assets::format_id(value.id);
+    return assets::try_format_id(value.id).has_value();
 }
 
 /// @brief Only the textured ABI has a sampled image input.
-void validate_template(const material_template& entry)
+bool validate_template(const material_template& entry)
 {
-    ui::validate_material(entry.defaults);
+    if (!ui::valid_material(entry.defaults))
+    {
+        return false;
+    }
+
     if (entry.defaults.shader != 0 || entry.defaults.shader_source ||
         (entry.defaults.kind == ui::material_kind::texture) != entry.texture.has_value())
     {
-        throw std::invalid_argument("Invalid material template texture or runtime shader binding");
+        return false;
     }
 
     if (entry.texture)
     {
-        require_type(*entry.texture, assets::asset_type::texture);
+        if (!require_type(*entry.texture, assets::asset_type::texture))
+        {
+            return false;
+        }
     }
 
     if (entry.shader)
     {
-        require_type(*entry.shader, assets::asset_type::shader);
+        if (!require_type(*entry.shader, assets::asset_type::shader))
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 
 /// @brief Validate declarations before resolving the target template's stricter slot domains.
-void validate_instance(const material_instance& entry)
+bool validate_instance(const material_instance& entry)
 {
-    require_type(entry.source, assets::asset_type::material);
+    if (!require_type(entry.source, assets::asset_type::material))
+    {
+        return false;
+    }
+
     if (entry.texture)
     {
-        require_type(*entry.texture, assets::asset_type::texture);
+        if (!require_type(*entry.texture, assets::asset_type::texture))
+        {
+            return false;
+        }
     }
 
     std::bitset<256> seen;
@@ -55,17 +74,19 @@ void validate_instance(const material_instance& entry)
         if (!(ui::valid_material_slot(ui::material_kind::shape, parameter.slot, parameter.value) ||
               ui::valid_material_slot(ui::material_kind::texture, parameter.slot, parameter.value)))
         {
-            throw std::invalid_argument("Invalid material override parameter");
+            return false;
         }
 
         const auto slot = static_cast<unsigned>(parameter.slot);
         if (seen.test(slot))
         {
-            throw std::invalid_argument("Duplicate material override parameter");
+            return false;
         }
 
         seen.set(slot);
     }
+
+    return true;
 }
 
 /// @brief Traverse the shared fixed slot order regardless of input declaration order.
@@ -99,7 +120,8 @@ void template_fields(detail::fields& xml, material_template& entry)
 {
     if (xml.reading() && !xml.node().attribute("kind"))
     {
-        throw std::invalid_argument("Material template requires a shader kind");
+        xml.reject();
+        return;
     }
 
     xml.choice("kind", entry.defaults.kind, std::array{"texture", "shape"});
@@ -113,8 +135,8 @@ void template_fields(detail::fields& xml, material_template& entry)
              index <= static_cast<unsigned>(ui::property::material_union); ++index)
         {
             const auto slot = static_cast<ui::property>(index);
-            const auto value = ui::material_value(entry.defaults, slot);
-            if (value != ui::material_value(builtin, slot))
+            const auto value = *ui::try_material_value(entry.defaults, slot);
+            if (value != *ui::try_material_value(builtin, slot))
             {
                 slots.push_back({slot, value});
             }
@@ -124,7 +146,14 @@ void template_fields(detail::fields& xml, material_template& entry)
     parameters(xml, slots);
     if (xml.reading())
     {
-        entry.defaults = ui::resolve_material(entry.defaults, slots);
+        auto resolved = ui::try_resolve_material(entry.defaults, slots);
+        if (!resolved)
+        {
+            xml.reject();
+            return;
+        }
+
+        entry.defaults = *resolved;
     }
 }
 
@@ -141,7 +170,8 @@ void edit_fields(detail::fields& xml, material_edit& entry)
 {
     if (xml.reading() && !xml.node().attribute("kind"))
     {
-        throw std::invalid_argument("Material template requires a shader kind");
+        xml.reject();
+        return;
     }
 
     xml.choice("kind", entry.kind, std::array{"texture", "shape"});
@@ -151,20 +181,31 @@ void edit_fields(detail::fields& xml, material_edit& entry)
 }
 
 /// @brief Check draft invariants while leaving the required sampled input open for editing.
-bool incomplete(const material_edit& entry)
+std::optional<bool> incomplete(const material_edit& entry)
 {
-    (void)ui::resolve_material({.kind = entry.kind}, entry.parameters);
+    if (!ui::try_resolve_material({.kind = entry.kind}, entry.parameters))
+    {
+        return {};
+    }
+
     if (entry.shader)
     {
-        require_type(*entry.shader, assets::asset_type::shader);
+        if (!require_type(*entry.shader, assets::asset_type::shader))
+        {
+            return {};
+        }
     }
 
     if (entry.texture)
     {
-        require_type(*entry.texture, assets::asset_type::texture);
+        if (!require_type(*entry.texture, assets::asset_type::texture))
+        {
+            return {};
+        }
+
         if (entry.kind != ui::material_kind::texture)
         {
-            throw std::invalid_argument("Shape material cannot assign a texture");
+            return {};
         }
     }
 
@@ -191,65 +232,88 @@ std::string serialize(const pugi::xml_document& xml)
 } // namespace
 
 /// @brief Validate prepared or parsed descriptors consistently.
-void detail::validate_material_document(const material_document& source)
+bool detail::validate_material_document(const material_document& source)
 {
     if (const auto* entry = std::get_if<material_template>(&source))
     {
-        validate_template(*entry);
+        return validate_template(*entry);
     }
     else
     {
-        validate_instance(std::get<material_instance>(source));
+        return validate_instance(std::get<material_instance>(source));
     }
 }
 
 /// @brief Accept exactly one versioned attribute-only material declaration.
-material_document parse_material_xml(xml_source source, const diagnostics::services& sinks)
+std::optional<material_document> parse_material_xml(xml_source source,
+                                                    const diagnostics::services& sinks)
 {
-    const diagnostics::operation_scope scope{sinks, {"ui.material.parse", "ui.content"}};
-    try
+    diagnostics::operation_measurement scope{sinks, {"ui.material.parse", "ui.content"}};
+    pugi::xml_document xml;
+    const auto node = detail::read_root(xml, source.bytes, detail::max_material_bytes);
+    if (!node)
     {
-        pugi::xml_document xml;
-        const auto root = detail::read_root(xml, source.bytes, detail::max_material_bytes);
-        detail::fields fields{root, true};
-        std::string version;
-        fields.value("version", version, true);
-        if (version != "1")
-        {
-            throw std::invalid_argument("Unsupported UI material version");
-        }
-
-        material_document result;
-        const std::string_view kind = root.name();
-        if (kind == "material-template")
-        {
-            template_fields(fields, std::get<material_template>(result));
-        }
-        else if (kind == "material-override")
-        {
-            instance_fields(fields, result.emplace<material_instance>());
-        }
-        else
-        {
-            throw std::invalid_argument("Expected a material template or override");
-        }
-
-        fields.finish();
-        detail::expect_empty(root);
-        detail::validate_material_document(result);
-        return result;
+        scope.fail();
+        return {};
     }
-    catch (const std::invalid_argument& error)
+
+    const auto root = *node;
+    detail::fields fields{root, true};
+    std::string version;
+    fields.value("version", version, true);
+    if (version != "1")
     {
-        throw std::invalid_argument(std::string{source.name} + ": " + error.what());
+        scope.fail();
+        return {};
     }
+
+    material_document result;
+    const std::string_view kind = root.name();
+    if (kind == "material-template")
+    {
+        template_fields(fields, std::get<material_template>(result));
+    }
+    else if (kind == "material-override")
+    {
+        instance_fields(fields, result.emplace<material_instance>());
+    }
+    else
+    {
+        scope.fail();
+        return {};
+    }
+
+    if (!fields.finish())
+    {
+        scope.fail();
+        return {};
+    }
+
+    if (!detail::expect_empty(root))
+    {
+        scope.fail();
+        return {};
+    }
+
+    if (!detail::validate_material_document(result))
+    {
+        scope.fail();
+        return {};
+    }
+
+    return result;
 }
 
 /// @brief Serialize the selected authoring form, preserving sparse override presence.
 std::string write_material_xml(const material_document& source, const diagnostics::services& sinks)
 {
-    const diagnostics::operation_scope scope{sinks, {"ui.material.save", "ui.content"}};
-    detail::validate_material_document(source);
+    diagnostics::operation_measurement scope{sinks, {"ui.material.save", "ui.content"}};
+    if (!detail::validate_material_document(source))
+    {
+        scope.fail();
+        return {};
+    }
+
     auto entry = source;
     pugi::xml_document xml;
     const bool templated = std::holds_alternative<material_template>(entry);
@@ -265,30 +329,50 @@ std::string write_material_xml(const material_document& source, const diagnostic
         instance_fields(fields, std::get<material_instance>(entry));
     }
 
+    if (!fields.finish())
+    {
+        scope.fail();
+        return {};
+    }
+
     return serialize(xml);
 }
 
 /// @brief Read the authoring-only draft or a sparse complete runtime template.
-material_edit parse_material_edit_xml(xml_source source)
+std::optional<material_edit> parse_material_edit_xml(xml_source source)
 {
     pugi::xml_document xml;
-    const auto root = detail::read_root(xml, source.bytes, detail::max_material_bytes);
+    const auto node = detail::read_root(xml, source.bytes, detail::max_material_bytes);
+    if (!node)
+    {
+        return {};
+    }
+
+    const auto root = *node;
     const std::string_view name = root.name();
     detail::fields fields{root, true};
     std::string version;
     fields.value("version", version, true);
     if (version != "1" || (name != "material-template" && name != "material-draft"))
     {
-        throw std::invalid_argument("Expected a shared material template or draft (version 1)");
+        return {};
     }
 
     material_edit result;
     edit_fields(fields, result);
-    fields.finish();
-    detail::expect_empty(root);
+    if (!fields.finish())
+    {
+        return {};
+    }
+
+    if (!detail::expect_empty(root))
+    {
+        return {};
+    }
+
     if (incomplete(result) != (name == "material-draft"))
     {
-        throw std::invalid_argument("Material XML form does not match the required inputs");
+        return {};
     }
 
     return result;
@@ -299,10 +383,21 @@ std::string write_material_edit_xml(const material_edit& source)
 {
     auto entry = source;
     pugi::xml_document xml;
-    auto root = xml.append_child(incomplete(entry) ? "material-draft" : "material-template");
+    const auto draft = incomplete(entry);
+    if (!draft)
+    {
+        return {};
+    }
+
+    auto root = xml.append_child(*draft ? "material-draft" : "material-template");
     root.append_attribute("version").set_value("1");
     detail::fields fields{root, false};
     edit_fields(fields, entry);
+    if (!fields.finish())
+    {
+        return {};
+    }
+
     return serialize(xml);
 }
 } // namespace atlas::ui_content

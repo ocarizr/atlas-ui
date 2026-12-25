@@ -63,7 +63,7 @@ void shrink_stack(const stack_axis& axis, double available, stack_workspace& scr
     {
         if (axis.stop.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return;
         }
 
         const auto& entry = weights[index];
@@ -74,7 +74,7 @@ void shrink_stack(const stack_axis& axis, double available, stack_workspace& scr
         const double ideal = std::clamp(axis.minimum(entry.index) + extra,
                                         static_cast<double>(axis.minimum(entry.index)),
                                         static_cast<double>(axis.desired(entry.index)));
-        axis.current(entry.index) = layout_float(ideal);
+        axis.current(entry.index) = axis.output.geometry.narrow(ideal);
         residual += ideal - axis.current(entry.index);
     }
 

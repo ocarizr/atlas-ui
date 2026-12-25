@@ -56,7 +56,13 @@ TEST_F(recovery_test, CheckpointsAndRestoresThroughNativeStorage)
     EXPECT_EQ(reopened.active().document().elements.back().requested.width, 136);
     reopened.save();
     EXPECT_FALSE(document_exists(recovery_path(path)));
-    EXPECT_EQ(ui_content::write_xml(open_document(path, jobs, {})),
+    const auto published = open_document(path, jobs, {});
+    if (!published)
+    {
+        FAIL() << "Missing or unreadable widget source";
+    }
+
+    EXPECT_EQ(ui_content::write_xml(*published),
               ui_content::write_xml(reopened.active().document()));
 }
 
@@ -72,7 +78,11 @@ TEST_F(recovery_test, ToolbarSwitchesAndClosesTheActiveOwner)
     ASSERT_TRUE(workspace.active().apply(edit_kind::add_child));
     editor_view view{workspace, jobs, {}};
     const auto retained = view.snapshot({960, 540, 1}, {});
-    ASSERT_TRUE(retained);
+    if (!retained)
+    {
+        FAIL() << "Expected retained";
+    }
+
     const auto quad_count = retained->quads.size();
     click(view, 30);
     EXPECT_EQ(workspace.active_id(), first);
@@ -94,12 +104,18 @@ TEST_F(recovery_test, FailedCheckpointRetainsLiveDocumentAndPreviousCheckpoint)
     (void)workspace.open(path);
     workspace.checkpoint_all();
     const auto checkpoint = recovery_path(path);
-    const auto previous = ui_content::write_xml(open_document(checkpoint, jobs, {}));
+    const auto saved_draft = open_document(checkpoint, jobs, {});
+    if (!saved_draft)
+    {
+        FAIL() << "Missing or unreadable widget source";
+    }
+
+    const auto previous = ui_content::write_xml(*saved_draft);
     ASSERT_TRUE(workspace.active().apply(edit_kind::add_child));
     auto storage = make_document_storage(jobs, {});
     storage.write = [](const auto&, const auto&)
     {
-        throw std::runtime_error("blocked storage");
+        return false;
     };
     document_workspace failing{{assets}, std::move(storage)};
     (void)failing.open_recovery(path);
@@ -108,6 +124,12 @@ TEST_F(recovery_test, FailedCheckpointRetainsLiveDocumentAndPreviousCheckpoint)
     EXPECT_FALSE(view.preserve());
     EXPECT_EQ(failing.size(), 1U);
     EXPECT_TRUE(failing.active().can_undo());
-    EXPECT_EQ(ui_content::write_xml(open_document(checkpoint, jobs, {})), previous);
+    const auto retained_draft = open_document(checkpoint, jobs, {});
+    if (!retained_draft)
+    {
+        FAIL() << "Missing or unreadable widget source";
+    }
+
+    EXPECT_EQ(ui_content::write_xml(*retained_draft), previous);
 }
 } // namespace atlas::editor::tests

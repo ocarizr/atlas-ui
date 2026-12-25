@@ -36,6 +36,27 @@ const auto requested = tree.requested(element);
 // Keep the batch alive while a worker borrows batch.writes()/batch.conflicts().
 ```
 
+## Checked operations
+
+The UI library and its benchmarks and tests build with compiler exceptions disabled.
+Check `initialization()` before first use. Mutations return a `frame_status` that
+converts to true on success. Failed operations identify a `frame_errc` and retain a
+scheduler cause when applicable. Element creation returns an empty handle on
+refusal. Use the `try_` observations when an empty or default value is meaningful.
+Check `status()` on command batches and layout, phase and paint results before
+publication. A refused seal leaves pending commands available for retry.
+
+A subtree transaction exposes `valid()` before editing. Check `order_children()`
+and `commit()` before publishing the staged generation. Destruction releases
+the editing guards. Virtual row factories call `row_context::reject()` to discard
+an incomplete candidate while retaining the published rows and bindings.
+
+Storage preparation is admitted at owned boundaries before live mutation.
+Tests refuse each such stage in turn and measure outstanding PMR storage.
+These checks cover budget refusals. They do not make arbitrary STL or PMR
+allocation failures recoverable, so a supplied resource must support the
+admitted workload.
+
 ## Layout example
 
 ```cpp
@@ -107,7 +128,7 @@ zero and cannot be applied to a tree. Producer IDs are nonzero caller-assigned
 diagnostic identities. They are not access-control capabilities.
 Width/height accept finite nonnegative floats or `std::monostate{}` for automatic
 sizing, opacity accepts [0, 1], and visible
-accepts bool. Unknown properties and mismatched values throw before admission.
+accepts bool. Unknown properties and mismatched values fail validation before admission.
 
 ## Tree and publication
 
@@ -176,8 +197,8 @@ and archives because handles and command packet layouts include the session fiel
 - `discard_pending()` rolls back only unsealed commands, retaining earlier published
   history. This supports discarding a failed dispatch before publication.
 
-The producer is owner-affine and non-reentrant. Foreign calls throw before touching
-mutable state; foreign destruction terminates. Immutable batch copies retain their
+The producer is owner-affine and non-reentrant. Foreign calls fail before touching
+mutable state. Destroy the producer on its owner. Immutable batch copies retain their
 own data and allocation resource after the producer resets or is destroyed. Publish
 them through normal synchronization before worker reads. Borrowed spans do not own
 the batch. Moved-from batch queries return identity zero and empty spans.
@@ -215,7 +236,7 @@ access or telemetry transport. Synchronous diagnostics cannot mutate the produce
 while sealing. Logger failures do not change the prepared batch.
 
 Tree create/remove/reparent/apply operations emit optional `ui.cpu` scopes; failed
-operations log through the injected destination without replacing exceptions.
+operations log through the injected destination and retain their checked status.
 Initialization/release messages use debug severity, with no per-write success logs.
 Diagnostic callbacks cannot reenter either the tree or its bound producer.
 

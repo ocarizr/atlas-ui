@@ -25,12 +25,13 @@ class palette_panel_test : public testing::Test
                          },
                          [&](auto, const auto& value, auto)
                          {
-                             saved = ui::palette::compile(value.definition());
+                             saved = ui::palette::try_compile(value.definition());
                              return reference;
                          },
                          [&](auto, auto value)
                          {
                              selected = std::move(value);
+                             return true;
                          }}}; ///< Production inspector with isolated adapters.
 
     /// @brief Replace a complete hex draft and confirm through the portable keyboard path.
@@ -64,7 +65,11 @@ TEST_F(palette_panel_test, EditsSavesAndExplicitlySelectsValidatedColors)
     panel.execute("new");
     color("#123456FF");
     panel.execute("save");
-    ASSERT_TRUE(saved);
+    if (!saved)
+    {
+        FAIL() << "Expected saved";
+    }
+
     EXPECT_EQ(saved->definition().colors.front().value, ui_content::parse_color("#123456FF"));
     EXPECT_FALSE(selected);
     panel.execute("use");

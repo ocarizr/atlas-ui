@@ -18,25 +18,37 @@ struct paint_label
     std::uint64_t first_texture_key = 1;    ///< First application-reserved atlas texture key.
 };
 
+using painted_glyphs =
+    result<std::vector<ui::paint_quad>, text_error>; ///< Complete clipped glyphs.
+
 /// @brief Emit ordered textured quads that can be interleaved with other UI paint.
-[[nodiscard]] std::vector<ui::paint_quad> glyph_quads(const glyph_atlas& atlas,
-                                                      const paint_label& label);
+[[nodiscard]] painted_glyphs glyph_quads(const glyph_atlas& atlas,
+                                         const paint_label& label) noexcept;
 
 /// @brief GPU-coordinator owner of one immutable atlas version.
 class uploaded_atlas
 {
   public:
     /// @brief Admit page uploads without waiting; roll back handles if admission fails.
-    uploaded_atlas(renderer::resource_store& resources, const glyph_atlas& atlas,
-                   std::uint64_t first_texture_key, const diagnostics::services& sinks = {});
+    [[nodiscard]] static renderer::resource_result<std::unique_ptr<uploaded_atlas>>
+    create(renderer::resource_store& resources, const glyph_atlas& atlas,
+           std::uint64_t first_texture_key, const diagnostics::services& sinks = {}) noexcept;
     ~uploaded_atlas(); ///< Release handles on the graphics owner; store retains in-flight uses.
     uploaded_atlas(const uploaded_atlas&) = delete; ///< Unique atlas handle ownership.
     uploaded_atlas&
     operator=(const uploaded_atlas&) = delete; ///< No shared release responsibility.
-    [[nodiscard]] bool ready() const;          ///< Poll the atlas's initialization without waiting.
-    [[nodiscard]] std::span<const ui_renderer::texture_binding> bindings() const; ///< Borrow SRVs.
+    [[nodiscard]] renderer::resource_result<bool>
+    ready() const noexcept; ///< Poll the atlas's initialization without waiting.
+    /// @brief Borrow all SRVs only when the entire upload has completed.
+    [[nodiscard]] renderer::resource_result<std::span<const ui_renderer::texture_binding>>
+    bindings() const noexcept;
+
   private:
-    void release(); ///< Invalidate views and textures while retaining their protecting fences.
+    /// @brief Hold the parent registry before the first page is admitted.
+    explicit uploaded_atlas(renderer::resource_store& resources) noexcept : resources_{resources}
+    {
+    }
+
     renderer::resource_store& resources_;            ///< Graphics coordinator outlives this owner.
     std::vector<renderer::texture_handle> textures_; ///< One upload per atlas page.
     std::vector<ui_renderer::texture_binding> bindings_; ///< Keys and page views in packing order.

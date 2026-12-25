@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_accessibility_host STATIC)
 add_library(atlas::accessibility_host ALIAS atlas_accessibility_host)
 target_include_directories(atlas_accessibility_host PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)

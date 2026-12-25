@@ -12,23 +12,33 @@ namespace atlas::editor_flow
 namespace
 {
 /// @brief Reject nonfinite transform input before mutating any gesture state.
-void finite(point value)
+bool finite(point value)
 {
     if (!std::isfinite(value.x) || !std::isfinite(value.y) || std::abs(value.x) > 1000000 ||
         std::abs(value.y) > 1000000)
     {
-        throw std::invalid_argument("Invalid Flow canvas coordinate");
+        return {};
     }
+
+    return true;
 }
 } // namespace
 
 /// @brief Seed transient selection from the persisted primary item.
-workspace::workspace(session& owner, const std::string& identity_scope)
-    : owner_{owner},
-      identity_scope_{identity_scope.empty()
-                          ? std::string{}
-                          : assets::format_namespace(assets::parse_namespace(identity_scope))}
+workspace::workspace(session& owner, const std::string& identity_scope) : owner_{owner}
 {
+    if (!identity_scope.empty())
+    {
+        const auto checked = assets::try_parse_namespace(identity_scope);
+        if (!checked.has_value())
+        {
+            next_ = 0;
+            return;
+        }
+
+        identity_scope_ = assets::format_namespace(*checked.value_if());
+    }
+
     if (owner.current().selection.kind != item_kind::none)
     {
         selected_.push_back(owner.current().selection);
@@ -38,7 +48,17 @@ workspace::workspace(session& owner, const std::string& identity_scope)
 /// @brief Generate an identity unique to this authoring session.
 std::string workspace::allocate_id(std::string_view prefix)
 {
+    if (!owner_.valid())
+    {
+        return {};
+    }
+
     const auto& source = owner_.current();
+    if (!next_)
+    {
+        return {};
+    }
+
     if (identity_scope_.empty())
     {
         std::random_device entropy;
@@ -57,7 +77,7 @@ std::string workspace::allocate_id(std::string_view prefix)
     {
         if (next_ == std::numeric_limits<std::uint64_t>::max())
         {
-            throw std::overflow_error("Flow identity sequence exhausted");
+            return {};
         }
 
         result = std::string{prefix} + identity_scope_ + "_" + std::to_string(next_++);
@@ -71,17 +91,21 @@ std::string workspace::allocate_id(std::string_view prefix)
 /// @brief Borrow history after checking the coordinator's affinity.
 session& workspace::edit() const
 {
-    (void)owner_.current();
     return owner_;
 }
 
 /// @brief Toggle or replace transient selection without creating an undo record.
-void workspace::select(item_ref item, bool extend)
+bool workspace::select(item_ref item, bool extend)
 {
+    if (!owner_.valid())
+    {
+        return false;
+    }
+
     const auto& source = owner_.current();
     if (gesture_ || !detail::contains(source, item))
     {
-        throw std::invalid_argument("Invalid Flow selection during gesture");
+        return {};
     }
 
     if (!extend)
@@ -101,11 +125,18 @@ void workspace::select(item_ref item, bool extend)
             selected_.erase(found);
         }
     }
+
+    return true;
 }
 
 /// @brief Prune identities removed by independent undo, redo or document edits.
 std::vector<item_ref> workspace::selection() const
 {
+    if (!owner_.valid())
+    {
+        return {};
+    }
+
     const auto& source = owner_.current();
     auto result = selected_;
     std::erase_if(result,
@@ -119,6 +150,11 @@ std::vector<item_ref> workspace::selection() const
 /// @brief Combine persisted coordinates with the current uncommitted gesture offset.
 point workspace::position(const item_ref& item) const
 {
+    if (!owner_.valid())
+    {
+        return {};
+    }
+
     const auto& source = owner_.current();
     const auto found = std::ranges::find(source.layout, item, &item_layout::item);
     point result = found == source.layout.end() ? point{} : point{found->x, found->y};
@@ -145,57 +181,76 @@ point workspace::position(const item_ref& item) const
 }
 
 /// @brief Capture exact revision and selected identities before moving any node.
-void workspace::begin_move()
+bool workspace::begin_move()
 {
-    (void)owner_.current();
+    if (!owner_.valid())
+    {
+        return false;
+    }
+
     if (gesture_ || selection().empty())
     {
-        throw std::logic_error("Flow move requires an idle nonempty selection");
+        return {};
     }
 
     selected_ = selection();
     gesture_ = owner_.revision();
     delta_ = {};
+    return true;
 }
 
 /// @brief Update only pending displacement, leaving source and history untouched.
-void workspace::move_by(point delta)
+bool workspace::move_by(point delta)
 {
-    (void)owner_.current();
-    finite(delta);
+    if (!owner_.valid())
+    {
+        return false;
+    }
+
+    if (!finite(delta))
+    {
+        return {};
+    }
+
     if (!gesture_)
     {
-        throw std::logic_error("Flow move has not started");
+        return {};
     }
 
     delta_ = delta;
+    return true;
 }
 
 /// @brief Release commits one complete revision; cancellation and stale gestures never publish.
-void workspace::end_move(bool cancel)
+bool workspace::end_move(bool cancel)
 {
+    if (!owner_.valid())
+    {
+        return false;
+    }
+
     const auto revision = owner_.revision();
     if (!gesture_)
     {
-        return;
+        return true;
     }
 
     const auto original = std::exchange(gesture_, 0);
     if (cancel)
     {
         delta_ = {};
-        return;
+        return true;
     }
 
     if (original != revision)
     {
         delta_ = {};
-        throw std::logic_error("Stale Flow canvas gesture");
+        return {};
     }
 
     if (delta_ == point{})
     {
-        return;
+        return true;
     }
 
     auto source = owner_.current();
@@ -214,46 +269,82 @@ void workspace::end_move(bool cancel)
     }
 
     delta_ = {};
-    owner_.apply(std::move(source));
+    return owner_.apply(std::move(source));
 }
 
 /// @brief Translate the view without allocating a new authored revision.
-void workspace::pan(point delta)
+bool workspace::pan(point delta)
 {
-    (void)owner_.current();
-    finite(delta);
+    if (!owner_.valid())
+    {
+        return false;
+    }
+
+    if (!finite(delta))
+    {
+        return {};
+    }
+
     const point result{pan_.x + delta.x, pan_.y + delta.y};
-    finite(result);
+    if (!finite(result))
+    {
+        return {};
+    }
+
     pan_ = result;
+    return true;
 }
 
 /// @brief Change scale while retaining the graph coordinate beneath the view anchor.
-void workspace::zoom_at(double factor, point anchor)
+bool workspace::zoom_at(double factor, point anchor)
 {
+    if (!owner_.valid())
+    {
+        return false;
+    }
+
     const auto graph = to_graph(anchor);
-    finite(anchor);
+    if (!finite(anchor))
+    {
+        return {};
+    }
+
     if (!std::isfinite(factor) || factor <= 0)
     {
-        throw std::invalid_argument("Invalid Flow canvas zoom");
+        return {};
     }
 
     const auto scale = std::clamp(zoom_ * factor, 0.25, 4.0);
     const point origin{anchor.x - graph.x * scale, anchor.y - graph.y * scale};
-    finite(origin);
+    if (!finite(origin))
+    {
+        return {};
+    }
+
     zoom_ = scale;
     pan_ = origin;
+    return true;
 }
 
 /// @brief Frame the current graph without modifying authored coordinates.
-void workspace::fit(point viewport)
+bool workspace::fit(point viewport)
 {
-    finite(viewport);
+    if (!owner_.valid())
+    {
+        return false;
+    }
+
+    if (!finite(viewport))
+    {
+        return {};
+    }
+
     const auto& screens = owner_.current().graph.screens;
     if (screens.empty() || viewport.x <= 0 || viewport.y <= 0)
     {
         pan_ = {};
         zoom_ = 1;
-        return;
+        return true;
     }
 
     auto min = position({item_kind::screen, screens.front().id});
@@ -272,28 +363,49 @@ void workspace::fit(point viewport)
     zoom_ = std::clamp(std::min((viewport.x - 96) / width, (viewport.y - 44) / height), 0.25, 1.0);
     pan_ = {(viewport.x - 54 - width * zoom_) / 2 - min.x * zoom_,
             (viewport.y - height * zoom_) / 2 - min.y * zoom_};
+    return true;
 }
 
 /// @brief Convert view coordinates to graph coordinates using the current bounded transform.
 point workspace::to_graph(point view) const
 {
-    (void)owner_.current();
-    finite(view);
+    if (!owner_.valid())
+    {
+        return {};
+    }
+
+    if (!finite(view))
+    {
+        return {};
+    }
+
     return {(view.x - pan_.x) / zoom_, (view.y - pan_.y) / zoom_};
 }
 
 /// @brief Convert authored coordinates to the logical graph viewport.
 point workspace::to_view(point graph) const
 {
-    (void)owner_.current();
-    finite(graph);
+    if (!owner_.valid())
+    {
+        return {};
+    }
+
+    if (!finite(graph))
+    {
+        return {};
+    }
+
     return {graph.x * zoom_ + pan_.x, graph.y * zoom_ + pan_.y};
 }
 
 /// @brief Read view scale on the graph's owning coordinator.
 double workspace::zoom() const
 {
-    (void)owner_.current();
+    if (!owner_.valid())
+    {
+        return {};
+    }
+
     return zoom_;
 }
 } // namespace atlas::editor_flow

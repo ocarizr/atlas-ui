@@ -1,5 +1,6 @@
 /** @file @brief Scalar keys, interpolation and event editing for the animation dock. */
 #include "animation_panel.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 #include <charconv>
 
@@ -10,13 +11,13 @@ namespace
 using namespace ui_content;
 
 /// @brief Parse the full field within the target number's range.
-template <class T> T number(std::string_view input)
+template <class T> std::optional<T> number(std::string_view input)
 {
     T value{};
     const auto parsed = std::from_chars(input.data(), input.data() + input.size(), value);
     if (parsed.ec != std::errc{} || parsed.ptr != input.data() + input.size())
     {
-        throw std::invalid_argument("Enter a valid number");
+        return {};
     }
 
     return value;
@@ -67,31 +68,41 @@ void animation_panel::execute_key_action(std::string_view action, document_sessi
     };
     if (action.starts_with("channel/"))
     {
-        const auto field = static_cast<ui::property>(number<unsigned>(action.substr(8)));
-        const std::string target{session.selected()};
-        const auto value = session.animation_value(target, field);
-        view.track = clip.tracks.size();
-        edit(session,
-             [&](auto& updated)
-             {
-                 updated.clip.tracks.push_back({target, field, {{view.time, value}}});
-             });
-        view.channel_element = target;
-        view.channel_property = field;
-        view.scroll = view.track;
-        view.key = 0;
-        view.page = detail::timeline;
+        add_channel(action, session, view, clip.tracks.size());
     }
     else if (action.starts_with("track/"))
     {
-        select_track(number<std::size_t>(action.substr(6)));
+        const auto track = number<std::size_t>(action.substr(6));
+        if (!track || *track > clip.tracks.size())
+        {
+            error_ = "Invalid track";
+            return;
+        }
+
+        select_track(*track);
         view.key = 0;
     }
     else if (action.starts_with("key/"))
     {
         const auto split = action.find('/', 4);
-        select_track(number<std::size_t>(action.substr(4, split - 4)));
-        view.key = number<std::size_t>(action.substr(split + 1));
+        if (split == action.npos)
+        {
+            error_ = "Invalid key";
+            return;
+        }
+
+        const auto track = number<std::size_t>(action.substr(4, split - 4));
+        const auto key = number<std::size_t>(action.substr(split + 1));
+        if (!track || !key || *track > clip.tracks.size() ||
+            *key >= (*track == clip.tracks.size() ? clip.markers.size()
+                                                  : clip.tracks[*track].keys.size()))
+        {
+            error_ = "Invalid key";
+            return;
+        }
+
+        select_track(*track);
+        view.key = *key;
         view.time = view.page == detail::event ? clip.markers.at(view.key).time
                                                : clip.tracks.at(view.track).keys.at(view.key).time;
         view.playing = false;
@@ -256,87 +267,142 @@ void animation_panel::edit_field(std::string_view field, document_session& sessi
                                        : std::to_string(key.time.count());
     }
 
-    draft_.begin(value);
+    if (!admit_field(draft_.begin(value), error_))
+    {
+        return;
+    }
+
     draft_.select_all();
     field_ = field;
     view.playing = false;
 }
 
 /// @brief Validate a draft before publishing one history revision.
-void animation_panel::commit_field(document_session& session)
+bool animation_panel::commit_field(document_session& session)
 {
     auto& owner = state(session);
     auto& view = owner.views.at(owner.clip);
     auto value = std::string{draft_.value()};
     auto selected_key = view.key;
-    edit(session,
-         [&](auto& item)
-         {
-             if (field_ == "name")
-             {
-                 item.name = value;
-             }
-             else if (field_ == "duration")
-             {
-                 item.clip.duration = animation_time{number<animation_time::rep>(value)};
-             }
-             else if (field_ == "trigger")
-             {
-                 const auto separator = value.find('.');
-                 if (!value.empty() &&
-                     (separator == value.npos || separator == 0 || separator == value.size() - 1))
-                 {
-                     throw std::invalid_argument("Enter a ViewModel Action as model.action");
-                 }
+    const auto scalar = number<float>(value);
+    const auto time_value = number<animation_time::rep>(value);
+    const auto separator = value.find('.');
+    if (field_ == "trigger" && !value.empty() &&
+        (separator == value.npos || separator == 0 || separator == value.size() - 1))
+    {
+        error_ = "Enter a ViewModel Action as model.action";
+        return false;
+    }
 
-                 item.trigger_model = value.substr(0, separator);
-                 item.trigger_action = value.empty() ? std::string{} : value.substr(separator + 1);
-             }
-             else if (view.page == detail::event)
-             {
-                 auto& event = item.clip.markers.at(view.key);
-                 if (field_ == "event-name")
-                 {
-                     event.name = value;
-                 }
-                 else
-                 {
-                     const auto id = event.id;
-                     event.time = animation_time{number<animation_time::rep>(value)};
-                     auto& markers = item.clip.markers;
-                     std::ranges::stable_sort(markers, {}, &animation_marker::time);
-                     selected_key = static_cast<std::size_t>(
-                         std::ranges::find(markers, id, &animation_marker::id) - markers.begin());
-                     order_events(markers);
-                 }
-             }
-             else
-             {
-                 auto& keys = item.clip.tracks.at(view.track).keys;
-                 if (field_ == "value")
-                 {
-                     keys.at(view.key).value = number<float>(value);
-                 }
-                 else if (field_ == "control-1" || field_ == "control-2")
-                 {
-                     keys.at(view.key).controls[field_ == "control-1" ? 0 : 1] =
-                         number<float>(value);
-                 }
-                 else
-                 {
-                     const auto time = animation_time{number<animation_time::rep>(value)};
-                     keys.at(view.key).time = time;
-                     std::ranges::sort(keys, {}, &animation_key::time);
-                     selected_key = static_cast<std::size_t>(
-                         std::ranges::find(keys, time, &animation_key::time) - keys.begin());
-                 }
-             }
-         });
+    if (field_ != "name" && field_ != "trigger" && field_ != "event-name")
+    {
+        const bool numeric = field_ == "value" || field_ == "control-1" || field_ == "control-2";
+        if (numeric ? !scalar : !time_value)
+        {
+            error_ = "Enter a valid number";
+            return false;
+        }
+    }
+
+    if (!edit(session,
+              [&](auto& item)
+              {
+                  if (field_ == "name")
+                  {
+                      item.name = value;
+                  }
+                  else if (field_ == "duration")
+                  {
+                      item.clip.duration = animation_time{*time_value};
+                  }
+                  else if (field_ == "trigger")
+                  {
+
+                      item.trigger_model = value.substr(0, separator);
+                      item.trigger_action =
+                          value.empty() ? std::string{} : value.substr(separator + 1);
+                  }
+                  else if (view.page == detail::event)
+                  {
+                      auto& event = item.clip.markers.at(view.key);
+                      if (field_ == "event-name")
+                      {
+                          event.name = value;
+                      }
+                      else
+                      {
+                          const auto id = event.id;
+                          event.time = animation_time{*time_value};
+                          auto& markers = item.clip.markers;
+                          std::ranges::stable_sort(markers, {}, &animation_marker::time);
+                          selected_key = static_cast<std::size_t>(
+                              std::ranges::find(markers, id, &animation_marker::id) -
+                              markers.begin());
+                          order_events(markers);
+                      }
+                  }
+                  else
+                  {
+                      auto& keys = item.clip.tracks.at(view.track).keys;
+                      if (field_ == "value")
+                      {
+                          keys.at(view.key).value = *scalar;
+                      }
+                      else if (field_ == "control-1" || field_ == "control-2")
+                      {
+                          keys.at(view.key).controls[field_ == "control-1" ? 0 : 1] = *scalar;
+                      }
+                      else
+                      {
+                          const auto time = animation_time{*time_value};
+                          keys.at(view.key).time = time;
+                          std::ranges::sort(keys, {}, &animation_key::time);
+                          selected_key = static_cast<std::size_t>(
+                              std::ranges::find(keys, time, &animation_key::time) - keys.begin());
+                      }
+                  }
+              }))
+    {
+        return false;
+    }
+
     view.key = selected_key;
     if (field_ == "time")
     {
-        view.time = animation_time{number<animation_time::rep>(value)};
+        view.time = animation_time{*time_value};
     }
+
+    return true;
 }
 
+/// @brief Insert a validated animation track before changing timeline selection.
+void animation_panel::add_channel(std::string_view action, document_session& session,
+                                  clip_view& view, std::size_t next_track)
+{
+    const auto index = number<unsigned>(action.substr(8));
+    if (!index || *index > static_cast<unsigned>(ui::property::paint_alpha))
+    {
+        error_ = "Invalid channel";
+        return;
+    }
+
+    const auto field = static_cast<ui::property>(*index);
+    const std::string target{session.selected()};
+    const auto value = session.animation_value(target, field);
+    if (!edit(session,
+              [&](auto& updated)
+              {
+                  updated.clip.tracks.push_back({target, field, {{view.time, value}}});
+              }))
+    {
+        return;
+    }
+
+    view.track = next_track;
+    view.channel_element = target;
+    view.channel_property = field;
+    view.scroll = view.track;
+    view.key = 0;
+    view.page = detail::timeline;
+}
 } // namespace atlas::editor

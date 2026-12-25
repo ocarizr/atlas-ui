@@ -5,9 +5,9 @@
 #include "buffer_memory.hpp"
 #include "bundle_routes.hpp"
 #include "file_io.hpp"
+#include <atomic>
 #include <condition_variable>
 #include <deque>
-#include <future>
 #include <mutex>
 #include <optional>
 
@@ -36,10 +36,11 @@ struct bundle_read
 /// @brief A ticket owns no storage, result bytes or consumer callback.
 struct ticket_state
 {
-    std::future<void> finished; ///< Private bridge for legacy delivery exceptions.
-    read_outcome outcome;       ///< Written before publishing the completion signal.
-    std::mutex mutex;           ///< Serialize notification registration with publication.
-    bool claimed{};             ///< At most one notification per ticket.
+    std::atomic<bool> ready{false};   ///< Publishes outcome and callback effects after retirement.
+    std::condition_variable finished; ///< Coordinator deadlines and blocking waits.
+    read_outcome outcome;             ///< Written before publishing the completion signal.
+    std::mutex mutex;                 ///< Serialize notification registration with publication.
+    bool claimed{};                   ///< At most one notification per ticket.
     std::function<void(read_outcome)> observer; ///< Optional one-shot notification.
 
     /// @brief Claim and invoke an early notification outside all internal locks.
@@ -63,8 +64,6 @@ struct read_operation
     /// @brief Registered for queued and active file requests; destruction joins an executing stop
     /// callback.
     std::optional<std::stop_callback<io_wakeup>> cancellation_wakeup;
-    /// @brief Coordinator observation of callback completion or dispatch/callback failure.
-    std::promise<void> finished;
     std::shared_ptr<ticket_state> signal;        ///< Created once, before admission.
     read_errc failure_code{read_errc::io_error}; ///< Current acquisition stage on legacy failure.
 
@@ -72,7 +71,6 @@ struct read_operation
     read_ticket ticket()
     {
         signal = std::make_shared<ticket_state>();
-        signal->finished = finished.get_future();
         return read_ticket{signal};
     }
 
@@ -88,11 +86,13 @@ struct streamer_state : std::enable_shared_from_this<streamer_state>
 {
     /// @brief Validate limits before starting persistent storage resources.
     streamer_state(jobs::job_system& scheduler, asset_catalog assets, streamer_limits budgets,
-                   std::shared_ptr<std::pmr::memory_resource> resource,
-                   std::unique_ptr<file_io> storage = {}, diagnostics::services destinations = {});
-    /// @brief Retire admission and publish the ticket atomically with respect to draining.
-    void retire(const std::shared_ptr<read_operation>& operation, const std::exception_ptr& failure,
-                bool read_failed);
+                   buffer_provider resource, std::unique_ptr<file_io> storage = {},
+                   diagnostics::services destinations = {});
+    /// @brief Check quotas and publish accepted work atomically with respect to draining.
+    read_admission admit(read_request request, read_completion completion, read_options options,
+                         std::optional<std::span<const bundle_chunk>> chunks);
+    /// @brief Release reservations and publish a terminal ticket exactly once.
+    void retire(const std::shared_ptr<read_operation>& operation);
     /// @brief Deliver prepared bytes/errors, containing callback exceptions and retiring once.
     void deliver(const std::shared_ptr<read_operation>& operation, acquisition result);
     /// @brief Dispatch capture-free ready work using the shared application's current job API.
@@ -128,7 +128,7 @@ struct streamer_state : std::enable_shared_from_this<streamer_state>
     std::deque<std::shared_ptr<read_operation>> queue;
     /// @brief Terminal storage error; later file requests are delivered as errors without
     /// enqueueing.
-    std::exception_ptr storage_failure;
+    std::optional<read_failure> storage_failure;
     /// @brief Current storage occupancy, including submission and pending OS requests.
     std::atomic<std::size_t> io_in_flight{0};
     /// @brief High-water storage occupancy, updated only by the I/O owner.

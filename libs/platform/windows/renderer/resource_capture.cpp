@@ -5,11 +5,18 @@
 namespace atlas::renderer::detail
 {
 /// @brief Copy initialized GPU data to CPU bytes and restore the scheduled resource state.
-std::vector<std::byte> native_resources::readback(const std::shared_ptr<gpu_resource>& resource,
-                                                  resource_state before, std::uint16_t mip)
+resource_result<std::vector<std::byte>>
+native_resources::readback(const std::shared_ptr<gpu_resource>& resource, resource_state before,
+                           std::uint16_t mip)
 {
-    context->wait_idle();
-    collect(completed());
+    using capture =
+        resource_result<std::vector<std::byte>>; ///< Readback contents or transfer error.
+    if (!context->try_wait_idle().has_value())
+    {
+        return capture::failure(context->health().lost() ? resource_errc::device_lost
+                                                         : resource_errc::backend_failed);
+    }
+
     const auto native = std::static_pointer_cast<native_resource>(resource);
     const bool texture = native->description.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
@@ -24,7 +31,18 @@ std::vector<std::byte> native_resources::readback(const std::shared_ptr<gpu_reso
 
     auto staging =
         allocate(buffer_desc(size), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-    auto batch = begin(resource);
+    if (!staging)
+    {
+        return capture::failure(resource_errc::backend_failed);
+    }
+
+    transfer_batch batch{context->memory.get()};
+    const auto begun = begin(batch, resource);
+    if (const auto* error = begun.error_if())
+    {
+        return capture::failure(*error);
+    }
+
     barrier(*batch.commands.Get(), native->get(), native_state(before, texture),
             D3D12_RESOURCE_STATE_COPY_SOURCE);
     auto* output = staging->GetResource();
@@ -48,15 +66,17 @@ std::vector<std::byte> native_resources::readback(const std::shared_ptr<gpu_reso
     barrier(*batch.commands.Get(), native->get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
             native_state(before, texture));
     // A timeout must never release readback storage while the live GPU can still write to it.
-    try
+    const auto fence = submit(std::move(batch));
+    if (const auto* error = fence.error_if())
     {
-        const auto fence = submit(std::move(batch));
-        context->wait(fence);
+        return capture::failure(*error);
     }
-    catch (...)
+
+    const auto waited = wait(*fence.value_if());
+    if (const auto* error = waited.error_if())
     {
         context->drain_noexcept();
-        throw;
+        return capture::failure(*error);
     }
 
     const auto row_bytes = static_cast<std::size_t>(row_size);
@@ -64,7 +84,11 @@ std::vector<std::byte> native_resources::readback(const std::shared_ptr<gpu_reso
     std::vector<std::byte> result(row_bytes * rows);
     void* mapped = nullptr;
     const D3D12_RANGE read{0, static_cast<SIZE_T>(size)};
-    check(output->Map(0, &read, &mapped), "map resource readback");
+    if (FAILED(output->Map(0, &read, &mapped)))
+    {
+        return capture::failure(resource_errc::backend_failed);
+    }
+
     for (std::uint32_t row = 0; row < rows; ++row)
     {
         const auto pitch = texture ? footprint.Footprint.RowPitch : row_bytes;
@@ -75,7 +99,7 @@ std::vector<std::byte> native_resources::readback(const std::shared_ptr<gpu_reso
 
     const D3D12_RANGE written{0, 0};
     output->Unmap(0, &written);
-    collect(completed());
-    return result;
+    collect(*fence.value_if());
+    return capture::success(std::move(result));
 }
 } // namespace atlas::renderer::detail

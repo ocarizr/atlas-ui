@@ -1,6 +1,7 @@
 /** @file @brief Independent revision history for one typed ViewModel source. */
 #pragma once
 #include <atlas/mvvm/schema.hpp>
+#include <optional>
 
 namespace atlas::editor
 {
@@ -9,7 +10,7 @@ class view_model_document
 {
   public:
     /// @brief Open a validated schema and reserve its independent history.
-    explicit view_model_document(mvvm::definition source, bool saved = false);
+    static std::optional<view_model_document> open(mvvm::definition source, bool saved = false);
 
     /// @brief Read the active schema draft.
     [[nodiscard]] const mvvm::definition& definition() const noexcept;
@@ -20,7 +21,7 @@ class view_model_document
     /// @brief Check whether an undone revision can be reapplied.
     [[nodiscard]] bool can_redo() const noexcept;
     /// @brief Validate and retain one authored edit.
-    void replace(mvvm::definition source);
+    [[nodiscard]] bool replace(mvvm::definition source);
     /// @brief Restore the prior authored revision.
     bool undo();
     /// @brief Reapply an undone revision.
@@ -29,6 +30,9 @@ class view_model_document
     void mark_saved() noexcept;
 
   private:
+    /// @brief Only open validated definitions.
+    explicit view_model_document(mvvm::definition source, bool saved);
+
     /// @brief Pair a complete source with its persistence identity.
     struct revision
     {

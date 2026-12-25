@@ -19,6 +19,11 @@ class virtual_walkthrough
     /// @brief Admit a ten-thousand-row source while retaining only the visible range and overscan.
     virtual_walkthrough()
     {
+        if (!workers_.initialization().has_value())
+        {
+            return;
+        }
+
         viewport_ = tree_.create();
         tree_.set_panel(viewport_, atlas::ui::scroll_layout{});
         tree_.set_viewport({0, 0, 500, 80});
@@ -36,20 +41,40 @@ class virtual_walkthrough
     /// @brief Run manually; the native reader consumes the same immutable owner-frame bridge.
     int run(const atlas::diagnostics::services& sinks)
     {
-        if (!atlas::accessibility_host::available())
+        if (!list_ || !atlas::accessibility_host::available())
         {
             std::cerr << "A native accessibility backend is required.\n";
             return 2;
         }
 
         atlas::window::window window{{"Atlas Virtual List Walkthrough", 720, 540}};
+        if (!window.valid())
+        {
+            std::cerr << "Cannot open the walkthrough window.\n";
+            return 1;
+        }
+
         const auto channel = std::make_shared<atlas::accessibility::channel>(sinks);
         atlas::accessibility_host::adapter host{window, channel, sinks};
-        bool closed = false;
-        while (!window.poll_events().close_requested && !closed)
+        bool failed = host.status() != atlas::accessibility_host::adapter_status::ready;
+        bool closed = failed;
+        while (!closed)
         {
+            const auto state = window.poll_events();
+            if (state.close_requested)
+            {
+                failed = !state.error.ok();
+                break;
+            }
+
             const auto input = window.take_input();
-            for (const auto& event : input.values())
+            if (!input.has_value())
+            {
+                failed = true;
+                break;
+            }
+
+            for (const auto& event : input.value_if()->values())
             {
                 if (event.kind == atlas::input::event_kind::control_changed &&
                     event.device.kind == atlas::input::device_kind::keyboard && event.value.x == 0)
@@ -58,15 +83,31 @@ class virtual_walkthrough
                 }
             }
 
-            publish(*channel, host.coordinates());
-            host.notify();
-            window.wait_for_events(16);
+            const auto coordinates = host.coordinates();
+            if (!coordinates.has_value())
+            {
+                failed = true;
+                break;
+            }
+
+            publish(*channel, *coordinates.value_if());
+            if (host.notify() != atlas::accessibility_host::adapter_status::ready)
+            {
+                failed = true;
+                break;
+            }
+
+            if (!window.wait_for_events(16).ok())
+            {
+                failed = true;
+                break;
+            }
         }
 
         const auto disconnected = channel->close();
         if (disconnected.has_value())
         {
-            host.notify();
+            failed = host.notify() != atlas::accessibility_host::adapter_status::ready || failed;
         }
         else
         {
@@ -76,7 +117,7 @@ class virtual_walkthrough
         list_->detach();
         input_.shutdown(++frame_);
         tree_.apply(tree_.commands().seal());
-        return disconnected.has_value() ? 0 : 1;
+        return disconnected.has_value() && !failed ? 0 : 1;
     }
 
   private:
@@ -153,20 +194,7 @@ class virtual_walkthrough
 /// @brief Keep interactive reader acceptance outside unattended CTest execution.
 int main()
 {
-    try
-    {
-        atlas::diagnostics::services sinks;
-        sinks.log = std::make_shared<atlas::diagnostics::logger>();
-        return virtual_walkthrough{}.run(sinks);
-    }
-    catch (const std::exception& error)
-    {
-        std::fputs(error.what(), stderr);
-        std::fputc('\n', stderr);
-        return 1;
-    }
-    catch (...)
-    {
-        return 1;
-    }
+    atlas::diagnostics::services sinks;
+    sinks.log = std::make_shared<atlas::diagnostics::logger>();
+    return virtual_walkthrough{}.run(sinks);
 }

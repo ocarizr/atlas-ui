@@ -1,5 +1,7 @@
 /** @file @brief Authored navigation survives XML/prepared content and constructs live bindings. */
 #include "composition_fixture.hpp"
+#include "prepared_support.hpp"
+#include "xml_support.hpp"
 #include <atlas/ui/layout_engine.hpp>
 #include <atlas/ui_content/prepared.hpp>
 #include <filesystem>
@@ -15,10 +17,11 @@ document navigation_document()
                        "focus_navigation.xml"};
     if (!file)
     {
-        throw std::runtime_error("missing navigation XML fixture");
+        ADD_FAILURE() << "missing navigation XML fixture";
+        return {};
     }
 
-    return parse_xml(
+    return parsed_document(
         {std::string{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}},
          "focus_navigation.xml"});
 }
@@ -27,9 +30,9 @@ document navigation_document()
 TEST_F(composition_fixture, focus_navigation_xml_and_prepared_are_equivalent)
 {
     const auto source = navigation_document();
-    const auto bytes = encode_prepared({ui_asset, source, {{ui_asset, 1}}, {}, {}});
+    const auto bytes = encoded_bytes({ui_asset, source, {{ui_asset, 1}}, {}, {}});
     EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 8U);
-    EXPECT_EQ(write_xml(decode_prepared(bytes).view), write_xml(source));
+    EXPECT_EQ(write_xml(decoded_view(bytes).view), write_xml(source));
 }
 
 /// @brief XML and prepared runtime construction resolve the same explicit targets and wrap policy.
@@ -38,10 +41,11 @@ TEST_F(composition_fixture, authored_focus_wiring_changes_only_focus)
     for (bool prepared : {false, true})
     {
         const auto source = navigation_document();
-        auto view = prepared ? build_prepared(decode_prepared(encode_prepared(
-                                                  {ui_asset, source, {{ui_asset, 1}}, {}, {}})),
-                                              {*storage})
-                             : instance::build(source, {*storage});
+        auto view =
+            prepared ? build_prepared(
+                           decoded_view(encoded_bytes({ui_asset, source, {{ui_asset, 1}}, {}, {}})),
+                           {*storage})
+                     : instance::build(source, {*storage});
         auto& tree = view->tree();
         tree.set_viewport({0, 0, 100, 80});
         const auto snapshot = tree.snapshot();
@@ -90,7 +94,7 @@ TEST(navigation_authoring, rejects_invalid_references_and_ambiguous_actions)
                 break;
         }
 
-        EXPECT_THROW((void)write_xml(source), std::invalid_argument);
+        EXPECT_TRUE(write_xml(source).empty());
     }
 }
 
@@ -100,8 +104,8 @@ TEST(navigation_authoring, rejects_downgraded_prepared_navigation)
     const assets::asset_ref asset{
         assets::parse_id("018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001"),
         assets::asset_type::ui};
-    auto bytes = encode_prepared({asset, navigation_document(), {{asset, 1}}, {}, {}});
+    auto bytes = encoded_bytes({asset, navigation_document(), {{asset, 1}}, {}, {}});
     bytes[4] = std::byte{7};
-    EXPECT_THROW((void)decode_prepared(bytes), std::invalid_argument);
+    EXPECT_FALSE(try_decode_prepared(bytes).has_value());
 }
 } // namespace atlas::ui_content::tests

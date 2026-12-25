@@ -1,5 +1,6 @@
 /** @file @brief Fail each origin-side preparation allocation without publishing partial work. */
 #include "../../libs/jobs/src/coordinator_waiter.hpp"
+#include "../../libs/jobs/src/preparation_limit.hpp"
 #include "../../libs/jobs/src/task_state.hpp"
 #include "../../libs/jobs/src/thread_identity.hpp"
 #include "allocation_faults.hpp"
@@ -111,12 +112,12 @@ TEST(storage_allocation_tests, bounded_roots_need_no_separate_heap_lease)
         options.max_admission_records = index ? 64 : 0;
         job_system pool{options};
         auto jobs = pool.dispatcher();
-        jobs.fence("warm", {}).wait();
+        EXPECT_TRUE(jobs.fence("warm", {}).wait_result().has_value());
         pool.wait_idle();
         const auto before = allocation_requests();
         auto task = jobs.fence("root", {});
         requests[index] = allocation_requests() - before;
-        task.wait();
+        EXPECT_TRUE(task.wait_result().has_value());
         pool.wait_idle();
         task = {};
         EXPECT_EQ(pool.statistics().admission_records, 0U);
@@ -149,7 +150,7 @@ TEST(storage_allocation_tests, small_trivial_callback_binding_does_not_allocate)
 {
     job_system pool{1};
     auto source = pool.dispatcher().fence("source", {});
-    source.wait();
+    EXPECT_TRUE(source.wait_result().has_value());
     pool.wait_idle();
     const auto before = allocation_requests();
     auto body = detail::bind_callback(completion_event::complete, source, std::uint64_t{42},
@@ -186,17 +187,17 @@ TEST(storage_allocation_tests, roots_avoid_empty_dependency_index)
     job_system pool{1};
     auto jobs = pool.dispatcher();
     const auto source = jobs.fence("warm", {});
-    source.wait();
+    EXPECT_TRUE(source.wait_result().has_value());
     pool.wait_idle();
     auto before = allocation_requests();
     auto root = jobs.fence("root", std::span<const task_handle>{});
     const auto root_requests = allocation_requests() - before;
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     pool.wait_idle();
     before = allocation_requests();
     auto dependent = jobs.fence("next", std::span{&source, 1});
     const auto dependent_requests = allocation_requests() - before;
-    dependent.wait();
+    EXPECT_TRUE(dependent.wait_result().has_value());
     // An edge needs only its successor and cycle nodes, without empty container allocations.
     EXPECT_EQ(dependent_requests, root_requests + 2);
 }
@@ -223,10 +224,6 @@ class storage_failure_tests : public testing::TestWithParam<std::tuple<bool, int
 /// @brief All accepted work joins; rejected work releases reservations and never executes its body.
 TEST_P(storage_failure_tests, preparation_failure_releases_input_and_preserves_source)
 {
-#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
-    GTEST_SKIP() << "Checked-STL proxy allocation can terminate in noexcept constructors; "
-                    "run allocation-failure boundaries in Release or Release ASan";
-#else
     const auto [callback, budget] = GetParam();
     job_system_options options;
     options.worker_count = 1;
@@ -234,7 +231,7 @@ TEST_P(storage_failure_tests, preparation_failure_releases_input_and_preserves_s
     job_system pool{options};
     const auto jobs = pool.dispatcher();
     auto source = jobs.fence("source", {});
-    source.wait();
+    EXPECT_TRUE(source.wait_result().has_value());
     pool.wait_idle();
     std::size_t destroyed = 0, called = 0;
     auto data = std::make_shared<cleanup>();
@@ -242,31 +239,32 @@ TEST_P(storage_failure_tests, preparation_failure_releases_input_and_preserves_s
     data->destroyed = &destroyed;
     data->called = &called;
     const std::weak_ptr<cleanup> borrowed = data;
-    bool rejected = false;
     task_handle result;
-    try
     {
-        const allocation_fault fault{static_cast<std::size_t>(budget)};
+        const detail::preparation_limit limit{static_cast<std::size_t>(budget)};
         result = callback ? jobs.callbacks().on_complete(
                                 source, "notification", std::move(data),
                                 [](job_context&, const task_handle&, std::shared_ptr<cleanup>& held)
                                 {
                                     ++*held->called;
                                 })
-                          : jobs.after(source, "dependent", std::move(data),
-                                       [](job_context&, std::shared_ptr<cleanup>& held)
-                                       {
-                                           ++*held->called;
-                                       });
+                          : jobs.try_after(source, "dependent", std::move(data),
+                                           [](job_context&, std::shared_ptr<cleanup>& held)
+                                           {
+                                               ++*held->called;
+                                           });
     }
-    catch (const std::bad_alloc&)
+    const auto admission = result.admission();
+    const bool rejected = !admission.has_value();
+    EXPECT_EQ(rejected, budget < (callback ? 4 : 3));
+    if (const auto* failure = admission.error_if())
     {
-        rejected = true;
+        EXPECT_EQ(failure->code, job_errc::storage_exhausted);
     }
 
     if (!rejected)
     {
-        EXPECT_NO_THROW(result.wait());
+        EXPECT_TRUE(result.wait_result().has_value());
     }
 
     pool.wait_idle();
@@ -276,12 +274,13 @@ TEST_P(storage_failure_tests, preparation_failure_releases_input_and_preserves_s
     EXPECT_EQ(called, rejected ? 0U : 1U);
     EXPECT_EQ(destroyed, 1U);
     EXPECT_TRUE(borrowed.expired());
-    EXPECT_NO_THROW(source.wait());
+    EXPECT_TRUE(source.wait_result().has_value());
     EXPECT_EQ(source.status(), job_status::succeeded);
-    if (budget == 39)
+    if (budget == 4)
     {
         EXPECT_FALSE(rejected);
     }
+
     if (budget == 0)
     {
         EXPECT_TRUE(rejected);
@@ -289,11 +288,10 @@ TEST_P(storage_failure_tests, preparation_failure_releases_input_and_preserves_s
 
     source = {};
     EXPECT_EQ(pool.statistics().admission_records, 0U);
-#endif
 }
 
 INSTANTIATE_TEST_SUITE_P(boundaries, storage_failure_tests,
-                         testing::Combine(testing::Bool(), testing::Range(0, 40)),
+                         testing::Combine(testing::Bool(), testing::Range(0, 5)),
                          [](const testing::TestParamInfo<std::tuple<bool, int>>& info)
                          {
                              return std::string{std::get<0>(info.param) ? "notification_"

@@ -1,7 +1,6 @@
 /** @file @brief UIA property notifications after immutable owner publication, outside locks. */
 #include "provider.hpp"
 #include <array>
-#include <stdexcept>
 #include <wrl/client.h>
 
 namespace atlas::accessibility_host::detail
@@ -9,9 +8,8 @@ namespace atlas::accessibility_host::detail
 namespace
 {
 /// @brief Construct a property-change payload with explicit COM ownership.
-VARIANT property(const accessibility::node& source, PROPERTYID id)
+HRESULT property(const accessibility::node& source, PROPERTYID id, VARIANT& output)
 {
-    VARIANT output{};
     switch (id)
     {
         case UIA_BoundingRectanglePropertyId:
@@ -19,7 +17,7 @@ VARIANT property(const accessibility::node& source, PROPERTYID id)
             auto* array = SafeArrayCreateVector(VT_R8, 0, 4);
             if (!array)
             {
-                throw std::bad_alloc{};
+                return E_OUTOFMEMORY;
             }
 
             std::array values{source.bounds.x, source.bounds.y, source.bounds.width,
@@ -31,7 +29,7 @@ VARIANT property(const accessibility::node& source, PROPERTYID id)
                 if (FAILED(status))
                 {
                     SafeArrayDestroy(array);
-                    throw std::runtime_error("cannot populate accessibility bounds notification");
+                    return status;
                 }
             }
 
@@ -40,17 +38,20 @@ VARIANT property(const accessibility::node& source, PROPERTYID id)
             break;
         }
         case UIA_NamePropertyId:
-            output.bstrVal = text(source.name);
-            output.vt = VT_BSTR;
-            break;
         case UIA_HelpTextPropertyId:
-            output.bstrVal = text(source.description);
-            output.vt = VT_BSTR;
-            break;
         case UIA_ValueValuePropertyId:
-            output.bstrVal = text(source.value);
-            output.vt = VT_BSTR;
-            break;
+        {
+            const auto& content = id == UIA_NamePropertyId       ? source.name
+                                  : id == UIA_HelpTextPropertyId ? source.description
+                                                                 : source.value;
+            const auto status = text(content, output.bstrVal);
+            if (SUCCEEDED(status))
+            {
+                output.vt = VT_BSTR;
+            }
+
+            return status;
+        }
         case UIA_RangeValueValuePropertyId:
             output.vt = VT_R8;
             output.dblVal = source.number;
@@ -75,13 +76,13 @@ VARIANT property(const accessibility::node& source, PROPERTYID id)
             break;
     }
 
-    return output;
+    return S_OK;
 }
 } // namespace
 
 /// @brief Payload cleanup happens even if allocating a later property fails.
-void notify_changes(IRawElementProviderSimple* child, const accessibility::node& old,
-                    const accessibility::node& value)
+HRESULT notify_changes(IRawElementProviderSimple* child, const accessibility::node& old,
+                       const accessibility::node& value)
 {
     constexpr std::array properties{UIA_BoundingRectanglePropertyId,
                                     UIA_NamePropertyId,
@@ -109,21 +110,23 @@ void notify_changes(IRawElementProviderSimple* child, const accessibility::node&
         }
 
         VARIANT before{}, after{};
-        try
+        auto status = property(old, properties[i], before);
+        if (SUCCEEDED(status))
         {
-            before = property(old, properties[i]);
-            after = property(value, properties[i]);
-            UiaRaiseAutomationPropertyChangedEvent(child, properties[i], before, after);
+            status = property(value, properties[i], after);
         }
-        catch (...)
+
+        if (SUCCEEDED(status))
         {
-            VariantClear(&before);
-            VariantClear(&after);
-            throw;
+            UiaRaiseAutomationPropertyChangedEvent(child, properties[i], before, after);
         }
 
         VariantClear(&before);
         VariantClear(&after);
+        if (FAILED(status))
+        {
+            return status;
+        }
     }
 
     if (old.selected != value.selected && value.select)
@@ -132,5 +135,7 @@ void notify_changes(IRawElementProviderSimple* child, const accessibility::node&
                                            ? UIA_SelectionItem_ElementSelectedEventId
                                            : UIA_SelectionItem_ElementRemovedFromSelectionEventId);
     }
+
+    return S_OK;
 }
 } // namespace atlas::accessibility_host::detail

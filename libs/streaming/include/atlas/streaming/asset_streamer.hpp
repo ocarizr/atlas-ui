@@ -8,16 +8,16 @@
 
 #include <atlas/jobs/job_system.hpp>
 
+#include <atlas/result/result.hpp>
+#include <atlas/streaming/buffer_provider.hpp>
 #include <atlas/streaming/read_ticket.hpp>
 #include <cstdint>
-#include <exception>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <memory_resource>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <unordered_map>
@@ -47,33 +47,27 @@ namespace detail
 {
 /// @brief Private backend access to the registered file version.
 struct snapshot_access;
-struct backend_access; ///< Private legacy adapter for acquisition results.
 struct streamer_state; ///< Publication owner.
 struct bundle_chunk;   ///< Private checked chunk route.
 } // namespace detail
-
-/// @brief A versioned read found a different generation at its registered path.
-class source_changed : public std::runtime_error
-{
-  public:
-    /// @brief Report invalidation through the existing acquisition-error channel.
-    source_changed() : std::runtime_error{"Registered asset source changed"}
-    {
-    }
-};
 
 /// @brief One loose-file generation captured by the storage owner before publication.
 class file_snapshot
 {
   public:
-    /// @brief Capture a readable regular file or throw before accepting any work.
+    /// @brief Capture a readable regular file. Check valid() before publishing a registration.
     explicit file_snapshot(const std::filesystem::path& path);
     file_snapshot(const file_snapshot&) = default; ///< Share ownership of the captured generation.
     file_snapshot& operator=(const file_snapshot&) = default; ///< Retain another generation.
 
-    /// @brief Recheck the registered path at coordinator publication, throwing on change or I/O
-    /// failure.
-    void validate() const;
+    /// @brief Check registration before looking up a range.
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return static_cast<bool>(state_);
+    }
+
+    /// @brief Recheck the registered generation before publishing an acquired value.
+    [[nodiscard]] bool validate() const;
 
     /// @brief Exact extent of the captured generation.
     [[nodiscard]] std::uint64_t size() const noexcept
@@ -171,33 +165,20 @@ struct streamer_statistics
     std::size_t peak_bundle_temporary_bytes{};
 };
 
-/// @brief Typed acquisition failure with a private compatibility cause for legacy consumers.
-class read_failure
+/// @brief A bounded failure that may be copied across coordinator and worker boundaries.
+struct read_failure
 {
-  public:
-    read_errc code; ///< Acquisition category.
-    /// @brief Preserve the original error for callers still translating via exceptions.
-    [[noreturn]] void rethrow() const;
-
-  private:
-    friend struct detail::backend_access;
-    friend struct detail::streamer_state;
-    /// @brief Internal backend transport, inaccessible to consumers.
-    using read_result = std::variant<std::shared_ptr<const asset_bytes>, std::exception_ptr>;
-
-    /// @brief Construct only on the failed acquisition path.
-    read_failure(read_errc category, read_result result) noexcept
-        : code{category}, cause_{std::move(result)}
-    {
-    }
-
-    read_result cause_; ///< Legacy cause, never retained by typed ticket snapshots.
+    read_errc code;         ///< The terminal acquisition category, independent of delivery status.
+    std::uint32_t detail{}; ///< Backend status when available, zero otherwise.
 };
 
 /// @brief Owned immutable exact bytes or the acquisition failure.
 using read_result = std::variant<std::shared_ptr<const asset_bytes>, read_failure>;
 /// @brief Ready-result callback executed as CPU work; it must not block on another read.
 using read_completion = completion_callback<read_result>;
+
+/// @brief Only an admitted request grants a ticket and permission to invoke its callback.
+using read_admission = result<read_ticket, admission_errc>;
 
 /// Callbacks run on CPU jobs and must not block. Only the creating coordinator
 /// may call shutdown/destruct; keep the job_system alive until shutdown finishes.
@@ -215,11 +196,12 @@ class asset_streamer
     /// alive. Null selects new/delete.
     /// @param destinations Optional retained logging and CPU/async profiling endpoints.
     asset_streamer(jobs::job_system& jobs, asset_catalog catalog, streamer_limits limits = {},
-                   std::shared_ptr<std::pmr::memory_resource> buffers = {},
-                   const diagnostics::services& destinations = {});
+                   buffer_provider buffers = {}, const diagnostics::services& destinations = {});
     /// @brief Drain accepted work and release persistent resources; callers must obey the enclosing
     /// coordinator/lifetime contract.
     ~asset_streamer();
+    /// @brief The supplied limits and file coordinator were admitted.
+    [[nodiscard]] bool valid() const noexcept;
     /// @brief Own an immutable catalog and persistent I/O thread while borrowing a pool that must
     /// outlive draining.
     asset_streamer(const asset_streamer&) = delete;
@@ -231,22 +213,24 @@ class asset_streamer
     /// @brief Disable move construction/assignment to preserve unique lifecycle ownership.
     asset_streamer& operator=(asset_streamer&&) = delete;
 
+    /// @brief Refuse invalid, closed or over-budget requests without invoking a callback.
+    [[nodiscard]] read_admission try_read(read_request request, read_completion completion,
+                                          read_options options = {});
     /// @brief Return a ticket after admission. The callback receives bytes or a typed failure.
     read_ticket read(read_request request, read_completion completion, read_options options = {});
     /// @brief Return thread-safe observational admission, allocation and scheduling counters.
     [[nodiscard]] streamer_statistics statistics() const;
     /// @brief On the creating coordinator, reject new reads, drain accepted callbacks and join I/O
     /// before destroying storage.
-    void shutdown();
+    bool shutdown();
 
   private:
     friend class catalog_streamer;
-    /// @brief Admit a logical read with the small window of checked physical routes it intersects.
-    read_ticket read_bundle(read_request request, std::span<const detail::bundle_chunk> chunks,
-                            read_completion completion, read_options options);
+    /// @brief Preserve refusal categories for callers using the direct-ticket interface.
+    static read_ticket ticket_for(read_admission admitted);
     /// @brief Share logical admission and shutdown accounting across backing types.
-    read_ticket submit(read_request request, read_completion completion, read_options options,
-                       std::optional<std::span<const detail::bundle_chunk>> chunks);
+    read_admission submit(read_request request, read_completion completion, read_options options,
+                          std::optional<std::span<const detail::bundle_chunk>> chunks);
     /// @brief Private implementation state; callers interact through the enclosing public API.
     struct impl;
     /// @brief Owned private implementation storage; destruction follows the enclosing lifecycle

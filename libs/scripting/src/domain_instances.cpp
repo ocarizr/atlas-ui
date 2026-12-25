@@ -3,62 +3,77 @@
 #include <algorithm>
 #include <limits>
 #include <set>
-#include <stdexcept>
 
 namespace atlas::scripting
 {
 /// @brief Resolve each authored Event and validate its handler before activating the generation.
-void domain::install_event_routes(session& behavior, const behavior_spec& spec, bool active)
+bool domain::install_event_routes(session& behavior, const behavior_spec& spec, bool active,
+                                  detail::failure_slot failure)
 {
     if (spec.events.size() > 64 || spec.required_handlers.size() > 4096)
     {
-        throw std::invalid_argument("Too many authored behavior routes or handlers");
+        detail::reject(failure, "Too many authored behavior routes or handlers");
+        return false;
     }
 
     for (const auto& handler : spec.required_handlers)
     {
-        mvvm::validate_text(handler, 128);
+        if (!mvvm::validate_text(handler, 128))
+        {
+            detail::reject(failure, "invalid handler");
+            return false;
+        }
+
         if (handler.empty() || !behavior.impl_->vm->has(handler))
         {
-            throw std::invalid_argument("Behavior " + spec.source + " is missing handler " +
-                                        handler);
+            detail::reject(failure, "Behavior " + spec.source + " is missing handler " + handler);
+            return false;
         }
     }
 
     std::set<std::tuple<const mvvm::view_model*, std::uint32_t, std::string_view>> seen;
     for (const auto& route : spec.events)
     {
-        try
+        const auto found = impl_->contexts.find(route.context);
+        const auto error = [&](std::string_view reason)
         {
-            const auto& model = impl_->contexts.at(route.context);
-            const auto slot = model->description().event(route.event);
-            if (!seen.emplace(model.get(), slot.index, route.handler).second)
-            {
-                throw std::invalid_argument("Duplicate authored Event route");
-            }
-
-            if (active)
-            {
-                (void)behavior.impl_->watch(slot, route.handler, 0, model, true);
-            }
-            else if (!behavior.impl_->vm->has(route.handler))
-            {
-                throw std::invalid_argument("Declared handler is missing");
-            }
+            detail::reject(failure, "Behavior " + spec.source + " route " + route.context + "." +
+                                        route.event + " -> " + route.handler + ": " +
+                                        std::string{reason});
+            return false;
+        };
+        if (found == impl_->contexts.end())
+        {
+            return error("Unknown event context");
         }
-        catch (const std::logic_error& error)
+
+        const auto& model = found->second;
+        const auto slot = model->description().event(route.event);
+        if (!slot.schema)
         {
-            throw std::invalid_argument("Behavior " + spec.source + " route " + route.context +
-                                        "." + route.event + " -> " + route.handler + ": " +
-                                        error.what());
+            return error("Unknown event");
+        }
+
+        if (!seen.emplace(model.get(), slot.index, route.handler).second)
+        {
+            return error("Duplicate authored Event route");
+        }
+
+        if (active ? !behavior.impl_->watch(slot, route.handler, 0, model, true)
+                   : !behavior.impl_->vm->has(route.handler))
+        {
+            return error("Declared handler is missing");
         }
     }
+
+    return true;
 }
 
 /// @brief Append a logical context while sharing the domain's single physical interpreter.
 instance_handle domain::create(behavior_spec spec)
 {
-    return create_candidate(std::move(spec), nullptr);
+    std::optional<script_failure> failure;
+    return create_candidate(std::move(spec), &failure);
 }
 
 /// @brief Carry the caller-owned failure through construction of the shared interpreter.
@@ -74,14 +89,20 @@ script_result<instance_handle> domain::try_create(const behavior_spec& spec) noe
 /// @brief Reserve a generation only after its environment and source have loaded.
 instance_handle domain::create_candidate(behavior_spec spec, detail::failure_slot failure)
 {
-    impl_->check();
+    if (!valid())
+    {
+        detail::reject(failure, "domain is unavailable");
+        return {};
+    }
+
     const auto context = impl_->contexts.find(spec.context);
     const auto source = impl_->sources->find(spec.source);
     if (context == impl_->contexts.end() || source == impl_->sources->end() ||
         impl_->entries.size() >= 1024 ||
         impl_->sequence == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::invalid_argument("unknown source/context or exhausted instance capacity");
+        detail::reject(failure, "unknown source/context or exhausted instance capacity");
+        return {};
     }
 
     const detail::busy_guard guard{impl_->busy};
@@ -93,6 +114,12 @@ instance_handle domain::create_candidate(behavior_spec spec, detail::failure_slo
             std::make_shared<detail::lua_host>(impl_->limits, impl_->memory, failure);
     }
 
+    if (*failure)
+    {
+        impl_->interpreter.reset();
+        return {};
+    }
+
     behavior->impl_->interpreter = impl_->interpreter;
     behavior->impl_->script_owner = {impl_->identity, impl_->sequence + 1, 0};
     behavior->impl_->bindings = impl_->snapshot();
@@ -102,10 +129,18 @@ instance_handle domain::create_candidate(behavior_spec spec, detail::failure_slo
         return {};
     }
 
-    install_event_routes(*behavior, spec, true);
+    if (!install_event_routes(*behavior, spec, true, failure))
+    {
+        return {};
+    }
+
     if (impl_->frame)
     {
-        behavior->begin_frame(impl_->frame);
+        if (!behavior->begin_frame(impl_->frame))
+        {
+            detail::reject(failure, "frame unavailable");
+            return {};
+        }
     }
 
     const instance_handle handle{impl_->identity, ++impl_->sequence, 1};
@@ -116,7 +151,8 @@ instance_handle domain::create_candidate(behavior_spec spec, detail::failure_slo
 /// @brief Publish a new generation only after its source has loaded successfully.
 instance_handle domain::reload(instance_handle instance)
 {
-    return reload_candidate(instance, nullptr);
+    auto reloaded = try_reload(instance);
+    return reloaded.has_value() ? *reloaded.value_if() : instance_handle{};
 }
 
 /// @brief Invalid handles and failed candidate loads do not retire the current behavior.
@@ -132,15 +168,35 @@ script_result<instance_handle> domain::try_reload(instance_handle instance) noex
 /// @brief Stage the full generation before transferring its registration.
 instance_handle domain::reload_candidate(instance_handle instance, detail::failure_slot failure)
 {
-    impl_->check();
-    auto& entry = impl_->get(instance);
+    if (!valid())
+    {
+        detail::reject(failure, "domain is unavailable");
+        return {};
+    }
+
+    auto* selected = impl_->find(instance);
+    if (!selected)
+    {
+        detail::reject(failure, "stale instance");
+        return {};
+    }
+
+    auto& entry = *selected;
     if (entry.identity.generation == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("instance generations exhausted");
+        detail::reject(failure, "instance generations exhausted");
+        return {};
     }
 
     const detail::busy_guard guard{impl_->busy};
-    const auto source = impl_->sources->at(entry.spec.source);
+    const auto found = impl_->sources->find(entry.spec.source);
+    if (found == impl_->sources->end())
+    {
+        detail::reject(failure, "missing source");
+        return {};
+    }
+
+    const auto& source = found->second;
     auto candidate =
         std::make_shared<session>(entry.behavior->impl_->model, impl_->limits, impl_->memory,
                                   impl_->destinations, impl_->script_diagnostics);
@@ -154,10 +210,18 @@ instance_handle domain::reload_candidate(instance_handle instance, detail::failu
         return {};
     }
 
-    install_event_routes(*candidate, entry.spec, entry.enabled);
+    if (!install_event_routes(*candidate, entry.spec, entry.enabled, failure))
+    {
+        return {};
+    }
+
     if (impl_->frame && entry.enabled)
     {
-        candidate->begin_frame(impl_->frame);
+        if (!candidate->begin_frame(impl_->frame))
+        {
+            detail::reject(failure, "frame unavailable");
+            return {};
+        }
     }
 
     entry.behavior->shutdown();
@@ -167,10 +231,16 @@ instance_handle domain::reload_candidate(instance_handle instance, detail::failu
 }
 
 /// @brief Removing an instance retires its subscriptions, native work and Lua registry roots.
-void domain::remove(instance_handle instance)
+bool domain::remove(instance_handle instance)
 {
-    impl_->check();
-    auto& entry = impl_->get(instance);
+
+    auto* selected = valid() ? impl_->find(instance) : nullptr;
+    if (!selected)
+    {
+        return false;
+    }
+
+    auto& entry = *selected;
     const detail::busy_guard guard{impl_->busy};
     entry.behavior->shutdown();
     std::erase_if(impl_->entries,
@@ -178,16 +248,22 @@ void domain::remove(instance_handle instance)
                   {
                       return candidate.identity == instance;
                   });
+    return true;
 }
 
 /// @brief Disable preserves local script state but retires all external callbacks and work.
-void domain::set_enabled(instance_handle instance, bool enabled)
+bool domain::set_enabled(instance_handle instance, bool enabled)
 {
-    impl_->check();
-    auto& entry = impl_->get(instance);
+    auto* selected = valid() ? impl_->find(instance) : nullptr;
+    if (!selected)
+    {
+        return false;
+    }
+
+    auto& entry = *selected;
     if (entry.enabled == enabled)
     {
-        return;
+        return true;
     }
 
     const detail::busy_guard guard{impl_->busy};
@@ -200,7 +276,7 @@ void domain::set_enabled(instance_handle instance, bool enabled)
     {
         if (entry.behavior->inspect().failed)
         {
-            throw std::logic_error("failed behavior requires reload before enable");
+            return false;
         }
 
         auto mail = std::make_shared<detail::mailbox>();
@@ -210,21 +286,22 @@ void domain::set_enabled(instance_handle instance, bool enabled)
         entry.behavior->impl_->mail = std::move(mail);
         if (impl_->frame && entry.behavior->inspect().frame < impl_->frame)
         {
-            entry.behavior->begin_frame(impl_->frame);
+            if (!entry.behavior->begin_frame(impl_->frame))
+            {
+                entry.behavior->impl_->mail->close();
+                return false;
+            }
         }
 
-        try
-        {
-            install_event_routes(*entry.behavior, entry.spec, true);
-        }
-        catch (...)
+        if (!install_event_routes(*entry.behavior, entry.spec, true, nullptr))
         {
             entry.behavior->impl_->detach();
             entry.behavior->impl_->mail->close();
-            throw;
+            return false;
         }
     }
 
     entry.enabled = enabled;
+    return true;
 }
 } // namespace atlas::scripting

@@ -21,8 +21,9 @@ class palette_panel
     void action(std::string_view command); ///< Owner command implementation with visible failures.
     void edit(std::string_view command);   ///< Swatch navigation and validated draft-only edits.
     palette_authoring model_;              ///< Complete bounded palette authoring state.
-    diagnostics::services sinks_;  ///< Optional owner diagnostics for rejected editor operations.
-    input::text_entry text_{1024}; ///< Same committed-Unicode entry contract as other inspectors.
+    diagnostics::services sinks_; ///< Optional owner diagnostics for rejected editor operations.
+    input::text_entry text_ = input::text_entry::bounded<1024>(); ///< Same committed-Unicode entry
+                                                                  ///< contract as other inspectors.
     std::string editing_;          ///< Active field name, empty outside text entry.
     std::string name_ = "palette"; ///< New source filename identifier, not an absolute path.
     std::string status_;           ///< Readable validation or storage result.

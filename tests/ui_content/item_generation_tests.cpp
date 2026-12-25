@@ -34,8 +34,10 @@ TEST(item_generation, FixedCapacityEmptyCellsAndReorder)
                                  .refresh =
                                      [binding](entry_context& context)
                                  {
-                                     context.set(context.root(), ui::property::width,
-                                                 binding->read(context.source(), context.item()));
+                                     const auto value =
+                                         binding->read(context.source(), context.item());
+                                     ASSERT_TRUE(value);
+                                     context.set(context.root(), ui::property::width, *value);
                                  }},
                                 {generation_capacity::fixed, 3, empty_cell_policy::explicit_cells});
     session.synchronize();
@@ -79,10 +81,10 @@ TEST(item_generation, AllHostsRollbackAndFailedTicketsStayStale)
                            attempted = context.ticket();
                            if (fail)
                            {
-                               throw std::runtime_error("factory failure");
+                               context.reject();
                            }
                        }});
-    EXPECT_THROW(session.synchronize(), std::runtime_error);
+    EXPECT_FALSE(session.synchronize());
     EXPECT_EQ(tree.size(), 2);
     EXPECT_TRUE(session.entries(id).empty());
     EXPECT_FALSE(session.accepts(attempted));

@@ -1,6 +1,5 @@
 /** @file @brief Retained event delivery, capture ownership and cancellation cleanup. */
 #include "drag_state.hpp"
-#include <exception>
 
 namespace atlas::ui
 {
@@ -33,7 +32,7 @@ void drag_drop_session::impl::reset() noexcept
     preferred = drag_operation::none;
 }
 
-/// @brief Attempt every terminal cleanup while preserving the first callback exception.
+/// @brief Attempt every terminal cleanup while preserving the first callback failure.
 void drag_drop_session::impl::cancel(drag_cancel_reason reason)
 {
     if (feedback.phase == drag_phase::idle)
@@ -42,62 +41,19 @@ void drag_drop_session::impl::cancel(drag_cancel_reason reason)
     }
 
     completion = {ticket, false, reason};
-    std::exception_ptr failure;
-    const auto attempt = [&](auto&& operation)
-    {
-        try
-        {
-            operation();
-        }
-        catch (...)
-        {
-            if (!failure)
-            {
-                failure = std::current_exception();
-            }
-        }
-    };
-    attempt(
-        [&]
-        {
-            clear_capture();
-        });
-    attempt(
-        [&]
-        {
-            (void)emit(target, event_kind::drag_leave, reason);
-        });
-    attempt(
-        [&]
-        {
-            (void)emit(target, event_kind::drag_cancelled, reason);
-        });
-    attempt(
-        [&]
-        {
-            (void)emit(source, event_kind::drag_cancelled, reason);
-        });
+    clear_capture();
+    (void)emit(target, event_kind::drag_leave, reason);
+    (void)emit(target, event_kind::drag_cancelled, reason);
+    (void)emit(source, event_kind::drag_cancelled, reason);
     reset();
-    if (failure)
-    {
-        std::rethrow_exception(failure);
-    }
 }
 
-/// @brief Cancel uncommitted state without replacing the original exception.
+/// @brief A failed callback never rolls back already committed user data.
 void drag_drop_session::impl::failure() noexcept
 {
     diagnostics::write(sinks, diagnostics::log_level::warning, "ui.drag",
                        "Drag input or callback dispatch failed");
-
-    try
-    {
-        cancel(drag_cancel_reason::callback_failure);
-    }
-    catch (...)
-    {
-        reset();
-    }
+    cancel(drag_cancel_reason::callback_failure);
 }
 
 /// @brief Prepare one owned offer and acquire the existing input capture after admission.
@@ -105,7 +61,8 @@ bool drag_drop_session::impl::start(endpoint value, drag_operation operation, bo
 {
     if (operation > drag_operation::move)
     {
-        throw std::invalid_argument("invalid drag operation");
+        reject(frame_errc::invalid_request);
+        return false;
     }
 
     const auto* options = source_options(value);
@@ -128,6 +85,12 @@ bool drag_drop_session::impl::start(endpoint value, drag_operation operation, bo
     feedback.keyboard = keyboard;
     feedback.phase = drag_phase::dragging;
     const auto response = emit(source, event_kind::drag_prepare);
+    if (response.rejected)
+    {
+        cancel(drag_cancel_reason::callback_failure);
+        return false;
+    }
+
     if (response.offer)
     {
         payload = response.offer;
@@ -150,9 +113,21 @@ bool drag_drop_session::impl::start(endpoint value, drag_operation operation, bo
         const input_session::impl::guard lock{state->busy};
         state->clear_capture();
     }
+    if (state->stats.failed)
+    {
+        state->fail();
+        reject(frame_errc::callback_failed);
+        return false;
+    }
+
     state->capture_target = source.target;
     (void)emit(source, event_kind::pointer_cancel);
     (void)emit(source, event_kind::drag_started);
+    if (!last)
+    {
+        return false;
+    }
+
     if (keyboard)
     {
         next(false);
@@ -170,6 +145,11 @@ void drag_drop_session::impl::request()
     }
 
     const auto operation = negotiate(target);
+    if (!last)
+    {
+        return;
+    }
+
     if (!valid_source() || !valid(target) || operation == drag_operation::none)
     {
         cancel(drag_cancel_reason::rejected);
@@ -178,14 +158,18 @@ void drag_drop_session::impl::request()
 
     if (serial == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("drag transfer tickets exhausted");
+        reject(frame_errc::capacity_exceeded);
+        return;
     }
 
     feedback.operation = operation;
     accepted = *target_options(target);
     ticket = ++serial;
     feedback.phase = drag_phase::pending;
-    (void)emit(target, event_kind::drag_drop);
+    if (emit(target, event_kind::drag_drop).rejected)
+    {
+        cancel(drag_cancel_reason::callback_failure);
+    }
 }
 
 /// @brief Require unchanged source and target policies before an application commits.

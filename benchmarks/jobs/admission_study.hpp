@@ -10,5 +10,5 @@
 namespace atlas::jobs::workloads
 {
 /// @brief Run the admission matrix once for smoke checks or seven times for measurements.
-void write_admission_study(std::ostream& output, bool smoke);
+[[nodiscard]] bool write_admission_study(std::ostream& output, bool smoke);
 } // namespace atlas::jobs::workloads

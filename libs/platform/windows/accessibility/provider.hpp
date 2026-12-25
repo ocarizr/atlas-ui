@@ -7,6 +7,7 @@
 // clang-format on
 #include <atlas/accessibility/channel.hpp>
 #include <atomic>
+#include <new>
 
 namespace atlas::accessibility_host::detail
 {
@@ -117,8 +118,8 @@ class provider final : public IRawElementProviderSimple,
     accessibility::identity id_;         ///< Never index-only identity.
 };
 
-void notify_changes(IRawElementProviderSimple* child, const accessibility::node& old,
-                    const accessibility::node& value); ///< Committed property notifications.
-BSTR text(
-    std::string_view utf8); ///< Validated UTF-8 to owned COM string; throws on allocation failure.
+HRESULT notify_changes(IRawElementProviderSimple* child, const accessibility::node& old,
+                       const accessibility::node& value); ///< Committed property notifications.
+/// @brief On success the caller owns the converted string. Failure leaves a null output.
+HRESULT text(std::string_view utf8, BSTR& output) noexcept;
 } // namespace atlas::accessibility_host::detail

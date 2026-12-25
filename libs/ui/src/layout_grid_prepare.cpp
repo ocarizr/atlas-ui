@@ -21,7 +21,7 @@ grid_slot authored_slot(const element_snapshot& snapshot, element_handle target)
 } // namespace
 
 /// @brief Reserve explicit cells first; auto placement never steals a later declared explicit cell.
-void resolve_grid_children(layout_source& source, const element_snapshot& snapshot)
+frame_status resolve_grid_children(layout_source& source, const element_snapshot& snapshot)
 {
     for (auto& parent : source.nodes)
     {
@@ -40,7 +40,13 @@ void resolve_grid_children(layout_source& source, const element_snapshot& snapsh
         }
 
         auto slots = std::span{source.grid_slots}.subspan(first);
-        resolve_grid_slots(*grid, slots, slots, source.memory.get());
+        if (const auto status = resolve_grid_slots(*grid, slots, slots, source.memory.get());
+            !status)
+        {
+            return status;
+        }
     }
+
+    return {};
 }
 } // namespace atlas::ui::detail

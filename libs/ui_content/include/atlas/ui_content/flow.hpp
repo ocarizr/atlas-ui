@@ -3,7 +3,9 @@
  * @brief Authored viewport navigation and owner-phase publication of composed screens.
  */
 #pragma once
+#include <atlas/result/result.hpp>
 #include <atlas/ui_content/instance.hpp>
+#include <optional>
 
 namespace atlas::ui_content
 {
@@ -76,9 +78,10 @@ struct flow_transition
     std::uint32_t action{}; ///< Zero means pointer-up; otherwise a performed semantic action.
 }; ///< Declaration order breaks ties between bindings on one control.
 
-/// @brief Owner-only outgoing condition evaluation; false denies and exceptions fail the
-/// transaction.
-using flow_guard_evaluator = std::function<bool(const flow_transition&)>;
+/// @brief Distinguish a denied guard from a failed guard evaluation.
+using flow_decision = result<bool, std::string>;
+/// @brief Evaluate an outgoing condition on the owner before publication.
+using flow_guard_evaluator = std::function<flow_decision(const flow_transition&)>;
 
 struct flow_document
 {
@@ -88,15 +91,18 @@ struct flow_document
     std::vector<flow_transition> transitions; ///< Stable declaration order.
 }; ///< Data contract consumed by XML, tooling and the runtime.
 
-void validate_flow(const flow_document& source); ///< Validate topology and typed references.
-[[nodiscard]] flow_document parse_flow_xml(xml_source source); ///< Read strict version 1 XML.
+[[nodiscard]] bool
+validate_flow(const flow_document& source); ///< Validate topology and typed references.
+[[nodiscard]] std::optional<flow_document>
+parse_flow_xml(xml_source source); ///< Read strict version 1 XML.
 [[nodiscard]] std::string write_flow_xml(const flow_document& source); ///< Emit canonical XML.
 /// @brief Read a flow asset through its typed mount at bootstrap.
-[[nodiscard]] flow_document load_flow(assets::asset_ref source, const construction& options);
+[[nodiscard]] std::optional<flow_document> load_flow(assets::asset_ref source,
+                                                     const construction& options);
 
 /// @brief Compute a bounded shortest forward path, using declared initial guard values.
-[[nodiscard]] std::vector<std::string> plan_flow_path(const flow_document& source,
-                                                      std::string_view from, std::string_view to);
+[[nodiscard]] std::optional<std::vector<std::string>>
+plan_flow_path(const flow_document& source, std::string_view from, std::string_view to);
 /// @brief Report screens without an enabled authored exit, including explicit terminal screens.
 [[nodiscard]] std::vector<std::string> flow_dead_ends(const flow_document& source);
 
@@ -118,12 +124,15 @@ struct flow_load_request
     std::function<void(const event_action&)> dispatch_event{}; ///< Exact owning instance bridge.
 }; ///< A load owns its request until it returns a privately composed instance.
 
+/// @brief A pending request holds a null pointer, and a rejected request carries a diagnostic.
+using flow_load_result = result<std::unique_ptr<instance>, std::string>;
+
 class flow_load
 {
   public:
     virtual ~flow_load() = default; ///< Cancel or abandon I/O without entering mutable UI.
-    /// @brief On owner, return null while pending; otherwise return a private screen or throw.
-    [[nodiscard]] virtual std::unique_ptr<instance> poll() = 0;
+    /// @brief Report pending, an owned screen or a terminal diagnostic to the owner.
+    [[nodiscard]] virtual flow_load_result poll() = 0;
 }; ///< Host seam for ready assets or controlled deterministic tests.
 
 using flow_loader =
@@ -163,21 +172,21 @@ class flow_manager
     flow_manager(const flow_manager&) = delete;            ///< Mutable history has a single owner.
     flow_manager& operator=(const flow_manager&) = delete; ///< Own independent menu state.
     /// @brief Queue authored entry, or seed a private session at a selected screen and its owners.
-    void start(std::string_view entry = {});
+    bool start(std::string_view entry = {});
     [[nodiscard]] bool request(std::string_view transition); ///< Queue one named action.
     /// @brief Queue a history return scoped to the active source's owning menu.
     [[nodiscard]] bool exit_menu(std::string_view source);
     /// @brief Queue explicit closing of the active popup without a destination edge.
     [[nodiscard]] bool close_popup(std::string_view source);
-    void set_parameter(std::string_view name, mvvm::value value); ///< Update a typed guard value.
-    void cancel(); ///< Drop candidate generations and preserve the published state.
-    [[nodiscard]] flow_status advance(std::uint64_t frame); ///< Poll and publish between frames.
-    [[nodiscard]] std::exception_ptr failure() const;       ///< Last load or lifecycle failure.
+    bool set_parameter(std::string_view name, mvvm::value value); ///< Update a typed guard value.
+    bool cancel(); ///< Drop candidate generations and preserve the published state.
+    [[nodiscard]] flow_status advance(std::uint64_t frame);   ///< Poll and publish between frames.
+    [[nodiscard]] std::optional<std::string> failure() const; ///< Last load or lifecycle failure.
     [[nodiscard]] std::vector<flow_presentation> presentation() const; ///< Ordered live views.
     /// @brief Copy lightweight region/history identities, oldest first, without exposing views.
     [[nodiscard]] std::vector<std::pair<std::string, std::vector<std::string>>> history() const;
     void restore_focus(instance& view); ///< Call after the view's first input begin-frame.
-    void shutdown(std::uint64_t frame); ///< Cancel, retire active views and close the manager.
+    bool shutdown(std::uint64_t frame); ///< Cancel, retire active views and close the manager.
   private:
     class impl;                  ///< Owner-only history, candidates and graph indexes.
     std::unique_ptr<impl> impl_; ///< Retain implementation outside the public header.

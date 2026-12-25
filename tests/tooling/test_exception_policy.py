@@ -28,7 +28,7 @@ def test_public_services_do_not_import_unwinding(tmp_path, compiler):
 #include <atlas/renderer/renderer.hpp>
 #include <atlas/ui/palette.hpp>
 
-// The old scope must remain incomplete until a legacy caller opts in.
+// An owned public API must not reintroduce the unwinding scope.
 namespace atlas::diagnostics { class operation_scope; }
 template <class T> concept complete = requires { sizeof(T); };
 static_assert(!complete<atlas::diagnostics::operation_scope>);
@@ -104,6 +104,7 @@ def configure(root, compiler, change=""):
     (root / "owned.cpp").write_text(
         """
 #include "local.hpp"
+#include <chrono>
 #include <variant>
 struct resource {
     virtual ~resource() = default;
@@ -132,9 +133,9 @@ add_library(atlas::instrumentation INTERFACE IMPORTED)
 include("{MODULES}/atlas_target_options.cmake")
 atlas_mixed_exception_directory()
 add_library(owned STATIC owned.cpp)
-atlas_configure_target(owned NO_EXCEPTIONS)
+atlas_configure_target(owned)
 add_library(harness STATIC owned.cpp)
-atlas_configure_test(harness NO_EXCEPTIONS)
+atlas_configure_test(harness)
 {change}
 include("{MODULES}/atlas_cpp_inventory.cmake")
 add_library(external STATIC external.cpp)
@@ -154,7 +155,6 @@ target_link_libraries(external PRIVATE owned)
             f"-DCMAKE_CXX_COMPILER={compiler}",
             "-DCMAKE_BUILD_TYPE=Debug",
             "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-            "-DATLAS_REQUIRE_NO_EXCEPTIONS=ON",
         ],
         text=True,
         capture_output=True,
@@ -180,7 +180,9 @@ def test_private_exception_policy(tmp_path, compiler):
         assert bool({"/EHs-c-", "-fno-exceptions"}.intersection(flags)) == entry["file"].endswith(
             "owned.cpp"
         )
-        if "harness.dir" not in entry["command"]:
+        owned = entry["file"].endswith("owned.cpp")
+        assert any("_HAS_EXCEPTIONS=0" in flag for flag in flags) == (owned and compiler == "cl")
+        if not owned:
             assert not any("_HAS_EXCEPTIONS" in flag for flag in flags)
 
 
@@ -221,7 +223,8 @@ def test_compiler_rejects_unwinding(tmp_path, compiler, code):
             "exports an exception policy",
         ),
         (
-            "add_library(legacy STATIC external.cpp)\natlas_configure_target(legacy)",
+            "add_library(legacy STATIC external.cpp)\natlas_configure_target(legacy)\n"
+            "set_property(TARGET legacy PROPERTY ATLAS_NO_EXCEPTIONS OFF)",
             "legacy requires",
         ),
         (

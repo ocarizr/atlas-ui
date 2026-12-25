@@ -1,6 +1,7 @@
 /** @file @brief Owner binding metadata and weak observer links. */
 #pragma once
 #include <atlas/ui_mvvm/binding_session.hpp>
+#include <optional>
 #include <thread>
 
 namespace atlas::ui_mvvm
@@ -18,7 +19,7 @@ struct operation_guard
     ~operation_guard()
     {
         flag = false;
-    } ///< Release during success or unwinding.
+    } ///< Release on every return.
 };
 
 /// @brief One property binding keeps a compiled model slot and stable target generation.
@@ -65,7 +66,7 @@ class dirty_observer final : public mvvm::observer
     }
 
     ///< A retained model observer cannot keep the adapter alive.
-    void on_notify(const mvvm::notification& event, mvvm::view_model&) override
+    bool on_notify(const mvvm::notification& event, mvvm::view_model&) override
     {
         if (auto state = state_.lock())
         {
@@ -77,19 +78,22 @@ class dirty_observer final : public mvvm::observer
                 }
             }
         }
+
+        return true;
     } ///< Serial dirty propagation uses resolved indexes, not field-name lookups.
   private:
     std::weak_ptr<binding_state> state_; ///< No model/adapter ownership cycle.
 };
 
 /// @brief Checked model-to-property conversion.
-ui::property_value to_ui(const mvvm::view_model& model, mvvm::field_handle field,
-                         ui::property property);
+std::optional<ui::property_value> to_ui(const mvvm::view_model& model, mvvm::field_handle field,
+                                        ui::property property);
 /// @brief Convert an already captured scalar using the same property-domain checks.
-ui::property_value to_ui(const mvvm::value& value, ui::property property);
+std::optional<ui::property_value> to_ui(const mvvm::value& value, ui::property property);
 ///< Checked scalar conversion and UI domain validation.
 /// @brief Explicit reverse conversion without silent truncation.
-mvvm::value to_model(ui::property_value value, mvvm::value_type type, ui::property property);
+std::optional<mvvm::value> to_model(ui::property_value value, mvvm::value_type type,
+                                    ui::property property);
 
 ///< Reject implicit truncation, invalid automatic sizes and incompatible reverse values.
 /// @brief Adapter state remains separate from both mutable model columns and UI internals.
@@ -103,8 +107,8 @@ class binding_session::impl
     ///< Reserve metadata before binding/notification work.
     /// @brief Convert the whole group and apply the selected capacity policy inside the owner
     /// guard.
-    ui::command_capacity publish(bool defer_on_pressure);
-    void check() const;                         ///< Reject foreign/reentrant adapter use.
+    ui::command_capacity publish();
+    bool check() const;                         ///< Reject foreign/reentrant adapter use.
     binding_record* find(binding_handle token); ///< Validate session before sequence lookup.
     void retire(binding_record& record);        ///< Release the last source observer safely.
     ui::element_tree& tree;                     ///< Borrowed owner tree.

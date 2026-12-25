@@ -9,19 +9,22 @@ namespace atlas::ui_images::tests
 class pixel_decoder final : public renderer_content::image_decoder
 {
   public:
-    std::shared_ptr<const renderer_content::image_data>
-    decode(std::span<const std::uint8_t> bytes, renderer_content::image_limits limits,
-           std::shared_ptr<std::pmr::memory_resource> memory, std::stop_token stop) const override
+    renderer_content::decoded_image decode(std::span<const std::uint8_t> bytes,
+                                           const renderer_content::image_limits& limits,
+                                           std::shared_ptr<std::pmr::memory_resource> memory,
+                                           std::stop_token stop) const override
     {
-        EXPECT_THROW(jobs::require_coordinator_thread(), std::logic_error);
+        EXPECT_FALSE(jobs::is_coordinator_thread());
         if (stop.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return renderer_content::decoded_image::failure(
+                renderer_content::decode_errc::cancelled);
         }
 
         if (bytes.size() != 4)
         {
-            throw std::invalid_argument("expected four pixel bytes");
+            return renderer_content::decoded_image::failure(
+                renderer_content::decode_errc::invalid_input);
         }
 
         auto image = std::make_shared<renderer_content::image_data>(std::move(memory));
@@ -32,8 +35,13 @@ class pixel_decoder final : public renderer_content::image_decoder
             image->pixels[i] = static_cast<std::byte>(bytes[i]);
         }
 
-        image->validate(limits);
-        return image;
+        if (!image->try_validate(limits).has_value())
+        {
+            return renderer_content::decoded_image::failure(
+                renderer_content::decode_errc::over_budget);
+        }
+
+        return renderer_content::decoded_image::success(std::move(image));
     } ///< A reentrant fake codec consumes only the streamer's owned buffer.
 }; ///< No direct file I/O, blocking or mutable shared data.
 

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <atlas/jobs/job_result.hpp>
 #include <atlas/jobs/job_sanitizer.hpp>
 
 #include <cstdint>
@@ -49,7 +50,9 @@ class access_registry
     explicit access_registry(job_sanitizer_options options);
     /// @brief Validate and register simultaneous declared memory scopes, rejecting conflicting
     /// access.
-    std::size_t acquire(const task_state& owner, std::span<const memory_access> requests);
+    using registration = atlas::result<std::size_t, job_failure>;
+    /// @brief Validate the full set before taking ownership of a live registration.
+    registration acquire(const task_state& owner, std::span<const memory_access> requests);
     /// @brief Retire owned registration state; scoped cleanup must not throw.
     void release(std::size_t token) noexcept;
     /// @brief Retire callback-scoped access registrations and report guards escaping their scope.
@@ -61,7 +64,7 @@ class access_registry
   private:
     /// @brief Reject incompatible overlapping live declarations and record cache-line heuristic
     /// warnings.
-    void check(const active_access& incoming);
+    bool check(const active_access& incoming);
     /// @brief Retain a bounded access finding and account for report overflow.
     void record(diagnostic_kind kind, const std::string& name, const std::string& other = {});
     /// @brief Immutable policy/configuration retained by this object.

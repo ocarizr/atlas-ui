@@ -15,9 +15,9 @@ class theme_panel
     void execute(std::string_view action, editor_theme& theme); ///< Run after input dispatch.
     bool input(std::span<const input::event> events);           ///< Consume active draft keys only.
   private:
-    std::size_t key_ = 0;        ///< Stable index in the complete editor contract.
-    input::text_entry draft_{9}; ///< Exact bounded #RRGGBBAA draft.
-    bool editing_ = false;       ///< Suspend ordinary keyboard routing while editing.
-    std::string status_;         ///< Local validation result.
+    std::size_t key_ = 0; ///< Stable index in the complete editor contract.
+    input::text_entry draft_ = input::text_entry::bounded<9>(); ///< Exact bounded #RRGGBBAA draft.
+    bool editing_ = false; ///< Suspend ordinary keyboard routing while editing.
+    std::string status_;   ///< Local validation result.
 };
 } // namespace atlas::editor

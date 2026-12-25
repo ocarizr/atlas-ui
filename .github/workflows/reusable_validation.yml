@@ -157,6 +157,7 @@ jobs:
     - vendor-testing
     - vendor-content
     - diagnostics
+    - result
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'mvvm') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
@@ -221,7 +222,7 @@ jobs:
       keys: ${{ needs.plan.outputs.keys }}
       upstream: ${{ toJSON(needs) }}
   asset-bundles:
-    needs: [plan, vendor-testing, vendor-content, asset-crypto, asset-catalog, ui-content, mvvm-content, streaming, vendor-ipc]
+    needs: [plan, vendor-testing, vendor-content, result, asset-crypto, asset-catalog, ui-content, mvvm-content, streaming, vendor-ipc]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'asset-bundles') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
@@ -303,6 +304,7 @@ jobs:
     - vendor-testing
     - vendor-content
     - diagnostics
+    - result
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'asset-catalog') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
@@ -321,6 +323,7 @@ jobs:
     - jobs
     - diagnostics
     - asset-catalog
+    - result
     - vendor-content
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'streaming') }}
     uses: ./.github/workflows/reusable_build.yml
@@ -471,6 +474,7 @@ jobs:
     needs:
     - plan
     - input
+    - result
     - vendor-testing
     - vendor-content
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'window') }}
@@ -562,8 +566,6 @@ jobs:
     - render-host
     - renderer-content
     - renderer-jobs
-    - memory
-    - vendor-memory
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'renderer-readiness') }}
     uses: ./.github/workflows/reusable_build.yml
     with:

@@ -11,16 +11,21 @@ HRESULT native_surface::present_native(bool probe)
 }
 
 /// @brief Only query visibility after a native occlusion result.
-bool native_surface::resume_if_visible()
+result<bool, resource_errc> native_surface::resume_if_visible()
 {
     if (!occluded)
     {
-        return true;
+        return result<bool, resource_errc>::success(true);
     }
 
-    const auto result = present_native(true);
-    context->check_result(result, "probe presentation visibility");
-    occluded = result == DXGI_STATUS_OCCLUDED;
-    return !occluded;
+    const auto status = present_native(true);
+    if (FAILED(status))
+    {
+        return result<bool, resource_errc>::failure(
+            context->health().lost() ? resource_errc::device_lost : resource_errc::backend_failed);
+    }
+
+    occluded = status == DXGI_STATUS_OCCLUDED;
+    return result<bool, resource_errc>::success(!occluded);
 }
 } // namespace atlas::renderer::detail

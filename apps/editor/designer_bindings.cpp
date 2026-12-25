@@ -191,31 +191,40 @@ bool designer_authoring::binding_command(std::string_view target, document_sessi
                                               &ui_content::element::id);
         if (const auto* route = bound(node, *binding_property_))
         {
-            try
+            if (target == "bind-preview")
             {
-                if (target == "bind-preview")
-                {
-                    binding_preview_ = !binding_preview_;
-                    editing_.clear();
-                }
-                else if (target == "bind-reset-value")
-                {
-                    session.reset_preview_value(route->model, route->binding.source);
-                    editing_.clear();
-                    status.clear();
-                }
-                else
-                {
-                    draft_.begin(flow_value(session.preview_value(*route)));
-                    draft_.select_all();
-                    editing_ = "preview-value";
-                    edit_target_ = session.selected();
-                    edit_revision_ = session.revision_id();
-                }
+                binding_preview_ = !binding_preview_;
+                editing_.clear();
             }
-            catch (const std::exception& error)
+            else if (target == "bind-reset-value")
             {
-                status = error.what();
+                if (!session.reset_preview_value(route->model, route->binding.source))
+                {
+                    status = "Cannot reset preview";
+                    return true;
+                }
+
+                editing_.clear();
+                status.clear();
+            }
+            else
+            {
+                const auto current = session.preview_value(*route);
+                if (!current)
+                {
+                    status = "Preview value unavailable";
+                    return true;
+                }
+
+                if (!admit_field(draft_.begin(flow_value(*current)), status))
+                {
+                    return true;
+                }
+
+                draft_.select_all();
+                editing_ = "preview-value";
+                edit_target_ = session.selected();
+                edit_revision_ = session.revision_id();
             }
         }
     }
@@ -262,18 +271,15 @@ void designer_authoring::commit_preview_value(document_session& session, std::st
                                           &ui_content::element::id);
     if (const auto* route = bound(node, *binding_property_))
     {
-        try
+        const auto current = session.preview_value(*route);
+        const auto value = current ? parse_flow_value(*current, draft_.value()) : std::nullopt;
+        if (!value || !session.set_preview_value(route->model, route->binding.source, *value))
         {
-            const auto current = session.preview_value(*route);
-            session.set_preview_value(route->model, route->binding.source,
-                                      parse_flow_value(current, draft_.value()));
-            status = "Preview value updated";
+            status = "Invalid preview value";
+            return;
         }
-        catch (const std::exception& error)
-        {
-            status = error.what();
-        }
+
+        status = "Preview value updated";
     }
 }
-
 } // namespace atlas::editor

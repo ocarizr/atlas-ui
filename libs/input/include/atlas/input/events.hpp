@@ -10,6 +10,34 @@
 
 namespace atlas::input
 {
+/// @brief Observable admission, delivery and owner-affinity outcomes.
+enum class input_status : std::uint8_t
+{
+    ok,                  ///< Operation accepted.
+    invalid_limits,      ///< Capacities outside supported bounds.
+    storage_unavailable, ///< Insufficient backing storage.
+    source_exhausted,    ///< Unique queue identity unavailable.
+    wrong_thread,        ///< Operation requires the construction thread.
+    reentrant,           ///< Called while the current operation excludes reentry.
+    invalid_action,      ///< Invalid or duplicate action definition.
+    invalid_context,     ///< Invalid or duplicate context definition.
+    unknown_action,      ///< Binding references a missing action.
+    unknown_context,     ///< Rebind or activation targets a missing map.
+    invalid_binding,     ///< Invalid selector or modifier.
+    action_capacity,     ///< No more action slots.
+    context_capacity,    ///< No more map slots.
+    binding_capacity,    ///< Combined binding set exceeds the reservation.
+    invalid_frame,       ///< Stale frame or invalid time.
+    event_capacity,      ///< Event or epoch limit reached.
+    invalid_event,       ///< Invalid packet metadata or inconsistent device family.
+    device_capacity,     ///< Too many connected devices.
+    control_capacity,    ///< Too many retained controls.
+    callback_capacity,   ///< No room to deliver the whole group.
+    listener_failure,    ///< Client refused an event.
+    processor_failure,   ///< Invalid transformation, numeric overflow or invalid trigger result.
+    reset_required       ///< Processing cannot continue without recovery.
+};
+
 /// @brief Portable device families independent of SDK handles.
 enum class device_kind : std::uint8_t
 {
@@ -72,6 +100,8 @@ struct event_batch
     std::size_t count = 0;           ///< Initialized entries in FIFO order.
     bool overflow = false;           ///< Batch replaced with one source reset on overflow.
 
+    input_status status{input_status::ok}; ///< Drain result, independent of packet overflow.
+
     /// @brief Borrow only while this fixed transport remains alive.
     std::span<const event> values() const noexcept
     {
@@ -84,12 +114,14 @@ struct event_batch
 class event_queue
 {
   public:
-    event_queue();                            ///< Create a unique source on its collecting owner.
+    /// @brief On identity exhaustion source() is zero and the queue refuses publication.
+    event_queue() noexcept;
     event_queue(const event_queue&) = delete; ///< One producer/drainer owner, not an MPSC queue.
     event_queue& operator=(const event_queue&) = delete; ///< Preserve source identity.
     bool
     try_push(event value) noexcept; ///< Nonwaiting owner publication; false on wrong thread/full.
-    event_batch drain(); ///< Owner drain without waiting for input or allocating event storage.
+    [[nodiscard]] event_batch
+    drain() noexcept; ///< Owner drain without waiting for input or allocating event storage.
 
     std::uint64_t source() const noexcept
     {

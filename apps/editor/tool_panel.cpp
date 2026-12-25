@@ -13,6 +13,11 @@ tool_panel::tool_panel(const tool_entry& source, bool shell, const diagnostics::
                        std::shared_ptr<ui::palette_context> palette)
     : mailbox_{std::make_shared<tool_mailbox>(shell)}
 {
+    if (!source.storage)
+    {
+        return;
+    }
+
     const std::array services{
         scripting::service_definition{"editor.command", {mvvm::value_type::text}, {}, mailbox_}};
     const ui_content::construction options{
@@ -21,30 +26,41 @@ tool_panel::tool_panel(const tool_entry& source, bool shell, const diagnostics::
         .services = services,
         .palette = palette ? std::move(palette)
                            : std::make_shared<ui::palette_context>(editor_preset("dark"))};
-    const auto document = ui_content::load(source.reference, options);
-    validate_tool_palette(document, *options.palette->snapshot());
+    const auto loaded = ui_content::load(source.reference, options);
+    const auto colors = options.palette->snapshot();
+    if (!loaded || !colors || !validate_tool_palette(*loaded, *colors))
+    {
+        return;
+    }
+
+    const auto& document = *loaded;
     palette_ = options.palette;
     if (document.elements.size() > 256)
     {
-        throw std::invalid_argument("Editor tool panels support at most 256 elements");
+        return;
     }
 
     for (const auto& element : document.elements)
     {
         if (element.texture)
         {
-            throw std::invalid_argument("Editor tool panels currently use solid geometry");
+            return;
         }
     }
 
     view_ = ui_content::instance::build(document, options);
+    if (!view_)
+    {
+        return;
+    }
+
     for (const auto& element : document.elements)
     {
         const auto& material = view_->tree().paint(view_->find(element.id)).material;
         if (material && material->shader != 0)
         {
-            throw std::invalid_argument(
-                "Editor tool materials must use built-in palette-aware programs");
+            view_.reset();
+            return;
         }
     }
 
@@ -67,30 +83,23 @@ tool_panel::tool_panel(const tool_entry& source, bool shell, const diagnostics::
 tool_panel::~tool_panel() = default;
 
 /// @brief Visibility hides both pixels and semantics while preserving the authored shell instance.
-void tool_panel::region_visible(std::string_view id, bool visible)
+bool tool_panel::region_visible(std::string_view id, bool visible)
 {
     auto& tree = view_->tree();
-    ui::element_handle target;
-    try
+    const auto target = view_->find(id);
+    if (!target.generation)
     {
-        target = view_->find(id);
-    }
-    catch (const std::out_of_range&)
-    {
-        if (visible)
-        {
-            return;
-        }
-
-        throw std::invalid_argument("Shell must provide inspector_controls to hide its inspector");
+        return visible;
     }
 
     if (tree.requested(target).visible != visible)
     {
-        tree.commands().set(target, ui::property::visible, visible,
-                            std::numeric_limits<std::uint64_t>::max());
-        tree.apply(tree.commands().seal());
+        return tree.commands().set(target, ui::property::visible, visible,
+                                   std::numeric_limits<std::uint64_t>::max()) &&
+               tree.apply(tree.commands().seal());
     }
+
+    return true;
 }
 
 /// @brief Resolve an authored integration slot after layout publication.
@@ -99,7 +108,7 @@ ui::layout_rect tool_panel::area(std::string_view id) const
     const auto found = geometry_.find(view_->find(id));
     if (!found)
     {
-        throw std::invalid_argument("Missing editor shell layout slot: " + std::string{id});
+        return {};
     }
 
     return found->bounds;
@@ -155,7 +164,7 @@ ui::paint_snapshot tool_panel::paint(ui::layout_rect bounds, ui::layout_engine& 
         {
             auto style = link.style;
             const auto colors = palette_->snapshot();
-            style.color = colors->color(colors->find("control"));
+            style.color = chrome_color(*colors, "control");
             tree.set_scrollbar(link.target, style);
         }
 
@@ -181,39 +190,48 @@ ui::paint_snapshot tool_panel::paint(ui::layout_rect bounds, ui::layout_engine& 
 /// @brief Install startup subscriptions before routing the first pointer event.
 tool_input_result tool_panel::dispatch(std::span<const input::event> events, float density)
 {
-    bridge_.clear();
-    for (auto event : events)
+    const auto status = bridge_.collect(events, density);
+    if (status != input::input_status::ok)
     {
-        if (event.device.kind == input::device_kind::pointer)
-        {
-            event.position.x /= density;
-            event.position.y /= density;
-            if (event.kind == input::event_kind::pointer_motion)
-            {
-                event.value.x /= density;
-                event.value.y /= density;
-            }
-        }
-
-        bridge_.on_input(event);
+        return {{}, false, status};
     }
 
-    ui::validate_input_events(bridge_.values());
+    if (!ui::validate_input_events(bridge_.values()))
+    {
+        return {{}, false, input::input_status::invalid_action};
+    }
+
     const auto phase = begin_input(!events.empty());
-    view_->input().process_more(bridge_.values());
+    if (!phase || !view_->input().process_more(bridge_.values()))
+    {
+        return {{}, false, input::input_status::invalid_action};
+    }
+
     return finish_input();
 }
 
 /// @brief All visible panels remain in their input phase while a window gesture is routed.
-tool_command_phase tool_panel::begin_input(bool accepting)
+std::optional<tool_command_phase> tool_panel::begin_input(bool accepting)
 {
     auto& input = view_->input();
-    view_->begin_models(++frame_);
-    input.begin_frame(frame_, source_, geometry_);
+    ++frame_;
+    if (!view_->begin_models(frame_) || !input.begin_frame(frame_, source_, geometry_))
+    {
+        return {};
+    }
+
     view_->restore_generated_focus();
-    view_->synchronize();
+    if (!view_->synchronize())
+    {
+        return {};
+    }
+
     tool_command_phase phase{mailbox_, accepting};
-    input.process({});
+    if (!input.process({}))
+    {
+        return {};
+    }
+
     return phase;
 }
 
@@ -222,16 +240,24 @@ tool_input_result tool_panel::finish_input()
 {
     auto& input = view_->input();
     auto& tree = view_->tree();
-    input.tick();
-    input.late_tick();
-    input.end_frame();
-    view_->synchronize();
+    if (!input.tick() || !input.late_tick() || !input.end_frame() || !view_->synchronize())
+    {
+        return {{}, false, input::input_status::invalid_action};
+    }
+
     const auto generated = view_->generated_revision();
     bool changed = tree.commands().pending() != 0;
     const auto batch = tree.commands().seal();
-    validate_tool_palette_commands(batch);
-    tree.apply(batch);
-    view_->synchronize_generated();
+    if (!validate_tool_palette_commands(batch))
+    {
+        return {{}, false, input::input_status::invalid_action};
+    }
+
+    if (!tree.apply(batch) || !view_->synchronize_generated())
+    {
+        return {{}, false, input::input_status::invalid_action};
+    }
+
     changed |= generated != view_->generated_revision();
     return {mailbox_->publish(), changed};
 }

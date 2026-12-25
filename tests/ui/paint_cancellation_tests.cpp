@@ -20,7 +20,7 @@ TEST_F(paint_fixture, ClosedPoolRejectsJobsButSerialFallbackDoesNotNeedAnOpenPoo
     const auto geometry = layout.calculate(source);
     paint_engine parallel{workers.dispatcher(), {4096, 1, 4, paint_execution::chunks}};
     workers.shutdown();
-    EXPECT_THROW(parallel.calculate(source, geometry), std::logic_error);
+    EXPECT_EQ(parallel.calculate(source, geometry).status().code, frame_errc::stopped);
     EXPECT_TRUE(parallel.statistics().failed);
     EXPECT_EQ(parallel.statistics().admitted_jobs, 0);
     EXPECT_EQ(paint.calculate(source, geometry).quads().size(), 4);
@@ -53,7 +53,7 @@ TEST_F(paint_fixture, QueuedCancellationJoinsBeforeReleasingBuffersAndAllowsRetr
         value->entered.release();
         if (!value->release.try_acquire_for(std::chrono::seconds{5}))
         {
-            throw std::runtime_error("paint controlled gate timeout");
+            ADD_FAILURE() << "paint controlled gate timeout";
         }
     };
     const auto first = workers.dispatcher().run({"paint gate"}, state, occupy);
@@ -76,12 +76,13 @@ TEST_F(paint_fixture, QueuedCancellationJoinsBeforeReleasingBuffersAndAllowsRetr
                                 stop.request_stop();
                                 state->release.release(2);
                             }};
-    EXPECT_THROW(
-        parallel.calculate(source, geometry, {jobs::job_priority::normal, stop.get_token()}),
-        jobs::job_cancelled);
+    EXPECT_EQ(parallel.calculate(source, geometry, {jobs::job_priority::normal, stop.get_token()})
+                  .status()
+                  .code,
+              frame_errc::cancelled);
     controller.join();
-    first.wait();
-    second.wait();
+    EXPECT_TRUE(first.wait_result().has_value());
+    EXPECT_TRUE(second.wait_result().has_value());
     workers.wait_idle();
     EXPECT_TRUE(parallel.statistics().failed);
     EXPECT_EQ(parallel.statistics().admitted_jobs, 1);

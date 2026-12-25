@@ -2,16 +2,33 @@
 #include "presentation_endpoint.hpp"
 #include "window_backend.hpp"
 #include <atlas/window/window.hpp>
+#include <exception>
+#include <new>
 
 namespace atlas::window
 {
-/// @brief Owner-thread guard shared by all facade methods.
+namespace
+{
+/// @brief Apply the same limits at initial creation and every later resize.
+bool valid_extent(std::uint32_t width, std::uint32_t height) noexcept
+{
+    return width != 0 && height != 0 && width <= 16384 && height <= 16384;
+}
+
+/// @brief Never send a coordinator into a render loop after a failed read.
+window_state rejected(window_error error) noexcept
+{
+    return {.close_requested = true, .error = error};
+}
+} // namespace
+
+/// @brief Only the immutable identity may be read before owner validation.
 class window::impl
 {
   public:
-    std::thread::id owner = std::this_thread::get_id();      ///< Native owner.
-    std::shared_ptr<detail::window_backend> backend;         ///< Retained platform implementation.
-    std::shared_ptr<detail::presentation_endpoint> endpoint; ///< Optional cross-thread snapshot.
+    const std::thread::id owner = std::this_thread::get_id(); ///< Native owner.
+    std::shared_ptr<detail::window_backend> backend;          ///< Retained platform implementation.
+    std::shared_ptr<detail::presentation_endpoint> endpoint;  ///< Optional cross-thread snapshot.
 
     void publish() const
     {
@@ -20,38 +37,57 @@ class window::impl
             endpoint->publish(backend->state());
         }
     } ///< Publish only from the native owner.
-
-    /// @brief Throw an operation-specific diagnostic before continuing after a native failure.
-    void check() const
-    {
-        if (owner != std::this_thread::get_id())
-        {
-            throw std::logic_error("window requires its owner thread");
-        }
-    }
 };
 
 /// @brief Reject invalid configuration before allocating or mutating native resources.
-void window_options::validate() const
+window_error window_options::validate() const noexcept
 {
-    if (width == 0 || height == 0 || width > 16384 || height > 16384 || title.empty() ||
-        title.find('\0') != std::string::npos)
+    if (!valid_extent(width, height))
     {
-        throw std::invalid_argument("window requires a title and client dimensions in [1, 16384]");
+        return {window_errc::invalid_extent};
     }
+
+    if (title.empty() || title.find('\0') != std::string::npos)
+    {
+        return {window_errc::invalid_title};
+    }
+
+    return {};
 }
 
-/// @brief Construct the compiled platform adapter or report an unavailable backend.
-window::window(const window_options& options)
+/// @brief Publish a backend only once creation and initial sizing have both succeeded.
+window::window(const window_options& options) : error_{options.validate()}
 {
-    options.validate();
-    impl_ = std::make_unique<impl>();
-    impl_->backend = detail::make_window_backend(options);
+    if (!error_.ok())
+    {
+        return;
+    }
+
+    impl_.reset(new (std::nothrow) impl);
+    if (!impl_)
+    {
+        error_ = {window_errc::exhausted};
+        return;
+    }
+
+    auto created = detail::make_window_backend(options);
+    if (const auto* error = created.error_if())
+    {
+        error_ = *error;
+        return;
+    }
+
+    impl_->backend = std::move(*created.value_if());
 }
 
 /// @brief Release retained resources on the owner thread after outstanding work completes.
 window::~window()
 {
+    if (!valid())
+    {
+        return;
+    }
+
     if (impl_->owner != std::this_thread::get_id())
     {
         std::terminate();
@@ -66,76 +102,133 @@ window::~window()
     impl_->publish();
 }
 
-/// @brief Throw an operation-specific diagnostic before continuing after a native failure.
+/// @brief A foreign call cannot overwrite the owner's creation outcome.
+window_error window::check_owner() const noexcept
+{
+    if (!valid())
+    {
+        return error_;
+    }
+
+    return impl_->owner == std::this_thread::get_id() ? window_error{}
+                                                      : window_error{window_errc::wrong_thread};
+}
+
+/// @brief Dispatch messages only on the owner thread.
 window_state window::poll_events()
 {
-    impl_->check();
+    if (const auto error = check_owner(); !error.ok())
+    {
+        return rejected(error);
+    }
+
     const auto state = impl_->backend->poll();
     impl_->publish();
     return state;
 }
 
-/// @brief Native callbacks only enqueue values; application dispatch runs after polling returns.
-input::event_batch window::take_input()
+/// @brief Rejected drains preserve all pending packets.
+result<input::event_batch, window_error> window::take_input()
 {
-    impl_->check();
-    return impl_->backend->take_input();
+    using outcome = result<input::event_batch, window_error>; ///< Own the bounded batch inline.
+    if (const auto error = check_owner(); !error.ok())
+    {
+        return outcome::failure(error);
+    }
+
+    const auto batch = impl_->backend->take_input();
+    if (batch.status != input::input_status::ok)
+    {
+        const auto code = batch.status == input::input_status::wrong_thread
+                              ? window_errc::wrong_thread
+                              : window_errc::exhausted;
+        return outcome::failure(window_error{code});
+    }
+
+    return outcome::success(batch);
 }
 
-/// @brief Throw an operation-specific diagnostic before continuing after a native failure.
+/// @brief Refresh the presentation snapshot from native owner state.
 window_state window::state() const
 {
-    impl_->check();
+    if (const auto error = check_owner(); !error.ok())
+    {
+        return rejected(error);
+    }
+
     impl_->publish();
     return impl_->backend->state();
 }
 
-/// @brief Throw an operation-specific diagnostic before continuing after a native failure.
-void window::resize(std::uint32_t width, std::uint32_t height)
+/// @brief Only a valid request can change the published client extent.
+window_error window::resize(std::uint32_t width, std::uint32_t height)
 {
-    impl_->check();
-    window_options options;
-    options.width = width;
-    options.height = height;
-    options.validate();
-    impl_->backend->resize(width, height);
+    if (const auto error = check_owner(); !error.ok())
+    {
+        return error;
+    }
+
+    if (!valid_extent(width, height))
+    {
+        return {window_errc::invalid_extent};
+    }
+
+    const auto status = impl_->backend->resize(width, height);
     impl_->publish();
+    return status;
 }
 
-/// @brief Throw an operation-specific diagnostic before continuing after a native failure.
-void window::request_close()
+/// @brief Hide the window without revoking a presentation lease.
+window_error window::request_close()
 {
-    impl_->check();
+    if (const auto error = check_owner(); !error.ok())
+    {
+        return error;
+    }
+
     impl_->backend->close();
     impl_->publish();
+    return {};
 }
 
 /// @brief Republish an open endpoint before the render coordinator uses the restored window.
-void window::cancel_close()
+window_error window::cancel_close()
 {
-    impl_->check();
+    if (const auto error = check_owner(); !error.ok())
+    {
+        return error;
+    }
+
     impl_->backend->cancel_close();
     impl_->publish();
+    return {};
 }
 
-/// @brief Throw an operation-specific diagnostic before continuing after a native failure.
-void window::wait_for_events(std::uint32_t timeout_ms)
+/// @brief Only the owner may wait for native messages.
+window_error window::wait_for_events(std::uint32_t timeout_ms)
 {
-    impl_->check();
-    impl_->backend->wait(timeout_ms);
+    if (const auto error = check_owner(); !error.ok())
+    {
+        return error;
+    }
+
+    return impl_->backend->wait(timeout_ms);
 }
 
-/// @brief Throw an operation-specific diagnostic before continuing after a native failure.
+/// @brief Reject invalid or foreign windows before handing out native state.
 std::shared_ptr<detail::presentation_backend> detail::window_access::retain(window& value)
 {
-    value.impl_->check();
-    return value.impl_->backend;
+    return value.check_owner().ok() ? value.impl_->backend : nullptr;
 }
 
 /// @brief Grant an endpoint while preserving main-thread native lifetime ownership.
 presentation_target window::share_presentation()
 {
-    impl_->check();
+    if (const auto error = check_owner(); !error.ok())
+    {
+        return presentation_target{nullptr, error};
+    }
+
     if (!impl_->endpoint)
     {
         impl_->endpoint = std::make_shared<detail::presentation_endpoint>(impl_->backend);
@@ -145,31 +238,28 @@ presentation_target window::share_presentation()
 }
 
 /// @brief Retain immutable handle state and its synchronized snapshot channel.
-presentation_target::presentation_target(std::shared_ptr<detail::presentation_backend> backend)
-    : backend_(std::move(backend))
+presentation_target::presentation_target(std::shared_ptr<detail::presentation_backend> backend,
+                                         window_error error)
+    : error_(error), backend_(std::move(backend))
 {
+}
+
+/// @brief A moved-from live lease has no acquisition error but no longer owns its endpoint.
+window_error presentation_target::error() const noexcept
+{
+    return !backend_ && error_.ok() ? window_error{window_errc::empty_target} : error_;
 }
 
 /// @brief Lease reads do not dispatch native messages or call the window facade.
 window_state presentation_target::state() const
 {
-    if (!backend_)
-    {
-        throw std::logic_error("presentation target was moved from");
-    }
-
-    return backend_->state();
+    return backend_ ? backend_->state() : rejected(error());
 }
 
 /// @brief Retain a published endpoint without accessing the main-thread facade.
 std::shared_ptr<detail::presentation_backend>
 detail::window_access::retain(const presentation_target& value)
 {
-    if (!value.backend_)
-    {
-        throw std::logic_error("presentation target was moved from");
-    }
-
     return value.backend_;
 }
 } // namespace atlas::window

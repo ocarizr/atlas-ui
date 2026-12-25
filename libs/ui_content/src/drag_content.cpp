@@ -57,7 +57,7 @@ void drop_target_fields(fields& xml, ui::drop_target_options& data)
 }
 
 /// @brief Reject malformed source or destination metadata before constructing a view.
-void validate_drag(const element& node)
+bool validate_drag(const element& node)
 {
     const auto valid = [](ui::drag_operations value)
     {
@@ -69,17 +69,20 @@ void validate_drag(const element& node)
         if (!std::isfinite(source.threshold) || source.threshold < 0 || source.threshold > 4096 ||
             !valid(source.operations))
         {
-            throw std::invalid_argument("invalid authored drag source");
+            return false;
         }
 
         if (!source.type.empty())
         {
-            (void)ui::drag_payload::text(source.type, source.text);
+            if (!ui::drag_payload::valid_type(source.type) ||
+                !ui::drag_payload::valid_text(source.text))
+            {
+                return false;
+            }
         }
         else if (!source.text.empty() || !node.script)
         {
-            throw std::invalid_argument(
-                "dynamic drag offer requires a behavior and no static text");
+            return false;
         }
     }
 
@@ -88,36 +91,50 @@ void validate_drag(const element& node)
         const auto& target = *node.drop_target;
         if (!valid(target.operations) || target.types.empty() || target.types.size() > 32)
         {
-            throw std::invalid_argument("invalid authored drop target");
+            return false;
         }
 
         std::set<std::string> unique;
         for (const auto& type : target.types)
         {
-            (void)ui::drag_payload::binary(type, {});
+            if (!ui::drag_payload::valid_type(type))
+            {
+                return false;
+            }
+
             if (!unique.insert(type).second)
             {
-                throw std::invalid_argument("duplicate drop type");
+                return false;
             }
         }
     }
+
+    return true;
 }
 
 /// @brief Wire authored policies onto private bound element candidates.
-void configure_drag(ui::input_session& input, ui::element_handle target, const element& node)
+bool configure_drag(ui::input_session& input, ui::element_handle target, const element& node)
 {
     if (node.drag_source)
     {
         const auto& source = *node.drag_source;
-        input.configure_drag_source(target, {source.type.empty()
-                                                 ? ui::drag_payload{}
-                                                 : ui::drag_payload::text(source.type, source.text),
-                                             source.operations, source.threshold});
+        if (!input.configure_drag_source(
+                target, {source.type.empty() ? ui::drag_payload{}
+                                             : ui::drag_payload::text(source.type, source.text),
+                         source.operations, source.threshold}))
+        {
+            return false;
+        }
     }
 
     if (node.drop_target)
     {
-        input.configure_drop_target(target, *node.drop_target);
+        if (!input.configure_drop_target(target, *node.drop_target))
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 } // namespace atlas::ui_content::detail

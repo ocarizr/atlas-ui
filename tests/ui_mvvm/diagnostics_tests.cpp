@@ -30,7 +30,7 @@ TEST(ui_bindings, CapturesPublicationAndActionDispatchWhenEnabled)
     bindings.publish();
     tree.apply(tree.commands().seal());
     std::ostringstream trace;
-    profile->write_chrome_trace(trace);
+    EXPECT_TRUE(profile->write_chrome_trace(trace));
     for (const auto name : {"ui.mvvm.publish", "ui.mvvm.actions.compile", "ui.mvvm.action"})
     {
         EXPECT_EQ(trace.str().find(name) != std::string::npos, diagnostics::instrumentation_enabled)

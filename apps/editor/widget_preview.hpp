@@ -6,9 +6,13 @@
 namespace atlas::editor
 {
 /// @brief Compile absence presentation in a private copy; preserve the authored item contract.
-inline ui_content::document widget_preview(const ui_content::document& source)
+inline std::optional<ui_content::document> widget_preview(const ui_content::document& source)
 {
-    ui_content::validate_document(source);
+    if (!ui_content::validate_document(source))
+    {
+        return {};
+    }
+
     auto result = source;
     if (!result.item_context)
     {
@@ -21,24 +25,29 @@ inline ui_content::document widget_preview(const ui_content::document& source)
         {
             const auto value = ui_mvvm::convert_property(
                 property.presence ? mvvm::value{false} : property.absent, property.binding.target);
+            if (!value)
+            {
+                return {};
+            }
+
             switch (property.binding.target)
             {
                 case ui::property::width:
-                    node.requested.width = std::get<float>(value);
+                    node.requested.width = std::get<float>(*value);
                     node.requested.width_fixed = true;
                     break;
                 case ui::property::height:
-                    node.requested.height = std::get<float>(value);
+                    node.requested.height = std::get<float>(*value);
                     node.requested.height_fixed = true;
                     break;
                 case ui::property::opacity:
-                    node.requested.opacity = std::get<float>(value);
+                    node.requested.opacity = std::get<float>(*value);
                     break;
                 case ui::property::visible:
-                    node.requested.visible = std::get<bool>(value);
+                    node.requested.visible = std::get<bool>(*value);
                     break;
                 default:
-                    throw std::invalid_argument("Unsupported widget item preview property");
+                    return {};
             }
         }
 

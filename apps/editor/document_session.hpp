@@ -69,7 +69,13 @@ class document_session
     [[nodiscard]] std::uint64_t revision_id() const noexcept; ///< Current immutable revision ID.
     [[nodiscard]] bool can_undo() const noexcept; ///< Whether an earlier edit remains retained.
     [[nodiscard]] bool can_redo() const noexcept; ///< Whether an undone edit remains retained.
-    void select(std::string_view id);             ///< Selection alone creates no history entry.
+    bool select(std::string_view id); ///< Preserve selection when the requested element is absent.
+
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return identity_ && preview_ && current_.id;
+    } ///< Selection alone creates no history entry.
+
     bool apply(edit_kind command); ///< Validate and atomically publish a single authored edit.
     bool can_reparent(std::string_view source,
                       std::string_view destination) const; ///< Pure structural preflight.
@@ -118,16 +124,17 @@ class document_session
     /// @brief Return the local context's declared Events and ordered parameter types.
     [[nodiscard]] std::vector<mvvm::signal_definition> model_events(std::string_view context) const;
     /// @brief Read the active design-preview value without editing the schema or widget.
-    [[nodiscard]] mvvm::value preview_value(const ui_content::property_binding& route) const;
+    [[nodiscard]] std::optional<mvvm::value>
+    preview_value(const ui_content::property_binding& route) const;
     /// @brief Validate and replace a value in the private preview only.
-    void set_preview_value(std::string_view context, std::string_view field,
+    bool set_preview_value(std::string_view context, std::string_view field,
                            const mvvm::value& value);
     /// @brief Return a preview Field to its saved schema default.
-    void reset_preview_value(std::string_view context, std::string_view field);
+    bool reset_preview_value(std::string_view context, std::string_view field);
     /// @brief Save a widget-owned behavior draft without executing its Lua source.
-    void set_widget_behavior(std::optional<ui_content::widget_behavior> behavior,
+    bool set_widget_behavior(std::optional<ui_content::widget_behavior> behavior,
                              std::shared_ptr<streaming::catalog_streamer> mount = {},
-                             const std::function<void()>& persist = {});
+                             const std::function<bool()>& persist = {});
     /// @brief Resolve the current element's sampled source after material inheritance.
     [[nodiscard]] std::optional<assets::asset_ref> preview_texture(std::string_view element) const;
     /// @brief Resolve a stable ID in the current isolated preview.
@@ -137,15 +144,15 @@ class document_session
     bool undo(); ///< Restore a retained authored revision and rebuild preview.
     bool redo(); ///< Reapply a retained authored revision and rebuild preview.
     /// @brief Commit one complete widget-local timeline edit to document history.
-    void
+    bool
     edit_animations(const std::function<void(std::vector<ui_content::authored_animation>&)>& edit);
     /// @brief Pose a clip in the isolated preview without firing its event keys.
-    void seek_animation_preview(std::string_view clip, ui_content::animation_time time);
-    void clear_animation_preview(); ///< Restore the pose captured before preview.
+    bool seek_animation_preview(std::string_view clip, ui_content::animation_time time);
+    bool clear_animation_preview(); ///< Restore the pose captured before preview.
     /// @brief Advance the current preview player and return its ordered notifications.
-    [[nodiscard]] std::vector<ui_content::animation_event>
+    [[nodiscard]] std::optional<std::vector<ui_content::animation_event>>
     advance_animation_preview(ui_content::animation_time delta);
-    void reverse_animation_preview(); ///< Change current direction without moving the playhead.
+    bool reverse_animation_preview(); ///< Change current direction without moving the playhead.
     /// @brief List compatible scalar targets on the selected element.
     [[nodiscard]] std::vector<ui::property> animation_channels(std::string_view element) const;
     /// @brief Read the value that an explicit recording command will capture.
@@ -170,18 +177,18 @@ class document_session
     [[nodiscard]] const std::shared_ptr<ui::palette_context>&
     palette_context() const noexcept; ///< Project context, never the editor chrome context.
     /// @brief Preflight a new contract before persistence; compatible colors retain the tree.
-    void select_palette(std::shared_ptr<const ui::palette> candidate,
-                        const std::function<void()>& persist = {});
+    bool select_palette(std::shared_ptr<const ui::palette> candidate,
+                        const std::function<bool()>& persist = {});
     ///< Validate a selected element's semantics and commit one undoable source revision.
-    void replace(ui_content::document source, bool saved); ///< Publish valid replacement only.
-    void restore(ui_content::document source); ///< Restore recovery as an undoable dirty edit.
+    bool replace(ui_content::document source, bool saved); ///< Publish valid replacement only.
+    bool restore(ui_content::document source); ///< Restore recovery as an undoable dirty edit.
     void mark_saved() noexcept; ///< Record the current revision after persistence succeeds.
     /// @brief Assign an image or material through a retained immutable catalog mount.
-    void assign_asset(assets::asset_ref reference,
+    bool assign_asset(assets::asset_ref reference,
                       std::shared_ptr<streaming::catalog_streamer> mount,
                       std::string_view element = {});
     /// @brief Refresh only derived preview services, preserving authoring and dirty state.
-    void refresh_assets(std::shared_ptr<streaming::catalog_streamer> mount);
+    bool refresh_assets(std::shared_ptr<streaming::catalog_streamer> mount);
     bool
     references_asset(assets::asset_ref reference) const; ///< Include retained undo/redo states.
 
@@ -215,9 +222,9 @@ class document_session
     /// @brief Allocate a new element ID within the current session.
     std::string allocate_element_id(const ui_content::document& source);
     /// @brief Build the preview before replacing the current revision.
-    void publish_edit(ui_content::document source, std::string selected,
+    bool publish_edit(ui_content::document source, std::string selected,
                       std::shared_ptr<streaming::catalog_streamer> mount = {},
-                      const std::function<void()>& persist = {});
+                      const std::function<bool()>& persist = {});
     /// @brief Publish a validated authored candidate and report rejected values.
     bool publish_hierarchy(ui_content::document source, std::string selected);
     const std::uint64_t identity_;     ///< Stable owner identity independent of local revisions.
@@ -233,6 +240,10 @@ class document_session
     ui_content::animation_handle animation_preview_{}; ///< Handle scoped to the current tree.
     std::string animation_clip_;                       ///< Current clip identity for preview reuse.
     std::uint64_t animation_frame_ = 2;                ///< Follows initial preview construction.
-    void publish_animation_preview();                  ///< Apply the sampled runtime commands.
+    /// @brief Retain scoped preview services and isolate inspection from live commands.
+    ui_content::construction preview_options(streaming::catalog_streamer& storage,
+                                             std::shared_ptr<ui::palette_context> palette,
+                                             bool inspection) const;
+    bool publish_animation_preview(); ///< Apply the sampled runtime commands.
 };
 } // namespace atlas::editor

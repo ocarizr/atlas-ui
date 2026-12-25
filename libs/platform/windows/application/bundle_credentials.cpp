@@ -9,9 +9,15 @@ namespace atlas::application
 namespace
 {
 /// @brief Build a project-scoped credential suffix shared by both sources.
-std::string credential_name(assets::namespace_id space, asset_crypto::key_id id)
+std::optional<std::string> credential_name(assets::namespace_id space, asset_crypto::key_id id)
 {
-    return assets::format_namespace(space) + "_" + std::to_string(id);
+    const auto name = assets::try_format_namespace(space);
+    if (!name.has_value() || !id)
+    {
+        return std::nullopt;
+    }
+
+    return *name.value_if() + "_" + std::to_string(id);
 }
 
 /// @brief Build the generic Windows Credential Manager target name.
@@ -59,23 +65,17 @@ std::shared_ptr<const asset_crypto::secret> read_key(const std::string& name)
     {
         if (length != input.bytes.size() - 1)
         {
-            throw std::invalid_argument("Invalid externally provisioned bundle credential length");
+            return {};
         }
 
         auto key = std::make_shared<asset_crypto::secret>();
-        decode_bundle_key({input.bytes.data(), length}, *key);
-        return key;
+        return decode_bundle_key({input.bytes.data(), length}, *key) ? key : nullptr;
     }
 
     PCREDENTIALW raw{};
     if (!CredReadW(vault_name(name).c_str(), CRED_TYPE_GENERIC, 0, &raw))
     {
-        if (GetLastError() == ERROR_NOT_FOUND)
-        {
-            return {};
-        }
-
-        throw std::runtime_error("Cannot access the Windows bundle credential");
+        return {};
     }
 
     const std::unique_ptr<CREDENTIALW, decltype(&release_credential)> credential{
@@ -83,7 +83,7 @@ std::shared_ptr<const asset_crypto::secret> read_key(const std::string& name)
     auto key = std::make_shared<asset_crypto::secret>();
     if (credential->CredentialBlobSize != key->bytes.size())
     {
-        throw std::invalid_argument("Invalid Windows bundle credential length");
+        return {};
     }
 
     std::memcpy(key->bytes.data(), credential->CredentialBlob, key->bytes.size());
@@ -96,33 +96,35 @@ asset_crypto::key_provider project_bundle_keys(assets::namespace_id space)
 {
     return [space](asset_crypto::key_id id)
     {
-        return read_key(credential_name(space, id));
+        const auto name = credential_name(space, id);
+        return name ? read_key(*name) : nullptr;
     };
 }
 
 /// @brief Persist a new immutable credential version without replacing an old version.
-void provision_bundle_key(assets::namespace_id space, asset_crypto::key_id id,
+bool provision_bundle_key(assets::namespace_id space, asset_crypto::key_id id,
                           const asset_crypto::secret& key)
 {
-    if (!id)
+    const auto suffix = credential_name(space, id);
+    if (!suffix)
     {
-        throw std::invalid_argument("Invalid bundle credential ID");
+        return false;
     }
 
-    auto name = vault_name(credential_name(space, id));
+    auto name = vault_name(*suffix);
     // Cross-process writers serialize the read-before-create transaction.
     const auto guard_name = L"Local\\Atlas.Bundle.Provision." + name;
     const auto mutex = CreateMutexW(nullptr, FALSE, guard_name.c_str());
     if (!mutex)
     {
-        throw std::runtime_error("Cannot reserve the Windows bundle credential");
+        return false;
     }
 
     const std::unique_ptr<void, decltype(&CloseHandle)> guard{mutex, &CloseHandle};
     const auto acquired = WaitForSingleObject(mutex, 5000);
     if (acquired != WAIT_OBJECT_0 && acquired != WAIT_ABANDONED)
     {
-        throw std::runtime_error("Cannot reserve the Windows bundle credential");
+        return false;
     }
 
     /// @brief Release the acquired cross-process write reservation on every exit.
@@ -142,12 +144,12 @@ void provision_bundle_key(assets::namespace_id space, asset_crypto::key_id id,
     if (CredReadW(name.c_str(), CRED_TYPE_GENERIC, 0, &existing))
     {
         release_credential(existing);
-        throw std::invalid_argument("This key version already exists. Choose a new version.");
+        return false;
     }
 
     if (GetLastError() != ERROR_NOT_FOUND)
     {
-        throw std::runtime_error("Cannot check the Windows bundle credential");
+        return false;
     }
 
     CREDENTIALW credential{};
@@ -156,9 +158,6 @@ void provision_bundle_key(assets::namespace_id space, asset_crypto::key_id id,
     credential.CredentialBlobSize = static_cast<DWORD>(key.bytes.size());
     credential.CredentialBlob = reinterpret_cast<BYTE*>(const_cast<std::byte*>(key.bytes.data()));
     credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
-    if (!CredWriteW(&credential, 0))
-    {
-        throw std::runtime_error("Cannot provision the Windows bundle credential");
-    }
+    return CredWriteW(&credential, 0) != FALSE;
 }
 } // namespace atlas::application

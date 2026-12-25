@@ -3,7 +3,7 @@
 #include "animation_values.hpp"
 #include "instance_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 #include <set>
 #include <utility>
@@ -41,8 +41,7 @@ instance::impl::playback instance::impl::resolve(const instance& view, animation
     if (clip.duration <= animation_time::zero() || (clip.tracks.empty() && clip.markers.empty()) ||
         clip.tracks.size() > detail::max_animation_tracks || repeat > animation_repeat::loop)
     {
-        throw std::invalid_argument(
-            "Animation requires a positive duration, keys or markers and a valid repeat mode");
+        return {};
     }
 
     impl::playback candidate{clip.duration, repeat, {}};
@@ -54,24 +53,27 @@ instance::impl::playback instance::impl::resolve(const instance& view, animation
         const auto key = std::pair{target.index, track.property};
         if (state_channels.contains(key))
         {
-            throw std::invalid_argument("Animation property is owned by a state group");
+            return {};
         }
 
         if (!entry && properties.contains(key))
         {
             diagnostics::write(diagnostics, diagnostics::log_level::warning, "ui.animation",
                                "Animation track targets a property owned by an MVVM binding");
-            throw std::invalid_argument(
-                "Animation track targets a property owned by an MVVM binding");
+            return {};
         }
 
-        detail::validate_animation_track(track, clip.duration);
+        if (!tree.contains(target) || !detail::validate_animation_track(track, clip.duration))
+        {
+            return {};
+        }
+
         if (ui::paint_color_slot(track.property))
         {
             const auto paint = tree.paint(target);
             if (!paint.fill && !paint.image && !paint.material)
             {
-                throw std::invalid_argument("Animation paint color requires painted content");
+                return {};
             }
         }
 
@@ -81,14 +83,14 @@ instance::impl::playback instance::impl::resolve(const instance& view, animation
             if (!std::holds_alternative<ui::horizontal_layout>(panel) &&
                 !std::holds_alternative<ui::vertical_layout>(panel))
             {
-                throw std::invalid_argument("Animation spacing track requires a stack");
+                return {};
             }
         }
 
         if (track.property >= ui::property::canvas_x_offset_min &&
             track.property <= ui::property::canvas_y_anchor_max && !tree.canvas_slot_for(target))
         {
-            throw std::invalid_argument("Animation canvas track requires a canvas parent");
+            return {};
         }
 
         if (ui::material_slot(track.property))
@@ -97,14 +99,13 @@ instance::impl::playback instance::impl::resolve(const instance& view, animation
             if (!material ||
                 !ui::valid_material_slot(material->kind, track.property, track.keys.front().value))
             {
-                throw std::invalid_argument(
-                    "Animation track requires a compatible material instance");
+                return {};
             }
         }
 
         if (!targets.insert(key).second)
         {
-            throw std::invalid_argument("Duplicate animation track for an element/property");
+            return {};
         }
 
         candidate.tracks.push_back({target, track.property, std::move(track.keys)});
@@ -114,20 +115,27 @@ instance::impl::playback instance::impl::resolve(const instance& view, animation
 }
 
 /// @brief Preserve the original single-player API for existing hosts.
-void instance::play_animation(animation_clip clip, animation_repeat repeat)
+bool instance::play_animation(animation_clip clip, animation_repeat repeat)
 {
     (void)impl_->tree.size();
     if (clip.tracks.empty())
     {
-        throw std::invalid_argument("Legacy animation requires at least one track");
+        return {};
     }
 
     if (!impl_->players.empty() || !impl_->animation_states.empty())
     {
-        throw std::logic_error("Finish concurrent clips before starting legacy playback");
+        return {};
     }
 
-    impl_->animation = impl_->resolve(*this, clip, repeat);
+    auto candidate = impl_->resolve(*this, clip, repeat);
+    if (candidate.duration.count() <= 0)
+    {
+        return false;
+    }
+
+    impl_->animation = std::move(candidate);
+    return true;
 }
 
 /// @brief Cancel timing and any undelivered completion while holding already applied values.
@@ -138,20 +146,24 @@ void instance::stop_animation()
 }
 
 /// @brief Normalize in integer time and avoid overflow even for the largest elapsed value.
-void instance::advance_animation(animation_time elapsed)
+bool instance::advance_animation(animation_time elapsed)
 {
     (void)impl_->tree.size();
     if (elapsed < animation_time::zero())
     {
-        throw std::invalid_argument("Animation elapsed time must be nonnegative");
+        return {};
     }
 
-    impl_->advance_players(elapsed);
+    if (!impl_->advance_players(elapsed))
+    {
+        return false;
+    }
+
     impl_->advance_states(elapsed);
     auto& active = impl_->animation;
     if (!active || elapsed == animation_time::zero())
     {
-        return;
+        return true;
     }
 
     const auto remaining = active->duration - active->position;
@@ -169,15 +181,16 @@ void instance::advance_animation(animation_time elapsed)
 
     active->dirty |= next != active->position;
     active->position = next;
+    return true;
 }
 
 /// @brief Explicit seeking selects a pose and clears previous completion without firing events.
-void instance::seek_animation(animation_time position)
+bool instance::seek_animation(animation_time position)
 {
     (void)impl_->tree.size();
     if (position < animation_time::zero())
     {
-        throw std::invalid_argument("Animation seek time must be nonnegative");
+        return {};
     }
 
     if (auto& active = impl_->animation)
@@ -188,6 +201,8 @@ void instance::seek_animation(animation_time position)
         active->dirty = true;
         active->completed = false;
     }
+
+    return true;
 }
 
 /// @brief Distinguish a stopped player from an active clip at time zero.
@@ -215,17 +230,21 @@ bool instance::take_animation_completion()
 }
 
 /// @brief Admit the entire live sample in deterministic track order after a capacity preflight.
-void instance::publish_animation()
+bool instance::publish_animation()
 {
     (void)impl_->tree.size();
-    impl_->publish_players();
+    if (!impl_->publish_players())
+    {
+        return false;
+    }
+
     auto& active = impl_->animation;
     if (!active || !active->dirty)
     {
-        return;
+        return true;
     }
 
-    const diagnostics::operation_scope scope{impl_->diagnostics, {"ui.animation.sample", "ui.cpu"}};
+    diagnostics::operation_measurement scope{impl_->diagnostics, {"ui.animation.sample", "ui.cpu"}};
     const auto live = [&](const impl::resolved_track& track)
     {
         return impl_->tree.contains(track.target);
@@ -234,18 +253,28 @@ void instance::publish_animation()
     auto& commands = impl_->tree.commands();
     if (writes > 0)
     {
-        commands.require_capacity(static_cast<std::size_t>(writes));
+        if (!commands.require_capacity(static_cast<std::size_t>(writes)))
+        {
+            scope.fail();
+            return false;
+        }
+
         for (const auto& track : active->tracks)
         {
             if (live(track))
             {
-                commands.set(track.target, track.property,
-                             detail::sample(track.keys, active->position),
-                             detail::animation_producer);
+                if (!commands.set(track.target, track.property,
+                                  detail::sample(track.keys, active->position),
+                                  detail::animation_producer))
+                {
+                    scope.fail();
+                    return false;
+                }
             }
         }
     }
 
     active->dirty = false;
+    return true;
 }
 } // namespace atlas::ui_content

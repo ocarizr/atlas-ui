@@ -10,7 +10,9 @@ namespace atlas::ui_images::tests
 /// @brief Decoding publishes intrinsic dimensions and old frames keep their budget charge.
 TEST_F(cache_test, ReadyPixelsRemainChargedUntilTheLastFrameIsReleased)
 {
-    const auto key = cache.request({"pixel", 0, 4}, {16, 4});
+    const auto admitted_key = cache.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_TRUE(admitted_key.has_value());
+    const auto key = *admitted_key.value_if();
     const auto pending = cache.snapshot();
     EXPECT_EQ(pending.find(key)->status, image_status::pending);
     EXPECT_EQ(intrinsic_size(*pending.find(key)), (ui::layout_extent{32, 32}));
@@ -18,7 +20,7 @@ TEST_F(cache_test, ReadyPixelsRemainChargedUntilTheLastFrameIsReleased)
     auto ready = cache.snapshot();
     ASSERT_EQ(ready.find(key)->status, image_status::decoded);
     EXPECT_EQ(intrinsic_size(*ready.find(key)), (ui::layout_extent{1, 1}));
-    cache.release(key);
+    ASSERT_TRUE(cache.release(key).has_value());
     EXPECT_EQ(cache.statistics().reserved_bytes, 4);
     ready = {};
     EXPECT_EQ(cache.statistics().reserved_bytes, 0);
@@ -27,7 +29,9 @@ TEST_F(cache_test, ReadyPixelsRemainChargedUntilTheLastFrameIsReleased)
 /// @brief Cache cancellation cannot rewrite a retained render packet or a replay of its source.
 TEST_F(cache_test, RetainedImageAndPaintSurviveRetirement)
 {
-    const auto key = cache.request({"pixel", 0, 4}, {16, 4});
+    const auto admitted_key = cache.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_TRUE(admitted_key.has_value());
+    const auto key = *admitted_key.value_if();
     ASSERT_NO_FATAL_FAILURE(settle(key));
     ui::element_tree tree;
     const auto target = tree.create();
@@ -42,7 +46,7 @@ TEST_F(cache_test, RetainedImageAndPaintSurviveRetirement)
     const frame_payload frame{paint.calculate(source, layout.calculate(source)), cache.snapshot()};
     ASSERT_EQ(frame.geometry().quads.size(), 1U);
     EXPECT_EQ(frame.geometry().quads.front().texture, key);
-    cache.release(key);
+    ASSERT_TRUE(cache.release(key).has_value());
     tree.remove(target);
     EXPECT_EQ(cache.snapshot().find(key), nullptr);
     ASSERT_NE(frame.images.find(key), nullptr);
@@ -56,13 +60,23 @@ TEST_F(cache_test, RetainedImageAndPaintSurviveRetirement)
 /// @brief Missing sources preserve the original error while cancellation suppresses decoded data.
 TEST_F(cache_test, FailureAndCancellationRetainAnExplicitPlaceholderState)
 {
-    const auto bad = cache.request({"missing", 0, 4}, {16, 4});
+    const auto admitted_bad = cache.request({"missing", 0, 4}, {16, 4});
+    ASSERT_TRUE(admitted_bad.has_value());
+    const auto bad = *admitted_bad.value_if();
     settle(bad);
     auto failure = cache.snapshot();
-    EXPECT_EQ(failure.find(bad)->status, image_status::failed);
-    EXPECT_TRUE(failure.find(bad)->error);
-    const auto key = cache.request({"pixel", 0, 4}, {16, 4});
-    cache.cancel(key);
+    const auto* missing = failure.find(bad);
+    ASSERT_NE(missing, nullptr);
+    EXPECT_EQ(missing->status, image_status::failed);
+    EXPECT_EQ(missing->error
+                  .value_or(renderer_content::content_error{
+                      renderer_content::content_errc::invalid_request})
+                  .acquisition,
+              streaming::read_errc::not_found);
+    const auto admitted_key = cache.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_TRUE(admitted_key.has_value());
+    const auto key = *admitted_key.value_if();
+    ASSERT_TRUE(cache.cancel(key).has_value());
     settle(key);
     EXPECT_EQ(cache.snapshot().find(key)->status, image_status::cancelled);
     EXPECT_FALSE(cache.snapshot().find(key)->pixels);
@@ -71,17 +85,25 @@ TEST_F(cache_test, FailureAndCancellationRetainAnExplicitPlaceholderState)
 /// @brief Old retained pixels prevent silent quota reuse; released identities never recur.
 TEST_F(cache_test, RetainedFramesEnforceAggregateAdmission)
 {
-    const auto first = cache.request({"pixel", 0, 4}, {16, 4});
-    const auto second = cache.request({"pixel", 0, 4}, {16, 4});
+    const auto admitted_first = cache.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_TRUE(admitted_first.has_value());
+    const auto first = *admitted_first.value_if();
+    const auto admitted_second = cache.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_TRUE(admitted_second.has_value());
+    const auto second = *admitted_second.value_if();
     settle(first);
     settle(second);
     auto old = cache.snapshot();
-    cache.release(first);
-    EXPECT_THROW(cache.request({"pixel", 0, 4}, {16, 4}), std::overflow_error);
+    ASSERT_TRUE(cache.release(first).has_value());
+    const auto denied = cache.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_NE(denied.error_if(), nullptr);
+    EXPECT_EQ(*denied.error_if(), image_cache_errc::byte_limit);
     old = {};
-    const auto next = cache.request({"pixel", 0, 4}, {16, 4});
+    const auto admitted_next = cache.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_TRUE(admitted_next.has_value());
+    const auto next = *admitted_next.value_if();
     EXPECT_GT(next, second);
-    EXPECT_THROW(cache.cancel(first), std::invalid_argument);
+    EXPECT_FALSE(cache.cancel(first).has_value());
 }
 
 class gated_decoder final : public renderer_content::image_decoder
@@ -90,14 +112,15 @@ class gated_decoder final : public renderer_content::image_decoder
     mutable std::binary_semaphore entered{0}; ///< Decode-entry signal.
     mutable std::binary_semaphore release{0}; ///< Controlled release, with a diagnostic timeout.
 
-    std::shared_ptr<const renderer_content::image_data>
-    decode(std::span<const std::uint8_t> bytes, renderer_content::image_limits limits,
-           std::shared_ptr<std::pmr::memory_resource> memory, std::stop_token stop) const override
+    renderer_content::decoded_image decode(std::span<const std::uint8_t> bytes,
+                                           const renderer_content::image_limits& limits,
+                                           std::shared_ptr<std::pmr::memory_resource> memory,
+                                           std::stop_token stop) const override
     {
         entered.release();
         if (!release.try_acquire_for(std::chrono::seconds{5}))
         {
-            throw std::runtime_error("decode gate timeout");
+            return renderer_content::decoded_image::failure(renderer_content::decode_errc::codec);
         }
 
         return pixel_decoder{}.decode(bytes, limits, std::move(memory), std::move(stop));
@@ -109,11 +132,15 @@ TEST_F(cache_test, CancellationRetainsReservationUntilAcceptedWorkDrains)
 {
     const auto decoder = std::make_shared<gated_decoder>();
     image_cache controlled{streamer, decoder, {2, 4}};
-    const auto key = controlled.request({"pixel", 0, 4}, {16, 4});
+    const auto admitted_key = controlled.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_TRUE(admitted_key.has_value());
+    const auto key = *admitted_key.value_if();
     ASSERT_TRUE(decoder->entered.try_acquire_for(std::chrono::seconds{5}));
-    controlled.release(key);
+    ASSERT_TRUE(controlled.release(key).has_value());
     EXPECT_EQ(controlled.statistics().reserved_bytes, 4);
-    EXPECT_THROW(controlled.request({"pixel", 0, 4}, {16, 4}), std::overflow_error);
+    const auto denied = controlled.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_NE(denied.error_if(), nullptr);
+    EXPECT_EQ(*denied.error_if(), image_cache_errc::byte_limit);
     decoder->release.release();
     workers.wait_idle();
     EXPECT_EQ(controlled.statistics().reserved_bytes, 0);
@@ -140,26 +167,31 @@ TEST_F(cache_test, DestructionCancelsWithoutBorrowingTheCacheFacade)
 /// @brief Configuration and key errors neither admit work nor modify owner-visible entries.
 TEST_F(cache_test, InvalidAdmissionLeavesTheCacheUnchanged)
 {
-    EXPECT_THROW((image_cache{streamer, {}}), std::invalid_argument);
-    EXPECT_THROW((image_cache{streamer, std::make_shared<pixel_decoder>(), {0, 4}}),
-                 std::invalid_argument);
-    EXPECT_THROW(cache.request({"pixel", 0, 4}, {0, 4}), std::invalid_argument);
-    EXPECT_THROW(cache.release(0), std::invalid_argument);
+    EXPECT_FALSE((image_cache{streamer, {}}.valid()));
+    EXPECT_FALSE((image_cache{streamer, std::make_shared<pixel_decoder>(), {0, 4}}.valid()));
+    EXPECT_FALSE(cache.request({"pixel", 0, 4}, {0, 4}).has_value());
+    EXPECT_FALSE(cache.release(0).has_value());
     EXPECT_EQ(cache.statistics().images, 0);
     EXPECT_EQ(cache.statistics().reserved_bytes, 0);
     EXPECT_TRUE(image_frame{}.entries().empty());
     EXPECT_EQ(image_frame{}.find(1), nullptr);
-    EXPECT_THROW(intrinsic_size({}, {-1, 0}), std::invalid_argument);
+    EXPECT_FALSE(intrinsic_size({}, {-1, 0}));
 }
 
 /// @brief Live-entry quotas are independent of decoded byte quotas and restored on release.
 TEST_F(cache_test, EntryQuotaIsExplicitAndReusableAfterRelease)
 {
     image_cache bounded{streamer, std::make_shared<pixel_decoder>(), {1, 8}};
-    const auto key = bounded.request({"pixel", 0, 4}, {16, 4});
-    EXPECT_THROW(bounded.request({"pixel", 0, 4}, {16, 4}), std::overflow_error);
-    bounded.release(key);
-    const auto next = bounded.request({"pixel", 0, 4}, {16, 4});
+    const auto admitted_key = bounded.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_TRUE(admitted_key.has_value());
+    const auto key = *admitted_key.value_if();
+    const auto denied = bounded.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_NE(denied.error_if(), nullptr);
+    EXPECT_EQ(*denied.error_if(), image_cache_errc::entry_limit);
+    ASSERT_TRUE(bounded.release(key).has_value());
+    const auto admitted_next = bounded.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_TRUE(admitted_next.has_value());
+    const auto next = *admitted_next.value_if();
     EXPECT_GT(next, key);
 }
 
@@ -169,9 +201,9 @@ TEST_F(cache_test, WorkerCannotPollTheCoordinatorCache)
     auto work = workers.dispatcher().run({"cache.worker-misuse"}, &cache,
                                          [](jobs::job_context&, image_cache*& target)
                                          {
-                                             EXPECT_THROW(target->poll(), std::logic_error);
+                                             EXPECT_FALSE(target->poll());
                                          });
-    work.wait();
+    ASSERT_TRUE(work.wait_result().has_value());
     EXPECT_EQ(cache.statistics().images, 0);
 }
 
@@ -207,7 +239,9 @@ TEST_F(cache_test, LastPixelDeallocationStillOwnsItsBudgetCharge)
 {
     auto memory = std::make_shared<observing_resource>();
     image_cache controlled{streamer, std::make_shared<pixel_decoder>(), {1, 4}, memory};
-    const auto key = controlled.request({"pixel", 0, 4}, {16, 4});
+    const auto admitted_key = controlled.request({"pixel", 0, 4}, {16, 4});
+    ASSERT_TRUE(admitted_key.has_value());
+    const auto key = *admitted_key.value_if();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
     while (std::chrono::steady_clock::now() < deadline)
     {
@@ -223,7 +257,7 @@ TEST_F(cache_test, LastPixelDeallocationStillOwnsItsBudgetCharge)
     workers.wait_idle();
     auto frame = controlled.snapshot();
     ASSERT_EQ(frame.find(key)->status, image_status::decoded);
-    controlled.release(key);
+    ASSERT_TRUE(controlled.release(key).has_value());
     std::size_t charge_at_free = 0;
     memory->on_pixel_release = [&]
     {

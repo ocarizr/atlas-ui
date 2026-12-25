@@ -13,12 +13,14 @@ inline constexpr std::size_t max_palette_bytes = 65536; ///< Independent source/
 parse_palette_xml(xml_source source, const diagnostics::services& sinks = {}); ///< sRGB hex input.
 [[nodiscard]] std::string
 write_palette_xml(const ui::palette& source); ///< Canonical sRGB8 authoring; rounds native colors.
-[[nodiscard]] ui::rgba parse_color(std::string_view value); ///< Hex sRGB8 to linear RGBA.
-[[nodiscard]] std::string format_color(ui::rgba value);     ///< Linear RGBA to nearest sRGB8 hex.
-[[nodiscard]] std::vector<std::byte>
-encode_palette(const ui::palette& source); ///< Lossless validated native/prepared definition.
+[[nodiscard]] std::optional<ui::rgba>
+parse_color(std::string_view value) noexcept;           ///< Hex sRGB8 to linear RGBA.
+[[nodiscard]] std::string format_color(ui::rgba value); ///< Linear RGBA to nearest sRGB8 hex.
+/// @brief Return no record when the prepared wire budget cannot hold the palette.
+[[nodiscard]] std::optional<std::vector<std::byte>> try_encode_palette(const ui::palette& source);
+/// @brief Reject corrupt wire records and malformed definitions without publishing a palette.
 [[nodiscard]] std::shared_ptr<const ui::palette>
-decode_palette(std::span<const std::byte> bytes); ///< Version, extent and checksum validation.
+try_decode_palette(std::span<const std::byte> bytes);
 
 /// @brief Retain the exact catalog generation until the owner commits the loaded palette.
 struct palette_asset
@@ -27,8 +29,10 @@ struct palette_asset
     std::shared_ptr<const ui::palette> value; ///< Fully validated, independent immutable candidate.
 };
 
-[[nodiscard]] palette_asset load_palette(assets::asset_ref source,
-                                         const construction& options); ///< Streamer-only read.
-void publish_palette(ui::palette_context& context, const palette_asset& candidate,
-                     const streaming::catalog_streamer& storage); ///< Reject stale publication.
+[[nodiscard]] std::optional<palette_asset>
+load_palette(assets::asset_ref source,
+             const construction& options); ///< Streamer-only read.
+[[nodiscard]] bool
+publish_palette(ui::palette_context& context, const palette_asset& candidate,
+                const streaming::catalog_streamer& storage); ///< Reject stale publication.
 } // namespace atlas::ui_content

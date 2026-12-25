@@ -2,6 +2,7 @@
 #include "../../libs/jobs/src/execution_context.hpp"
 #include "../../libs/jobs/src/scheduler_state.hpp"
 #include <array>
+#include <future>
 #include <gtest/gtest.h>
 
 namespace atlas::jobs::tests
@@ -22,14 +23,17 @@ TEST(context_ownership_tests, empty_guard_does_not_retain_registry_after_runtime
                 registry; ///< Observe optional storage lifetime.
         };
 
-        pool.dispatcher()
-            .run("empty", input{&escaped, &registry},
-                 [](job_context& context, input& result)
-                 {
-                     *result.registry = detail::current_scheduler->sanitizer;
-                     *result.guard = context.access(std::span<const memory_access>{});
-                 })
-            .wait();
+        EXPECT_TRUE(pool.dispatcher()
+                        .run("empty", input{&escaped, &registry},
+                             [](job_context& context, input& result)
+                             {
+                                 *result.registry = detail::current_scheduler->sanitizer;
+                                 auto access = context.try_access(std::span<const memory_access>{});
+                                 ASSERT_NE(access.value_if(), nullptr);
+                                 *result.guard = std::move(*access.value_if());
+                             })
+                        .wait_result()
+                        .has_value());
     }
     EXPECT_TRUE(registry.expired());
 }
@@ -44,18 +48,29 @@ TEST(context_ownership_tests, retained_context_is_rejected_inside_another_callba
                                        {
                                            target->emplace(context);
                                        });
-    first.wait();
-    pool.dispatcher()
-        .run("second", &saved,
-             [](job_context&, auto& target)
-             {
-                 EXPECT_THROW((void)target->value().stop_requested(), std::logic_error);
-                 EXPECT_THROW((void)target->value().priority(), std::logic_error);
-                 EXPECT_THROW((void)target->value().scratch(), std::logic_error);
-                 EXPECT_THROW((void)target->value().access(std::span<const memory_access>{}),
-                              std::logic_error);
-             })
-        .wait();
+    EXPECT_TRUE(first.wait_result().has_value());
+    EXPECT_TRUE(pool.dispatcher()
+                    .run("second", &saved,
+                         [](job_context&, auto& target)
+                         {
+                             if (!*target)
+                             {
+                                 ADD_FAILURE() << "First task failed to supply context";
+                                 return;
+                             }
+
+                             const auto& stale = **target;
+                             const auto cancellation = stale.cancellation();
+                             ASSERT_NE(cancellation.error_if(), nullptr);
+                             EXPECT_EQ(cancellation.error_if()->code, job_errc::wrong_thread);
+                             EXPECT_FALSE(stale.priority().has_value());
+                             EXPECT_EQ(stale.try_scratch(), nullptr);
+                             const auto access = stale.try_access(std::span<const memory_access>{});
+                             ASSERT_NE(access.error_if(), nullptr);
+                             EXPECT_EQ(access.error_if()->code, job_errc::wrong_thread);
+                         })
+                    .wait_result()
+                    .has_value());
 }
 
 /// @brief Both successful and failed parents retain inline scalar storage through descendant joins.
@@ -74,7 +89,7 @@ TEST_P(inline_parent_tests, inline_payload_address_survives_body_return_until_ch
     struct parent_input
     {
         int value; ///< Must remain at the same address through descendant completion.
-        bool fail; ///< Throw after child admission to exercise failure joins.
+        bool fail; ///< Fail after child admission to exercise failure joins.
         std::promise<int>* result; ///< Test-owned observation survives the root join.
     };
 
@@ -85,27 +100,32 @@ TEST_P(inline_parent_tests, inline_payload_address_survives_body_return_until_ch
         std::promise<int>* result; ///< Publish only after the parent body has closed.
     };
 
-    auto root =
-        pool.dispatcher().run("inline parent", parent_input{42, GetParam(), &result},
-                              [](job_context& context, parent_input& data)
-                              {
-                                  context.spawn("borrow", child_input{&data.value, data.result},
-                                                [](job_context&, child_input& input)
-                                                {
-                                                    input.result->set_value(*input.value);
-                                                });
-                                  if (data.fail)
-                                  {
-                                      throw std::runtime_error{"parent failure"};
-                                  }
-                              });
+    auto root = pool.dispatcher().run(
+        "inline parent", parent_input{42, GetParam(), &result},
+        [](job_context& context, parent_input& data) noexcept
+        {
+            auto admission = context
+                                 .try_spawn("borrow", child_input{&data.value, data.result},
+                                            [](job_context&, child_input& input)
+                                            {
+                                                input.result->set_value(*input.value);
+                                            })
+                                 .admission();
+            if (!admission.has_value())
+            {
+                return admission;
+            }
+
+            return data.fail ? job_result::failure(job_failure{job_errc::callback_failed})
+                             : job_result::success();
+        });
     if (GetParam())
     {
-        EXPECT_THROW(root.wait(), job_error);
+        EXPECT_FALSE(root.wait_result().has_value());
     }
     else
     {
-        root.wait();
+        EXPECT_TRUE(root.wait_result().has_value());
     }
 
     ASSERT_EQ(observed.wait_for(std::chrono::seconds{3}), std::future_status::ready);
@@ -125,13 +145,15 @@ TEST(context_ownership_tests, overaligned_input_remains_aligned_inside_the_callb
     };
 
     job_system pool{1};
-    pool.dispatcher()
-        .run("aligned", input{},
-             [](job_context&, input& data)
-             {
-                 EXPECT_EQ(reinterpret_cast<std::uintptr_t>(&data) % alignof(input), 0U);
-                 EXPECT_EQ(data.value, 42);
-             })
-        .wait();
+    EXPECT_TRUE(pool.dispatcher()
+                    .run("aligned", input{},
+                         [](job_context&, input& data)
+                         {
+                             EXPECT_EQ(reinterpret_cast<std::uintptr_t>(&data) % alignof(input),
+                                       0U);
+                             EXPECT_EQ(data.value, 42);
+                         })
+                    .wait_result()
+                    .has_value());
 }
 } // namespace atlas::jobs::tests

@@ -19,7 +19,7 @@ TEST(flow_persistence, OpensMissingSourceWithoutConsumingItsExistingRecovery)
     EXPECT_TRUE(owner.edit().current().graph.screens.empty());
     const auto checkpoint = files.files.at(recovery_path(path));
     EXPECT_FALSE(owner.save_if_resolved());
-    EXPECT_NO_THROW(owner.checkpoint());
+    EXPECT_TRUE(owner.checkpoint());
     EXPECT_EQ(files.files.at(recovery_path(path)), checkpoint);
     EXPECT_FALSE(files.files.contains(path));
     EXPECT_TRUE(owner.recover());
@@ -89,7 +89,7 @@ TEST(flow_persistence, restores_incomplete_checkpoint_without_overwriting_saved_
     disk.fail_write = true;
     const auto checkpoint = disk.files.at(recovery_path("settings.xml"));
     const auto revision = reopened.edit().revision();
-    EXPECT_THROW(reopened.save(), std::runtime_error);
+    EXPECT_FALSE(reopened.save());
     EXPECT_TRUE(reopened.edit().dirty());
     EXPECT_EQ(reopened.edit().revision(), revision);
     EXPECT_EQ(disk.files.at(recovery_path("settings.xml")), checkpoint);
@@ -124,10 +124,15 @@ TEST_P(checkpoint_conflict_test, preserves_recovery_and_history_on_rejected_chec
     {
         if (borrowed)
         {
-            (void)borrowed->undo();
+            const bool accepted = borrowed->undo();
+            EXPECT_FALSE(accepted);
+            if (!accepted)
+            {
+                return false;
+            }
         }
 
-        write(path, bytes);
+        return write(path, bytes);
     };
     const bool restore = GetParam();
     persistence file{"settings.xml", adapter, restore};
@@ -146,8 +151,8 @@ TEST_P(checkpoint_conflict_test, preserves_recovery_and_history_on_rejected_chec
         EXPECT_TRUE(file.recovery_pending());
     }
 
-    EXPECT_THROW(file.checkpoint(), std::logic_error);
-    EXPECT_THROW(file.close(false), std::logic_error);
+    EXPECT_FALSE(file.checkpoint());
+    EXPECT_FALSE(file.close(false));
     borrowed = nullptr;
     EXPECT_EQ(disk.files.at("settings.xml"), saved);
     EXPECT_EQ(disk.files.at(recovery_path("settings.xml")), old);
@@ -161,7 +166,7 @@ TEST_P(checkpoint_conflict_test, preserves_recovery_and_history_on_rejected_chec
     EXPECT_NE(disk.files.at(recovery_path("settings.xml")), old);
     file.close(true);
     EXPECT_FALSE(disk.files.contains(recovery_path("settings.xml")));
-    EXPECT_THROW((void)file.edit(), std::logic_error);
+    EXPECT_FALSE(file.edit().valid());
 }
 
 INSTANTIATE_TEST_SUITE_P(recovery, checkpoint_conflict_test, testing::Bool(),
@@ -176,11 +181,11 @@ TEST(flow_persistence, handles_malformed_source_and_failed_cleanup_without_data_
     memory_storage disk;
     disk.files["settings.xml"] = "<broken>";
     disk.files[recovery_path("settings.xml")] = write_xml(example());
-    EXPECT_THROW((persistence{"settings.xml", disk.adapter()}), std::invalid_argument);
+    EXPECT_FALSE((persistence{"settings.xml", disk.adapter()}).valid());
     persistence file{"settings.xml", disk.adapter(), true};
     EXPECT_TRUE(file.edit().dirty());
     disk.fail_remove = true;
-    EXPECT_THROW(file.save(), std::runtime_error);
+    EXPECT_FALSE(file.save());
     EXPECT_TRUE(file.edit().dirty());
     EXPECT_TRUE(disk.files.contains(recovery_path("settings.xml")));
     disk.fail_remove = false;
@@ -201,11 +206,11 @@ TEST(flow_persistence, interrupted_checkpoint_and_malformed_recovery_preserve_li
     file.edit().apply(std::move(edit));
     const auto revision = file.edit().revision();
     disk.fail_write = true;
-    EXPECT_THROW(file.checkpoint(), std::runtime_error);
+    EXPECT_FALSE(file.checkpoint());
     EXPECT_EQ(disk.files.at(recovery_path("settings.xml")), previous);
     disk.fail_write = false;
     disk.files[recovery_path("settings.xml")] = "<broken>";
-    EXPECT_THROW((void)file.recover(), std::invalid_argument);
+    EXPECT_FALSE(file.recover());
     EXPECT_EQ(file.edit().revision(), revision);
     EXPECT_EQ(file.edit().current().layout.front().label, "New label");
     file.discard_recovery();
@@ -222,9 +227,9 @@ TEST(flow_persistence, rejects_storage_callback_reentry)
     const auto write = storage.write;
     storage.write = [&](const std::filesystem::path& path, std::string_view bytes)
     {
-        EXPECT_THROW((void)active->edit(), std::logic_error);
-        EXPECT_THROW(active->close(true), std::logic_error);
-        write(path, bytes);
+        EXPECT_FALSE(active->edit().valid());
+        EXPECT_FALSE(active->close(true));
+        return write(path, bytes);
     };
     persistence file{"settings.xml", example(), storage};
     active = &file;

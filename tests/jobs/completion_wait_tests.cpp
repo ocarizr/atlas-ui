@@ -47,19 +47,21 @@ task_handle submit_result(const job_dispatcher& jobs, job_status outcome,
 
     auto source =
         jobs.run("publish", input{outcome, result, &gate, std::move(result->lifetime)},
-                 [](job_context&, input& data)
+                 [](job_context&, input& data) noexcept
                  {
                      data.gate->wait();
                      data.result->value = 42;
                      if (data.outcome == job_status::failed || data.outcome == job_status::skipped)
                      {
-                         throw std::runtime_error{"published failure"};
+                         return job_result::failure(job_failure{job_errc::callback_failed, 21});
                      }
 
                      if (data.outcome == job_status::cancelled)
                      {
-                         throw job_cancelled{};
+                         return job_result::failure(job_failure{job_errc::cancelled});
                      }
+
+                     return job_result::success();
                  });
     if (outcome == job_status::skipped)
     {
@@ -81,24 +83,37 @@ void expect_completion(const task_handle& handle, job_status outcome,
     {
         if (outcome == job_status::succeeded)
         {
-            EXPECT_NO_THROW(handle.wait());
+            EXPECT_TRUE(handle.wait_result().has_value());
         }
         else
         {
-            EXPECT_THROW(handle.wait(), job_error);
+            EXPECT_FALSE(handle.wait_result().has_value());
         }
 
         EXPECT_EQ(handle.status(), outcome);
         EXPECT_EQ(result.value, 42);
         EXPECT_TRUE(lifetime.expired());
-        EXPECT_GE(handle.timing().total.count(), 0);
+        if (const auto observed = handle.timing())
+        {
+            EXPECT_GE(observed->total.count(), 0);
+        }
+        else
+        {
+            ADD_FAILURE() << "Completed task has no timing";
+        }
+
         if (outcome == job_status::cancelled)
         {
-            EXPECT_THROW(std::rethrow_exception(handle.exception()), job_cancelled);
+            const auto handle_result = handle.outcome();
+            ASSERT_NE(handle_result.error_if(), nullptr);
+            EXPECT_EQ(handle_result.error_if()->code, job_errc::cancelled);
         }
         else if (outcome != job_status::succeeded)
         {
-            EXPECT_THROW(std::rethrow_exception(handle.exception()), std::runtime_error);
+            const auto handle_result = handle.outcome();
+            ASSERT_NE(handle_result.error_if(), nullptr);
+            EXPECT_EQ(handle_result.error_if()->code, job_errc::callback_failed);
+            EXPECT_EQ(handle_result.error_if()->detail, 21U);
         }
     }
 }

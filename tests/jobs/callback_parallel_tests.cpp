@@ -67,7 +67,7 @@ TEST_P(callback_parallel_tests, success_notifications_observe_every_completed_ch
             EXPECT_EQ(std::accumulate(data.values.begin(), data.values.end(), std::size_t{0}),
                       data.values.size());
         });
-    notification.wait();
+    EXPECT_TRUE(notification.wait_result().has_value());
 }
 
 INSTANTIATE_TEST_SUITE_P(boundaries, callback_parallel_tests,

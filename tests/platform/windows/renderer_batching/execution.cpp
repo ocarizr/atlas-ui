@@ -7,17 +7,26 @@
 namespace atlas::renderer::benchmarks
 {
 /// @brief Wait outside the measured CPU scope and reuse storage only after completion.
-study::measurement study::submit(const prepared_geometry& input, scenario shape, UINT count,
-                                 const std::stop_token& stop)
+study_result<study::measurement> study::submit(const prepared_geometry& input, scenario shape,
+                                               UINT count, const std::stop_token& stop)
 {
+    using sample = study_result<measurement>; ///< A completed command list with paired times.
     if (stop.stop_requested())
     {
-        throw std::runtime_error("batching study cancelled before recording");
+        return sample::failure(study_errc::cancelled);
     }
 
     const auto start = std::chrono::steady_clock::now();
-    check(allocator_->Reset(), "reset study allocator after completion");
-    check(commands_->Reset(allocator_.Get(), nullptr), "reset study list");
+    if (FAILED(allocator_->Reset()))
+    {
+        return sample::failure(study_errc::native_failure);
+    }
+
+    if (FAILED(commands_->Reset(allocator_.Get(), nullptr)))
+    {
+        return sample::failure(study_errc::native_failure);
+    }
+
     const auto color = colors_->GetCPUDescriptorHandleForHeapStart();
     const auto depth = depths_->GetCPUDescriptorHandleForHeapStart();
     commands_->OMSetRenderTargets(1, &color, FALSE, shape.depth ? &depth : nullptr);
@@ -33,28 +42,48 @@ study::measurement study::submit(const prepared_geometry& input, scenario shape,
     commands_->EndQuery(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
     commands_->ResolveQueryData(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2,
                                 timestamps_->GetResource(), 0);
-    check(commands_->Close(), "close study list");
+    if (FAILED(commands_->Close()))
+    {
+        return sample::failure(study_errc::native_failure);
+    }
+
     ID3D12CommandList* lists[]{commands_.Get()};
     device_->queue->ExecuteCommandLists(1, lists);
     ++submissions_;
-    const auto fence = device_->signal();
+    const auto fence = device_->try_signal();
+    if (!fence.has_value())
+    {
+        device_->drain_noexcept();
+        return sample::failure(study_errc::native_failure);
+    }
+
     const double cpu =
         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
-    device_->wait(fence);
+    if (!device_->try_wait(*fence.value_if()).has_value())
+    {
+        device_->drain_noexcept();
+        return sample::failure(study_errc::native_failure);
+    }
+
     const D3D12_RANGE range{0, 2 * sizeof(UINT64)};
     void* mapped = nullptr;
-    check(timestamps_->GetResource()->Map(0, &range, &mapped), "map completed study timestamps");
+    if (FAILED(timestamps_->GetResource()->Map(0, &range, &mapped)))
+    {
+        return sample::failure(study_errc::native_failure);
+    }
+
     std::array<UINT64, 2> ticks{};
     std::memcpy(ticks.data(), mapped, sizeof(ticks));
     const D3D12_RANGE empty{0, 0};
     timestamps_->GetResource()->Unmap(0, &empty);
     if (ticks[1] < ticks[0] || frequency_ == 0)
     {
-        throw std::runtime_error("invalid study GPU timestamps");
+        return sample::failure(study_errc::timestamp);
     }
 
-    return {cpu, static_cast<double>(ticks[1] - ticks[0]) * 1e6 / static_cast<double>(frequency_),
-            draws};
+    return sample::success(measurement{
+        cpu, static_cast<double>(ticks[1] - ticks[0]) * 1e6 / static_cast<double>(frequency_),
+        draws});
 }
 
 /// @brief Emit contiguous state runs without sorting or crossing resource/clip boundaries.

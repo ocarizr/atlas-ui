@@ -1,6 +1,7 @@
 /** @file @brief Intersect authored selections and commit a parsed draft in one revision. */
 #include "designer_authoring.hpp"
 #include "designer_inspector_fields.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 
 namespace atlas::editor
@@ -48,7 +49,8 @@ std::vector<field> common_fields(const document_session& session, std::string_vi
 } // namespace designer_inspector
 
 /// @brief Bind a draft to the current primary selection and revision.
-void designer_authoring::begin_field(const document_session& session, std::string_view name)
+void designer_authoring::begin_field(const document_session& session, std::string_view name,
+                                     std::string& status)
 {
     if (const auto property = bindable(name);
         property && bound(designer_inspector::selected_element(session), *property))
@@ -60,7 +62,11 @@ void designer_authoring::begin_field(const document_session& session, std::strin
     if (const auto found = std::ranges::find(fields, name, &designer_inspector::field::name);
         found != fields.end())
     {
-        draft_.begin(found->mixed ? "" : found->value);
+        if (!admit_field(draft_.begin(found->mixed ? "" : found->value), status))
+        {
+            return;
+        }
+
         editing_ = name;
         edit_target_ = session.selected();
         edit_revision_ = session.revision_id();

@@ -4,7 +4,6 @@
  */
 #pragma once
 #include <atlas/mvvm_content/detail/prepared_binary.hpp>
-#include <stdexcept>
 
 namespace atlas::mvvm_content::detail
 {
@@ -26,19 +25,6 @@ using prepared_bytes = result<std::vector<std::byte>, prepared_error>; ///< Comp
 
 /// @brief Refuse to publish an incomplete archive or one exceeding the total byte budget.
 prepared_bytes try_seal_prepared(binary<false>& payload, signature magic, std::uint16_t version);
-
-/// @brief Preserve the vector-returning encoder contract for established callers.
-inline std::vector<std::byte> seal_prepared(binary<false>& payload, signature magic,
-                                            std::uint16_t version)
-{
-    auto sealed = try_seal_prepared(payload, magic, version);
-    if (!sealed.has_value())
-    {
-        throw std::length_error("Prepared content exceeds its byte budget");
-    }
-
-    return std::move(*sealed.value_if());
-}
 
 /// @brief Require a complete matching, intact envelope before interpreting its byte payload.
 inline prepared_payload open_prepared(std::span<const std::byte> bytes, signature magic,

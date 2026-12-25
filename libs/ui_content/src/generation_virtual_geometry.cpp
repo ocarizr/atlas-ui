@@ -14,7 +14,7 @@ make_generation_virtual(const mvvm::schema& schema, mvvm::collection_handle coll
 {
     if (!policy.virtualization)
     {
-        throw std::invalid_argument("missing virtual generation policy");
+        return {};
     }
 
     const auto& options = *policy.virtualization;
@@ -25,7 +25,7 @@ make_generation_virtual(const mvvm::schema& schema, mvvm::collection_handle coll
         (policy.empty == empty_cell_policy::explicit_cells && options.height == 0 &&
          options.empty_height <= 0))
     {
-        throw std::invalid_argument("invalid exact virtual generation extent contract");
+        return {};
     }
 
     auto result = std::make_shared<generation_virtual_state>();
@@ -35,7 +35,7 @@ make_generation_virtual(const mvvm::schema& schema, mvvm::collection_handle coll
         const auto type = schema.item_type(field);
         if (type != mvvm::value_type::integer && type != mvvm::value_type::number)
         {
-            throw std::invalid_argument("virtual generation height field must be numeric");
+            return {};
         }
 
         result->height_field = field;
@@ -79,7 +79,7 @@ geometry(const generation_candidate& candidate,
 
     if (!candidate.host.policy.virtualization)
     {
-        throw std::logic_error("missing virtual geometry policy");
+        return {};
     }
 
     const auto& options = *candidate.host.policy.virtualization;
@@ -98,16 +98,29 @@ geometry(const generation_candidate& candidate,
         auto height = empty_height;
         if (i < candidate.source.size())
         {
-            height = state.height_field
-                         ? std::get<float>(ui_mvvm::convert_property(
-                               candidate.source.read(candidate.source.item(i), *state.height_field),
-                               ui::property::height))
-                         : options.height;
+            height = options.height;
+            if (state.height_field)
+            {
+                const auto* value =
+                    candidate.source.read(candidate.source.item(i), *state.height_field);
+                if (!value)
+                {
+                    return {};
+                }
+
+                const auto converted = ui_mvvm::convert_property(*value, ui::property::height);
+                if (!converted || !std::holds_alternative<float>(*converted))
+                {
+                    return {};
+                }
+
+                height = std::get<float>(*converted);
+            }
         }
 
         if (!(height > 0))
         {
-            throw std::invalid_argument("virtual generation cell height must be positive");
+            return {};
         }
 
         descriptions.push_back({i + 1, height, 0});
@@ -176,7 +189,7 @@ void focus(generation_candidate& candidate)
 } // namespace
 
 /// @brief Compute a complete immutable geometry index and only a bounded realized range.
-void prepare_generation_window(generation_candidate& candidate, const ui::element_tree& tree,
+bool prepare_generation_window(generation_candidate& candidate, const ui::element_tree& tree,
                                const generation_limits& limits,
                                const std::shared_ptr<std::pmr::memory_resource>& memory)
 {
@@ -184,13 +197,13 @@ void prepare_generation_window(generation_candidate& candidate, const ui::elemen
     if (!candidate.host.virtualized)
     {
         candidate.range = {0, candidate.logical};
-        return;
+        return true;
     }
 
     const auto& state = *candidate.host.virtualized;
     if (!candidate.host.policy.virtualization)
     {
-        throw std::logic_error("missing virtual geometry policy");
+        return false;
     }
 
     const auto& options = *candidate.host.policy.virtualization;
@@ -198,10 +211,15 @@ void prepare_generation_window(generation_candidate& candidate, const ui::elemen
     const auto* scroll = std::get_if<ui::scroll_layout>(&panel);
     if (!scroll || !scroll->vertical || scroll->horizontal)
     {
-        throw std::invalid_argument("virtual generation requires a vertical-only scroll host");
+        return false;
     }
 
     candidate.geometry = geometry(candidate, memory);
+    if (!candidate.geometry || !candidate.geometry->valid())
+    {
+        return false;
+    }
+
     const auto height = state.requested_height;
     const auto range = std::max(0.f, candidate.geometry->extent() - height);
     auto position = anchored_offset(candidate, scroll->offset.y, range);
@@ -222,5 +240,6 @@ void prepare_generation_window(generation_candidate& candidate, const ui::elemen
     candidate.offset = std::clamp(position, 0.f, range);
     candidate.range = ui::visible_vertical_range(*candidate.geometry, candidate.offset, height,
                                                  options.overscan, limits.max_cells);
+    return static_cast<bool>(candidate.range.status);
 }
 } // namespace atlas::ui_content::detail

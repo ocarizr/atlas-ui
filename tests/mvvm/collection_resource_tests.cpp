@@ -9,36 +9,21 @@ namespace atlas::mvvm::tests
 {
 namespace
 {
-/// @brief Deterministically fail the next allocation after a bounded allowance.
-class failing_resource final : public std::pmr::memory_resource
+/// @brief Refuse successive logical reservations while measuring actual PMR lifetime.
+struct storage_budget
 {
-  public:
-    benchmarks::counting_resource upstream; ///< Actual PMR storage census.
-    std::size_t remaining =
-        std::numeric_limits<std::size_t>::max(); ///< Allowed successful allocations.
-  private:
-    /// @brief Fail at each distinct candidate allocation point.
-    void* do_allocate(std::size_t bytes, std::size_t alignment) override
+    std::size_t remaining = std::numeric_limits<std::size_t>::max(); ///< Admitted requests left.
+
+    /// @brief Reject a reservation before granting new capacity.
+    bool admit(std::size_t)
     {
         if (!remaining)
         {
-            throw std::bad_alloc();
+            return false;
         }
 
         --remaining;
-        return upstream.allocate(bytes, alignment);
-    }
-
-    /// @brief Return rejected candidate allocations to the counted resource.
-    void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override
-    {
-        upstream.deallocate(pointer, bytes, alignment);
-    }
-
-    /// @brief Allocation ownership is defined by resource identity.
-    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
-    {
-        return this == &other;
+        return true;
     }
 };
 
@@ -52,8 +37,8 @@ definition data()
 }
 } // namespace
 
-/// @brief Each candidate PMR allocation can fail without leaking or disturbing earlier work.
-TEST(mvvm_collection_resources, EveryPmrAdmissionAllocationFailurePreservesStateAndPriorQueue)
+/// @brief Each candidate reservation can fail without leaking or disturbing earlier work.
+TEST(mvvm_collection_resources, RejectedReservationsPreserveStateAndPriorQueue)
 {
     const auto schema = compile(data());
     const auto slot = schema.collection("items");
@@ -62,34 +47,40 @@ TEST(mvvm_collection_resources, EveryPmrAdmissionAllocationFailurePreservesState
     bool succeeded = false;
     for (std::size_t allowance = 0; allowance < 64; ++allowance)
     {
-        auto memory = std::make_shared<failing_resource>();
+        auto memory = std::make_shared<benchmarks::counting_resource>();
+        storage_budget budget;
         {
-            view_model model{schema, {}, memory};
+            view_model model{schema,
+                             {.admit_storage =
+                                  [&budget](std::size_t bytes)
+                              {
+                                  return budget.admit(bytes);
+                              }},
+                             memory};
             const auto item = model.capture(slot).item(0);
             model.begin_frame(1);
             const std::vector earlier{collection_edit::set(item, title, std::string{"earlier"})};
             model.submit(slot, earlier);
-            const auto baseline = memory->upstream.live_bytes;
-            memory->remaining = allowance;
+            const auto baseline = memory->live_bytes;
+            budget.remaining = allowance;
             const std::vector edits{collection_edit::insert(1, {2, {std::string(256, 'x')}}),
                                     collection_edit::set(item, title, std::string{"changed"})};
-            try
+            if (model.submit(slot, edits))
             {
-                model.submit(slot, edits);
                 succeeded = true;
                 model.reset();
             }
-            catch (const std::bad_alloc&)
+            else
             {
                 ++failures;
                 EXPECT_EQ(model.inspect().commands, 1);
-                EXPECT_EQ(memory->upstream.live_bytes, baseline);
+                EXPECT_EQ(memory->live_bytes, baseline);
                 model.flush();
                 EXPECT_EQ(model.capture(slot).text(item, title), "earlier");
                 EXPECT_EQ(model.capture(slot).size(), 1);
             }
         }
-        EXPECT_EQ(memory->upstream.live_bytes, 0);
+        EXPECT_EQ(memory->live_bytes, 0);
         if (succeeded)
         {
             break;
@@ -108,20 +99,28 @@ TEST(mvvm_collection_resources, InitialSnapshotConstructionFailuresDoNotLeak)
     std::size_t failures = 0;
     for (std::size_t allowance = 0; allowance < 128; ++allowance)
     {
-        auto memory = std::make_shared<failing_resource>();
-        memory->remaining = allowance;
-        try
+        auto memory = std::make_shared<benchmarks::counting_resource>();
+        storage_budget budget;
+        budget.remaining = allowance;
         {
-            view_model model{schema, {}, memory};
-            EXPECT_EQ(model.capture(schema.collection("items")).size(), 1);
-            succeeded = true;
+            view_model model{schema,
+                             {.admit_storage =
+                                  [&budget](std::size_t bytes)
+                              {
+                                  return budget.admit(bytes);
+                              }},
+                             memory};
+            if (model.valid())
+            {
+                EXPECT_EQ(model.capture(schema.collection("items")).size(), 1);
+                succeeded = true;
+            }
+            else
+            {
+                ++failures;
+            }
         }
-        catch (const std::bad_alloc&)
-        {
-            ++failures;
-        }
-
-        EXPECT_EQ(memory->upstream.live_bytes, 0);
+        EXPECT_EQ(memory->live_bytes, 0);
         if (succeeded)
         {
             break;
@@ -159,14 +158,14 @@ TEST(mvvm_collection_resources, FrameAndSnapshotBoundsRejectWithoutSideEffects)
     const auto item = model.capture(slot).item(0);
     model.begin_frame(1);
     const std::vector insert{collection_edit::insert(1, {2, {std::string{"x"}}})};
-    EXPECT_THROW(model.submit(slot, insert), std::overflow_error);
+    EXPECT_FALSE(model.submit(slot, insert));
     const std::vector long_text{collection_edit::set(item, title, std::string{"long"})};
-    EXPECT_THROW(model.submit(slot, long_text), std::overflow_error);
+    EXPECT_FALSE(model.submit(slot, long_text));
     const std::vector many{collection_edit::remove(item), collection_edit::remove(item)};
-    EXPECT_THROW(model.submit(slot, many), std::overflow_error);
+    EXPECT_FALSE(model.submit(slot, many));
     const std::vector valid{collection_edit::set(item, title, std::string{"new"})};
     model.submit(slot, valid);
-    EXPECT_THROW(model.submit(slot, valid), std::overflow_error);
+    EXPECT_FALSE(model.submit(slot, valid));
     EXPECT_EQ(model.inspect().commands, 1);
     model.flush();
     EXPECT_EQ(model.capture(slot).text(item, title), "new");
@@ -175,7 +174,7 @@ TEST(mvvm_collection_resources, FrameAndSnapshotBoundsRejectWithoutSideEffects)
     const auto own_item = no_arguments.capture(slot).item(0);
     const std::vector excessive{collection_edit::set(own_item, title, std::string{"a"}),
                                 collection_edit::set(own_item, title, std::string{"b"})};
-    EXPECT_THROW(no_arguments.submit(slot, excessive), std::overflow_error);
+    EXPECT_FALSE(no_arguments.submit(slot, excessive));
     EXPECT_EQ(no_arguments.inspect().commands, 0);
 }
 } // namespace atlas::mvvm::tests

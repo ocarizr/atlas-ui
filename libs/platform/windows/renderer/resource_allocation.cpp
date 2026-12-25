@@ -31,7 +31,7 @@ DXGI_FORMAT native_format(texture_format format)
         case texture_format::d32_float:
             return DXGI_FORMAT_D32_FLOAT;
         default:
-            throw std::invalid_argument("expected an explicit native texture format");
+            return DXGI_FORMAT_UNKNOWN;
     }
 }
 
@@ -63,12 +63,21 @@ native_resources::native_resources(std::shared_ptr<native_device> device, resour
 {
     pending.reserve(limits.max_transfers);
     reusable.reserve(limits.max_transfers);
+}
+
+/// @brief Create the shader heap before allowing registry allocation.
+bool native_resources::initialize()
+{
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     heap.NumDescriptors = limits.max_descriptors;
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-    check(context->gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&descriptors)),
-          "create shader descriptor heap");
+    if (FAILED(context->gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&descriptors))))
+    {
+        return false;
+    }
+
+    return true;
 }
 
 /// @brief Create a D3D12MA-owned allocation without a redundant resource reference.
@@ -76,13 +85,20 @@ com_ptr<D3D12MA::Allocation> native_resources::allocate(const D3D12_RESOURCE_DES
                                                         D3D12_HEAP_TYPE heap,
                                                         D3D12_RESOURCE_STATES state) const
 {
-    context->ensure_healthy("allocate GPU resource");
+    if (context->health().lost())
+    {
+        return {};
+    }
+
     D3D12MA::ALLOCATION_DESC policy{};
     policy.HeapType = heap;
     com_ptr<D3D12MA::Allocation> result;
-    check(context->allocations->CreateResource(&policy, &description, state, nullptr, &result,
-                                               IID_NULL, nullptr),
-          "allocate GPU resource");
+    if (FAILED(context->allocations->CreateResource(&policy, &description, state, nullptr, &result,
+                                                    IID_NULL, nullptr)))
+    {
+        return {};
+    }
+
     return result;
 }
 
@@ -107,6 +123,11 @@ std::shared_ptr<gpu_resource> native_resources::create(buffer_description descri
     result->description = buffer_desc(description.size);
     result->allocation =
         allocate(result->description, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!result->allocation)
+    {
+        return {};
+    }
+
     return result;
 }
 
@@ -117,13 +138,22 @@ std::shared_ptr<gpu_resource> native_resources::create(texture_description descr
     result->description = texture_desc(description);
     result->allocation =
         allocate(result->description, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!result->allocation)
+    {
+        return {};
+    }
+
     return result;
 }
 
 /// @brief Write the texture SRV into a previously reserved native descriptor slot.
-void native_resources::view(const std::shared_ptr<gpu_resource>& resource, std::uint32_t index)
+bool native_resources::view(const std::shared_ptr<gpu_resource>& resource, std::uint32_t index)
 {
-    context->ensure_healthy("create GPU descriptor");
+    if (context->health().lost())
+    {
+        return false;
+    }
+
     const auto native = std::static_pointer_cast<native_resource>(resource);
     D3D12_SHADER_RESOURCE_VIEW_DESC view{};
     view.Format = native->description.Format;
@@ -134,20 +164,26 @@ void native_resources::view(const std::shared_ptr<gpu_resource>& resource, std::
     handle.ptr += static_cast<SIZE_T>(index) * context->gpu->GetDescriptorHandleIncrementSize(
                                                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     context->gpu->CreateShaderResourceView(native->get(), &view, handle);
+    return true;
 }
 
 /// @brief Observe queue completion and reject device-removal sentinels.
-std::uint64_t native_resources::completed() const
+resource_result<std::uint64_t> native_resources::completed() const
 {
-    context->ensure_healthy("observe resource completion");
+    using observation =
+        resource_result<std::uint64_t>; ///< A real queue point or explicit device loss.
+    if (context->health().lost())
+    {
+        return observation::failure(resource_errc::device_lost);
+    }
+
     const auto value = context->fence->GetCompletedValue();
     if (value == UINT64_MAX)
     {
-        check(context->gpu->GetDeviceRemovedReason(), "resource device removed");
-        throw std::runtime_error("invalid GPU completion value");
+        return observation::failure(resource_errc::device_lost);
     }
 
-    return value;
+    return observation::success(value);
 }
 
 /// @brief Reclaim completed staging and retired slots without blocking for GPU completion.
@@ -188,7 +224,13 @@ resource_statistics native_resources::statistics() const
 std::shared_ptr<resource_backend>
 make_resource_backend(const std::shared_ptr<device_backend>& device, resource_limits limits)
 {
-    return std::make_shared<native_resources>(std::static_pointer_cast<native_device>(device),
-                                              limits);
+    auto backend =
+        std::make_shared<native_resources>(std::static_pointer_cast<native_device>(device), limits);
+    if (!backend->initialize())
+    {
+        return {};
+    }
+
+    return backend;
 }
 } // namespace atlas::renderer::detail

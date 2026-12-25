@@ -2,6 +2,7 @@
 #pragma once
 #include "lua_diagnostics_state.hpp"
 #include "protected_operation.hpp"
+#include <array>
 #include <atlas/scripting/session.hpp>
 #include <functional>
 #include <lauxlib.h>
@@ -15,7 +16,7 @@ namespace atlas::scripting::detail
 struct callable_registration; ///< Bounded descriptor collector for registry module loading.
 struct call_scope;            ///< Borrowed native capability for one registered invocation.
 /// @brief Apply the same bounded execution policy to standalone and domain interpreters.
-void validate_limits(session_limits limits);
+bool validate_limits(const session_limits& limits);
 
 /// @brief Guard all public operations and synchronous diagnostic callbacks against VM reentry.
 struct busy_guard
@@ -30,7 +31,7 @@ struct busy_guard
     ~busy_guard()
     {
         flag = false;
-    } ///< Restore even after native/Lua exceptions.
+    } ///< Restore on success or rejection.
 };
 
 /// @brief One retained request and result, ordered by submission rather than worker arrival.
@@ -65,7 +66,11 @@ class mailbox
 };
 
 /// @brief Validate bounded scalar protocols independently of Lua and native model publication.
-void validate_values(std::span<const mvvm::value> values, std::size_t max_text);
+std::optional<completion_error> check_payload(std::uint8_t count,
+                                              std::span<const mvvm::value> values,
+                                              std::size_t max_text) noexcept;
+/// @brief Enforce the complete bounded scalar protocol.
+bool validate_values(std::span<const mvvm::value> values, std::size_t max_text);
 std::size_t
 payload_bytes(std::span<const mvvm::value> values); ///< Owned scalar/text transport size.
 
@@ -73,6 +78,7 @@ payload_bytes(std::span<const mvvm::value> values); ///< Owned scalar/text trans
 struct lua_memory
 {
     std::shared_ptr<std::pmr::memory_resource> resource; ///< Outlives lua_close.
+    std::function<bool(std::size_t)> admit{};            ///< External project budget gate.
     std::size_t used = 0, peak = 0, limit = 0; ///< Requested live bytes, not resident memory.
 };
 
@@ -105,11 +111,12 @@ struct execution_bindings
     std::shared_ptr<callable_registration>
         registry{}; ///< Present only for isolated callable modules.
     std::function<module_source(std::string_view)> source; ///< Snapshot-scoped catalog lookup.
-    std::function<service_result(std::string_view, std::span<const mvvm::value>)>
+    std::function<script_result<std::vector<mvvm::value>>(std::string_view,
+                                                          std::span<const mvvm::value>)>
         service; ///< Validated synchronous project service.
 };
 
-/// @brief One protected interpreter; C++ Lua linkage provides RAII-safe exception unwinding.
+/// @brief One protected interpreter with explicit native failure reporting.
 class lua_vm
 {
   public:
@@ -124,10 +131,11 @@ class lua_vm
     lua_vm& operator=(const lua_vm&) = delete; ///< One serial owner.
     void load(std::string_view text, std::string_view source_name,
               failure_slot failure = nullptr); ///< Named protected text load.
-    void attach(debugger_options&& options);   ///< Protected private debugger environment.
-    void detach() noexcept;                    ///< Retire transport and Lua hook references.
-    bool debugging() const noexcept;           ///< Whether development timing labels are required.
-    int hook_mask() const noexcept; ///< Union of quota and optional debugger subscriptions.
+    script_result<void>
+    attach(debugger_options&& options) noexcept; ///< Protected private debugger environment.
+    void detach() noexcept;                      ///< Retire transport and Lua hook references.
+    bool debugging() const noexcept; ///< Whether development timing labels are required.
+    int hook_mask() const noexcept;  ///< Union of quota and optional debugger subscriptions.
     static int debug_native(lua_State* state); ///< Development transport/hook bridge.
     void debug_event(lua_Debug* event); ///< Multiplex LuaPanda notifications with owned quotas.
     /// @brief Protected invocation with per-call demand and result staging.
@@ -140,7 +148,8 @@ class lua_vm
     static void* allocate(void* context, void* pointer, std::size_t old_size,
                           std::size_t new_size) noexcept; ///< PMR failures become Lua OOM.
     void push(const mvvm::value& data);                   ///< Exact scalar conversion to Lua.
-    mvvm::value read(int index); ///< Reject nil/tables and preserve integer versus number type.
+    std::optional<mvvm::value>
+    read(int index); ///< Reject nil/tables and preserve integer versus number type.
     std::shared_ptr<mvvm::view_model> model; ///< Retained independent source of truth.
     session_limits limits;                   ///< Immutable checked policies.
     std::shared_ptr<lua_host> host; ///< Retain the single domain interpreter or standalone host.
@@ -152,11 +161,10 @@ class lua_vm
     std::vector<pending_work>&
         requests; ///< Shared requests transferred before another instance executes.
     std::vector<listener_change>& listeners; ///< Shared edits transferred into the instance queue.
-    std::uint64_t listener_sequence = 0; ///< Caller-supplied committed observer identity counter.
-    std::exception_ptr host_error;  ///< Only legacy calls retain a binding exception for rethrow.
-    std::uint64_t next_request = 0; ///< Committed request identity before this call.
-    std::uint32_t remaining = 0;    ///< Per-call instruction budget.
-    std::size_t staged_text = 0;    ///< Aggregate command/request text in the current call.
+    std::uint64_t listener_sequence = 0;  ///< Caller-supplied committed observer identity counter.
+    std::uint64_t next_request = 0;       ///< Committed request identity before this call.
+    std::uint32_t remaining = 0;          ///< Per-call instruction budget.
+    std::size_t staged_text = 0;          ///< Aggregate command/request text in the current call.
     call_scope* callable_scope = nullptr; ///< Nonnull only inside a registered invocation.
     bool loading = false;                 ///< Initialization cannot produce commands/work.
     bool privileged = false; ///< Only trusted debugger initialization bypasses script quotas.
@@ -165,7 +173,6 @@ class lua_vm
     std::unique_ptr<authored_diagnostics> authored; ///< Allocated only for opted-in scripts.
   private:
     std::optional<script_failure> fault; ///< Sticky callback or quota failure for this entry.
-    bool checked_ = false;               ///< Checked operations never retain C++ exceptions.
     /// @brief Run the callback to completion before raising a protected Lua error.
     static int invoke_callback(lua_State* state, int (*callback)(lua_vm&), const char* message);
     /// @brief Read the selector installed with this native closure.
@@ -189,7 +196,7 @@ class lua_vm
     int modules_ = LUA_NOREF;          ///< Private per-instance catalog module cache.
     std::vector<std::string> imports_; ///< Bounded dependency stack for cycle detection.
     void initialize_callables(); ///< Install registration tables without model/service access.
-    void
+    bool
     push_callable_context(); ///< Inject scoped model/read/work capabilities as the first argument.
     static int callable_native(lua_State* state); ///< Protected descriptor/context bridge.
     int
@@ -207,12 +214,15 @@ class lua_vm
     void release_environment() noexcept;            ///< Retire this instance's registry roots.
     void
     open_restricted_libraries(); ///< Private standard libraries without forbidden capabilities.
-    int invoke_native(int code); ///< May throw native or Lua exceptions inside a protected call.
-    int resolve_name(int code);  ///< Resolve one authored name into a namespace-tagged slot.
+    bool read_arguments(std::vector<mvvm::value>& values); ///< Decode the scalar suffix after the
+                                                           ///< native operation name or slot.
+    int reject(std::string_view reason); ///< Reject after releasing native scratch.
+    int invoke_native(int code);         ///< Return accepted Lua result count or negative failure.
+    int resolve_name(int code); ///< Resolve one authored name into a namespace-tagged slot.
     int request_work(std::vector<mvvm::value> arguments); ///< Stage a bounded native operation.
     int stage_listener(
         bool remove); ///< Validate and stage subscribe/unsubscribe without model mutation.
-    int execute();    ///< Protected trampoline body with native exception preservation.
+    int execute();    ///< Protected trampoline retaining the first native failure.
     void protect(failure_slot failure = nullptr); ///< Restore stack and report the first cause.
     int initialize_debugger();     ///< Private debugger globals and protocol startup.
     int debug_operation(int code); ///< Protected native debugger operation.
@@ -258,10 +268,10 @@ class session::impl : public std::enable_shared_from_this<session::impl>
     bool busy = false, closed = false,
          delivering = false; ///< Reentry and terminal lifecycle guards.
     const std::thread::id owner = std::this_thread::get_id(); ///< Immutable thread affinity.
-    void check() const; ///< Reject foreign/reentrant/closed calls before mutable access.
-    void detach();      ///< Remove model subscriptions without executing scripts.
-    void fail();        ///< Latch failure and request native-work cancellation.
-    void admit();       ///< Publish validated producer demands and deferred listener edits.
+    bool available() const noexcept; ///< Only the idle owner may access the VM.
+    void detach();                   ///< Remove model subscriptions without executing scripts.
+    void fail();                     ///< Latch failure and request native-work cancellation.
+    bool admit(); ///< Publish validated producer demands and deferred listener edits.
     /// @brief Guard dispatch and commit the successful producer batch.
     std::vector<mvvm::value> call(std::string_view name, std::span<const mvvm::value> args,
                                   std::uint64_t native_request = 0,
@@ -273,6 +283,6 @@ class session::impl : public std::enable_shared_from_this<session::impl>
           std::string_view handler, std::uint64_t reserved_token = 0,
           std::shared_ptr<mvvm::view_model> source = {},
           bool authored = false); ///< Resolve and retain a weak VM observer.
-    void synchronize_listeners(); ///< Commit a bounded batch outside every model flush.
+    bool synchronize_listeners(); ///< Commit a bounded batch outside every model flush.
 };
 } // namespace atlas::scripting

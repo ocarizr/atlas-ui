@@ -14,6 +14,7 @@
 #include <concepts>
 #include <functional>
 #include <initializer_list>
+#include <optional>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -64,23 +65,10 @@ struct range_access
 {
     /// @brief Borrow immutable labels while the active callback and its descendants live.
     static std::pair<std::string_view, std::string_view> label(const job_context& context);
-    /// @brief Prepare/publish at most eight ready children, joining every admitted prefix.
-    static void submit(const job_context& context, std::span<ready_task> requests);
+    /// @brief Prepare children in bounded groups with a synchronously borrowed producer.
+    [[nodiscard]] static job_result submit(const job_context& context, std::size_t count,
+                                           const std::function<ready_task()>& next);
 };
-
-/// @brief Reject null callback pointers before any work is admitted.
-///
-/// @param function Capture-free callback invoked with an executor-created context.
-template <typename Function> void require_function(const Function& function)
-{
-    if constexpr (std::is_pointer_v<Function>)
-    {
-        if (!function)
-        {
-            throw std::invalid_argument{"A job function must not be null"};
-        }
-    }
-}
 
 /// @brief Retain explicit input with its capture-free function until scoped execution cleanup.
 ///
@@ -89,7 +77,10 @@ template <typename Function> void require_function(const Function& function)
 /// @param function Capture-free callback invoked with an executor-created context.
 template <typename Data, typename Function> task_body bind_job(Data data, Function function)
 {
-    require_function(function);
+    if (!supplied(function))
+    {
+        return {};
+    }
 
     // Borrowed/scalar payloads need no separately shared stable storage. Keep
     // nontrivial ownership and large/overaligned data on the existing path.
@@ -132,7 +123,11 @@ template <typename Data, typename Function> task_body bind_job(Data data, Functi
 /// @param function Capture-free callback invoked with an executor-created context.
 template <context_function Function> task_body bind_context(Function function)
 {
-    require_function(function);
+    if (!supplied(function))
+    {
+        return {};
+    }
+
     return [function = std::move(function)](job_context& context) mutable
     {
         return invoke_job(function, context);
@@ -141,7 +136,7 @@ template <context_function Function> task_body bind_context(Function function)
 } // namespace detail
 
 /// A non-owning client of the application's one worker pool. Obtain by injection.
-/// Submission methods share the pool's record budget and throw job_capacity_exceeded when
+/// Submission methods share the pool's record budget and report capacity_exceeded when
 /// a complete request does not fit. Rejected input is released without publishing work.
 /// Completed result handles and dependency markers can continue to consume capacity.
 class job_dispatcher
@@ -149,6 +144,9 @@ class job_dispatcher
   public:
     /// @brief Return the origin-thread registration interface for completion notifications.
     [[nodiscard]] completion_callbacks callbacks() const;
+    /// @brief Reject unsupported priorities without changing this dispatcher or publishing work.
+    [[nodiscard]] std::optional<job_dispatcher>
+    try_with_options(job_options options) const noexcept;
     /// @brief Create a non-owning dispatch view with explicit priority and cooperative cancellation
     /// policy.
     ///
@@ -283,8 +281,8 @@ class job_dispatcher
     /// @brief Split a borrowed span into disjoint grains and return a handle joining every admitted
     /// chunk.
     ///
-    /// Scope rejection throws job_capacity_exceeded at submission. Later chunk rejection fails
-    /// the returned scope with job_error after accepted chunks join; partial writes remain.
+    /// Inspect admission() for a rejected root. Later chunk rejection fails
+    /// the returned scope after accepted chunks join. Partial writes remain visible.
     ///
     /// @param label Owned diagnostic name and optional category for this work.
     /// @param values Borrowed range; keep its elements alive until the returned handle joins all
@@ -306,9 +304,93 @@ class job_dispatcher
     task_handle parallel_for(job_label label, std::span<T> values, range_policy policy,
                              Function function) const;
 
+    /// @brief Admit a continuation or return a handle with a synchronous rejection.
+    template <context_function Function>
+    [[nodiscard]] task_handle try_after(std::span<const task_handle> prerequisites, job_label label,
+                                        Function function) const
+    {
+        return submit_checked(std::move(label), detail::bind_context(std::move(function)),
+                              prerequisites);
+    }
+
+    /// @brief Retain explicit input only for successfully admitted work.
+    template <typename Data, typename Function>
+        requires job_function<Function, Data>
+    [[nodiscard]] task_handle try_after(std::span<const task_handle> prerequisites, job_label label,
+                                        Data data, Function function) const
+    {
+        return submit_checked(std::move(label),
+                              detail::bind_job(std::move(data), std::move(function)),
+                              prerequisites);
+    }
+
+    /// @brief Convenience form for a single dependency.
+    template <typename... Args>
+    [[nodiscard]] task_handle try_after(const task_handle& prerequisite, job_label label,
+                                        Args... args) const
+    {
+        return try_after(std::span{&prerequisite, 1}, std::move(label), std::move(args)...);
+    }
+
+    /// @brief Join prerequisites or report a synchronous refusal.
+    [[nodiscard]] task_handle try_fence(job_label label,
+                                        std::span<const task_handle> prerequisites) const;
+
+    /// @brief Join the listed prerequisites with checked admission.
+    [[nodiscard]] task_handle try_fence(job_label label,
+                                        std::initializer_list<task_handle> prerequisites) const
+    {
+        return try_fence(std::move(label), std::span{prerequisites.begin(), prerequisites.size()});
+    }
+
+    /// @brief Admit a root or return a handle with a synchronous rejection.
+    template <context_function Function>
+    [[nodiscard]] task_handle try_run(job_label label, Function function) const
+    {
+        return submit_checked(std::move(label), detail::bind_context(std::move(function)));
+    }
+
+    /// @brief Retain explicit input only for successfully admitted work.
+    template <typename Data, typename Function>
+        requires job_function<Function, Data>
+    [[nodiscard]] task_handle try_run(job_label label, Data data, Function function) const
+    {
+        return submit_checked(std::move(label),
+                              detail::bind_job(std::move(data), std::move(function)));
+    }
+
+    /// @brief Check root admission and join a bounded set of disjoint chunks.
+    template <typename T, typename Function>
+        requires job_function<Function, std::span<T>>
+    [[nodiscard]] task_handle try_parallel_for(job_label label, std::span<T> values,
+                                               range_policy policy, Function function) const
+    {
+        return range_root(std::move(label), values, policy, std::move(function), true);
+    }
+
+    /// @brief Select chunked execution with a positive grain and checked admission.
+    template <typename T, typename Function>
+        requires job_function<Function, std::span<T>>
+    [[nodiscard]] task_handle try_parallel_for(job_label label, std::span<T> values,
+                                               std::size_t grain, Function function) const
+    {
+        return try_parallel_for(std::move(label), values, range_policy{grain}, std::move(function));
+    }
+
   private:
     friend class job_system;
     friend class job_context;
+    /// @brief Normalize checked and legacy ranges before creating the root.
+    template <typename T, typename Function>
+        requires job_function<Function, std::span<T>>
+    task_handle range_root(job_label label, std::span<T> values, range_policy policy,
+                           Function function, bool checked) const;
+
+    /// @brief Validate admission before publishing any links.
+    task_handle submit_checked(job_label label, detail::task_body body,
+                               std::span<const task_handle> prerequisites = {},
+                               const std::shared_ptr<detail::task_state>& parent = {}) const;
+
     /// @brief Bind a non-owning client to an existing shared pool.
     explicit job_dispatcher(std::weak_ptr<detail::scheduler> scheduler);
     /// @brief Validate the shared runtime and admit a root or explicit parent-linked task with this
@@ -329,9 +411,8 @@ class job_dispatcher
 
 /// Executor-created capability: children join this job, including grandchildren.
 /// Context operations require the originating callback on its executing thread.
-/// Children share the runtime's record budget; submission can throw job_capacity_exceeded
-/// without waiting for capacity. An uncaught exception fails this scope after accepted children
-/// join.
+/// Children share the runtime's record budget. Check admission() to detect a refused child.
+/// Return its failure from the parent to report an incomplete fan-out after accepted children join.
 class job_context
 {
   public:
@@ -340,31 +421,32 @@ class job_context
     /// @brief Inspect this scope's cooperative cancellation token without cancelling running code
     /// forcibly.
     [[nodiscard]] bool stop_requested() const;
-    /// @brief Throw the cancellation cause when requested; prior writes are not rolled back.
-    void throw_if_cancelled() const;
+    /// @brief Observe cancellation or wrong-thread use without unwinding a callback.
+    [[nodiscard]] job_result cancellation() const noexcept;
     /// @brief Read this task's effective scheduling class; categories do not set priority.
-    [[nodiscard]] job_priority priority() const;
-    /// @brief Borrow the task-owned monotonic resource until scoped descendants and input cleanup
-    /// finish.
-    [[nodiscard]] std::pmr::memory_resource& scratch() const;
-    /// @brief Register declared memory regions atomically and retain the returned guard through the
-    /// actual accesses.
-    ///
-    /// @param regions Borrowed read/write descriptors declared before the actual accesses.
-    [[nodiscard]] access_guard access(std::span<const memory_access> regions) const;
-    /// @brief Register declared memory regions atomically and retain the returned guard through the
-    /// actual accesses.
-    ///
-    /// @param regions Borrowed read/write descriptors declared before the actual accesses.
-    [[nodiscard]] access_guard access(std::initializer_list<memory_access> regions) const;
-    /// @brief Register declared memory regions atomically and retain the returned guard through the
-    /// actual accesses.
-    ///
-    /// @param region Borrowed read/write descriptor retained by the returned scope guard.
-    [[nodiscard]] access_guard access(memory_access region) const;
+    [[nodiscard]] std::optional<job_priority> priority() const noexcept;
+    /// @brief Null outside the active callback. Storage stays owned by the joined task.
+    [[nodiscard]] scratch_allocator* try_scratch() const;
+    /// @brief Retain a successful registration for the complete access period.
+    [[nodiscard]] atlas::result<access_guard, job_failure>
+    try_access(std::span<const memory_access> regions) const;
+
+    /// @brief Register a group atomically or report a refusal before accessing any memory.
+    [[nodiscard]] atlas::result<access_guard, job_failure>
+    try_access(std::initializer_list<memory_access> regions) const
+    {
+        return try_access(std::span{regions.begin(), regions.size()});
+    }
+
+    /// @brief Register one region, checking even in builds without conflict diagnostics.
+    [[nodiscard]] atlas::result<access_guard, job_failure> try_access(memory_access region) const
+    {
+        return try_access(std::span{&region, 1});
+    }
+
     /// @brief Return an independent default-policy client of the same pool; it does not attach new
     /// roots to this scope.
-    [[nodiscard]] job_dispatcher dispatcher() const;
+    [[nodiscard]] std::optional<job_dispatcher> dispatcher() const;
 
     /// @brief Dispatch an independent success-gated continuation after this task and its
     /// descendants finish.
@@ -390,6 +472,22 @@ class job_context
     {
         return continue_task(std::move(label),
                              detail::bind_job(std::move(data), std::move(function)));
+    }
+
+    /// @brief Attach a child or return a handle with a synchronous rejection.
+    template <context_function Function>
+    [[nodiscard]] task_handle try_spawn(job_label label, Function function) const
+    {
+        return submit_child(std::move(label), detail::bind_context(std::move(function)));
+    }
+
+    /// @brief Retain explicit input only for successfully admitted work.
+    template <typename Data, typename Function>
+        requires job_function<Function, Data>
+    [[nodiscard]] task_handle try_spawn(job_label label, Data data, Function function) const
+    {
+        return submit_child(std::move(label),
+                            detail::bind_job(std::move(data), std::move(function)));
     }
 
     /// @brief Attach a child to the currently executing scope; parent completion joins it before
@@ -424,7 +522,8 @@ class job_context
     task_handle after(std::span<const task_handle> prerequisites, job_label label,
                       Function function) const
     {
-        return submit(std::move(label), detail::bind_context(std::move(function)), prerequisites);
+        return submit_child(std::move(label), detail::bind_context(std::move(function)),
+                            prerequisites);
     }
 
     /// @brief Attach a child gated by successful prerequisites; the current parent joins it.
@@ -485,8 +584,8 @@ class job_context
     task_handle after(std::span<const task_handle> prerequisites, job_label label, Data data,
                       Function function) const
     {
-        return submit(std::move(label), detail::bind_job(std::move(data), std::move(function)),
-                      prerequisites);
+        return submit_child(std::move(label),
+                            detail::bind_job(std::move(data), std::move(function)), prerequisites);
     }
 
     /// @brief Attach a child gated by successful prerequisites; the current parent joins it.
@@ -509,8 +608,8 @@ class job_context
     /// @brief Split a borrowed span into disjoint grains and return a handle joining every admitted
     /// chunk.
     ///
-    /// Scope rejection throws job_capacity_exceeded at submission. Later chunk rejection fails
-    /// the returned scope with job_error after accepted chunks join; partial writes remain.
+    /// Inspect admission() for a rejected root. Later chunk rejection fails
+    /// the returned scope after accepted chunks join. Partial writes remain visible.
     ///
     /// @param label Owned diagnostic name and optional category for this work.
     /// @param values Borrowed range; keep its elements alive until the returned handle joins all
@@ -532,16 +631,40 @@ class job_context
     task_handle parallel_for(job_label label, std::span<T> values, range_policy policy,
                              Function function) const;
 
+    /// @brief Check child admission and join a bounded set of disjoint chunks.
+    template <typename T, typename Function>
+        requires job_function<Function, std::span<T>>
+    [[nodiscard]] task_handle try_parallel_for(job_label label, std::span<T> values,
+                                               range_policy policy, Function function) const
+    {
+        return attach_range(std::move(label), values, policy, std::move(function), true);
+    }
+
+    /// @brief Select chunked execution with a positive grain and checked admission.
+    template <typename T, typename Function>
+        requires job_function<Function, std::span<T>>
+    [[nodiscard]] task_handle try_parallel_for(job_label label, std::span<T> values,
+                                               std::size_t grain, Function function) const
+    {
+        return try_parallel_for(std::move(label), values, range_policy{grain}, std::move(function));
+    }
+
   private:
     friend struct detail::scheduler;
+    /// @brief Create identical attached payloads for checked and legacy callers.
+    template <typename T, typename Function>
+        requires job_function<Function, std::span<T>>
+    task_handle attach_range(job_label label, std::span<T> values, range_policy policy,
+                             Function function, bool checked) const;
     friend struct detail::range_access;
     /// @brief Bind an executor-created context to its runtime and currently executing parent scope.
     job_context(std::weak_ptr<detail::scheduler> scheduler,
                 std::weak_ptr<detail::task_state> parent);
     /// @brief Validate that this executor-created context is used by its still-executing callback.
     std::shared_ptr<detail::task_state> active_task() const;
-    /// @brief Validate immutable task ownership against the currently retained executor scope.
-    detail::task_state& checked_task() const;
+
+    /// @brief Borrow a task only during its originating callback.
+    detail::task_state* current() const noexcept;
     /// @brief Submit a separate continuation gated on the active scope's terminal publication.
     ///
     /// @param label Owned diagnostic name and optional category for this work.
@@ -555,6 +678,9 @@ class job_context
     /// @param prerequisites Earlier tasks whose successful completion makes this body eligible.
     task_handle submit(job_label label, detail::task_body body,
                        std::span<const task_handle> prerequisites) const;
+    /// @brief Reject a stale parent before charging its budget.
+    task_handle submit_child(job_label label, detail::task_body body,
+                             std::span<const task_handle> prerequisites = {}) const;
     /// @brief Weak reference to the shared runtime; this client never creates a worker pool.
     std::weak_ptr<detail::scheduler> scheduler_;
     /// @brief Weak reference to the executing parent scope; it must not be reused after body

@@ -47,12 +47,10 @@ TEST(ImageFit, EmptyAndStretchInputsPreserveExpectedGeometry)
 TEST(ImageFit, RejectsInvalidDimensionsAndOverflow)
 {
     using namespace atlas::ui;
-    EXPECT_THROW(fit_image({0, 0, 10, 10}, {{0, 10}, image_fit::contain}), std::invalid_argument);
-    EXPECT_THROW(fit_image({0, 0, 10, 10}, {{10, 10}, image_fit::cover}, {0.8f, 0, 0.5f, 1}),
-                 std::invalid_argument);
+    EXPECT_FALSE(try_fit_image({0, 0, 10, 10}, {{0, 10}, image_fit::contain}));
+    EXPECT_FALSE(try_fit_image({0, 0, 10, 10}, {{10, 10}, image_fit::cover}, {0.8f, 0, 0.5f, 1}));
     const auto maximum = std::numeric_limits<float>::max();
-    EXPECT_THROW(fit_image({maximum, 0, maximum, 10}, {{10, 10}, image_fit::contain}),
-                 std::overflow_error);
+    EXPECT_FALSE(try_fit_image({maximum, 0, maximum, 10}, {{10, 10}, image_fit::contain}));
 }
 
 namespace atlas::ui::tests
@@ -77,7 +75,7 @@ TEST_F(paint_fixture, ImageFittingPreservesGeometryAndPaintImmutability)
     EXPECT_EQ(after.quads()[0].bounds, (layout_rect{0, 0, 100, 80}));
     EXPECT_EQ(before.quads()[0].bounds, (layout_rect{0, 20, 100, 40}));
     style.image = image_sampling{{0, 80}, image_fit::contain};
-    EXPECT_THROW(tree.set_paint(node, style), std::invalid_argument);
+    EXPECT_EQ(tree.set_paint(node, style).code, frame_errc::invalid_request);
     const auto current = tree.paint(node);
     if (current.image)
     {

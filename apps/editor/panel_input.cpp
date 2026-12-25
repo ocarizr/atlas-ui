@@ -57,28 +57,25 @@ ui::element_handle panel_scene::pick_preview(ui::layout_point point) const
 }
 
 /// @brief Dispatch a batch in order and execute actions only after leaving callbacks.
-std::span<const ui::input_event> panel_scene::begin_input(std::span<const input::event> events)
+std::optional<std::span<const ui::input_event>>
+panel_scene::begin_input(std::span<const input::event> events)
 {
-    input_bridge_.clear();
-    for (auto event : events)
+    if (input_bridge_.collect(events, scale_) != input::input_status::ok)
     {
-        if (event.device.kind == input::device_kind::pointer)
-        {
-            event.position.x /= scale_;
-            event.position.y /= scale_;
-            if (event.kind == input::event_kind::pointer_motion)
-            {
-                event.value.x /= scale_;
-                event.value.y /= scale_;
-            }
-        }
-
-        input_bridge_.on_input(event);
+        return std::nullopt;
     }
 
-    ui::validate_input_events(input_bridge_.values());
-    input_.begin_frame(++frame_, source_, geometry_);
-    input_.process({});
+    if (!ui::validate_input_events(input_bridge_.values()))
+    {
+        return {};
+    }
+
+    pending_.clear();
+    if (!input_.begin_frame(++frame_, source_, geometry_) || !input_.process({}))
+    {
+        return {};
+    }
+
     if (initial_focus_)
     {
         const auto found =
@@ -88,9 +85,9 @@ std::span<const ui::input_event> panel_scene::begin_input(std::span<const input:
                                      return item.second.kind == initial_focus_->kind &&
                                             item.second.target == initial_focus_->target;
                                  });
-        if (found != focus_targets_.end())
+        if (found != focus_targets_.end() && !input_.focus(found->first))
         {
-            input_.focus(found->first);
+            return {};
         }
 
         initial_focus_.reset();
@@ -112,20 +109,33 @@ std::optional<control_action> panel_scene::focused_action() const
 }
 
 /// @brief Seal only after all window drag callbacks and transactions have returned.
-std::vector<control_action> panel_scene::finish_input()
+std::optional<std::vector<control_action>> panel_scene::finish_input()
 {
-    input_.tick();
-    input_.late_tick();
-    input_.end_frame();
-    tree_.apply(tree_.commands().seal());
+    if (!input_.tick() || !input_.late_tick() || !input_.end_frame() ||
+        !tree_.apply(tree_.commands().seal()))
+    {
+        pending_.clear();
+        return {};
+    }
+
     return std::exchange(pending_, {});
 }
 
 /// @brief Standalone routing remains available for isolated panel tests.
-std::vector<control_action> panel_scene::dispatch(std::span<const input::event> events)
+std::optional<std::vector<control_action>>
+panel_scene::dispatch(std::span<const input::event> events)
 {
     const auto packets = begin_input(events);
-    input_.process_more(packets);
+    if (!packets)
+    {
+        return std::nullopt;
+    }
+
+    if (!input_.process_more(*packets))
+    {
+        return {};
+    }
+
     return finish_input();
 }
 

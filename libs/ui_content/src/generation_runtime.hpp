@@ -79,7 +79,7 @@ struct compiled_entry : std::enable_shared_from_this<compiled_entry>
     void refresh(entry_context& context); ///< Read immutable item/local values into the draft.
 };
 
-/// @brief Quota reservation rolls back even when a local-entry constructor throws.
+/// @brief Quota reservation rolls back when a local model cannot be admitted.
 struct generation_model_lease
 {
     std::shared_ptr<generation_control> control; ///< Shared owner accounting.
@@ -98,6 +98,7 @@ struct local_entry
 {
     std::shared_ptr<compiled_entry>
         compiled;                       ///< Keeps source/event data alive through input cleanup.
+    bool ready{};                       ///< All local models and subscriptions admitted.
     generation_model_lease reservation; ///< Old and new model columns coexist within this budget.
     entry_ticket ticket;                ///< Binding identity used by scoped event delivery.
     model_map models;                   ///< Independent mutable ViewModels.
@@ -121,13 +122,20 @@ class generation_runtime
         ui::element_tree& tree, ui::input_session& input, const document& source,
         const elements& authored, const construction& options, const model_map& models,
         std::shared_ptr<scripting::domain> domain); ///< Resolve all assets at bootstrap.
+
+    /// @brief Check that every entry model compiled before this runtime can be published.
+    [[nodiscard]] bool ready() const noexcept
+    {
+        return ready_;
+    }
+
     ~generation_runtime(); ///< Make weak source/local observers inert before session destruction.
-    std::size_t host(std::string_view id) const; ///< Checked authored host lookup.
+    std::optional<std::size_t> try_host(std::string_view id) const; ///< Probe authored host lookup.
     std::shared_ptr<local_entry>
     local(const entry_ticket& ticket) const; ///< Validate current binding generation.
-    void begin(
+    bool begin(
         std::uint64_t frame); ///< Open every retained local model in deterministic creation order.
-    void flush(); ///< Dispatch local model notifications before the shared domain synchronizes.
+    bool flush(); ///< Dispatch local model notifications before the shared domain synchronizes.
     void invalidate(); ///< Mark all authored hosts dirty for externally changed palette state.
     void bind_animation_player(instance& owner); ///< Connect entry triggers to the shared player.
     bool measure(const ui::layout_snapshot& geometry); ///< Publish inside-padding viewport heights.
@@ -138,10 +146,11 @@ class generation_runtime
         shaders;                      ///< Shared custom shader source for host registration.
     std::vector<event_action> events; ///< One declaration set per host for external preflight.
   private:
+    bool ready_ = false; ///< Set only after the first synchronized generation.
     void
     retain_host(std::string_view id, std::size_t host,
                 std::shared_ptr<compiled_entry> compiled); ///< Publish stable placement routing.
-    void configure_viewport(const element& host, const document& source, ui::element_handle target,
+    bool configure_viewport(const element& host, const document& source, ui::element_handle target,
                             std::size_t id, const construction& options); ///< Own navigation.
     std::vector<std::pair<ui::element_handle, std::size_t>>
         viewports_;                                         ///< Virtual host geometry routes.

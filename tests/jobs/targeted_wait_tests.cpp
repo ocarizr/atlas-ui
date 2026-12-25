@@ -63,23 +63,15 @@ TEST_F(targeted_wait_tests, independent_task_completion_uses_a_targeted_signal)
 
     auto* runtime = started.front().get();
     EXPECT_EQ(started.back().get(), runtime);
-    std::array<std::future<void>, 2> completed;
+    std::array<std::future<bool>, 2> completed;
     for (std::size_t index = 0; index < sources.size(); ++index)
     {
-        auto done = std::make_shared<std::promise<void>>();
+        auto done = std::make_shared<std::promise<bool>>();
         completed[index] = done->get_future();
         waiters.emplace_back(
             [task = sources[index], done]
             {
-                try
-                {
-                    task.wait();
-                    done->set_value();
-                }
-                catch (...)
-                {
-                    done->set_exception(std::current_exception());
-                }
+                done->set_value(task.wait_result().has_value());
             });
     }
 
@@ -98,14 +90,14 @@ TEST_F(targeted_wait_tests, independent_task_completion_uses_a_targeted_signal)
     const auto before = pool.profile_report();
     first.open();
     ASSERT_EQ(completed.front().wait_for(std::chrono::seconds{3}), std::future_status::ready);
-    EXPECT_NO_THROW(completed.front().get());
+    EXPECT_TRUE(completed.front().get());
     const auto after = pool.profile_report();
     EXPECT_EQ(after.coordinator_notify_all, before.coordinator_notify_all);
     EXPECT_EQ(after.coordinator_notify_one, before.coordinator_notify_one + 1);
     EXPECT_FALSE(sources.back().ready());
     second.open();
     ASSERT_EQ(completed.back().wait_for(std::chrono::seconds{3}), std::future_status::ready);
-    EXPECT_NO_THROW(completed.back().get());
+    EXPECT_TRUE(completed.back().get());
 }
 
 /// @brief Pumped callbacks may reset the wrapper while its pending wait retains the task result.
@@ -121,7 +113,7 @@ TEST_F(targeted_wait_tests, pumped_callback_can_reset_the_waiting_handle)
                                         [](job_context&)
                                         {
                                         });
-    source.wait();
+    EXPECT_TRUE(source.wait_result().has_value());
 
     /// @brief Retain the reset target and borrow a fixture gate until callback retirement.
     struct input
@@ -137,8 +129,8 @@ TEST_F(targeted_wait_tests, pumped_callback_can_reset_the_waiting_handle)
                                                       *data.target = {};
                                                       data.release->open();
                                                   });
-    EXPECT_NO_THROW(target->wait());
-    EXPECT_THROW(static_cast<void>(target->status()), std::invalid_argument);
-    EXPECT_NO_THROW(delivered.wait());
+    EXPECT_TRUE(target->wait_result().has_value());
+    EXPECT_FALSE(target->status().has_value());
+    EXPECT_TRUE(delivered.wait_result().has_value());
 }
 } // namespace atlas::jobs::tests

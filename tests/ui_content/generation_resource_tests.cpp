@@ -1,6 +1,7 @@
 /** @file @brief Injected allocation failures preserve publications and release candidate resources.
  */
 #include "../ui/resource_test_support.hpp"
+#include "preparation_limit.hpp"
 #include <atlas/ui_content/item_generation.hpp>
 #include <gtest/gtest.h>
 
@@ -51,21 +52,17 @@ TEST_P(generation_resource_test, EveryStagingAllocationCanFailWithoutLeaking)
             }
 
             const auto baseline = memory->live_bytes;
-            memory->remaining = allowed;
-            try
-            {
-                session.synchronize();
-                reached_success = true;
-            }
-            catch (const std::bad_alloc&)
+            ui::detail::preparation_limit quota{allowed};
+            reached_success = session.synchronize();
+            if (!reached_success)
             {
                 EXPECT_EQ(tree.size(), 1);
                 EXPECT_TRUE(session.entries(host).empty());
                 EXPECT_EQ(memory->live_bytes, baseline);
             }
 
-            memory->remaining = std::numeric_limits<std::size_t>::max();
-            session.synchronize();
+            quota.reset();
+            ASSERT_TRUE(session.synchronize());
             EXPECT_EQ(tree.size(), GetParam() ? 4 : 2);
         }
         EXPECT_EQ(memory->live_bytes, 0);

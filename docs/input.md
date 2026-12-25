@@ -16,16 +16,24 @@ device family/control and optionally one device instance or event source.
 Configuration and diagnostic names are copied; immutable processors are retained.
 
 ```cpp
-atlas::input::input_system input{{}, shared_memory, diagnostics};
-input.define_action({1, "confirm"});
+using atlas::input::input_status;
+atlas::input::input_system input{{}, diagnostics};
+if (auto status = input.define_action({1, "confirm"}); status != input_status::ok)
+{
+    return status;
+}
 const std::array bindings{
     atlas::input::binding{1, {atlas::input::device_kind::keyboard,
         static_cast<std::uint32_t>(atlas::input::key::enter)}},
     atlas::input::binding{1, {atlas::input::device_kind::gamepad, 1}}};
-input.define_context({1, "menu", 10, true,
+const auto context = input.define_context({1, "menu", 10, true,
     atlas::input::activation_policy::require_neutral, bindings});
-// listener derives from input_listener; no listener is retained after dispatch.
-input.dispatch(frame, monotonic_seconds, ready_events, listener);
+if (context != input_status::ok)
+{
+    return context;
+}
+// The mapper borrows the listener for this call only.
+return input.dispatch(frame, monotonic_seconds, ready_events, listener);
 ```
 
 Include `atlas/input/input_system.hpp` and `atlas/input/key.hpp`, and link
@@ -39,7 +47,11 @@ action, its highest enabled mapped context owns its bindings even when neutral.
 Buttons combine by maximum absolute magnitude and a 0.5 threshold; axes sum in
 stable mapping/control order. `axis_modifier` supports directional key composites;
 scale, radial deadzone, normalization and a bounded modifier chain are provided.
-Custom immutable modifiers/triggers execute on the owner and must not wait.
+Custom immutable modifiers and triggers execute on the owner. Their methods must
+be nonblocking and `noexcept`. The mapper checks `valid()` before publishing a
+definition. An empty modifier result, nonfinite output or `trigger_decision::invalid`
+fails the admitted dispatch. A normal `trigger_decision::reject` cancels just that
+actuation.
 
 `request_context` coalesces enable demands until the next dispatch and is the only
 mutation permitted from a listener callback. Conflicting demands log a warning;
@@ -67,8 +79,11 @@ converts those notches to its documented logical scrolling policy.
 
 `event_queue` is an owner-affine fixed 256-packet ingress buffer. Publication and
 draining do not wait, allocate event storage, or invoke application callbacks.
-Each queue has a unique nonzero source ID. Device IDs must remain stable within
-that source; a family change requires disconnection. Overflow replaces the batch
+Each valid queue has a unique nonzero source ID. A zero source reports identity
+exhaustion and disables admission. Check `event_batch::status` after draining.
+Foreign access returns `wrong_thread` without consuming the owner's events.
+Device IDs must remain stable within that source. A family change requires
+disconnection. Overflow replaces the batch
 with one source reset and ignores more packets until drain, preventing a lost
 release from leaving actions latched. Source zero in a reset explicitly resets
 all sources. Source/device selectors let callers isolate mappings.
@@ -78,17 +93,21 @@ events. It runs on its owner, without waiting or dispatching UI callbacks. A
 future SDK that delivers callbacks on other threads requires a separately bounded
 ingress adapter. This owner queue is not a cross-thread producer queue.
 
-The Win32 adapter currently collects primary-pointer movement/button/cancellation,
-focus loss and basic keyboard keys. Pointer-button position is auxiliary packet
-data; its action value remains zero/one. Coordinates are signed client pixels.
-This is not text/IME, wheel, touch, multi-pointer, chord recognition, device-user
-pairing, persisted XML maps, a rebinding editor or physical gamepad support.
+The Win32 adapter collects primary-pointer movement, button changes, cancellation,
+wheel deltas, focus loss, basic keyboard keys and committed Unicode text.
+Pointer-button positions use signed client pixels and the action value remains
+zero or one. IME composition, touch, multi-pointer input, chord recognition,
+device-user pairing, persisted XML maps, a rebinding editor and physical gamepad
+support remain outside this adapter.
 
 The application pumps/drains ready events and explicitly calls `dispatch`, even
 for an empty frame. Raw packet callbacks precede that packet's action transitions.
 The event span must remain alive and unchanged for the whole dispatch.
-Listener delivery is synchronous and owner-affine. There is no input worker, hidden
-polling thread or wait for new samples. Arbitrary client callbacks can still do
+Listener delivery is synchronous and owner-affine. Both listener methods are
+`noexcept` and return `input_status`. Return `ok` to continue, or a failure such as
+`listener_failure` or `callback_capacity` to stop the dispatch. The mapper preserves
+the first returned cause in `statistics().status` until reset. There is no input
+worker, hidden polling thread or wait for new samples. Arbitrary client callbacks can still do
 expensive work; this API does not promise wait-free execution or a latency bound.
 Independent work belongs to later joined job phases, outside Lua/UI dispatch.
 
@@ -99,12 +118,25 @@ It owns focus, capture, hit testing, lifecycle and hierarchy propagation; these
 policies are not part of physical input. Semantic actions route to current focus
 with their original action ID/value/phase. The shared game/editor demonstration
 maps Enter/Space to confirm and Escape to cancel using the same composition.
+The shared application bridge bounds each recording to 4096 UI packets.
+Physical-only collection discards the incomplete batch on overflow and reports
+`input_status::callback_capacity` before opening the target input frame.
 See [UI interaction](ui_input.md) for frame and command publication boundaries.
 
 Capacities bound actions, maps, bindings, devices, retained controls, incoming
-events and callback attempts. PMR vectors and admission scratch reserve capacity
-at construction. Configuration/rebinding, processor ownership and application
-listeners have separate allocation costs; these are not process-footprint claims.
+events and callback attempts. Check `input_system::status()` at startup. Invalid
+limits and insufficient storage also propagate through checked operations.
+By default the mapper acquires a checked reservation. Applications that previously
+passed a PMR resource should provide an exclusive writable byte span of at least
+`input_system::storage_bytes(limits)` bytes. The count includes alignment slack,
+preflight scratch and replacement bindings. It is zero for invalid limits. The
+reservation must remain alive and stationary through mapper destruction.
+
+The game/editor demo allocates that span in a PMR vector in its composition root,
+where normal PMR allocation failures are handled. The mapper never grows the
+reservation. It separately acquires a small implementation object using nonthrowing
+allocation. A failed rebind preserves the current map. Application listeners,
+processor ownership and optional diagnostic output have separate storage costs.
 Syntax, device and control capacity checks cover the entire batch before frame
 admission. Each raw sample reaches its listener before action processing. The
 mapper then stages all semantic phases from one recomputation in action order,
@@ -116,6 +148,13 @@ Invalid frame/time or preflight failure permits retry of the same frame. After
 admission, listener/processor/budget failure neutralizes state and latches failure;
 explicit `reset()` is required. Client side effects are not rolled back and reset
 does not invoke observers. Destruction must occur on the owner outside callbacks.
+
+Committed Unicode text uses `text_entry`. Create a fixed field with
+`text_entry::bounded<128>()` or use a default 1024-byte field. Check the
+`text_status` from `begin(value)` or `begin(value, max_bytes, lines)` before
+editing. Invalid UTF-8, forbidden controls or a failed capacity check preserve
+the current draft and its selection. Use `clear()` to empty the draft and keep
+the current policy.
 
 Optional profiling covers dispatch; failed dispatches and conflicting context
 requests log warnings through diagnostics. Profiling follows

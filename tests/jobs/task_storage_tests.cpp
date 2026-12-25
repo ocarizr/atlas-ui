@@ -30,8 +30,8 @@ TEST(task_storage_tests, thread_identity_exhaustion_never_reuses_a_token)
 {
     std::atomic<std::uint64_t> next{std::numeric_limits<std::uint64_t>::max() - 1};
     EXPECT_EQ(detail::reserve_thread_identity(next), std::numeric_limits<std::uint64_t>::max() - 1);
-    EXPECT_THROW((void)detail::reserve_thread_identity(next), std::overflow_error);
-    EXPECT_THROW((void)detail::reserve_thread_identity(next), std::overflow_error);
+    EXPECT_FALSE(detail::reserve_thread_identity(next).has_value());
+    EXPECT_FALSE(detail::reserve_thread_identity(next).has_value());
     EXPECT_EQ(next.load(), std::numeric_limits<std::uint64_t>::max());
 }
 
@@ -83,14 +83,16 @@ TEST(task_storage_tests, one_prerequisite_does_not_allocate_dependency_vector_st
                                                     return job_result::success();
                                                 },
                                                 {}, {}, {});
-    source.wait();
+    EXPECT_TRUE(source.wait_result().has_value());
     detail::task_submission prepared;
-    owned.pool->prepare_task(prepared, "dependent",
-                             [](job_context&)
-                             {
-                                 return job_result::success();
-                             },
-                             std::span{&source, 1}, {});
+    ASSERT_TRUE(owned.pool
+                    ->prepare_task(prepared, "dependent",
+                                   [](job_context&)
+                                   {
+                                       return job_result::success();
+                                   },
+                                   std::span{&source, 1}, {}, {})
+                    .has_value());
     EXPECT_EQ(prepared.dependencies.capacity(), 0U);
     EXPECT_EQ(owned.pool->submitted, 1U);
 }
@@ -106,14 +108,16 @@ TEST(task_storage_tests, inline_prerequisite_keeps_ownership_and_validation)
                                               return job_result::success();
                                           },
                                           {}, {}, {});
-    source.wait();
+    EXPECT_TRUE(source.wait_result().has_value());
     detail::task_submission prepared;
-    owned.pool->prepare_task(prepared, "next",
-                             [](job_context&)
-                             {
-                                 return job_result::success();
-                             },
-                             std::span{&source, 1}, {});
+    ASSERT_TRUE(owned.pool
+                    ->prepare_task(prepared, "next",
+                                   [](job_context&)
+                                   {
+                                       return job_result::success();
+                                   },
+                                   std::span{&source, 1}, {}, {})
+                    .has_value());
     EXPECT_EQ(prepared.prerequisites().size(), 1U);
     EXPECT_EQ(prepared.prerequisites().front()->name, "source");
     source = {};
@@ -125,13 +129,15 @@ TEST(task_storage_tests, inline_prerequisite_keeps_ownership_and_validation)
                                            },
                                            {}, {}, {});
     detail::task_submission rejected;
-    EXPECT_THROW(owned.pool->prepare_task(rejected, "invalid",
-                                          [](job_context&)
-                                          {
-                                              return job_result::success();
-                                          },
-                                          std::span{&wrong, 1}, {}),
-                 std::invalid_argument);
+    const auto failed = owned.pool->prepare_task(rejected, "invalid",
+                                                 [](job_context&)
+                                                 {
+                                                     return job_result::success();
+                                                 },
+                                                 std::span{&wrong, 1}, {}, {});
+    ASSERT_NE(failed.error_if(), nullptr);
+    EXPECT_EQ(failed.error_if()->code, job_errc::invalid_handle);
+    EXPECT_FALSE(rejected.task);
     EXPECT_EQ(owned.pool->submitted, 1U);
 }
 } // namespace atlas::jobs::tests

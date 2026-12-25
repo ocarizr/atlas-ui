@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_ui_renderer STATIC src/paint_renderer.cpp src/paint_draws.cpp)
 add_library(atlas::ui_renderer ALIAS atlas_ui_renderer)
 target_include_directories(atlas_ui_renderer PUBLIC

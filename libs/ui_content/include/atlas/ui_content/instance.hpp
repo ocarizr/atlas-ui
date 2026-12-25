@@ -23,7 +23,8 @@ struct staged_asset
 
 /// @brief Exact signature emitted by the existing ViewModel factory generator.
 using model_factory = std::unique_ptr<mvvm::view_model> (*)(
-    mvvm::runtime_limits, std::shared_ptr<std::pmr::memory_resource>, const diagnostics::services&);
+    const mvvm::runtime_limits&, std::shared_ptr<std::pmr::memory_resource>,
+    const diagnostics::services&);
 
 /// @brief Prepared replacement for parsing a ViewModel asset at a specific revision.
 struct prepared_model
@@ -88,7 +89,7 @@ struct construction
 };
 
 /// @brief Acquire an authored UI document through a typed catalog mount.
-[[nodiscard]] document load(assets::asset_ref source, const construction& options);
+[[nodiscard]] std::optional<document> load(assets::asset_ref source, const construction& options);
 
 /// @brief Own a tree, input routes, property subscriptions and one shared Lua domain.
 class instance
@@ -107,18 +108,20 @@ class instance
     find(std::string_view id) const; ///< Resolve a live authored ID.
     ui::element_handle find(const entry_ticket& entry,
                             std::string_view id) const; ///< Scoped descendant.
-    generation_session& generated();                    ///< Borrow the owner realization session.
+    /// @brief Borrow generation state only when this view has generated content.
+    [[nodiscard]] generation_session* try_generated() noexcept;
+    /// @brief Look up an authored host without exposing an invalid index.
+    [[nodiscard]] std::optional<std::size_t> try_generation_host(std::string_view id) const;
     std::uint64_t
     generated_revision() const; ///< Successful publication revision, or zero without generation.
-    std::size_t generation_host(std::string_view id) const; ///< Resolve an authored generated host.
-    void synchronize_generated(
+    bool synchronize_generated(
         const std::stop_token& cancellation = {}); ///< Between input/command frames.
     void restore_generated_focus();                ///< After input begin_frame, before routing.
     /// @brief Measure virtual scroll viewports between frames; return whether realization changed.
     bool measure_generated(const ui::layout_snapshot& geometry);
-    mvvm::view_model& model(const entry_ticket& entry,
-                            std::string_view context); ///< Entry-local model.
-    void write_back(const entry_ticket& entry, std::string_view id, ui::property property,
+    [[nodiscard]] mvvm::view_model* try_model(const entry_ticket& entry,
+                                              std::string_view context); ///< Entry-local model.
+    bool write_back(const entry_ticket& entry, std::string_view id, ui::property property,
                     ui::property_value value); ///< Generation-checked item/local reverse demand.
     /// @brief Resolve a live focus handle to a durable ID for reconstructing a view.
     [[nodiscard]] std::string authored_id(ui::element_handle element) const;
@@ -136,29 +139,30 @@ class instance
     material_shaders() const; ///< Borrow custom source for graphics-coordinator registration.
     /// @brief Test material, template, shader and image dependency stamps against the active mount.
     [[nodiscard]] bool materials_current(const streaming::catalog_streamer& storage) const noexcept;
-    [[nodiscard]] mvvm::view_model& model(std::string_view context); ///< Borrow a live model.
+    /// @brief Borrow a model only when its named context is present.
+    [[nodiscard]] mvvm::view_model* try_model(std::string_view context) noexcept;
     [[nodiscard]] ui::element_tree& tree();     ///< Borrow owner-affine UI state.
     [[nodiscard]] ui::input_session& input();   ///< Borrow owner-affine routing.
     [[nodiscard]] scripting::domain& scripts(); ///< Borrow the single UI domain.
     /// @brief Immutable semantic bindings retained for one-time host validation and resolution.
     [[nodiscard]] std::span<const event_action> event_bindings() const;
-    void begin_models(std::uint64_t frame); ///< Begin matching model and Lua frames before input.
-    void synchronize(); ///< Flush models, apply Lua subscription edits and queue property writes.
+    bool begin_models(std::uint64_t frame); ///< Begin matching model and Lua frames before input.
+    bool synchronize(); ///< Flush models, apply Lua subscription edits and queue property writes.
     void refresh_palette(); ///< Owner paint-only publication, independent of model/input phases.
     /// @brief Replace playback after validating a clip against live targets and binding ownership.
-    void play_animation(animation_clip clip, animation_repeat repeat = animation_repeat::once);
+    bool play_animation(animation_clip clip, animation_repeat repeat = animation_repeat::once);
     void stop_animation(); ///< Retire playback and completion, holding already applied values.
-    void advance_animation(animation_time elapsed); ///< Advance time without opening a UI frame.
-    void
+    bool advance_animation(animation_time elapsed); ///< Advance time without opening a UI frame.
+    bool
     seek_animation(animation_time position); ///< Position the clock without signaling completion.
     [[nodiscard]] std::optional<animation_time> animation_position() const; ///< Current clip time.
     [[nodiscard]] bool take_animation_completion(); ///< Consume the pending one-shot completion.
     /// @brief Queue a dirty sample after other frame producers and before sealing UI commands.
-    void publish_animation();
+    bool publish_animation();
     /// @brief Start a bounded concurrent clip with optional delay, subrange and composition.
     [[nodiscard]] animation_handle start_animation(animation_clip clip,
                                                    animation_options options = {});
-    void register_animation(std::string name, animation_clip clip); ///< Store a reusable clip.
+    bool register_animation(std::string name, animation_clip clip); ///< Store a reusable clip.
     [[nodiscard]] animation_handle
     start_named_animation(std::string_view name,
                           animation_options options = {}); ///< Start a registered clip.
@@ -173,33 +177,34 @@ class instance
     /// @brief Retarget an exclusive scalar from its last committed pose.
     [[nodiscard]] animation_handle tween_animation(std::string_view element, ui::property field,
                                                    float value, animation_time duration);
-    void pause_animation(animation_handle player, bool paused); ///< Freeze or resume its clock.
-    void reverse_animation(animation_handle player); ///< Change direction without changing pose.
-    void seek_animation(animation_handle player, animation_time position); ///< Scrub silently.
+    bool pause_animation(animation_handle player, bool paused); ///< Freeze or resume its clock.
+    bool reverse_animation(animation_handle player); ///< Change direction without changing pose.
+    bool seek_animation(animation_handle player, animation_time position); ///< Scrub silently.
     /// @brief Read the clip clock until the terminal sample is published.
     [[nodiscard]] std::optional<animation_time> animation_position(animation_handle player) const;
     /// @brief Validate a scalar channel and read its current value, including automatic size.
-    [[nodiscard]] ui::property_value animation_value(std::string_view element, ui::property field);
-    void cancel_animation(animation_handle player); ///< Retire the handle and publish hold/restore.
-    void set_animation_weight(animation_handle player, float weight); ///< Adjust a layer blend.
+    [[nodiscard]] std::optional<ui::property_value> try_animation_value(std::string_view element,
+                                                                        ui::property field);
+    bool cancel_animation(animation_handle player); ///< Retire the handle and publish hold/restore.
+    bool set_animation_weight(animation_handle player, float weight); ///< Adjust a layer blend.
     /// @brief Subscribe a reusable clip to an MVVM action. Resolve names during registration.
-    void bind_animation_action(animation_action_route route, animation_clip clip,
+    bool bind_animation_action(animation_action_route route, animation_clip clip,
                                animation_options options = {});
     /// @brief Resolve a group of exclusive numeric channels once. Registration leaves the pose
     /// intact.
-    void register_animation_states(std::string name, std::vector<animation_channel> channels,
+    bool register_animation_states(std::string name, std::vector<animation_channel> channels,
                                    std::vector<animation_pose> poses,
                                    animation_transition transition);
     /// @brief Cross-fade to a named pose from the currently committed values.
-    void set_animation_state(animation_state_target target);
+    bool set_animation_state(animation_state_target target);
     /// @brief Use an authored input or Lua-driven ViewModel action to select a named pose.
-    void bind_animation_state(animation_action_route route, animation_state_target target);
+    bool bind_animation_state(animation_action_route route, animation_state_target target);
     void set_reduced_motion(bool enabled); ///< Finish finite clips early; freeze decorative loops.
     [[nodiscard]] std::vector<animation_event>
     take_animation_events();          ///< Drain owner notifications.
-    void dispatch_animation_events(); ///< Deliver authored markers in the active owner frame.
+    bool dispatch_animation_events(); ///< Deliver authored markers in the active owner frame.
     /// @brief Queue the explicit reverse write for an authored two-way binding.
-    void write_back(std::string_view id, ui::property property, ui::property_value value);
+    bool write_back(std::string_view id, ui::property property, ui::property_value value);
 
   private:
     class impl; ///< Private candidate and the owner of all adapter lifetimes.

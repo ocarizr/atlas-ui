@@ -1,6 +1,6 @@
 /** @file @brief Whole-frame validation and prospective resource-state simulation. */
 #include "pass_renderer_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 
 namespace atlas::renderer
@@ -267,10 +267,11 @@ resolution_result pass_renderer::impl::resolve(const frame_plan& frame,
                                                std::vector<scheduled_resource>& states,
                                                std::vector<std::uint32_t>& descriptors)
 {
-    const diagnostics::operation_scope scope{resources->destinations,
+    diagnostics::operation_measurement scope{resources->destinations,
                                              {"pass.validate", "renderer.cpu"}};
     if (frame.passes().size() > limits.max_passes)
     {
+        scope.fail();
         return resolution_result::failure(frame_errc::pass_limit);
     }
 
@@ -287,6 +288,7 @@ resolution_result pass_renderer::impl::resolve(const frame_plan& frame,
     {
         if (pass.draws.size() > limits.max_draws - draws)
         {
+            scope.fail();
             return resolution_result::failure(frame_errc::draw_limit);
         }
 
@@ -294,6 +296,7 @@ resolution_result pass_renderer::impl::resolve(const frame_plan& frame,
         auto resolved = resolve_pass(pass, states, descriptors);
         if (const auto* error = resolved.error_if())
         {
+            scope.fail();
             return resolution_result::failure(*error);
         }
 
@@ -306,7 +309,14 @@ resolution_result pass_renderer::impl::resolve(const frame_plan& frame,
 /// @brief Run the submission validation on scratch state without recording or committing it.
 frame_validation_result pass_renderer::validate_frame(const frame_plan& frame) const
 {
-    impl_->resources->check_access();
+    const auto access = try_access();
+    if (const auto* error = access.error_if())
+    {
+        return frame_validation_result::failure(*error == resource_errc::wrong_thread
+                                                    ? frame_errc::wrong_thread
+                                                    : frame_errc::recording);
+    }
+
     std::vector<scheduled_resource> states;
     std::vector<std::uint32_t> descriptors;
     // Diagnostic callbacks may replace the caller's frame during resolution.

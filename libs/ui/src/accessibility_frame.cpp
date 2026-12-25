@@ -12,27 +12,46 @@ accessibility_frame::accessibility_frame(accessibility::channel& channel,
     : channel_{channel}, coordinates_{coordinates}, focus_owner_{focus_owner}
 {
     auto pending = channel.take_requests();
-    require_input_owner(pending.has_value());
+    if (!pending.has_value())
+    {
+        status_ = {frame_errc::wrong_thread};
+        return;
+    }
 
     requests_ = std::move(*pending.value_if());
 }
 
 /// @brief Clear another domain's focus before delivering generation-checked queued requests.
-void accessibility_frame::route(input_session& input)
+frame_status accessibility_frame::route(input_session& input)
 {
+    if (!status_)
+    {
+        return status_;
+    }
+
     if (previous_focus_.size() == 256)
     {
-        throw std::length_error("accessible active-view count exhausted");
+        status_ = {frame_errc::capacity_exceeded};
+        return status_;
     }
 
     const auto focused = input.focused();
     previous_focus_.push_back(focused);
     if (focused.generation && focus_owner_ && focused.session != focus_owner_)
     {
-        input.focus({});
+        status_ = input.focus({});
+        if (!status_)
+        {
+            return status_;
+        }
     }
 
-    input.process_accessibility(requests_, coordinates_.modal_root);
+    status_ = input.process_accessibility(requests_, coordinates_.modal_root);
+    if (!status_)
+    {
+        return status_;
+    }
+
     const auto current = input.focused();
     for (std::size_t i = 0; i < requests_.size(); ++i)
     {
@@ -45,11 +64,18 @@ void accessibility_frame::route(input_session& input)
             focus_owner_ = current.session;
         }
     }
+
+    return status_;
 }
 
 /// @brief Changes caused by real input select the same exclusive owner as assistive focus.
-void accessibility_frame::capture(input_session& input, const accessible_text& resolve)
+frame_status accessibility_frame::capture(input_session& input, const accessible_text& resolve)
 {
+    if (!status_)
+    {
+        return status_;
+    }
+
     const auto current = input.focused();
     if (current.generation && !focus_request_ &&
         (!focus_owner_ || std::ranges::find(previous_focus_, current) == previous_focus_.end()))
@@ -59,26 +85,44 @@ void accessibility_frame::capture(input_session& input, const accessible_text& r
 
     if (current.generation && focus_owner_ && current.session != focus_owner_)
     {
-        input.focus({});
+        status_ = input.focus({});
+        if (!status_)
+        {
+            return status_;
+        }
     }
 
-    auto values = input.accessibility_nodes(coordinates_, resolve);
+    auto capture = input.try_accessibility_nodes(coordinates_, resolve);
+    if (!capture)
+    {
+        status_ = {frame_errc::invalid_request};
+        return status_;
+    }
+
+    auto& values = *capture;
     if (nodes_.size() + values.size() > accessibility::limits{}.max_nodes)
     {
-        throw std::length_error("accessible active-view budget exhausted");
+        status_ = {frame_errc::capacity_exceeded};
+        return status_;
     }
 
     nodes_.insert(nodes_.end(), std::make_move_iterator(values.begin()),
                   std::make_move_iterator(values.end()));
     pending_ = true;
+    return status_;
 }
 
 /// @brief An unchanged frame keeps its immutable snapshot and avoids redundant native events.
-void accessibility_frame::publish()
+frame_status accessibility_frame::publish()
 {
+    if (!status_)
+    {
+        return status_;
+    }
+
     if (!pending_)
     {
-        return;
+        return {};
     }
 
     // A rejected move must never turn into an empty replacement on a second call.
@@ -101,10 +145,11 @@ void accessibility_frame::publish()
     if (previous && std::ranges::equal(previous->nodes(), nodes_))
     {
         nodes_.clear();
-        return;
+        return {};
     }
 
-    require_accessibility(channel_.publish(std::move(nodes_)));
+    status_ = accessibility_status(channel_.publish(std::move(nodes_)));
+    return status_;
 }
 
 /// @brief Report the exclusive domain to retain across application frames.
@@ -140,14 +185,20 @@ std::size_t accessibility_frame::checkpoint() const noexcept
 }
 
 /// @brief Remove retired view identities without copying preceding contributions.
-void accessibility_frame::rollback(std::size_t checkpoint)
+frame_status accessibility_frame::rollback(std::size_t checkpoint)
 {
+    if (!status_)
+    {
+        return status_;
+    }
+
     if (checkpoint > nodes_.size())
     {
-        throw std::invalid_argument("invalid accessible checkpoint");
+        return {frame_errc::invalid_request};
     }
 
     pending_ = pending_ || nodes_.size() != checkpoint;
     nodes_.resize(checkpoint);
+    return status_;
 }
 } // namespace atlas::ui

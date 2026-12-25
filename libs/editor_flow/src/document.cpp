@@ -10,11 +10,11 @@ namespace atlas::editor_flow
 namespace
 {
 /// @brief Runtime-compatible identity spelling, with empty references allowed only in drafts.
-void identity(std::string_view value, bool optional = false)
+bool identity(std::string_view value, bool optional = false)
 {
     if (optional && value.empty())
     {
-        return;
+        return true;
     }
 
     if (value.empty() || value.size() > 64 ||
@@ -25,36 +25,49 @@ void identity(std::string_view value, bool optional = false)
                                         (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
                              }))
     {
-        throw std::invalid_argument("Invalid Flow draft identity");
+        return false;
     }
+
+    return true;
 }
 
 /// @brief Bound exact scalar values without resolving their runtime dependencies.
-void scalar(const mvvm::value& value)
+bool scalar(const mvvm::value& value)
 {
     if (const auto* text = std::get_if<std::string>(&value))
     {
-        detail::validate_draft_text(*text, 4096);
+        if (!detail::validate_draft_text(*text, 4096))
+        {
+            return {};
+        }
     }
 
     if (const auto* number = std::get_if<double>(&value); number && !std::isfinite(*number))
     {
-        throw std::invalid_argument("Nonfinite Flow draft scalar");
+        return false;
     }
+
+    return true;
 }
 
 /// @brief Every declaration must have a unique stable ID even while its references are unresolved.
-template <class T> void identities(const std::vector<T>& records)
+template <class T> bool identities(const std::vector<T>& records)
 {
     std::set<std::string_view> ids;
     for (const auto& item : records)
     {
-        identity(item.id);
+        if (!identity(item.id))
+        {
+            return {};
+        }
+
         if (!ids.insert(item.id).second)
         {
-            throw std::invalid_argument("Duplicate Flow draft identity");
+            return false;
         }
     }
+
+    return true;
 }
 } // namespace
 
@@ -81,89 +94,102 @@ bool detail::contains(const document& source, const item_ref& item)
 }
 
 /// @brief Enforce structural authoring invariants without requiring a complete runtime graph.
-void validate(const document& source)
+bool validate(const document& source)
 {
-    identity(source.id);
+    if (!identity(source.id))
+    {
+        return false;
+    }
+
     const auto& graph = source.graph;
     if (graph.regions.size() > 64 || graph.screens.size() > 256 ||
         graph.transitions.size() > 1024 || graph.parameters.size() > 64 ||
         source.layout.size() > 1344)
     {
-        throw std::length_error("Flow draft declaration budget exhausted");
+        return false;
     }
 
-    identities(graph.regions);
-    identities(graph.screens);
-    identities(graph.transitions);
-    identities(graph.parameters);
+    if (!identities(graph.regions) || !identities(graph.screens) ||
+        !identities(graph.transitions) || !identities(graph.parameters))
+    {
+        return false;
+    }
+
     for (const auto& item : graph.regions)
     {
-        identity(item.initial, true);
-        identity(item.owner, true);
-        identity(item.host, true);
+        if (!identity(item.initial, true) || !identity(item.owner, true) ||
+            !identity(item.host, true))
+        {
+            return false;
+        }
     }
 
     for (const auto& item : graph.screens)
     {
-        identity(item.region, true);
-        identity(item.focus, true);
-        if (!assets::is_ui(item.asset.type))
+        if (!identity(item.region, true) || !identity(item.focus, true) ||
+            !assets::is_ui(item.asset.type))
         {
-            throw std::invalid_argument("Flow screen requires a UI asset type");
+            return false;
         }
 
-        if (item.asset.id != assets::asset_id{})
+        if (item.asset.id != assets::asset_id{} && assets::format_id(item.asset.id).empty())
         {
-            (void)assets::format_id(item.asset.id);
+            return false;
         }
     }
 
     for (const auto& item : graph.parameters)
     {
-        scalar(item.value);
+        if (!scalar(item.value))
+        {
+            return false;
+        }
     }
 
     for (const auto& item : graph.transitions)
     {
-        identity(item.from, true);
-        identity(item.to, true);
-        identity(item.control, true);
-        if (item.operation > ui_content::flow_operation::close_popup)
+        if (!identity(item.from, true) || !identity(item.to, true) ||
+            !identity(item.control, true) ||
+            item.operation > ui_content::flow_operation::close_popup)
         {
-            throw std::invalid_argument("Invalid Flow draft operation");
+            return false;
         }
 
-        if (item.guard)
+        if (item.guard && (!identity(item.guard->parameter, true) || !scalar(item.guard->equals)))
         {
-            identity(item.guard->parameter, true);
-            scalar(item.guard->equals);
+            return false;
         }
     }
 
     std::set<std::pair<item_kind, std::string>> metadata;
     for (const auto& item : source.layout)
     {
-        detail::validate_draft_text(item.label, 1024);
+        if (!detail::validate_draft_text(item.label, 1024))
+        {
+            return false;
+        }
+
         if (item.item.kind == item_kind::none || !detail::contains(source, item.item) ||
             !metadata.emplace(item.item.kind, item.item.id).second || !std::isfinite(item.x) ||
             !std::isfinite(item.y) || std::abs(item.x) > 1000000 || std::abs(item.y) > 1000000)
         {
-            throw std::invalid_argument("Invalid Flow draft layout metadata");
+            return false;
         }
     }
 
-    if (!detail::contains(source, source.selection))
-    {
-        throw std::invalid_argument("Invalid Flow draft selection");
-    }
-
-    validate_conditions(source);
+    return detail::contains(source, source.selection) && validate_conditions(source);
 }
 
 /// @brief Runtime loading remains strict and separate from incomplete authoring XML.
-document import_runtime(std::string id, ui_content::xml_source source)
+std::optional<document> import_runtime(std::string id, ui_content::xml_source source)
 {
-    document result{std::move(id), ui_content::parse_flow_xml(source), {}, {}};
+    auto graph = ui_content::parse_flow_xml(source);
+    if (!graph)
+    {
+        return std::nullopt;
+    }
+
+    document result{std::move(id), std::move(*graph), {}, {}};
     for (std::size_t i = 0; i < result.graph.screens.size(); ++i)
     {
         const auto& screen = result.graph.screens[i];
@@ -174,7 +200,11 @@ document import_runtime(std::string id, ui_content::xml_source source)
                                  24 + static_cast<double>(row) * 104});
     }
 
-    validate(result);
+    if (!validate(result))
+    {
+        return {};
+    }
+
     return result;
 }
 } // namespace atlas::editor_flow

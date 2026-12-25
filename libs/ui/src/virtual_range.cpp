@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <atlas/ui/virtual_range.hpp>
 #include <cmath>
-#include <stdexcept>
 
 namespace atlas::ui
 {
@@ -10,11 +9,11 @@ namespace atlas::ui
 virtual_range visible_vertical_range(const item_source& source, float offset, float height,
                                      std::size_t overscan, std::size_t max_realized)
 {
-    if (!std::isfinite(offset) || offset < 0 || !std::isfinite(height) || height < 0 ||
-        !std::isfinite(source.extent()) || source.extent() < 0 || !max_realized ||
+    if (!source.valid() || !std::isfinite(offset) || offset < 0 || !std::isfinite(height) ||
+        height < 0 || !std::isfinite(source.extent()) || source.extent() < 0 || !max_realized ||
         overscan > max_realized / 2)
     {
-        throw std::invalid_argument("invalid virtual window or admission policy");
+        return {0, 0, {frame_errc::invalid_request}};
     }
 
     if (height == 0 || source.count() == 0)
@@ -25,7 +24,7 @@ virtual_range visible_vertical_range(const item_source& source, float offset, fl
     auto first = source.locate(offset);
     if (first > source.count())
     {
-        throw std::invalid_argument("invalid virtual source range");
+        return {0, 0, {frame_errc::invalid_request}};
     }
 
     auto last = first;
@@ -33,7 +32,7 @@ virtual_range visible_vertical_range(const item_source& source, float offset, fl
     {
         if (last - first >= max_realized)
         {
-            throw std::overflow_error("visible virtual rows exceed admission limit");
+            return {0, 0, {frame_errc::capacity_exceeded}};
         }
 
         ++last;
@@ -43,7 +42,7 @@ virtual_range visible_vertical_range(const item_source& source, float offset, fl
     last += std::min(source.count() - last, overscan);
     if (last - first > max_realized)
     {
-        throw std::overflow_error("virtual rows plus overscan exceed admission limit");
+        return {0, 0, {frame_errc::capacity_exceeded}};
     }
 
     return {first, last};

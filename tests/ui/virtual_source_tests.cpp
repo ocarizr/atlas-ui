@@ -45,8 +45,18 @@ TEST(virtual_source, rejects_duplicate_keys_and_nonpositive_heights)
 {
     const std::array<item_description, 2> duplicate{{{7, 10}, {7, 30}}};
     const std::array<item_description, 1> zero{{{7, 0}}};
-    EXPECT_THROW((void)variable_item_source{duplicate}, std::invalid_argument);
-    EXPECT_THROW((void)variable_item_source{zero}, std::invalid_argument);
-    EXPECT_THROW((void)fixed_item_source({10, -1}), std::invalid_argument);
+    EXPECT_FALSE(variable_item_source{duplicate}.valid());
+    EXPECT_FALSE(variable_item_source{zero}.valid());
+    EXPECT_FALSE(fixed_item_source({10, -1}).valid());
+}
+
+/// @brief Out-of-range queries cannot alias a live row.
+TEST(virtual_source, rejects_out_of_range_indices)
+{
+    const std::array<item_description, 1> values{{{1, 20}}};
+    const variable_item_source variable{values};
+    const fixed_item_source fixed{{1, 20}};
+    EXPECT_EQ(variable.item(1).key, 0U);
+    EXPECT_EQ(fixed.item(1).key, 0U);
 }
 } // namespace atlas::ui::tests

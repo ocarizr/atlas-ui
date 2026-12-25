@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_mvvm_tests runtime_tests.cpp)
 target_link_libraries(atlas_mvvm_tests PRIVATE atlas::mvvm GTest::gtest_main)
 atlas_configure_test(atlas_mvvm_tests)

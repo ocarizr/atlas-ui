@@ -32,30 +32,30 @@ bool valid_name(std::string_view name)
 } // namespace
 
 /// @brief Keep source admission bounded and consume only leading short comments.
-std::vector<std::string> declared_event_handlers(std::string_view source)
+std::optional<std::vector<std::string>> declared_event_handlers(std::string_view source)
 {
-    constexpr session_limits limits;
+    const session_limits limits;
     if (source.empty() || source.size() > limits.max_source_bytes)
     {
-        throw std::invalid_argument("Invalid Lua source length");
+        return std::nullopt;
     }
 
     auto resource =
         std::shared_ptr<std::pmr::memory_resource>{std::pmr::get_default_resource(), [](auto*)
                                                    {
                                                    }};
-    detail::lua_memory memory{std::move(resource), 0, 0, limits.max_memory_bytes};
+    detail::lua_memory memory{std::move(resource), {}, 0, 0, limits.max_memory_bytes};
     const std::unique_ptr<lua_State, decltype(&lua_close)> parser{
         lua_newstate(detail::lua_vm::allocate, &memory, 0), lua_close};
     if (!parser)
     {
-        throw std::bad_alloc{};
+        return std::nullopt;
     }
 
     if (luaL_loadbufferx(parser.get(), source.data(), source.size(), "widget Lua", "t") != LUA_OK)
     {
-        const auto* message = lua_tostring(parser.get(), -1);
-        throw std::invalid_argument(message ? message : "Could not compile widget Lua");
+
+        return std::nullopt;
     }
 
     constexpr std::string_view marker = "---@atlas-handler";
@@ -76,13 +76,13 @@ std::vector<std::string> declared_event_handlers(std::string_view source)
             if (suffix.empty() || (suffix.front() != ' ' && suffix.front() != '\t') ||
                 !valid_name(name) || !names.emplace(name).second)
             {
-                throw std::invalid_argument("Invalid or duplicate @atlas-handler declaration");
+                return std::nullopt;
             }
         }
 
         source.remove_prefix(next == source.npos ? source.size() : next + 1);
     }
 
-    return {names.begin(), names.end()};
+    return std::vector<std::string>{names.begin(), names.end()};
 }
 } // namespace atlas::scripting

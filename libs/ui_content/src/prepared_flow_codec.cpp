@@ -3,7 +3,7 @@
 #include "prepared_material_fields.hpp"
 #include "prepared_versions.hpp"
 #include <atlas/mvvm_content/detail/prepared_definition.hpp>
-#include <atlas/mvvm_content/detail/prepared_envelope.hpp>
+#include <atlas/mvvm_content/detail/prepared_wire.hpp>
 
 namespace atlas::ui_content
 {
@@ -88,36 +88,44 @@ template <class Archive> void fields(Archive& archive, prepared_flow& source, bo
 } // namespace
 
 /// @brief Write a deterministic Flow record using the shared prepared-content envelope.
-std::vector<std::byte> encode_prepared(const prepared_flow& source)
+std::optional<std::vector<std::byte>> try_encode_prepared(const prepared_flow& source)
 {
-    (void)flow_dependencies(source);
+    if (!flow_dependencies(source))
+    {
+        return std::nullopt;
+    }
+
     auto copy = source;
     detail::binary<false> archive;
     const bool extended = detail::flow_v2(source.graph);
     fields(archive, copy, extended);
-    return mvvm_content::detail::seal_prepared(archive, magic,
-                                               extended ? std::uint16_t{2} : version);
+    auto sealed = mvvm_content::detail::try_seal_prepared(archive, magic,
+                                                          extended ? std::uint16_t{2} : version);
+    if (!sealed.has_value())
+    {
+        return std::nullopt;
+    }
+
+    return std::move(*sealed.value_if());
 }
 
-/// @brief Reject incompatible or damaged records before publishing typed Flow data.
-prepared_flow decode_prepared_flow(std::span<const std::byte> bytes)
+/// @brief Verify the envelope before allocating tables or inspecting the graph.
+std::optional<prepared_flow> try_decode_prepared_flow(std::span<const std::byte> bytes)
 {
-    const auto encoded_version = detail::prepared_version(bytes);
-    if (encoded_version != version && encoded_version != 2)
+    const auto payload = mvvm_content::detail::open_prepared(bytes, magic, version, 2);
+    if (!payload.has_value())
     {
-        throw std::invalid_argument("Unsupported prepared Flow version");
+        return std::nullopt;
     }
 
-    detail::binary<true> archive{
-        mvvm_content::detail::open_prepared(bytes, magic, encoded_version)};
+    detail::binary<true> archive{payload};
     prepared_flow result;
-    fields(archive, result, encoded_version == 2);
-    if (!archive.exhausted())
+    fields(archive, result, payload.value_if()->version == 2);
+    if (!archive.exhausted() || !flow_dependencies(result))
     {
-        throw std::invalid_argument("Trailing prepared Flow payload");
+        return std::nullopt;
     }
 
-    (void)flow_dependencies(result);
     return result;
 }
 } // namespace atlas::ui_content

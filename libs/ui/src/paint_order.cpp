@@ -6,13 +6,14 @@
 namespace atlas::ui::detail
 {
 /// @brief Verify immutable source/geometry identity before indexing either snapshot.
-std::size_t validate_paint_geometry(const element_snapshot& input, const layout_snapshot& geometry)
+std::optional<std::size_t> validate_paint_geometry(const element_snapshot& input,
+                                                   const layout_snapshot& geometry)
 {
-    if (input.session() != geometry.session() || input.revision() != geometry.revision() ||
-        input.viewport() != geometry.viewport() ||
+    if (!geometry.status() || input.session() == 0 || input.session() != geometry.session() ||
+        input.revision() != geometry.revision() || input.viewport() != geometry.viewport() ||
         input.elements().size() != geometry.items().size())
     {
-        throw std::invalid_argument("UI paint requires matching layout snapshot");
+        return std::nullopt;
     }
 
     const auto nodes = input.elements();
@@ -22,7 +23,7 @@ std::size_t validate_paint_geometry(const element_snapshot& input, const layout_
     {
         if (nodes[i].target != layouts[i].target)
         {
-            throw std::invalid_argument("UI paint geometry identity mismatch");
+            return std::nullopt;
         }
 
         slots = std::max(slots, std::size_t{nodes[i].target.index} + 1);

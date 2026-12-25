@@ -1,10 +1,9 @@
-/** @file @brief Replaceable PMR resource implementation. */
+/** @file @brief Checked allocation and accounting for both backends. */
 #include <algorithm>
-#include <atlas/memory/memory_resource.hpp>
+#include <atlas/memory/checked_resource.hpp>
 #include <bit>
 #include <limits>
 #include <new>
-#include <stdexcept>
 #include <utility>
 #if defined(ATLAS_MEMORY_MIMALLOC)
 #include <mimalloc.h>
@@ -13,7 +12,7 @@
 namespace atlas::memory
 {
 /// @brief Keep all metadata needed for release inline.
-allocation::allocation(memory_resource& owner, std::span<std::byte> bytes,
+allocation::allocation(checked_resource& owner, std::span<std::byte> bytes,
                        std::size_t alignment) noexcept
     : owner_{&owner}, bytes_{bytes}, alignment_{alignment}
 {
@@ -34,25 +33,37 @@ allocation::~allocation()
         return;
     }
 
-#if defined(ATLAS_MEMORY_MIMALLOC)
-    mi_free_size_aligned(bytes_.data(), std::max(bytes_.size(), std::size_t{1}), alignment_);
-#else
-    ::operator delete(bytes_.data(), std::align_val_t{alignment_});
-#endif
-    owner_->record_deallocation(bytes_.size());
+    owner_->release_bytes(bytes_.data(), bytes_.size(), alignment_);
 }
 
 /// @brief Store observation policy without changing process-global allocator state.
-memory_resource::memory_resource(resource_options options) noexcept : options_{options}
+checked_resource::checked_resource(resource_options options) noexcept : options_{options}
 {
 }
 
-/// @brief Bypass the throwing PMR entry point and check backend admission directly.
-result<allocation, allocation_errc> memory_resource::try_allocate(std::size_t bytes,
-                                                                  std::size_t alignment) noexcept
+/// @brief Acquire unique ownership only after successful backend admission.
+result<allocation, allocation_errc> checked_resource::try_allocate(std::size_t bytes,
+                                                                   std::size_t alignment) noexcept
 {
     /// @brief Both allocation ownership and failure codes fit inline.
     using outcome = result<allocation, allocation_errc>;
+    auto attempt = try_allocate_bytes(bytes, std::align_val_t{alignment});
+    if (const auto* error = attempt.error_if())
+    {
+        return outcome::failure(*error);
+    }
+
+    return outcome::success(allocation{*this, {*attempt.value_if(), bytes}, alignment});
+}
+
+/// @brief Validate the original request and count only successful backend admissions.
+result<std::byte*, allocation_errc>
+checked_resource::try_allocate_bytes(std::size_t bytes,
+                                     std::align_val_t requested_alignment) noexcept
+{
+    /// @brief A raw pointer is transferred directly to a checked owner or PMR caller.
+    using outcome = result<std::byte*, allocation_errc>;
+    const auto alignment = static_cast<std::size_t>(requested_alignment);
     constexpr auto maximum = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
     if (!std::has_single_bit(alignment) || alignment > maximum)
     {
@@ -68,7 +79,7 @@ result<allocation, allocation_errc> memory_resource::try_allocate(std::size_t by
 #if defined(ATLAS_MEMORY_MIMALLOC)
     void* pointer = mi_malloc_aligned(size, alignment);
 #else
-    void* pointer = ::operator new(size, std::align_val_t{alignment}, std::nothrow);
+    void* pointer = ::operator new(size, requested_alignment, std::nothrow);
 #endif
     if (!pointer)
     {
@@ -76,12 +87,11 @@ result<allocation, allocation_errc> memory_resource::try_allocate(std::size_t by
     }
 
     record_allocation(bytes);
-    return outcome::success(
-        allocation{*this, {static_cast<std::byte*>(pointer), bytes}, alignment});
+    return outcome::success(static_cast<std::byte*>(pointer));
 }
 
 /// @brief Expose the configured backend rather than implying all profiles use mimalloc.
-std::string_view memory_resource::backend_name() const noexcept
+std::string_view checked_resource::backend_name() const noexcept
 {
 #if defined(ATLAS_MEMORY_MIMALLOC)
     return "mimalloc";
@@ -91,42 +101,15 @@ std::string_view memory_resource::backend_name() const noexcept
 }
 
 /// @brief Counters are observational snapshots, not one transaction across concurrent calls.
-allocation_statistics memory_resource::statistics() const noexcept
+allocation_statistics checked_resource::statistics() const noexcept
 {
     return {allocations_.load(std::memory_order_relaxed),
             deallocations_.load(std::memory_order_relaxed), live_.load(std::memory_order_relaxed),
             peak_.load(std::memory_order_relaxed)};
 }
 
-/// @brief Normalize empty requests while preserving caller-visible byte accounting.
-void* memory_resource::do_allocate(std::size_t bytes, std::size_t alignment)
-{
-    if (!std::has_single_bit(alignment))
-    {
-        throw std::invalid_argument{"Allocation alignment must be a power of two"};
-    }
-
-    if (bytes > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()))
-    {
-        throw std::bad_alloc{};
-    }
-
-#if defined(ATLAS_MEMORY_MIMALLOC)
-    void* pointer = mi_malloc_aligned(std::max(bytes, std::size_t{1}), alignment);
-    if (!pointer)
-    {
-        throw std::bad_alloc{};
-    }
-#else
-    void* pointer =
-        std::pmr::new_delete_resource()->allocate(std::max(bytes, std::size_t{1}), alignment);
-#endif
-    record_allocation(bytes);
-    return pointer;
-}
-
 /// @brief Count only successful requests, excluding backend alignment or empty-size padding.
-void memory_resource::record_allocation(std::size_t bytes) noexcept
+void checked_resource::record_allocation(std::size_t bytes) noexcept
 {
     if (options_.collect_statistics)
     {
@@ -141,37 +124,25 @@ void memory_resource::record_allocation(std::size_t bytes) noexcept
     }
 }
 
-/// @brief The PMR contract supplies the original size and alignment for paired deallocation.
-void memory_resource::do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment)
+/// @brief Use the original size and alignment for paired deallocation.
+void checked_resource::release_bytes(void* pointer, std::size_t bytes,
+                                     std::size_t alignment) noexcept
 {
 #if defined(ATLAS_MEMORY_MIMALLOC)
     mi_free_size_aligned(pointer, std::max(bytes, std::size_t{1}), alignment);
 #else
-    std::pmr::new_delete_resource()->deallocate(pointer, std::max(bytes, std::size_t{1}),
-                                                alignment);
+    ::operator delete(pointer, std::align_val_t{alignment});
 #endif
     record_deallocation(bytes);
 }
 
 /// @brief Decrement live ownership without changing its high-water mark.
-void memory_resource::record_deallocation(std::size_t bytes) noexcept
+void checked_resource::record_deallocation(std::size_t bytes) noexcept
 {
     if (options_.collect_statistics)
     {
         live_.fetch_sub(bytes, std::memory_order_relaxed);
         deallocations_.fetch_add(1, std::memory_order_relaxed);
     }
-}
-
-/// @brief Equal backend names do not authorize bypassing another adapter's accounting.
-bool memory_resource::do_is_equal(const std::pmr::memory_resource& other) const noexcept
-{
-    return this == &other;
-}
-
-/// @brief Share ownership without exposing vendor types or creating a per-thread private heap.
-std::shared_ptr<memory_resource> make_resource(resource_options options)
-{
-    return std::make_shared<memory_resource>(options);
 }
 } // namespace atlas::memory

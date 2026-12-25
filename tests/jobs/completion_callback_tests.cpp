@@ -39,23 +39,24 @@ TEST_P(callback_cleanup_tests, completed_handles_do_not_retain_listener_owned_in
         bool fail;
     };
 
-    auto notification =
-        jobs.callbacks().on_complete(source, "listener", input{std::move(token), GetParam()},
-                                     [](job_context&, const task_handle&, input& data)
-                                     {
-                                         EXPECT_EQ(*data.token, 42);
-                                         if (data.fail)
-                                         {
-                                             throw 42;
-                                         }
-                                     });
+    auto notification = jobs.callbacks().on_complete(
+        source, "listener", input{std::move(token), GetParam()},
+        [](job_context&, const task_handle&, input& data) noexcept
+        {
+            if (*data.token != 42 || data.fail)
+            {
+                return job_result::failure(job_failure{job_errc::callback_failed,
+                                                       static_cast<std::uint32_t>(*data.token)});
+            }
+
+            return job_result::success();
+        });
+    const auto result = notification.wait_result();
+    EXPECT_EQ(result.has_value(), !GetParam());
     if (GetParam())
     {
-        EXPECT_THROW(notification.wait(), job_error);
-    }
-    else
-    {
-        notification.wait();
+        ASSERT_NE(result.error_if(), nullptr);
+        EXPECT_EQ(result.error_if()->detail, 42U);
     }
 
     EXPECT_TRUE(lifetime.expired());
@@ -69,13 +70,15 @@ TEST(completion_callback_tests, rejected_registration_releases_listener_owned_in
     job_system system{1};
     auto token = std::make_shared<int>(42);
     std::weak_ptr<int> lifetime = token;
-    EXPECT_THROW(system.dispatcher().callbacks().on_complete(
-                     {}, "invalid", std::move(token),
-                     [](job_context&, const task_handle&, std::shared_ptr<int>&)
-                     {
-                         FAIL();
-                     }),
-                 std::invalid_argument);
+    const auto rejected = system.dispatcher().callbacks().on_complete(
+        {}, "invalid", std::move(token),
+        [](job_context&, const task_handle&, std::shared_ptr<int>&)
+        {
+            FAIL();
+        });
+    const auto admission = rejected.admission();
+    ASSERT_NE(admission.error_if(), nullptr);
+    EXPECT_EQ(admission.error_if()->code, job_errc::invalid_handle);
     EXPECT_TRUE(lifetime.expired());
     EXPECT_EQ(system.statistics().submitted, 0U);
 }
@@ -90,7 +93,7 @@ TEST(completion_callback_tests, completed_roots_deliver_once_on_the_submitting_t
                          [](job_context&)
                          {
                          });
-    work.wait();
+    EXPECT_TRUE(work.wait_result().has_value());
 
     /// @brief Scenario state for input, isolated per test and released through RAII.
     struct input
@@ -113,7 +116,7 @@ TEST(completion_callback_tests, completed_roots_deliver_once_on_the_submitting_t
                                          ++*data.count;
                                      });
     EXPECT_EQ(calls, 0);
-    notification.wait();
+    EXPECT_TRUE(notification.wait_result().has_value());
     EXPECT_EQ(calls, 1);
     EXPECT_EQ(system.dispatch_callbacks(), 0U);
 }
@@ -129,15 +132,16 @@ TEST(completion_callback_tests, outcome_filters_and_complete_observe_original_re
     {
         ++*count;
     };
-    auto failed = jobs.run("failure",
-                           [](job_context&)
-                           {
-                               throw std::runtime_error{"original"};
-                           });
+    auto failed =
+        jobs.run("failure",
+                 [](job_context&) noexcept
+                 {
+                     return job_result::failure(job_failure{job_errc::callback_failed, 89});
+                 });
     auto cancelled = jobs.run("cancelled",
-                              [](job_context&)
+                              [](job_context&) noexcept
                               {
-                                  throw job_cancelled{};
+                                  return job_result::failure(job_failure{job_errc::cancelled});
                               });
     auto skipped = jobs.after(failed, "skipped",
                               [](job_context&)
@@ -153,11 +157,14 @@ TEST(completion_callback_tests, outcome_filters_and_complete_observe_original_re
     EXPECT_EQ(calls, (std::array<int, 5>{1, 1, 1, 1, 0}));
     EXPECT_EQ(done.status(), job_status::succeeded);
     EXPECT_EQ(failed.status(), job_status::failed);
-    EXPECT_THROW(std::rethrow_exception(failed.exception()), std::runtime_error);
+    const auto failed_result = failed.outcome();
+    ASSERT_NE(failed_result.error_if(), nullptr);
+    EXPECT_EQ(failed_result.error_if()->code, job_errc::callback_failed);
+    EXPECT_EQ(failed_result.error_if()->detail, 89U);
 }
 
-/// @brief Verify a throwing listener does not suppress other listeners.
-TEST(completion_callback_tests, a_throwing_listener_does_not_suppress_other_listeners)
+/// @brief Verify a failed listener does not suppress other listeners.
+TEST(completion_callback_tests, a_failed_listener_does_not_suppress_other_listeners)
 {
     job_system system{1};
     auto jobs = system.dispatcher();
@@ -166,9 +173,10 @@ TEST(completion_callback_tests, a_throwing_listener_does_not_suppress_other_list
                          {
                          });
     auto failed = jobs.callbacks().on_complete(work, "broken listener",
-                                               [](job_context&, const task_handle&)
+                                               [](job_context&, const task_handle&) noexcept
                                                {
-                                                   throw 42;
+                                                   return job_result::failure(
+                                                       job_failure{job_errc::callback_failed, 42});
                                                });
     int calls = 0;
     auto done = jobs.callbacks().on_success(work, "other listener", &calls,
@@ -176,10 +184,13 @@ TEST(completion_callback_tests, a_throwing_listener_does_not_suppress_other_list
                                             {
                                                 ++*result;
                                             });
-    done.wait();
+    EXPECT_TRUE(done.wait_result().has_value());
     EXPECT_EQ(calls, 1);
-    EXPECT_THROW(failed.wait(), job_error);
-    EXPECT_THROW(std::rethrow_exception(failed.exception()), int);
+    EXPECT_FALSE(failed.wait_result().has_value());
+    const auto failed_result = failed.outcome();
+    ASSERT_NE(failed_result.error_if(), nullptr);
+    EXPECT_EQ(failed_result.error_if()->code, job_errc::callback_failed);
+    EXPECT_EQ(failed_result.error_if()->detail, 42U);
     EXPECT_EQ(work.status(), job_status::succeeded);
 }
 
@@ -200,19 +211,21 @@ TEST(completion_callback_tests, caller_notifications_join_children_and_nested_ca
             auto child = context.spawn("calculate", value,
                                        [](job_context& inner, std::shared_ptr<int>& output)
                                        {
-                                           auto access = inner.access(
+                                           auto access = inner.try_access(
                                                write_access(std::span{output.get(), 1}));
+                                           ASSERT_TRUE(access.has_value());
                                            *output = 42;
                                        });
             context.callbacks().on_complete(
                 child, "inner", value,
                 [](job_context& inner, const task_handle&, std::shared_ptr<int>& output)
                 {
-                    auto access = inner.access(write_access(std::span{output.get(), 1}));
+                    auto access = inner.try_access(write_access(std::span{output.get(), 1}));
+                    ASSERT_TRUE(access.has_value());
                     ++*output;
                 });
         });
-    notification.wait();
+    EXPECT_TRUE(notification.wait_result().has_value());
     EXPECT_EQ(*result, 43);
     EXPECT_EQ(system.statistics().caller_dispatched, 2U);
 }

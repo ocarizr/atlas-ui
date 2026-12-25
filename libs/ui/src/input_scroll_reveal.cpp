@@ -1,7 +1,7 @@
 /** @file @brief Minimal deterministic nested reveal, independent of Lua and navigation device. */
 #include "input_state.hpp"
 #include "snapshot_lookup.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 
 namespace atlas::ui
@@ -93,8 +93,8 @@ void input_session::impl::reveal(element_handle target)
         return;
     }
 
-    const diagnostics::operation_scope scope{destinations,
-                                             {"ui.input.scroll.reveal", "ui.dispatch"}};
+    const diagnostics::operation_measurement scope{destinations,
+                                                   {"ui.input.scroll.reveal", "ui.dispatch"}};
     auto bounds = target_region->bounds;
     for (auto parent = target_region->parent; parent.generation && eligible(target);
          parent = region(parent)->parent)
@@ -138,23 +138,23 @@ void input_session::impl::reveal(element_handle target)
 }
 
 /// @brief Explicit reveal does not change focus or replay it continuously on later frames.
-void input_session::ensure_visible(element_handle target)
+frame_status input_session::ensure_visible(element_handle target)
 {
-    impl_->open();
+    if (const auto status = impl_ ? impl_->open() : initialization_; !status)
+    {
+        return status;
+    }
+
     if (!impl_->eligible(target))
     {
-        throw std::invalid_argument("reveal needs a live enabled UI target");
+        return {frame_errc::invalid_request};
     }
 
     const impl::guard guard{impl_->busy};
-    try
     {
         impl_->reveal(target);
     }
-    catch (...)
-    {
-        impl_->fail();
-        throw;
-    }
+
+    return impl_->complete();
 }
 } // namespace atlas::ui

@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/ui/layout_types.hpp>
+#include <optional>
 
 namespace atlas::ui
 {
@@ -29,6 +30,9 @@ struct image_placement
 }; ///< Numeric output contains no resource, codec or platform dependency.
 
 /// @brief Validate and resolve a centered image into logical bounds and source UVs.
+std::optional<image_placement> try_fit_image(layout_rect bounds, image_sampling sampling,
+                                             layout_rect uv = {0, 0, 1, 1});
+/// @brief Rejected geometry produces an empty placement for display.
 image_placement fit_image(layout_rect bounds, image_sampling sampling,
                           layout_rect uv = {0, 0, 1, 1});
 ///< Validate inputs and resolve centered aspect fitting, including zero destination extents.

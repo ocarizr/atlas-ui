@@ -1,5 +1,6 @@
 /** @file @brief Runtime Flow publication reuses active-layer ownership and owner localization. */
 #include "flow_viewport_fixture.hpp"
+#include "xml_support.hpp"
 
 namespace atlas::ui_content::tests
 {
@@ -8,11 +9,11 @@ TEST_F(flow_viewport_test, AccessibilityPublishesOnlyModalForegroundViews)
 {
     documents.emplace(
         1,
-        parse_xml(
+        parsed_document(
             {R"(<ui version="1"><element id="root" width="80" height="60"><accessibility name="Main"/></element></ui>)"}));
     documents.emplace(
         2,
-        parse_xml(
+        parsed_document(
             {R"(<ui version="1"><element id="root" width="20" height="20"><accessibility name="Popup"/></element></ui>)"}));
     flow_manager flow{popup_graph(), typed_loader()};
     flow.start();
@@ -22,14 +23,14 @@ TEST_F(flow_viewport_test, AccessibilityPublishesOnlyModalForegroundViews)
     flow_viewport viewport{flow, layout, paint};
     accessibility::channel channel;
     ui::accessibility_frame first{channel};
-    (void)viewport.frame(3, {0, 0, 80, 60}, {}, {.accessibility = &first});
+    ASSERT_TRUE(viewport.frame(3, {0, 0, 80, 60}, {}, {.accessibility = &first}).has_value());
     first.publish();
     ASSERT_EQ(channel.read()->nodes().size(), 1);
     EXPECT_EQ(channel.read()->nodes().front().name, "Main");
     ASSERT_TRUE(flow.request("open"));
     ASSERT_EQ(flow.advance(4), flow_status::committed);
     ui::accessibility_frame second{channel};
-    (void)viewport.frame(5, {0, 0, 80, 60}, {}, {.accessibility = &second});
+    ASSERT_TRUE(viewport.frame(5, {0, 0, 80, 60}, {}, {.accessibility = &second}).has_value());
     second.publish();
     ASSERT_EQ(channel.read()->nodes().size(), 1);
     EXPECT_EQ(channel.read()->nodes().front().name, "Popup");
@@ -40,7 +41,7 @@ TEST_F(flow_viewport_test, AccessibilityResolvesLanguageOnTheOwnerOnly)
 {
     documents.emplace(
         1,
-        parse_xml(
+        parsed_document(
             {R"(<ui version="1"><element id="root" width="80" height="60"><accessibility name-key="title"/></element></ui>)"}));
     flow_manager flow{popup_graph(), typed_loader()};
     flow.start();
@@ -58,15 +59,18 @@ TEST_F(flow_viewport_test, AccessibilityResolvesLanguageOnTheOwnerOnly)
         return language;
     };
     ui::accessibility_frame first{channel};
-    (void)viewport.frame(3, {0, 0, 80, 60}, {},
-                         {.accessibility = &first, .accessible_text = resolve});
+    ASSERT_TRUE(
+        viewport.frame(3, {0, 0, 80, 60}, {}, {.accessibility = &first, .accessible_text = resolve})
+            .has_value());
     first.publish();
     const auto previous = channel.read();
     ASSERT_EQ(previous->nodes().size(), 1);
     language = "Configuracoes";
     ui::accessibility_frame second{channel};
-    (void)viewport.frame(4, {0, 0, 80, 60}, {},
-                         {.accessibility = &second, .accessible_text = resolve});
+    ASSERT_TRUE(
+        viewport
+            .frame(4, {0, 0, 80, 60}, {}, {.accessibility = &second, .accessible_text = resolve})
+            .has_value());
     second.publish();
     EXPECT_EQ(previous->nodes().front().id, channel.read()->nodes().front().id);
     EXPECT_EQ(previous->nodes().front().name, "Settings");

@@ -67,8 +67,8 @@ void streamer_state::run_io()
         while (const auto rejected = take_rejected(*this))
         {
             const auto error = rejected->options.cancellation.stop_requested()
-                                   ? std::make_exception_ptr(jobs::job_cancelled{})
-                                   : storage_failure;
+                                   ? read_failure{read_errc::cancelled}
+                                   : *storage_failure;
             schedule(rejected, error);
         }
 
@@ -82,28 +82,19 @@ void streamer_state::run_io()
 
             if (operation->options.cancellation.stop_requested())
             {
-                schedule(operation, std::make_exception_ptr(jobs::job_cancelled{}));
+                schedule(operation, read_failure{read_errc::cancelled});
                 continue;
             }
 
             ++active;
             io_in_flight.store(active);
             peak_io_in_flight.store(std::max(active, peak_io_in_flight.load()));
-            try
-            {
-                auto ready = files->start(operation, catalog.at(operation->request.asset_id));
-                if (ready)
-                {
-                    --active;
-                    io_in_flight.store(active);
-                    schedule(operation, std::move(*ready));
-                }
-            }
-            catch (...)
+            auto ready = files->start(operation, catalog.at(operation->request.asset_id));
+            if (ready)
             {
                 --active;
                 io_in_flight.store(active);
-                schedule(operation, std::current_exception());
+                schedule(operation, std::move(*ready));
             }
         }
 

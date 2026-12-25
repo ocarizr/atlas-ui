@@ -14,7 +14,7 @@ allocator, and supplies optional diagnostics endpoints to each service.
    cancellation and coordinator-only `get()`. A ready future can contain an error. `valid()` distinguishes consumable requests
    from moved/consumed handles; invalid handles are non-ready and moved-from
    cancellation is harmless.
-4. The coordinator constructs `texture_upload` from decoded pixels. It snapshots
+4. The coordinator calls `texture_upload::create` with decoded pixels. It snapshots
    rows into the renderer's fence-retained staging and creates a sampled view.
 5. `ready()` polls the GPU fence before exposing the binding and releasing decoded
    pixels. Job completion and GPU completion remain separate events.
@@ -24,11 +24,19 @@ atlas::renderer_content::content_loader content{
     streamer, atlas::renderer_content::make_image_decoder(), memory, destinations};
 auto request = content.read_image({"menu.background", 0, encoded_byte_count});
 // Continue rendering a placeholder while !request.ready().
-auto pixels = request.get(); // Coordinator only; use after ready() in a frame loop.
-atlas::renderer_content::texture_upload upload{resources, pixels, destinations};
-// Continue rendering the placeholder while !upload.ready().
-auto texture = upload.binding();
-// Pass texture.view in a generic draw_packet; no UI semantics enter the renderer.
+auto decoded = request.get(); // Coordinator only, after readiness.
+if (!decoded.has_value())
+{
+    return false;
+}
+auto upload = atlas::renderer_content::texture_upload::create(
+    resources, std::move(*decoded.value_if()), destinations);
+if (!upload.has_value())
+{
+    return false;
+}
+// Retain the owner between frames. Poll ready() before requesting the binding.
+auto owner = std::move(*upload.value_if());
 ```
 
 Independent images decode on available application workers. One image remains one
@@ -47,8 +55,9 @@ accepted work drains. Stop external producers before streamer shutdown.
 `cancel()` requests native storage cancellation and checks cooperative decode
 boundaries. Cancellation after completion but before `get()` prevents consumption.
 A codec call already running cannot be preempted; cancellation is checked before
-and after conversion. Acquisition, decoder and scheduler failures propagate through
-the completion future. No null image is published as a successful fallback.
+and after conversion. The request result distinguishes storage refusal, acquisition failure, failed
+dispatch, cancellation and invalid decoded output. A worker attempting to call
+`get()` leaves the coordinator's ticket intact. No null image is published as a successful fallback.
 
 Decoded pixels use the supplied thread-safe PMR resource and retain its owner.
 Default limits are 16384 pixels per dimension and 64 MiB of RGBA8 output per image;

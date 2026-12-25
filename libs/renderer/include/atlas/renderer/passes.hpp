@@ -62,7 +62,7 @@ struct pipeline_description
     texture_format color_format = texture_format::rgba8_unorm; ///< Required attachment format.
     pixel_resource_policy pixel_resources = pixel_resource_policy::infer; ///< Reflection policy.
     bool builtin_vertex = false; ///< Use the fixed vertex shader with a custom pixel program.
-    void validate() const;       ///< Reject unsupported enums and malformed shader inputs.
+    bool valid() const noexcept; ///< Check shader source and policy before compilation.
     bool operator==(const pipeline_description&) const = default; ///< Compare all cache inputs.
 };
 
@@ -75,9 +75,9 @@ struct pixel_constant
     bool vector = false;           ///< Whether to qualify components with swizzles.
 };
 
-/// @brief Compile and reflect a custom pixel entry without a device or source file access.
-[[nodiscard]] std::vector<pixel_constant>
-reflect_pixel_constants(const pipeline_description& description);
+/// @brief Reflect a custom b1 constant buffer with a checked compiler outcome.
+resource_result<std::vector<pixel_constant>>
+try_reflect_pixel_constants(const pipeline_description& description) noexcept;
 /// @brief Distinct identity for fence-retired graphics pipelines.
 struct pipeline_tag;
 /// @brief Renderer-local generation and provenance.
@@ -164,17 +164,37 @@ struct pass_description
 class frame_plan
 {
   public:
-    /**
-     * @brief Deep-copy pass descriptions so later caller mutations cannot change this snapshot.
-     * @throws std::invalid_argument If the pass sequence is empty.
-     */
-    explicit frame_plan(std::span<const pass_description> passes);
+    /// @brief Fixed nonempty arrays can establish the invariant at compile time.
+    template <std::size_t Count>
+        requires(Count > 0)
+    explicit frame_plan(const std::array<pass_description, Count>& passes)
+        : frame_plan(std::span<const pass_description>{passes})
+    {
+    }
+
     /// @brief Borrow immutable values while at least one owner of this snapshot remains alive.
     std::span<const pass_description> passes() const noexcept;
 
+    /// @brief Validate dynamic input before publishing an immutable snapshot.
+    static auto try_create(std::span<const pass_description> passes) noexcept;
+
   private:
+    explicit frame_plan(
+        std::span<const pass_description> passes); ///< Only after nonempty validation.
     std::shared_ptr<const std::vector<pass_description>> passes_; ///< No writable aliases escape.
 };
+
+/// @brief Reject empty frames before taking an immutable snapshot.
+inline auto frame_plan::try_create(std::span<const pass_description> passes) noexcept
+{
+    using snapshot = resource_result<frame_plan>; ///< Immutable frame or empty input.
+    if (passes.empty())
+    {
+        return snapshot::failure(resource_errc::invalid_description);
+    }
+
+    return snapshot::success(frame_plan{passes});
+}
 
 /// @brief Hard limits include retired pipelines and in-flight command batches.
 struct pass_limits
@@ -184,12 +204,14 @@ struct pass_limits
     std::uint32_t max_draws = 4096;          ///< Draws across one submission.
     std::uint32_t max_frames = 3;            ///< In-flight submissions, with nonblocking admission.
     std::uint32_t max_recording_batches = 8; ///< Exclusive contexts per in-flight frame.
-    void validate() const;                   ///< Reject unbounded or empty capacities.
+    bool valid() const noexcept;             ///< Check registry, frame and recording capacities.
 };
 
 /// @brief First failure in ordered CPU validation before command recording.
 enum class frame_errc : std::uint8_t
 {
+    wrong_thread,          ///< Validation requires the resource coordinator.
+    recording,             ///< Active recording pins this registry.
     invalid_handle,        ///< A resource, descriptor or pipeline cannot be resolved.
     invalid_action,        ///< Unsupported attachment action.
     uninitialized_load,    ///< Attachment load requires initialized contents.
@@ -216,39 +238,50 @@ using frame_validation_result = result<void, frame_errc>; ///< CPU validation on
 class pass_renderer
 {
   public:
+    /// @brief Construct a bounded renderer only for an idle resource coordinator.
+    static resource_result<std::unique_ptr<pass_renderer>>
+    try_create(resource_store& resources, pass_limits limits = {}) noexcept;
     explicit pass_renderer(resource_store& resources,
                            pass_limits limits = {}); ///< Retain store state.
     ~pass_renderer(); ///< Drain before releasing native pipelines and command storage.
     pass_renderer(const pass_renderer&) = delete;            ///< Unique coordinator ownership.
     pass_renderer& operator=(const pass_renderer&) = delete; ///< Unique pipeline identity.
-    pipeline_handle
-    create_pipeline(const pipeline_description& description); ///< Compile before publishing.
-    void release(pipeline_handle pipeline); ///< Invalidate now, reclaim after its last fence.
     frame_validation_result
     validate_frame(const frame_plan& frame) const; ///< Simulate without submission.
-    void collect(); ///< Reclaim completed pipeline and command storage without waiting.
-    /**
-     * @brief Fully validate and record a pinned snapshot sequentially on the coordinator.
-     * @details Uses the same borrowed-parameter resolution as the executor overload. Each call
-     * revalidates handles and resource state; reusing a snapshot never bypasses validation.
-     * CPU parameters are consumed before return; the returned token tracks GPU completion.
-     */
-    completion_token submit(const frame_plan& frame);
-    /**
-     * @brief Fully validate a pinned snapshot, join optional recording batches, then submit in
-     * order.
-     * @details The executor is borrowed only for this call and must join accepted work on success
-     * and failure. A snapshot owner is retained through recording and metadata publication,
-     * including coordinator callbacks that replace the caller's frame. Validation and recording
-     * failures publish no GPU work. Submitted GPU work is not cancelled by later CPU cancellation.
-     */
-    completion_token submit(const frame_plan& frame, recording_executor& executor,
-                            recording_options options = {});
-    recording_statistics last_recording() const; ///< Last successful recording, coordinator only.
-    gpu_timing_statistics
-    gpu_timing() const; ///< Completed GPU timestamps; collect after fences complete.
+    /// @brief Guard external pipeline caches against cross-thread or reentrant use.
+    resource_result<void> try_access() const noexcept;
+    /// @brief Validate and record sequentially on the coordinator.
+    /// Each call revalidates the pinned snapshot and returns a fence only after publication.
+    result<completion_token, recording_errc> try_submit(const frame_plan& frame) noexcept;
+    /// @brief Invalidate a checked live pipeline without prematurely reclaiming its storage.
+    resource_result<void> try_release(pipeline_handle pipeline) noexcept;
+    /// @brief Query completed work and reclaim finished pipeline allocations.
+    resource_result<void> try_collect() noexcept;
+    /// @brief Return an executor or validation error without exposing a partial fence.
+    /// The executor must join accepted work on every outcome. The renderer keeps the frame
+    /// snapshot alive through recording and commit, even when callbacks replace the caller's copy.
+    result<completion_token, recording_errc> try_submit(const frame_plan& frame,
+                                                        recording_executor& executor,
+                                                        recording_options options = {}) noexcept;
+    /// @brief Reject reentry before compiling or mutating the pipeline registry.
+    result<pipeline_handle, resource_errc>
+    try_create_pipeline(const pipeline_description& description) noexcept;
+    resource_result<recording_statistics>
+    try_last_recording() const noexcept; ///< Last successful recording, coordinator only.
+    resource_result<gpu_timing_statistics>
+    try_gpu_timing() const noexcept; ///< Completed GPU timestamps; collect after fences complete.
   private:
-    class impl;                  ///< Platform-neutral registry and selected native pass backend.
-    std::unique_ptr<impl> impl_; ///< Coordinator-owned state.
+    resource_result<void>
+    collect(); ///< Reclaim completed storage under checked coordinator access.
+    /// @brief Share pipeline admission, native compilation and publication.
+    resource_result<pipeline_handle> build_pipeline(const pipeline_description& description);
+    /// @brief Share checked admission between sequential and worker-backed recording.
+    result<completion_token, recording_errc> try_record(const frame_plan& frame,
+                                                        recording_executor* executor,
+                                                        recording_options options) noexcept;
+    class impl; ///< Platform-neutral registry and selected native pass backend.
+    resource_errc failure_ =
+        resource_errc::backend_failed; ///< Admission failure when no renderer is present.
+    std::unique_ptr<impl> impl_;       ///< Coordinator-owned state.
 };
 } // namespace atlas::renderer

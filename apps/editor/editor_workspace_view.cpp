@@ -213,7 +213,7 @@ void ribbon_commands(ribbon_row& row, const workspace_preferences& state, bool c
             break;
         }
         default:
-            throw std::logic_error("Unknown ribbon group");
+            return;
     }
 }
 

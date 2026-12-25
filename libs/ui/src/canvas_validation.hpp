@@ -6,8 +6,8 @@
 
 namespace atlas::ui::detail
 {
-void validate_panel(const panel_layout& panel); ///< Reject invalid gaps and measurement modes.
-void validate_slot(const canvas_slot& slot,
+bool validate_panel(const panel_layout& panel); ///< Reject invalid gaps and measurement modes.
+bool validate_slot(const canvas_slot& slot,
                    canvas_layout panel);   ///< Enforce normalized, noncircular placement.
-void validate_visual(visual_style visual); ///< Reject invalid normalized transform origins.
+bool validate_visual(visual_style visual); ///< Reject invalid normalized transform origins.
 } // namespace atlas::ui::detail

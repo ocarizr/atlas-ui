@@ -11,15 +11,24 @@ Typed collections preserve item-field layouts, ordered records and full unsigned
 keys through XML, generated factories and AVMP v2. Scalar-only AVMP v1 records
 remain readable. See the [collection contract](../../docs/mvvm.md#typed-observable-collections).
 
+## Checked authoring
+
+`try_parse_xml`, `try_write_xml` and `try_generate_factory_cpp` return a complete
+value or a `content_error`. The fixture tool reads at most one byte beyond its
+input budget and validates the document and factory name before opening the
+destination. The generated C++ factory retains its runtime signature.
+
 ## Prepared wire admission
 
 `try_read_prepared` returns an owned definition only after the envelope,
 field limits, UTF-8, scalar encodings and exact extent have passed. Its
 `prepared_error` identifies the first cause, absolute byte offset and
 applicable bound. Structural success does not compile a schema. Call
-`mvvm::compile` for semantic checks or use the legacy `decode_prepared`.
+`mvvm::try_compile` for semantic checks or use `try_decode_prepared` to check both
+layers in one operation.
 
 The shared archive stops at the first error. `try_seal_prepared` refuses to
-checksum a partial writer. The vector-returning encoder retains a compatibility
-exception for rejected output. Allocation and semantic compilation may still
-throw. Standalone and embedded definitions use the same field order.
+checksum a partial writer. `try_encode_prepared` checks semantic and wire limits.
+Editor, UI and offline cook callers can reject malformed input before publishing
+a replacement or writing an artifact. Allocation failure remains outside the
+checked contract. Standalone and embedded definitions use the same field order.

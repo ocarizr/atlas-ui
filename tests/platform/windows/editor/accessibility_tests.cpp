@@ -6,6 +6,23 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Reject an incomplete physical batch before opening an editor input frame.
+TEST(editor_input, bridge_overflow_preserves_the_next_dispatch)
+{
+    application::ui_input_batch batch{nullptr};
+    const std::vector<input::event> oversized(4097,
+                                              input::event{.kind = input::event_kind::focus_lost});
+    EXPECT_EQ(batch.collect(oversized, 1.F), input::input_status::callback_capacity);
+    EXPECT_TRUE(batch.values().empty());
+    const std::array motion{input::event{.kind = input::event_kind::pointer_motion,
+                                         .device = {1, input::device_kind::pointer},
+                                         .value = {12, 16}}};
+    ASSERT_EQ(batch.collect(motion, 2.F), input::input_status::ok);
+    ASSERT_EQ(batch.values().size(), 1);
+    EXPECT_EQ(batch.values()[0].position.x, 6.F);
+    EXPECT_EQ(batch.values()[0].position.y, 8.F);
+}
+
 /// @brief Native editor controls expose meaningful names and semantic activation.
 TEST(editor_accessibility, ChromeExposesNamedSemanticControls)
 {
@@ -18,7 +35,10 @@ TEST(editor_accessibility, ChromeExposesNamedSemanticControls)
     plan.preview = {0, 40, 200, 100};
     plan.controls.push_back({{0, 0, 80, 30}, {1, 1, 1, 1}, "Save", {control_kind::save, {}}});
     panel_scene chrome{plan, preview, {0, 0, 200, 140}, 1, layout, paint, {}};
-    (void)chrome.begin_input({});
+    const std::vector<input::event> oversized(4097,
+                                              input::event{.kind = input::event_kind::focus_lost});
+    EXPECT_FALSE(chrome.begin_input(oversized));
+    ASSERT_TRUE(chrome.begin_input({}));
     const auto nodes = chrome.input().accessibility_nodes();
     ASSERT_EQ(nodes.size(), 1);
     EXPECT_EQ(nodes.front().name, "Save");
@@ -26,8 +46,14 @@ TEST(editor_accessibility, ChromeExposesNamedSemanticControls)
     const accessibility::request request{nodes.front().id, accessibility::action::invoke};
     chrome.input().process_accessibility({&request, 1});
     const auto commands = chrome.finish_input();
-    ASSERT_EQ(commands.size(), 1);
-    EXPECT_EQ(commands.front().kind, control_kind::save);
+    if (!commands)
+    {
+        FAIL() << "Expected commands";
+    }
+
+    ASSERT_EQ(commands->size(), 1);
+    EXPECT_EQ(commands->front().kind, control_kind::save);
+    EXPECT_FALSE(chrome.finish_input().has_value());
 }
 
 /// @brief Exercise the same window-free view API used by the native composition root.
@@ -60,7 +86,8 @@ class editor_accessibility_test : public testing::Test
         const auto found = std::ranges::find(snapshot->nodes(), name, &accessibility::node::name);
         if (found == snapshot->nodes().end())
         {
-            throw std::runtime_error("Missing accessible editor control");
+            ADD_FAILURE() << "Missing accessible editor control: " << name;
+            return {};
         }
 
         return *found;
@@ -146,7 +173,7 @@ TEST_F(workspace_shell_test, AccessibilityTreeExposesLocalizedDescendantsAndReti
     ASSERT_TRUE(session.set_accessibility(
         ui::accessible_element{.role = accessibility::role::image, .name = "Confirm"}, false));
     frame();
-    EXPECT_THROW((void)node("element_0 | Unresolved description key"), std::runtime_error);
+    EXPECT_FALSE(has_node("element_0 | Unresolved description key"));
     EXPECT_FALSE(channel->request({stale.id, accessibility::action::invoke}));
 }
 
@@ -179,7 +206,7 @@ TEST_F(workspace_shell_test, AccessibilityWalkthroughReplaysFocusAndDiscardsItOn
     EXPECT_EQ(session.selected(), "root");
     invoke("first.xml *");
     EXPECT_TRUE(node("Start Walkthrough").invoke);
-    EXPECT_THROW((void)node("Replay Next"), std::runtime_error);
+    EXPECT_FALSE(has_node("Replay Next"));
 }
 
 /// @brief The default window can present semantic context and reach the editable fields.

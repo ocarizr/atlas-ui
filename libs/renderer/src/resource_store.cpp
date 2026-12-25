@@ -1,46 +1,10 @@
 /** @file @brief Public resource operations and bounded fence-based reclamation. */
+#include "resource_admission.hpp"
 #include "resource_store_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
-#include <bit>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::renderer
 {
-/// @brief Reject invalid descriptions or capacities before native mutation.
-void buffer_description::validate() const
-{
-    if (size == 0)
-    {
-        throw std::invalid_argument("GPU buffer size must be positive");
-    }
-}
-
-/// @brief Reject invalid descriptions or capacities before native mutation.
-void texture_description::validate() const
-{
-    if (width == 0 || height == 0 || width > 16384 || height > 16384 ||
-        (role != texture_role::sampled && role != texture_role::color_target &&
-         role != texture_role::depth_target))
-    {
-        throw std::invalid_argument("texture extent must be in [1, 16384] with a valid role");
-    }
-
-    const auto storage = resolved_format();
-    const bool rgba =
-        storage == texture_format::rgba8_unorm || storage == texture_format::rgba8_srgb;
-    if ((role == texture_role::depth_target && storage != texture_format::d32_float) ||
-        (role == texture_role::color_target && !rgba) ||
-        (role == texture_role::sampled && !rgba && storage != texture_format::r8_unorm))
-    {
-        throw std::invalid_argument("texture format is incompatible with its allocation role");
-    }
-
-    if (mip_levels == 0 || mip_levels > std::bit_width(std::max(width, height)) ||
-        (role != texture_role::sampled && mip_levels != 1))
-    {
-        throw std::invalid_argument("invalid mip chain for texture extent or role");
-    }
-}
-
 /// @brief Preserve the legacy default without exposing native format identifiers.
 texture_format texture_description::resolved_format() const noexcept
 {
@@ -54,9 +18,13 @@ texture_format texture_description::resolved_format() const noexcept
 }
 
 /// @brief Calculate tight storage for the validated chain with no native padding.
-std::size_t texture_description::payload_size() const
+resource_result<std::size_t> texture_description::try_payload_size() const noexcept
 {
-    validate();
+    if (!valid())
+    {
+        return resource_result<std::size_t>::failure(resource_errc::invalid_description);
+    }
+
     std::size_t texels = 0;
     for (std::uint16_t level = 0; level < mip_levels; ++level)
     {
@@ -64,28 +32,65 @@ std::size_t texture_description::payload_size() const
             static_cast<std::size_t>(std::max(1U, width >> level)) * std::max(1U, height >> level);
     }
 
-    return texels * (resolved_format() == texture_format::r8_unorm ? 1U : 4U);
+    return resource_result<std::size_t>::success(
+        texels * (resolved_format() == texture_format::r8_unorm ? 1U : 4U));
 }
 
-/// @brief Reject invalid descriptions or capacities before native mutation.
-void resource_limits::validate() const
+/// @brief Require usable limits that fit the fixed descriptor and transfer registries.
+bool resource_limits::valid() const noexcept
 {
-    if (max_resources == 0 || max_resources > 65536 || max_descriptors == 0 ||
-        max_descriptors > 65536 || max_transfers == 0 || max_transfers > 4096 ||
-        max_allocation_bytes == 0 || max_staging_bytes == 0)
-    {
-        throw std::invalid_argument("GPU resource limits must be positive and bounded");
-    }
+    return max_resources > 0 && max_resources <= 65536 && max_descriptors > 0 &&
+           max_descriptors <= 65536 && max_transfers > 0 && max_transfers <= 4096 &&
+           max_allocation_bytes > 0 && max_staging_bytes > 0;
+}
+
+/// @brief Failed admission retains an explicit reason and no registry or native resources.
+resource_result<void> resource_store::initialization() const noexcept
+{
+    return impl_ ? resource_result<void>::success() : resource_result<void>::failure(failure_);
 }
 
 /// @brief Initialize bounded GPU ownership on the existing device coordinator.
 resource_store::resource_store(device& graphics, resource_limits limits)
 {
-    const diagnostics::operation_scope scope{graphics.diagnostics_,
+    diagnostics::operation_measurement scope{graphics.diagnostics_,
                                              {"resource_store.initialize", "renderer.cpu"}};
-    graphics.backend_->check_owner();
-    limits.validate();
-    impl_ = std::make_shared<impl>(graphics.backend_, limits, graphics.diagnostics_);
+    if (!graphics.backend_)
+    {
+        scope.fail();
+        return;
+    }
+
+    if (!graphics.backend_->owns_thread())
+    {
+        failure_ = resource_errc::wrong_thread;
+        scope.fail();
+        return;
+    }
+
+    if (!limits.valid())
+    {
+        failure_ = resource_errc::invalid_description;
+        scope.fail();
+        return;
+    }
+
+    auto selected = detail::make_resource_backend(graphics.backend_, limits);
+    if (!selected)
+    {
+        scope.fail();
+        return;
+    }
+
+    impl_ = std::make_shared<impl>(graphics.backend_, std::move(selected), limits,
+                                   graphics.diagnostics_);
+    if (!impl_->identity)
+    {
+        impl_.reset();
+        scope.fail();
+        return;
+    }
+
     diagnostics::write(impl_->destinations, diagnostics::log_level::info, "renderer.resources",
                        "GPU resource store initialized");
 }
@@ -93,206 +98,182 @@ resource_store::resource_store(device& graphics, resource_limits limits)
 /// @brief Drain retained GPU work before releasing native ownership on the coordinator.
 resource_store::~resource_store() = default;
 
-/// @brief Allocate an uninitialized default-heap buffer and publish its typed identity.
-buffer_handle resource_store::create_buffer(buffer_description description)
+/// @brief Return the live scheduled state without touching a rejected texture.
+result<resource_state, resource_errc> resource_store::try_state(texture_handle value) const noexcept
 {
-    return impl_->create<buffer_tag>(description);
-}
-
-/// @brief Allocate an uninitialized RGBA texture and publish its typed identity.
-texture_handle resource_store::create_texture(texture_description description)
-{
-    return impl_->create<texture_tag>(description);
-}
-
-/// @brief Reserve a descriptor retaining its parent allocation until safe reclamation.
-descriptor_handle resource_store::create_view(texture_handle texture)
-{
-    auto& parent = impl_->get(texture);
-    if (parent.description.role == texture_role::depth_target)
+    using state_result = result<resource_state, resource_errc>; ///< Validated texture state.
+    const auto access = impl_ ? impl_->access() : initialization();
+    if (const auto* error = access.error_if())
     {
-        throw std::invalid_argument("depth targets do not support shader views");
+        return state_result::failure(*error);
     }
 
-    const diagnostics::operation_scope scope{impl_->destinations,
-                                             {"resource.create_view", "renderer.cpu"}};
-    const auto found = std::find_if(
-        impl_->descriptors.begin(), impl_->descriptors.end(),
-        [](const auto& value)
-        {
-            return !value.occupied && value.generation != std::numeric_limits<std::uint64_t>::max();
-        });
-    if (found == impl_->descriptors.end())
+    const auto* entry = live_slot(impl_->entries, impl_->identity, value);
+    if (!entry)
     {
-        throw std::overflow_error("GPU descriptor slots exhausted; collect retired work");
+        return state_result::failure(resource_errc::invalid_handle);
     }
 
-    const auto index = static_cast<std::uint32_t>(found - impl_->descriptors.begin());
-    impl_->backend->view(parent.allocation, index);
-    found->occupied = true;
-    found->live = true;
-    found->resource = texture.index;
-    found->last_use = parent.last_use;
-    ++parent.views;
-    return {impl_->identity, index, found->generation};
+    return state_result::success(entry->state);
 }
 
-/// @brief Copy exact source bytes into retained staging and publish the protecting queue fence.
-completion_token resource_store::upload(buffer_handle value, std::span<const std::byte> bytes)
+namespace
 {
-    const resource_upload request{value, bytes};
-    return upload(std::span{&request, 1});
+/// @brief Reject stale handles and foreign completion tokens before retiring a live slot.
+template <class Registry, class Tag>
+resource_result<void> protect(Registry& registry, resource_handle<Tag> handle,
+                              completion_token after) noexcept
+{
+    auto access = registry.access();
+    if (!access.has_value())
+    {
+        return access;
+    }
+
+    auto* entry = live_slot(registry.entries, registry.identity, handle);
+    if (!entry)
+    {
+        return resource_result<void>::failure(resource_errc::invalid_handle);
+    }
+
+    if (!registry.accepts(after))
+    {
+        return resource_result<void>::failure(resource_errc::invalid_token);
+    }
+
+    entry->last_use = std::max(entry->last_use, after.value);
+    return resource_result<void>::success();
+}
+} // namespace
+
+/// @brief Pin a live buffer through a verified queue point.
+resource_result<void> resource_store::try_mark_used(buffer_handle handle,
+                                                    completion_token after) noexcept
+{
+    if (!impl_)
+    {
+        return initialization();
+    }
+
+    return protect(*impl_, handle, after);
 }
 
-/// @brief Copy exact source bytes into retained staging and publish the protecting queue fence.
-completion_token resource_store::upload(texture_handle value, std::span<const std::byte> bytes)
+/// @brief Pin a live texture through a verified queue point.
+resource_result<void> resource_store::try_mark_used(texture_handle handle,
+                                                    completion_token after) noexcept
 {
-    const resource_upload request{value, bytes};
-    return upload(std::span{&request, 1});
+    if (!impl_)
+    {
+        return initialization();
+    }
+
+    return protect(*impl_, handle, after);
 }
 
-/// @brief Schedule an explicit native state change and extend the resource lifetime.
-completion_token resource_store::transition(buffer_handle value, resource_state target)
+/// @brief Retire a buffer while preserving its protecting fence.
+resource_result<void> resource_store::try_release(buffer_handle value,
+                                                  completion_token after) noexcept
 {
-    return impl_->transition(value, target);
+    auto protected_use = try_mark_used(value, after);
+    if (protected_use.has_value())
+    {
+        impl_->entries[value.index].live = false;
+    }
+
+    return protected_use;
 }
 
-/// @brief Schedule an explicit native state change and extend the resource lifetime.
-completion_token resource_store::transition(texture_handle value, resource_state target)
+/// @brief Retire a texture while preserving its protecting fence and retained views.
+resource_result<void> resource_store::try_release(texture_handle value,
+                                                  completion_token after) noexcept
 {
-    return impl_->transition(value, target);
+    auto protected_use = try_mark_used(value, after);
+    if (protected_use.has_value())
+    {
+        impl_->entries[value.index].live = false;
+    }
+
+    return protected_use;
 }
 
-/// @brief Protect referenced allocations and descriptors through a known device submission.
-void resource_store::mark_used(buffer_handle value, completion_token after)
+/// @brief Avoid native progress queries when called from a reentrant coordinator callback.
+result<void, resource_errc> resource_store::try_collect() noexcept
 {
-    impl_->mark(value, after);
+    using status = result<void, resource_errc>; ///< Coordinator operation status.
+    auto access = impl_ ? impl_->access() : initialization();
+    if (!access.has_value())
+    {
+        return access;
+    }
+
+    const auto collected = try_collect({});
+    if (!collected.has_value())
+    {
+        return status::failure(resource_errc::backend_failed);
+    }
+
+    return status::success();
 }
 
-/// @brief Protect referenced allocations and descriptors through a known device submission.
-void resource_store::mark_used(texture_handle value, completion_token after)
+/// @brief Reject access before observing progress or reclaiming a resource.
+collection_result resource_store::try_collect(completion_token token) noexcept
 {
-    impl_->mark(value, after);
-}
+    const auto access = impl_ ? impl_->access() : initialization();
+    if (!impl_)
+    {
+        return collection_result::failure(collection_errc::backend_failed);
+    }
 
-/// @brief Protect referenced allocations and descriptors through a known device submission.
-void resource_store::mark_used(descriptor_handle value, completion_token after)
-{
-    auto& view = impl_->get(value);
-    const auto fence = impl_->token(after);
-    view.last_use = std::max(view.last_use, fence);
-    auto& parent = impl_->entries[view.resource];
-    parent.last_use = std::max(parent.last_use, fence);
-}
+    if (const auto* error = access.error_if())
+    {
+        return collection_result::failure(*error == resource_errc::wrong_thread
+                                              ? collection_errc::wrong_thread
+                                              : collection_errc::recording);
+    }
 
-/// @brief Invalidate the public identity immediately while retaining storage through GPU
-/// completion.
-void resource_store::release(buffer_handle value, completion_token after)
-{
-    impl_->release(value, after);
-}
-
-/// @brief Invalidate the public identity immediately while retaining storage through GPU
-/// completion.
-void resource_store::release(texture_handle value, completion_token after)
-{
-    impl_->release(value, after);
-}
-
-/// @brief Invalidate the public identity immediately while retaining storage through GPU
-/// completion.
-void resource_store::release(descriptor_handle value, completion_token after)
-{
-    mark_used(value, after);
-    auto& view = impl_->get(value);
-    view.last_use = std::max(view.last_use, impl_->entries[view.resource].last_use);
-    view.live = false;
-}
-
-/// @brief Report initialized data only after its protecting queue value has completed.
-bool resource_store::ready(buffer_handle value) const
-{
-    const auto& entry = impl_->get(value);
-    const auto complete = impl_->backend->completed();
-    return entry.initialized && complete >= entry.initialization;
-}
-
-/// @brief Report initialized data only after its protecting queue value has completed.
-bool resource_store::ready(texture_handle value) const
-{
-    const auto& entry = impl_->get(value);
-    const auto complete = impl_->backend->completed();
-    return entry.initialized && complete >= entry.initialization;
-}
-
-/// @brief Observe the scheduled state without implying completion of GPU execution.
-resource_state resource_store::state(buffer_handle value) const
-{
-    return impl_->get(value).state;
-}
-
-/// @brief Observe the scheduled state without implying completion of GPU execution.
-resource_state resource_store::state(texture_handle value) const
-{
-    return impl_->get(value).state;
-}
-
-/// @brief Observe queue completion and reject device-removal sentinels.
-bool resource_store::completed(completion_token value) const
-{
-    const auto issued = impl_->token(value);
-    return impl_->backend->completed() >= issued;
-}
-
-/// @brief Wait only on the coordinator with the device diagnostic timeout.
-void resource_store::wait(completion_token value)
-{
-    const diagnostics::operation_scope scope{impl_->destinations,
-                                             {"resource.wait", "renderer.cpu_wait"}};
-    impl_->backend->wait(impl_->token(value));
-    collect();
-}
-
-/// @brief Reclaim completed staging and retired slots without blocking for GPU completion.
-void resource_store::collect()
-{
-    (void)try_collect({});
+    return impl_->collect(token);
 }
 
 /// @brief Use one observed GPU watermark for staging, descriptor and parent retirement.
-collection_result resource_store::try_collect(completion_token token)
+collection_result resource_store::impl::collect(completion_token token)
 {
-    impl_->check_access();
-    if (!impl_->accepts(token))
+    if (!accepts(token))
     {
         return collection_result::failure(collection_errc::invalid_token);
     }
 
-    const diagnostics::operation_scope scope{impl_->destinations,
-                                             {"resource.collect", "renderer.cpu"}};
-    const auto complete = impl_->backend->completed();
+    diagnostics::operation_measurement scope{destinations, {"resource.collect", "renderer.cpu"}};
+    const auto observed = backend->completed();
+    if (!observed.has_value())
+    {
+        scope.fail();
+        return collection_result::failure(collection_errc::backend_failed);
+    }
+
+    const auto complete = *observed.value_if();
     if (complete < token.value)
     {
+        scope.fail();
         return collection_result::failure(collection_errc::pending);
     }
 
-    impl_->backend->collect(complete);
-    for (auto& view : impl_->descriptors)
+    backend->collect(complete);
+    for (auto& view : descriptors)
     {
         if (view.occupied && !view.live && view.last_use <= complete)
         {
-            --impl_->entries[view.resource].views;
+            --entries[view.resource].views;
             const auto generation = view.generation + 1;
             view = {};
             view.generation = generation;
         }
     }
 
-    for (auto& entry : impl_->entries)
+    for (auto& entry : entries)
     {
         if (entry.allocation && !entry.live && entry.views == 0 && entry.last_use <= complete)
         {
-            impl_->allocation_bytes -= entry.charge;
+            allocation_bytes -= entry.charge;
             const auto generation = entry.generation + 1;
             entry = {};
             entry.generation = generation;
@@ -302,22 +283,16 @@ collection_result resource_store::try_collect(completion_token token)
     return collection_result::success();
 }
 
-/// @brief Copy initialized GPU data to CPU bytes and restore the scheduled resource state.
-std::vector<std::byte> resource_store::readback(buffer_handle value)
-{
-    return impl_->readback(value);
-}
-
-/// @brief Copy initialized GPU data to CPU bytes and restore the scheduled resource state.
-std::vector<std::byte> resource_store::readback(texture_handle value, std::uint16_t mip)
-{
-    return impl_->readback(value, mip);
-}
-
 /// @brief Report occupied allocation ranges and staging separately from allocator heap reservation.
-resource_statistics resource_store::statistics() const
+resource_result<resource_statistics> resource_store::try_statistics() const noexcept
 {
-    impl_->check_access();
+    using observation = resource_result<resource_statistics>; ///< Occupancy or access failure.
+    const auto access = impl_ ? impl_->access() : initialization();
+    if (const auto* error = access.error_if())
+    {
+        return observation::failure(*error);
+    }
+
     auto result = impl_->backend->statistics();
     result.allocation_bytes = impl_->allocation_bytes;
     for (const auto& entry : impl_->entries)
@@ -332,6 +307,6 @@ resource_statistics resource_store::statistics() const
         result.retired_descriptors += static_cast<std::size_t>(view.occupied && !view.live);
     }
 
-    return result;
+    return observation::success(result);
 }
 } // namespace atlas::renderer

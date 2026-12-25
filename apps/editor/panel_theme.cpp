@@ -25,8 +25,8 @@ void panel_scene::append_stone_edges(editor_frame& frame, const ui::palette& pal
         return;
     }
 
-    auto edge = palette.color(palette.find("stone_edge"));
-    const auto shade = palette.color(palette.find("stone_shadow"));
+    auto edge = chrome_color(palette, "stone_edge");
+    const auto shade = chrome_color(palette, "stone_shadow");
     for (const auto box : stone_frames_)
     {
         if (box.width < 14 || box.height < 10)
@@ -56,18 +56,24 @@ void panel_scene::append_stone_edges(editor_frame& frame, const ui::palette& pal
 }
 
 /// @brief Replace only chrome-owned ranges; document and Flow preview payloads stay untouched.
-void panel_scene::recolor(std::shared_ptr<const ui::palette> palette, chrome_paint_sources sources,
+bool panel_scene::recolor(std::shared_ptr<const ui::palette> palette, chrome_paint_sources sources,
                           ui::paint_engine& painter)
 {
     if (!palette || !palette_ || !palette_->compatible(*palette))
     {
-        throw std::invalid_argument("Incompatible chrome palette");
+        return false;
     }
 
     for (const auto& [target, slot] : colors_)
     {
         auto style = tree_.paint(target);
-        style.color = palette->color(slot);
+        const auto* color = palette->try_color(slot);
+        if (!color)
+        {
+            return false;
+        }
+
+        style.color = *color;
         tree_.set_paint(target, style);
     }
 
@@ -95,7 +101,7 @@ void panel_scene::recolor(std::shared_ptr<const ui::palette> palette, chrome_pai
     append(middle);
     const auto text_begin = candidate->quads.size();
     append(labels);
-    const auto text = palette->color(palette->find("text"));
+    const auto text = chrome_color(*palette, "text");
     for (auto& quad : std::span{candidate->quads}.subspan(text_begin))
     {
         for (auto& vertex : quad.vertices)
@@ -106,7 +112,7 @@ void panel_scene::recolor(std::shared_ptr<const ui::palette> palette, chrome_pai
 
     for (const auto& [offset, count] : muted_labels_)
     {
-        const auto muted = palette->color(palette->find("muted_text"));
+        const auto muted = chrome_color(*palette, "muted_text");
         for (auto& quad : std::span{candidate->quads}.subspan(text_begin + offset, count))
         {
             for (auto& vertex : quad.vertices)
@@ -120,5 +126,6 @@ void panel_scene::recolor(std::shared_ptr<const ui::palette> palette, chrome_pai
     text_begin_ = text_begin;
     packet_ = std::move(candidate);
     palette_ = std::move(palette);
+    return true;
 }
 } // namespace atlas::editor

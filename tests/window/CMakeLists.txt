@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_window_tests window_contract_tests.cpp)
 target_include_directories(atlas_window_tests PRIVATE ${PROJECT_SOURCE_DIR}/libs/window/src)
 target_link_libraries(atlas_window_tests PRIVATE atlas::window GTest::gtest_main)

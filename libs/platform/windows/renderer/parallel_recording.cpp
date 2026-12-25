@@ -1,6 +1,6 @@
 /** @file @brief Joined CPU recording and deterministic direct-queue submission. */
 #include "native_passes.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::renderer::detail
 {
@@ -31,9 +31,9 @@ class alignas(64) native_recording_task final : public recording_task
     } ///< Bind until the executor joins.
   private:
     /// @brief No storage, presentation, queue submission or fence wait enters the worker body.
-    void record() override
+    bool record() override
     {
-        const diagnostics::operation_scope scope{destinations_,
+        diagnostics::operation_measurement scope{destinations_,
                                                  {"renderer.record.batch", "renderer.cpu_record"},
                                                  timing_.timer.context()};
         if (timing_.first)
@@ -54,7 +54,12 @@ class alignas(64) native_recording_task final : public recording_task
             }
 
 #endif
-            owner_.record(context_, passes_[section.pass], section);
+            if (!owner_.record(context_, passes_[section.pass], section))
+            {
+                scope.fail();
+                return false;
+            }
+
 #if ATLAS_PROFILING_ENABLED
             if (measured && section.last)
             {
@@ -68,7 +73,13 @@ class alignas(64) native_recording_task final : public recording_task
             timing_.timer.end(*context_.commands.Get());
         }
 
-        check(context_.commands->Close(), "finish recording batch");
+        auto measured = SUCCEEDED(context_.commands->Close());
+        if (!measured)
+        {
+            scope.fail();
+        }
+
+        return measured;
     }
 
     native_passes& owner_; ///< Immutable backend services during this joined operation.
@@ -81,14 +92,10 @@ class alignas(64) native_recording_task final : public recording_task
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
-} // namespace
-
-/// @brief Finish every recording task before publishing command lists in original frame order.
-std::uint64_t native_passes::submit(std::span<const resolved_pass> passes,
-                                    recording_executor* executor, recording_options options,
-                                    const diagnostics::services& destinations)
+/// @brief Accumulate draw statistics and choose a serial plan when no executor is installed.
+auto plan_batches(std::span<const resolved_pass> passes, recording_options options,
+                  const recording_executor* executor, std::uint64_t& draws)
 {
-    resources->context->ensure_healthy("submit graphics passes");
     if (!executor)
     {
         options.max_batches = 1;
@@ -96,79 +103,110 @@ std::uint64_t native_passes::submit(std::span<const resolved_pass> passes,
 
     std::vector<std::size_t> counts;
     counts.reserve(passes.size());
-    std::uint64_t draws = 0;
     for (const auto& pass : passes)
     {
         counts.push_back(pass.draws.size());
         draws += pass.draws.size();
     }
 
-    const auto groups = plan_recording(counts, options);
-    auto frame = begin(groups.size());
-    frame.timer.prepare(*resources->context, destinations, passes.size(), timings);
-    const diagnostics::operation_scope scope{
-        destinations, {"renderer.record.join", "renderer.cpu"}, frame.timer.context()};
-    try
+    return plan_recording(counts, options);
+}
+} // namespace
+
+/// @brief Finish every recording task before publishing command lists in original frame order.
+result<std::uint64_t, recording_errc>
+native_passes::submit(std::span<const resolved_pass> passes, recording_executor* executor,
+                      recording_options options, const diagnostics::services& destinations)
+{
+    using submission = result<std::uint64_t, recording_errc>; ///< Issued queue fence or failure.
+    if (resources->context->health().lost())
     {
-        std::vector<std::unique_ptr<native_recording_task>> owners;
-        std::vector<recording_task*> tasks;
-        std::vector<ID3D12CommandList*> lists;
-        owners.reserve(groups.size());
-        tasks.reserve(groups.size());
-        lists.reserve(groups.size());
-        for (std::size_t index = 0; index < groups.size(); ++index)
-        {
-            owners.push_back(std::make_unique<native_recording_task>(
-                *this, frame.batches[index], passes, groups[index], destinations,
-                query_section{frame.timer, index == 0, index + 1 == groups.size()}));
-            tasks.push_back(owners.back().get());
-            lists.push_back(frame.batches[index].commands.Get());
-        }
-
-        const bool parallel = tasks.size() > 1;
-        if (parallel && executor)
-        {
-            executor->execute(tasks);
-        }
-        else
-        {
-            tasks.front()->run();
-        }
-
-        for (const auto* task : tasks)
-        {
-            task->verify();
-        }
-
-        resources->context->ensure_healthy("execute graphics passes");
-        {
-            const diagnostics::operation_scope submission{
-                destinations, {"renderer.queue.submit", "renderer.cpu"}, frame.timer.context()};
-            frame.timer.mark_submission();
-            resources->context->queue->ExecuteCommandLists(static_cast<UINT>(lists.size()),
-                                                           lists.data());
-        }
-        try
-        {
-            frame.fence = resources->context->signal();
-        }
-        catch (...)
-        {
-            resources->drain();
-            throw;
-        }
-
-        const auto fence = frame.fence;
-        pending.push_back(std::move(frame));
-        statistics = {static_cast<std::uint32_t>(tasks.size()),
-                      parallel ? static_cast<std::uint32_t>(tasks.size()) : 0, draws};
-        return fence;
+        return submission::failure(recording_errc::backend_failed);
     }
-    catch (...)
+
+    std::uint64_t draws = 0;
+    const auto planned = plan_batches(passes, options, executor, draws);
+    if (const auto* error = planned.error_if())
+    {
+        return result<std::uint64_t, recording_errc>::failure(*error);
+    }
+
+    const auto& groups = *planned.value_if();
+    pass_frame frame{resources->memory()};
+    const auto begun = begin(frame, groups.size());
+    if (const auto* error = begun.error_if())
+    {
+        return submission::failure(*error);
+    }
+
+    frame.timer.prepare(*resources->context, destinations, passes.size(), timings);
+    diagnostics::operation_measurement scope{
+        destinations, {"renderer.record.join", "renderer.cpu"}, frame.timer.context()};
+    std::vector<std::unique_ptr<native_recording_task>> owners;
+    std::vector<recording_task*> tasks;
+    std::vector<ID3D12CommandList*> lists;
+    owners.reserve(groups.size());
+    tasks.reserve(groups.size());
+    lists.reserve(groups.size());
+    for (std::size_t index = 0; index < groups.size(); ++index)
+    {
+        owners.push_back(std::make_unique<native_recording_task>(
+            *this, frame.batches[index], passes, groups[index], destinations,
+            query_section{frame.timer, index == 0, index + 1 == groups.size()}));
+        tasks.push_back(owners.back().get());
+        lists.push_back(frame.batches[index].commands.Get());
+    }
+
+    const bool parallel = tasks.size() > 1;
+    const auto recorded =
+        parallel && executor ? executor->execute(tasks) : tasks.front()->try_run();
+    if (const auto* error = recorded.error_if())
     {
         frame.timer.cancel(timings);
-        throw;
+        scope.fail();
+        return submission::failure(*error);
     }
+
+    for (const auto* task : tasks)
+    {
+        const auto published = task->outcome();
+        if (const auto* error = published.error_if())
+        {
+            frame.timer.cancel(timings);
+            scope.fail();
+            return submission::failure(*error);
+        }
+    }
+
+    if (resources->context->health().lost() || resources->context->next_fence >= UINT64_MAX - 1)
+    {
+        frame.timer.cancel(timings);
+        scope.fail();
+        return submission::failure(recording_errc::backend_failed);
+    }
+
+    {
+        diagnostics::operation_measurement enqueue{
+            destinations, {"renderer.queue.submit", "renderer.cpu"}, frame.timer.context()};
+        frame.timer.mark_submission();
+        resources->context->queue->ExecuteCommandLists(static_cast<UINT>(lists.size()),
+                                                       lists.data());
+    }
+    const auto issued = resources->context->try_signal();
+    if (!issued.has_value())
+    {
+        resources->drain();
+        frame.timer.cancel(timings);
+        scope.fail();
+        return submission::failure(recording_errc::backend_failed);
+    }
+
+    frame.fence = *issued.value_if();
+    const auto fence = frame.fence;
+    pending.push_back(std::move(frame));
+    statistics = {static_cast<std::uint32_t>(tasks.size()),
+                  parallel ? static_cast<std::uint32_t>(tasks.size()) : 0, draws};
+    return submission::success(fence);
 }
 
 /// @brief Select the native adapter without creating another queue or scheduler.

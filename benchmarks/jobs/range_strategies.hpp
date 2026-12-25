@@ -75,7 +75,8 @@ inline std::uint64_t reference(const element& input)
 /// @param context Executor context, or null for the sequential producer path without job checks.
 /// @param input Borrowed range whose elements remain alive until all workers join.
 /// @param chunk Valid zero-based chunk index within the fixed case's range.
-inline void execute_chunk(job_context* context, range_input& input, std::size_t chunk)
+inline job_result execute_chunk(job_context* context, range_input& input,
+                                std::size_t chunk) noexcept
 {
     const auto start = chunk * input.grain;
     const auto values =
@@ -89,14 +90,25 @@ inline void execute_chunk(job_context* context, range_input& input, std::size_t 
     };
     if (context)
     {
-        context->throw_if_cancelled();
-        auto guard = context->access(write_access(values));
+        if (context->stop_requested())
+        {
+            return job_result::failure(job_failure{job_errc::cancelled});
+        }
+
+        auto guard = context->try_access(write_access(values));
+        if (const auto* error = guard.error_if())
+        {
+            return job_result::failure(*error);
+        }
+
         write();
     }
     else
     {
         write();
     }
+
+    return job_result::success();
 }
 
 /// @brief Explicit borrowed input plus runner assignment, retained by its attached scope.
@@ -109,7 +121,7 @@ struct runner_input
 };
 
 /// @brief Compare static assignment and amortized claims without altering scheduler code.
-inline void run_runner(job_context& context, runner_input& runner)
+inline job_result run_runner(job_context& context, runner_input& runner) noexcept
 {
     auto& input = *runner.input;
     const auto chunks =
@@ -120,14 +132,22 @@ inline void run_runner(job_context& context, runner_input& runner)
         const auto end = chunks * (runner.slot + 1) / runner.count;
         for (auto chunk = begin; chunk < end; ++chunk)
         {
-            execute_chunk(&context, input, chunk);
+            auto result = execute_chunk(&context, input, chunk);
+            if (!result.has_value())
+            {
+                return result;
+            }
         }
     }
     else if (runner.mode == strategy::cyclic)
     {
         for (auto chunk = runner.slot; chunk < chunks; chunk += runner.count)
         {
-            execute_chunk(&context, input, chunk);
+            auto result = execute_chunk(&context, input, chunk);
+            if (!result.has_value())
+            {
+                return result;
+            }
         }
     }
     else
@@ -135,7 +155,11 @@ inline void run_runner(job_context& context, runner_input& runner)
         const std::size_t width = runner.mode == strategy::claim_8 ? 8 : 1;
         while (true)
         {
-            context.throw_if_cancelled();
+            if (context.stop_requested())
+            {
+                return job_result::failure(job_failure{job_errc::cancelled});
+            }
+
             const auto begin = input.next.fetch_add(width, std::memory_order_relaxed);
             if (begin >= chunks)
             {
@@ -144,26 +168,35 @@ inline void run_runner(job_context& context, runner_input& runner)
 
             for (auto chunk = begin; chunk < std::min(begin + width, chunks); ++chunk)
             {
-                execute_chunk(&context, input, chunk);
+                auto result = execute_chunk(&context, input, chunk);
+                if (!result.has_value())
+                {
+                    return result;
+                }
             }
         }
     }
+
+    return job_result::success();
 }
 
 /// @brief Preserve root/descendant joins; runners expose different diagnostic task identities.
-inline void run_root(job_context& context, runner_input& root)
+inline job_result run_root(job_context& context, runner_input& root) noexcept
 {
     auto& input = *root.input;
-    context.throw_if_cancelled();
+    if (context.stop_requested())
+    {
+        return job_result::failure(job_failure{job_errc::cancelled});
+    }
+
     if (input.values.empty())
     {
-        return;
+        return job_result::success();
     }
 
     if (input.values.size() <= input.grain)
     {
-        execute_chunk(&context, input, 0);
-        return;
+        return execute_chunk(&context, input, 0);
     }
 
     const auto chunks =
@@ -171,9 +204,22 @@ inline void run_root(job_context& context, runner_input& root)
     const auto count = std::min(chunks, input.workers);
     for (std::size_t slot = 0; slot < count; ++slot)
     {
-        context.throw_if_cancelled();
-        context.spawn("range runner", runner_input{&input, root.mode, slot, count}, &run_runner);
+        if (context.stop_requested())
+        {
+            return job_result::failure(job_failure{job_errc::cancelled});
+        }
+
+        auto admission = context
+                             .try_spawn("range runner",
+                                        runner_input{&input, root.mode, slot, count}, &run_runner)
+                             .admission();
+        if (!admission.has_value())
+        {
+            return admission;
+        }
     }
+
+    return job_result::success();
 }
 
 /// @brief Submit public chunk dispatch or an experimental runner root; sequential work bypasses it.
@@ -184,17 +230,24 @@ inline task_handle submit(const job_dispatcher& jobs, range_input& input, strate
         // The supported API remains the baseline, including its labels and individual task states.
         const auto execution =
             mode == strategy::single_task ? range_execution::single_task : range_execution::chunks;
-        return jobs.parallel_for("range", input.values, range_policy{input.grain, execution},
-                                 [](job_context& context, std::span<element> values)
-                                 {
-                                     context.throw_if_cancelled();
-                                     for (auto& value : values)
+        return jobs.try_parallel_for("range", input.values, range_policy{input.grain, execution},
+                                     [](job_context& context, std::span<element> values) noexcept
                                      {
-                                         value.output = reference(value);
-                                     }
-                                 });
+                                         if (context.stop_requested())
+                                         {
+                                             return job_result::failure(
+                                                 job_failure{job_errc::cancelled});
+                                         }
+
+                                         for (auto& value : values)
+                                         {
+                                             value.output = reference(value);
+                                         }
+
+                                         return job_result::success();
+                                     });
     }
 
-    return jobs.run("range", runner_input{&input, mode, 0, 0}, &run_root);
+    return jobs.try_run("range", runner_input{&input, mode, 0, 0}, &run_root);
 }
 } // namespace atlas::jobs::workloads::range_detail

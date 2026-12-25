@@ -64,6 +64,12 @@ template <bool Reading> class binary
         return position_;
     } ///< Next absolute wire byte.
 
+    /// @brief Retain a domain record violation at the current wire position.
+    void reject() noexcept
+    {
+        fail(prepared_errc::invalid_record, position_, 0);
+    }
+
     /// @brief Keep the entire payload within the v1 byte budget.
     void raw(std::span<std::byte> bytes)
     {

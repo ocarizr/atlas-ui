@@ -6,18 +6,20 @@
 namespace atlas::editor
 {
 /// @brief Keep native and YAML candidates unique and deterministic without node allocations.
-void normalize_theme_overrides(std::vector<theme_override>& values)
+bool normalize_theme_overrides(std::vector<theme_override>& values)
 {
     if (values.size() > ui::max_palette_colors)
     {
-        throw std::invalid_argument("Too many editor theme overrides");
+        return false;
     }
 
     std::ranges::sort(values, {}, &theme_override::key);
     if (std::ranges::adjacent_find(values, {}, &theme_override::key) != values.end())
     {
-        throw std::invalid_argument("Duplicate editor theme override");
+        return false;
     }
+
+    return true;
 }
 
 /// @brief Centralized presets are native definitions using the same runtime palette compiler.
@@ -25,20 +27,20 @@ std::shared_ptr<const ui::palette> editor_preset(std::string_view name)
 {
     if (name != "dark" && name != "light")
     {
-        throw std::invalid_argument("Unknown editor theme preset");
+        return {};
     }
 
     const bool light = name == "light";
-    return ui::palette::compile(
+    return ui::palette::try_compile(
         {"atlas.editor.v1",
-         {{"background", ui_content::parse_color(light ? "#D4CABAFF" : "#17191DFF")},
-          {"surface", ui_content::parse_color(light ? "#EEE6D8FF" : "#26292FFF")},
-          {"control", ui_content::parse_color(light ? "#DCD0BBFF" : "#383D46FF")},
-          {"muted_text", ui_content::parse_color(light ? "#817265FF" : "#B6AEA4FF")},
-          {"stone_edge", ui_content::parse_color(light ? "#A48C6DFF" : "#767169FF")},
-          {"stone_shadow", ui_content::parse_color(light ? "#81705FFF" : "#403B37FF")},
-          {"accent", ui_content::parse_color(light ? "#E2BB82FF" : "#BD8A45FF")},
-          {"text", ui_content::parse_color(light ? "#29251FFF" : "#EFE8DCFF")}}});
+         {{"background", *ui_content::parse_color(light ? "#D4CABAFF" : "#17191DFF")},
+          {"surface", *ui_content::parse_color(light ? "#EEE6D8FF" : "#26292FFF")},
+          {"control", *ui_content::parse_color(light ? "#DCD0BBFF" : "#383D46FF")},
+          {"muted_text", *ui_content::parse_color(light ? "#817265FF" : "#B6AEA4FF")},
+          {"stone_edge", *ui_content::parse_color(light ? "#A48C6DFF" : "#767169FF")},
+          {"stone_shadow", *ui_content::parse_color(light ? "#81705FFF" : "#403B37FF")},
+          {"accent", *ui_content::parse_color(light ? "#E2BB82FF" : "#BD8A45FF")},
+          {"text", *ui_content::parse_color(light ? "#29251FFF" : "#EFE8DCFF")}}});
 }
 
 namespace
@@ -46,19 +48,31 @@ namespace
 /// @brief Validate every override before constructing a compatible complete replacement.
 std::shared_ptr<const ui::palette> resolve(const theme_preferences& source)
 {
-    auto definition = editor_preset(source.preset)->definition();
+    const auto preset = editor_preset(source.preset);
+    if (!preset)
+    {
+        return {};
+    }
+
+    auto definition = preset->definition();
     for (const auto& [key, hex] : source.overrides)
     {
         const auto found = std::ranges::find(definition.colors, key, &ui::palette_color::key);
         if (found == definition.colors.end())
         {
-            throw std::out_of_range("Unknown editor swatch key: " + key);
+            return {};
         }
 
-        found->value = ui_content::parse_color(hex);
+        const auto value = ui_content::parse_color(hex);
+        if (!value)
+        {
+            return {};
+        }
+
+        found->value = *value;
     }
 
-    return ui::palette::compile(std::move(definition));
+    return ui::palette::try_compile(std::move(definition));
 }
 } // namespace
 
@@ -69,29 +83,33 @@ editor_theme::editor_theme(diagnostics::services sinks)
 }
 
 /// @brief A failed durable save cannot leave a displayed theme that will disappear on restart.
-void editor_theme::configure(theme_preferences candidate)
+bool editor_theme::configure(theme_preferences candidate)
 {
     const auto selected = context_->snapshot();
-    normalize_theme_overrides(candidate.overrides);
+    if (!selected || !normalize_theme_overrides(candidate.overrides))
+    {
+        return false;
+    }
+
     const auto compiled = resolve(candidate);
-    if (!selected->compatible(*compiled) ||
+    if (!compiled || !selected->compatible(*compiled) ||
         context_->revision() == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::invalid_argument("Editor theme cannot accept a new revision");
+        return false;
     }
 
     const auto yaml = write_theme_preferences(candidate);
-    if (save_)
+    if (yaml.empty() || (save_ && !save_(yaml)) || !context_->select(compiled))
     {
-        save_(yaml);
+        return false;
     }
 
-    context_->select(compiled);
     preferences_ = std::move(candidate);
+    return true;
 }
 
 /// @brief Persistence is supplied by the host after startup preferences have been read.
-void editor_theme::persist(std::function<void(std::string_view)> save)
+void editor_theme::persist(std::function<bool(std::string_view)> save)
 {
     save_ = std::move(save);
 }

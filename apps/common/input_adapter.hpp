@@ -16,12 +16,41 @@ class ui_input_batch final : public input::input_listener
         events_.reserve(4096);
     } ///< Reserve bounded reusable bridge metadata at application composition.
 
-    void clear()
+    void clear() noexcept
     {
         events_.clear();
     } ///< Begin the next owner-dispatch recording.
 
-    void on_input(const input::event& event) override
+    /// @brief Translate a complete physical batch into logical coordinates or return no packets.
+    [[nodiscard]] input::input_status collect(std::span<const input::event> events,
+                                              float density) noexcept
+    {
+        clear();
+        for (auto event : events)
+        {
+            if (event.device.kind == input::device_kind::pointer)
+            {
+                event.position.x /= density;
+                event.position.y /= density;
+                if (event.kind == input::event_kind::pointer_motion)
+                {
+                    event.value.x /= density;
+                    event.value.y /= density;
+                }
+            }
+
+            const auto status = on_input(event);
+            if (status != input::input_status::ok)
+            {
+                clear();
+                return status;
+            }
+        }
+
+        return input::input_status::ok;
+    }
+
+    [[nodiscard]] input::input_status on_input(const input::event& event) noexcept override
     {
         ui::input_event packet;
         switch (event.kind)
@@ -51,7 +80,7 @@ class ui_input_batch final : public input::input_listener
                 }
                 else
                 {
-                    return;
+                    return input::input_status::ok;
                 }
                 break;
             case input::event_kind::pointer_cancel:
@@ -65,18 +94,18 @@ class ui_input_batch final : public input::input_listener
                 packet.kind = ui::input_kind::window_blur;
                 break;
             default:
-                return;
+                return input::input_status::ok;
         }
 
-        append(packet);
+        return append(packet);
     } ///< Physical samples preserve order alongside semantic action callbacks.
 
-    void on_action(const input::action_event& event) override
+    [[nodiscard]] input::input_status on_action(const input::action_event& event) noexcept override
     {
         ui::input_event packet;
         packet.kind = ui::input_kind::action;
         packet.action = event;
-        append(packet);
+        return append(packet);
     } ///< UI receives action identity/value without a device-code dependency.
 
     /// @brief Borrow normalized packets only during this owner dispatch.
@@ -85,16 +114,16 @@ class ui_input_batch final : public input::input_listener
         return events_;
     }
 
-    ///< Borrow only until this synchronous bridge is destroyed.
   private:
-    void append(ui::input_event event)
+    input::input_status append(ui::input_event event) noexcept
     {
         if (events_.size() == 4096)
         {
-            throw std::overflow_error("UI input bridge capacity exhausted");
+            return input::input_status::callback_capacity;
         }
 
         events_.push_back(event);
+        return input::input_status::ok;
     } ///< Never overwrite a release or semantic cancellation.
 
     std::pmr::vector<ui::input_event> events_; ///< Reserved bounded bridge storage.

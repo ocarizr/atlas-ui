@@ -1,5 +1,5 @@
 /** @file @brief Common allocation contracts across configured system and mimalloc backends. */
-#include <atlas/memory/memory_resource.hpp>
+#include <atlas/memory/checked_resource.hpp>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <limits>
@@ -13,7 +13,7 @@ class resource_test : public ::testing::Test
 {
   protected:
     /// @brief Enabled counters make cleanup observable without assuming allocator internals.
-    memory_resource resource{{true}};
+    checked_resource resource{{true}};
 };
 
 /// @brief The moved-from result cannot release storage while the new owner is using it.
@@ -43,19 +43,11 @@ TEST_F(resource_test, accounts_for_transferred_allocation_once)
 /// @brief Disabled instrumentation avoids updates to shared counters on the hot path.
 TEST(resource_policy_tests, counters_are_opt_in)
 {
-    memory_resource resource;
+    checked_resource resource;
     ASSERT_TRUE(resource.try_allocate(64, 64).has_value());
     EXPECT_EQ(resource.statistics().allocation_calls, 0);
     EXPECT_EQ(resource.statistics().live_requested_bytes, 0);
     EXPECT_EQ(resource.backend_name(), ATLAS_EXPECTED_MEMORY_BACKEND);
-}
-
-/// @brief Different accounting resources cannot be used interchangeably for PMR deallocation.
-TEST_F(resource_test, equality_preserves_resource_identity)
-{
-    const memory_resource other{{true}};
-    EXPECT_TRUE(resource.is_equal(resource));
-    EXPECT_FALSE(resource.is_equal(other));
 }
 
 /// @brief Reject malformed requests before entering a vendor allocator or changing counters.

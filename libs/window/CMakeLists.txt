@@ -1,11 +1,11 @@
+atlas_exception_free_directory()
 add_library(atlas_window STATIC src/window.cpp)
 add_library(atlas::window ALIAS atlas_window)
 target_include_directories(atlas_window PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 target_include_directories(atlas_window PRIVATE src)
 target_compile_features(atlas_window PUBLIC cxx_std_20)
-target_link_libraries(atlas_window PUBLIC atlas::input)
-target_include_directories(atlas_window PRIVATE src)
+target_link_libraries(atlas_window PUBLIC atlas::input atlas::result)
 if(ATLAS_TARGET_PLATFORM STREQUAL "windows" AND ATLAS_BUILD_WINDOWS_INTEGRATION)
     target_sources(atlas_window PRIVATE ../platform/windows/window/native_window.cpp)
     target_include_directories(atlas_window PRIVATE ../platform/windows/input)

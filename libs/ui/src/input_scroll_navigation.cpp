@@ -1,7 +1,7 @@
 /** @file @brief Device-independent ordered list focus movement with automatic scroll reveal. */
 #include "input_state.hpp"
 #include "snapshot_lookup.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/input/key.hpp>
 #include <tuple>
 
@@ -81,9 +81,13 @@ movement direction(input_event raw, const scroll_navigation_actions& actions,
 } // namespace
 
 /// @brief Distinct IDs avoid ambiguous bindings; no physical controller SDK is required.
-void input_session::configure_scroll_navigation(scroll_navigation_actions actions)
+frame_status input_session::configure_scroll_navigation(scroll_navigation_actions actions)
 {
-    impl_->idle();
+    if (const auto status = impl_ ? impl_->idle() : initialization_; !status)
+    {
+        return status;
+    }
+
     const std::array ids{actions.previous, actions.next, actions.first, actions.last};
     for (std::size_t index = 0; index < ids.size(); ++index)
     {
@@ -91,12 +95,13 @@ void input_session::configure_scroll_navigation(scroll_navigation_actions action
         {
             if (ids[index] && ids[index] == ids[other])
             {
-                throw std::invalid_argument("duplicate scroll navigation action");
+                return {frame_errc::invalid_request};
             }
         }
     }
 
     impl_->navigation = actions;
+    return {};
 }
 
 /// @brief Numeric layout order plus stable slot ties handles reordered lists deterministically.
@@ -121,8 +126,8 @@ bool input_session::impl::scroll_navigation(element_handle current, input_event 
         return false;
     }
 
-    const diagnostics::operation_scope scope{destinations,
-                                             {"ui.input.scroll.navigate", "ui.dispatch"}};
+    const diagnostics::operation_measurement scope{destinations,
+                                                   {"ui.input.scroll.navigate", "ui.dispatch"}};
     const auto key = [&](layout_rect bounds, element_handle target)
     {
         return panel->vertical ? std::tuple{bounds.y, bounds.x, target.index}

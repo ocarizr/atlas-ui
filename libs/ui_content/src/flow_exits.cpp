@@ -7,7 +7,11 @@ namespace atlas::ui_content
 /// @brief Queue a scoped action using the same single-admission contract as graph routes.
 bool flow_manager::exit_menu(std::string_view source)
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return false;
+    }
+
     auto& admission = *impl_->admission;
     if (admission.busy || admission.command || source.empty() || source.size() > 64)
     {
@@ -21,7 +25,11 @@ bool flow_manager::exit_menu(std::string_view source)
 /// @brief A deliberate popup button close is separate from Back/outside dismissal policy.
 bool flow_manager::close_popup(std::string_view source)
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return false;
+    }
+
     auto& admission = *impl_->admission;
     if (admission.busy || admission.command || source.empty() || source.size() > 64)
     {

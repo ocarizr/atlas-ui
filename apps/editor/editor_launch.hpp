@@ -30,12 +30,12 @@ using launch_result = result<launch_options, std::string>; ///< Options or an ow
 /// @brief Parse arguments after the executable name without touching storage.
 [[nodiscard]] launch_result parse_options(std::span<const char* const> arguments);
 /// @brief Authorize project targets before creating the editor session.
-void resolve_launch_paths(launch_options& options, const application::project_descriptor* project);
+bool resolve_launch_paths(launch_options& options, const application::project_descriptor* project);
 /// @brief Choose the native or smoke storage boundary.
 document_storage launch_document_storage(const launch_options& options,
                                          const application::project_descriptor* project,
                                          jobs::job_system& workers,
                                          const diagnostics::services& sinks);
 /// @brief Open or restore each requested tab through the same workspace.
-void open_launch_documents(document_workspace& workspace, const launch_options& options);
+bool open_launch_documents(document_workspace& workspace, const launch_options& options);
 } // namespace atlas::editor

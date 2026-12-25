@@ -13,6 +13,11 @@ class tree_edit
     tree_edit(const tree_edit&) = delete; ///< One draft owns one publication.
     tree_edit& operator=(const tree_edit&) = delete; ///< Never share mutation authority.
 
+    [[nodiscard]] frame_status status() const noexcept
+    {
+        return status_;
+    } ///< Draft creation and owner admission.
+
     element_tree& draft() noexcept
     {
         return *draft_;
@@ -21,13 +26,14 @@ class tree_edit
     element_handle staged(element_handle target) const; ///< Translate a live identity to the draft.
     element_handle published(element_handle target) const; ///< Translate back after validation.
     /// @brief Validate a complete sibling permutation before changing private intrusive links.
-    void order_children(element_handle parent, std::span<const element_handle> children);
-    void commit(); ///< No allocations after translating sparse identity-bearing references.
+    frame_status order_children(element_handle parent, std::span<const element_handle> children);
+    frame_status commit(); ///< No allocations after translating sparse identity-bearing references.
   private:
     void translate(element_tree& tree,
                    std::uint64_t session); ///< Rewrite private cross-node links.
     element_tree& tree_;                   ///< Original composition-owned session.
     std::unique_ptr<element_tree> draft_;  ///< Destroy after original owner is unguarded.
+    frame_status status_{};                ///< Rejected drafts never guard the live tree.
     bool committed_ = false;               ///< Prevent double publication.
 };
 } // namespace atlas::ui::detail

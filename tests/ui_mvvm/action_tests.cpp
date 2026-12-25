@@ -17,9 +17,9 @@ class opacity_action final : public mvvm::observer
     {
     } ///< Cache once at wiring.
 
-    void on_notify(const mvvm::notification& event, mvvm::view_model& model) override
+    bool on_notify(const mvvm::notification& event, mvvm::view_model& model) override
     {
-        model.set(field, event.arguments.front());
+        return model.set(field, event.arguments.front());
     } ///< Use the same deferred path as future Lua event dispatch.
 };
 
@@ -45,7 +45,7 @@ TEST(ui_actions, AuthoredRoutesQueueActionsThenBindingsPublishCommittedValues)
     EXPECT_EQ(model->inspect().commands, 0);
     event.phase = ui::route_phase::target;
     (void)handler.on_event(event, tree.commands());
-    EXPECT_DOUBLE_EQ(model->number(model->description().field("opacity")), 1.0);
+    EXPECT_EQ(model->number(model->description().field("opacity")), 1.0);
     model->flush();
     tree.commands().begin_frame(1);
     bindings.publish();
@@ -58,10 +58,10 @@ TEST(ui_actions, RejectsInvalidAuthoredProtocols)
 {
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"hud", {}, {{"go"}}}));
     const std::array bad{action_binding_definition{ui::event_kind::action, "go"}};
-    EXPECT_THROW((action_handler{model, bad}), std::invalid_argument);
+    EXPECT_FALSE((action_handler{model, bad}).valid());
     const std::array arguments{
         action_binding_definition{ui::event_kind::pointer_up, "go", {mvvm::value{true}}}};
-    EXPECT_THROW((action_handler{model, arguments}), std::invalid_argument);
+    EXPECT_FALSE((action_handler{model, arguments}).valid());
 }
 
 /// @brief Semantic input identity and interaction phase must both match the authored route.

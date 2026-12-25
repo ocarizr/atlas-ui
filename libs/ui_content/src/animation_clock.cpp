@@ -1,7 +1,7 @@
 /** @file @brief Deterministic bounded clock traversal and owner notification delivery. */
 #include "instance_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <limits>
 
 namespace atlas::ui_content
@@ -18,7 +18,7 @@ animation_time scaled(animation_time elapsed, std::uint32_t rate, std::uint32_t&
     const auto maximum = animation_time::max().count();
     if (whole > (maximum - part / 100) / rate)
     {
-        throw std::overflow_error("Scaled animation time exceeds its representable range");
+        return animation_time{-1};
     }
 
     return animation_time{whole * rate + part / 100};
@@ -33,7 +33,7 @@ struct crossing
 
 /// @brief Emit half-open crossings with stable declaration order for equal times.
 template <class Emit>
-void cross(const std::vector<animation_marker>& markers, crossing interval, bool backwards,
+bool cross(const std::vector<animation_marker>& markers, crossing interval, bool backwards,
            const Emit& emit)
 {
     const auto [from, to] = interval;
@@ -49,10 +49,13 @@ void cross(const std::vector<animation_marker>& markers, crossing interval, bool
     {
         for (auto key = upper(from), end = upper(to); key != end; ++key)
         {
-            emit(*key);
+            if (!emit(*key))
+            {
+                return false;
+            }
         }
 
-        return;
+        return true;
     }
 
     const auto begin = lower(to);
@@ -61,23 +64,29 @@ void cross(const std::vector<animation_marker>& markers, crossing interval, bool
         const auto first = lower((end - 1)->time);
         for (auto key = first; key != end; ++key)
         {
-            emit(*key);
+            if (!emit(*key))
+            {
+                return false;
+            }
         }
 
         end = first;
     }
+
+    return true;
 }
 } // namespace
 
 /// @brief A full queue reports failure before accepting another notification.
-void instance::impl::queue_event(animation_event event)
+bool instance::impl::queue_event(animation_event event)
 {
     if (animation_events.size() == detail::max_animation_events)
     {
-        throw std::overflow_error("UI animation event capacity exhausted");
+        return false;
     }
 
     animation_events.push_back(std::move(event));
+    return true;
 }
 
 /// @brief Retire old placement clocks before they can enqueue events for reused cells.
@@ -91,13 +100,13 @@ void instance::impl::retire_detached_animations()
 }
 
 /// @brief Advance one clock, bounding expensive traversal even for huge elapsed values.
-void instance::impl::advance_player(player& active, animation_time elapsed)
+bool instance::impl::advance_player(player& active, animation_time elapsed)
 {
     auto& options = active.options;
     auto& clip = active.clip;
     if (active.retired || active.paused || elapsed == animation_time::zero())
     {
-        return;
+        return true;
     }
 
     if (reduced_motion)
@@ -107,17 +116,21 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
             const bool backwards =
                 options.backwards !=
                 (options.repeat == animation_repeat::ping_pong && options.traversals % 2 == 0);
-            queue_event({active.handle,
-                         animation_event_kind::completed,
-                         0,
-                         {},
-                         animation_event_target::cue,
-                         active.entry});
+            if (!queue_event({active.handle,
+                              animation_event_kind::completed,
+                              0,
+                              {},
+                              animation_event_target::cue,
+                              active.entry}))
+            {
+                return false;
+            }
+
             clip.position = backwards ? options.start : active.end;
             active.started = active.retired = clip.dirty = true;
         }
 
-        return;
+        return true;
     }
 
     if (!active.started)
@@ -130,9 +143,18 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
     }
 
     auto remaining = scaled(elapsed, options.rate_percent, active.remainder);
+    if (remaining.count() < 0)
+    {
+        return false;
+    }
+
     if (active.started && active.entry_markers)
     {
-        queue_entry_markers(active);
+        if (!queue_entry_markers(active))
+        {
+            return false;
+        }
+
         active.entry_markers = false;
     }
 
@@ -159,11 +181,16 @@ void instance::impl::advance_player(player& active, animation_time elapsed)
         }
     }
 
-    advance_traversals(active, remaining);
+    if (!advance_traversals(active, remaining))
+    {
+        return false;
+    }
+
+    return true;
 }
 
 /// @brief Emit authored markers at a fresh entry endpoint in declaration order.
-void instance::impl::queue_entry_markers(const player& active)
+bool instance::impl::queue_entry_markers(const player& active)
 {
     const auto position = active.clip.position;
     auto marker = std::ranges::lower_bound(active.markers, position, {}, &animation_marker::time);
@@ -171,36 +198,45 @@ void instance::impl::queue_entry_markers(const player& active)
     {
         if (!marker->name.empty())
         {
-            queue_event({active.handle, animation_event_kind::marker, marker->id, marker->name,
-                         marker->target, active.entry});
+            if (!queue_event({active.handle, animation_event_kind::marker, marker->id, marker->name,
+                              marker->target, active.entry}))
+            {
+                return false;
+            }
         }
 
         ++marker;
     }
+
+    return true;
 }
 
 /// @brief Walk half-open playback intervals and handle their terminal edges.
-void instance::impl::advance_traversals(player& active, animation_time remaining)
+bool instance::impl::advance_traversals(player& active, animation_time remaining)
 {
     auto& options = active.options;
     auto& clip = active.clip;
     const auto emit = [&](const animation_marker& marker)
     {
-        queue_event({active.handle, animation_event_kind::marker, marker.id, marker.name,
-                     marker.target, active.entry});
+        return queue_event({active.handle, animation_event_kind::marker, marker.id, marker.name,
+                            marker.target, active.entry});
     };
     for (std::size_t crossings = 0; remaining > animation_time::zero(); ++crossings)
     {
         if (crossings == detail::max_animation_events)
         {
-            throw std::overflow_error("UI animation traversal capacity exhausted");
+            return false;
         }
 
         const auto edge = options.backwards ? options.start : active.end;
         const auto distance = options.backwards ? clip.position - edge : edge - clip.position;
         const auto step = std::min(remaining, distance);
         const auto next = options.backwards ? clip.position - step : clip.position + step;
-        cross(active.markers, {clip.position, next}, options.backwards, emit);
+        if (!cross(active.markers, {clip.position, next}, options.backwards, emit))
+        {
+            return false;
+        }
+
         clip.dirty = true;
         clip.position = next;
         remaining -= step;
@@ -214,12 +250,16 @@ void instance::impl::advance_traversals(player& active, animation_time remaining
             --options.traversals;
             if (options.traversals == 0)
             {
-                queue_event({active.handle,
-                             animation_event_kind::completed,
-                             0,
-                             {},
-                             animation_event_target::cue,
-                             active.entry});
+                if (!queue_event({active.handle,
+                                  animation_event_kind::completed,
+                                  0,
+                                  {},
+                                  animation_event_target::cue,
+                                  active.entry}))
+                {
+                    return false;
+                }
+
                 active.retired = true;
                 break;
             }
@@ -232,13 +272,18 @@ void instance::impl::advance_traversals(player& active, animation_time remaining
         else
         {
             clip.position = options.backwards ? active.end : options.start;
-            queue_entry_markers(active);
+            if (!queue_entry_markers(active))
+            {
+                return false;
+            }
         }
     }
+
+    return true;
 }
 
 /// @brief Roll clocks and queue back together if event traversal exhausts its budget.
-void instance::impl::advance_players(animation_time elapsed)
+bool instance::impl::advance_players(animation_time elapsed)
 {
     retire_detached_animations();
 
@@ -256,40 +301,41 @@ void instance::impl::advance_players(animation_time elapsed)
 
     if (players.empty())
     {
-        return;
+        return true;
     }
 
-    const diagnostics::operation_scope scope{diagnostics, {"ui.animation.advance", "ui.cpu"}};
+    diagnostics::operation_measurement scope{diagnostics, {"ui.animation.advance", "ui.cpu"}};
     std::array<clock_state, detail::max_animation_players> previous{};
     const auto event_count = animation_events.size();
     std::size_t attempted = 0;
-    try
+    for (auto& active : players)
     {
-        for (auto& active : players)
+        previous.at(attempted++) = {active.options,      active.clip.position, active.remainder,
+                                    active.clip.dirty,   active.started,       active.retired,
+                                    active.entry_markers};
+        if (advance_player(active, elapsed))
         {
-            previous.at(attempted++) = {active.options,      active.clip.position, active.remainder,
-                                        active.clip.dirty,   active.started,       active.retired,
-                                        active.entry_markers};
-            advance_player(active, elapsed);
+            continue;
         }
-    }
-    catch (...)
-    {
+
         for (std::size_t index = 0; index < attempted; ++index)
         {
-            auto& active = players[index];
+            auto& restored = players[index];
             const auto& old = previous[index];
-            active.options = old.options;
-            active.clip.position = old.position;
-            active.remainder = old.remainder;
-            active.clip.dirty = old.dirty;
-            active.started = old.started;
-            active.retired = old.retired;
-            active.entry_markers = old.entry_markers;
+            restored.options = old.options;
+            restored.clip.position = old.position;
+            restored.remainder = old.remainder;
+            restored.clip.dirty = old.dirty;
+            restored.started = old.started;
+            restored.retired = old.retired;
+            restored.entry_markers = old.entry_markers;
         }
 
         animation_events.resize(event_count);
-        throw;
+        scope.fail();
+        return false;
     }
+
+    return true;
 }
 } // namespace atlas::ui_content

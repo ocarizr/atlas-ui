@@ -2,7 +2,6 @@
 #include "transport.hpp"
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
 #include <winsock2.h>
 
 namespace atlas::scripting::development
@@ -16,21 +15,26 @@ class loopback_transport final : public debug_transport
     loopback_transport()
     {
         WSADATA data{};
-        if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
-        {
-            throw std::runtime_error("Lua debugger WSAStartup failed");
-        }
+        started_ = WSAStartup(MAKEWORD(2, 2), &data) == 0;
     } ///< Initialize the SDK only in the native adapter.
 
     ~loopback_transport() override
     {
         close();
-        WSACleanup();
+        if (started_)
+        {
+            WSACleanup();
+        }
     } ///< Socket closes before its Winsock reference is released.
 
-    bool connect(std::uint16_t port) override
+    bool connect(std::uint16_t port) noexcept override
     {
         close();
+        if (!started_)
+        {
+            return false;
+        }
+
         socket_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (socket_ == INVALID_SOCKET)
         {
@@ -69,11 +73,11 @@ class loopback_transport final : public debug_transport
         return true;
     } ///< Connect only to the caller-selected port on 127.0.0.1.
 
-    void send(std::string_view bytes) override
+    bool send(std::string_view bytes) noexcept override
     {
         if (bytes.size() > max_message || socket_ == INVALID_SOCKET)
         {
-            throw std::runtime_error("Lua debugger disconnected or message too large");
+            return false;
         }
 
         while (!bytes.empty())
@@ -85,13 +89,21 @@ class loopback_transport final : public debug_transport
             }
             else if (count == 0 || WSAGetLastError() != WSAEWOULDBLOCK || !wait(true, 0.25))
             {
-                throw std::runtime_error("Lua debugger send failed or timed out");
+                close();
+                return false;
             }
         }
+
+        return true;
     } ///< Handle partial writes without blocking indefinitely.
 
-    debug_message receive(double timeout) override
+    debug_message receive(double timeout) noexcept override
     {
+        if (!std::isfinite(timeout))
+        {
+            return {debug_message::status::failed, {}};
+        }
+
         for (;;)
         {
             if (const auto newline = input_.find('\n'); newline != std::string::npos)
@@ -122,7 +134,7 @@ class loopback_transport final : public debug_transport
             if (input_.size() + static_cast<std::size_t>(count) > max_message)
             {
                 close();
-                throw std::runtime_error("Lua debugger input exceeded 1 MiB");
+                return {debug_message::status::failed, {}};
             }
 
             input_.append(bytes, static_cast<std::size_t>(count));
@@ -143,16 +155,12 @@ class loopback_transport final : public debug_transport
 
   private:
     static constexpr std::size_t max_message = 1048576; ///< Bound untrusted adapter input.
+    bool started_ = false;           ///< Permit cleanup only after a successful Winsock startup.
     SOCKET socket_ = INVALID_SOCKET; ///< Owned platform handle never crosses the portable API.
     std::string input_; ///< Partial line, capped independently of Lua allocation limits.
 
-    bool wait(bool writing, double seconds)
+    bool wait(bool writing, double seconds) noexcept
     {
-        if (!std::isfinite(seconds))
-        {
-            throw std::invalid_argument("Lua debugger timeout must be finite");
-        }
-
         fd_set sockets{};
         FD_ZERO(&sockets);
         FD_SET(socket_, &sockets);

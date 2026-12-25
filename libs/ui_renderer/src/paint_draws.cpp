@@ -9,11 +9,11 @@ namespace atlas::ui_renderer::detail
 namespace
 {
 /// @brief Reject projection overflow rather than upload nonfinite vertex values.
-float project(double value)
+std::optional<float> project(double value)
 {
     if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max())
     {
-        throw std::overflow_error("UI renderer projection overflow");
+        return std::nullopt;
     }
 
     return static_cast<float>(value);
@@ -61,7 +61,7 @@ renderer::pipeline_handle select_pipeline(const ui::material_style& material,
     const auto found = pipelines.custom.find(material.shader);
     if (found == pipelines.custom.end() || found->second.kind != material.kind)
     {
-        throw std::invalid_argument("Unresolved or incompatible UI material shader");
+        return {};
     }
 
     if (found->second.pipeline.owner == 0)
@@ -74,41 +74,79 @@ renderer::pipeline_handle select_pipeline(const ui::material_style& material,
 }
 
 /// @brief Select the shader and pack the fixed parameter ABI for this material.
-bool apply_material(const ui::paint_quad& quad, const paint_pipelines& pipelines,
-                    renderer::draw_packet& draw, float phase)
+paint_result<bool> apply_material(const ui::paint_quad& quad, const paint_pipelines& pipelines,
+                                  renderer::draw_packet& draw, float phase)
 {
     draw.pipeline = quad.texture == 0 ? pipelines.solid : pipelines.textured;
     if (!quad.material)
     {
-        return false;
+        return paint_result<bool>::success(false);
     }
 
     const auto& material = *quad.material;
-    ui::validate_material(material);
+    if (!ui::valid_material(material))
+    {
+        return paint_result<bool>::failure(paint_errc::material);
+    }
+
     draw.tint = material.tint;
     draw.pipeline = select_pipeline(material, pipelines);
+    if (!draw.pipeline.owner)
+    {
+        return paint_result<bool>::failure(paint_errc::shader);
+    }
+
     // Use the same ABI table as shader reflection so aliases and sampled values cannot drift.
     auto values = material;
     const auto channels = material_channels(material.kind);
     std::ranges::transform(channels, draw.pixel_parameters.begin(),
                            [&](ui::property slot)
                            {
-                               const auto value = ui::material_value(values, slot);
+                               const auto value = *ui::try_material_value(values, slot);
                                return slot == ui::property::material_phase ? value + phase : value;
                            });
     if (material.kind == ui::material_kind::texture)
     {
         if (quad.texture == 0)
         {
-            throw std::invalid_argument("Texture material requires a resident texture key");
+            return paint_result<bool>::failure(paint_errc::material);
         }
 
-        return false;
+        return paint_result<bool>::success(false);
     }
 
     if (quad.texture != 0)
     {
-        throw std::invalid_argument("Shape material cannot sample a texture");
+        return paint_result<bool>::failure(paint_errc::material);
+    }
+
+    return paint_result<bool>::success(true);
+}
+
+/// @brief Project a quad into the pre-admitted upload array without partial submission.
+bool append_vertices(const ui::paint_quad& quad, ui::layout_rect viewport, bool shape,
+                     draw_preparation& output)
+{
+    constexpr std::array<std::array<float, 2>, 6> local{
+        {{0, 0}, {1, 0}, {0, 1}, {0, 1}, {1, 0}, {1, 1}}};
+    for (std::size_t index = 0; index < quad.vertices.size(); ++index)
+    {
+        const auto& value = quad.vertices[index];
+        const auto x =
+            project((static_cast<double>(value.position.x) - viewport.x) / viewport.width * 2 - 1);
+        const auto y =
+            project(1 - (static_cast<double>(value.position.y) - viewport.y) / viewport.height * 2);
+        if (!x || !y)
+        {
+            return false;
+        }
+
+        std::construct_at(
+            output.vertices.data() + output.count,
+            renderer::vertex{{*x, *y, 0},
+                             value.color,
+                             shape ? local[index] : std::array{value.uv.x, value.uv.y}});
+        ++output.count;
     }
 
     return true;
@@ -116,21 +154,29 @@ bool apply_material(const ui::paint_quad& quad, const paint_pipelines& pipelines
 } // namespace
 
 /// @brief Validate keys and compute all CPU vertices before any GPU resource allocation.
-void prepare_draws(paint_list list, renderer::texture_handle target,
-                   renderer::surface_extent extent, std::span<const texture_binding> textures,
-                   const paint_pipelines& pipelines, std::pmr::memory_resource* memory,
-                   draw_preparation& output)
+paint_result<void> prepare_draws(paint_list list, renderer::texture_handle target,
+                                 renderer::surface_extent extent,
+                                 std::span<const texture_binding> textures,
+                                 const paint_pipelines& pipelines, paint_scratch* memory,
+                                 draw_preparation& output)
 {
     const auto viewport = list.viewport;
-    (void)ui::intersect_clip(viewport, viewport);
-    if (extent.width == 0 || extent.height == 0 || viewport.width <= 0 || viewport.height <= 0 ||
-        list.quads.size() > 65536 || textures.size() > 65536 ||
-        !std::isfinite(list.cosmetic_phase) || list.cosmetic_phase < 0 || list.cosmetic_phase > 1)
+    if (!ui::try_intersect_clip(viewport, viewport) || extent.width == 0 || extent.height == 0 ||
+        viewport.width <= 0 || viewport.height <= 0 || list.quads.size() > 65536 ||
+        textures.size() > 65536 || !std::isfinite(list.cosmetic_phase) || list.cosmetic_phase < 0 ||
+        list.cosmetic_phase > 1)
     {
-        throw std::invalid_argument("invalid UI render extent or packet budget");
+        return paint_result<void>::failure(paint_errc::request);
     }
 
-    std::pmr::vector<texture_binding> bindings(textures.begin(), textures.end(), memory);
+    scratch_array<texture_binding> sorted{memory};
+    if (!sorted.reserve(textures.size()) || !output.vertices.reserve(list.quads.size() * 6))
+    {
+        return paint_result<void>::failure(paint_errc::scratch);
+    }
+
+    const auto bindings = std::span{sorted.data(), textures.size()};
+    std::uninitialized_copy(textures.begin(), textures.end(), bindings.begin());
     std::sort(bindings.begin(), bindings.end(),
               [](const auto& a, const auto& b)
               {
@@ -141,26 +187,36 @@ void prepare_draws(paint_list list, renderer::texture_handle target,
         if (bindings[i].key == 0 || bindings[i].view.owner == 0 ||
             (i != 0 && bindings[i - 1].key == bindings[i].key))
         {
-            throw std::invalid_argument("invalid or duplicate UI texture binding");
+            return paint_result<void>::failure(paint_errc::binding);
         }
     }
 
-    auto& vertices = output.vertices;
-    vertices.reserve(list.quads.size() * 6);
     auto& pass = output.pass;
     pass.color.target = target;
     pass.color.clear_color = {0.04f, 0.05f, 0.08f, 1};
     pass.draws.reserve(list.quads.size());
     for (const auto& quad : list.quads)
     {
-        const auto clip = ui::intersect_clip(quad.clip, viewport);
+        const auto visible = ui::try_intersect_clip(quad.clip, viewport);
+        if (!visible)
+        {
+            return paint_result<void>::failure(paint_errc::request);
+        }
+
+        const auto& clip = *visible;
         if (clip.width == 0 || clip.height == 0)
         {
             continue;
         }
 
         renderer::draw_packet draw;
-        const bool shape = apply_material(quad, pipelines, draw, list.cosmetic_phase);
+        const auto material = apply_material(quad, pipelines, draw, list.cosmetic_phase);
+        if (const auto* error = material.error_if())
+        {
+            return paint_result<void>::failure(*error);
+        }
+
+        const bool shape = *material.value_if();
         if (quad.texture != 0)
         {
             const auto binding = std::lower_bound(bindings.begin(), bindings.end(), quad.texture,
@@ -170,28 +226,18 @@ void prepare_draws(paint_list list, renderer::texture_handle target,
                                                   });
             if (binding == bindings.end() || binding->key != quad.texture)
             {
-                throw std::invalid_argument("unresolved resident UI texture key");
+                return paint_result<void>::failure(paint_errc::binding);
             }
 
             draw.texture = binding->view;
         }
 
-        draw.first_vertex = static_cast<std::uint32_t>(vertices.size());
+        draw.first_vertex = static_cast<std::uint32_t>(output.count);
         draw.vertex_count = 6;
         draw.scissor = scissor(clip, viewport, extent);
-        constexpr std::array<std::array<float, 2>, 6> local{
-            {{0, 0}, {1, 0}, {0, 1}, {0, 1}, {1, 0}, {1, 1}}};
-        for (std::size_t index = 0; index < quad.vertices.size(); ++index)
+        if (!append_vertices(quad, viewport, shape, output))
         {
-            const auto& value = quad.vertices[index];
-            vertices.push_back({{project((static_cast<double>(value.position.x) - viewport.x) /
-                                             viewport.width * 2 -
-                                         1),
-                                 project(1 - (static_cast<double>(value.position.y) - viewport.y) /
-                                                 viewport.height * 2),
-                                 0},
-                                value.color,
-                                shape ? local[index] : std::array{value.uv.x, value.uv.y}});
+            return paint_result<void>::failure(paint_errc::projection);
         }
 
         if (!pass.draws.empty() && compatible(pass.draws.back(), draw))
@@ -203,5 +249,7 @@ void prepare_draws(paint_list list, renderer::texture_handle target,
             pass.draws.push_back(draw);
         }
     }
+
+    return paint_result<void>::success();
 }
 } // namespace atlas::ui_renderer::detail

@@ -1,5 +1,6 @@
 /** @file @brief Immutable per-root buffers and bounded incremental layout coordination. */
 #pragma once
+#include "layout_numeric.hpp"
 #include "layout_validation.hpp"
 #include <atlas/ui/frame_executor.hpp>
 #include <atlas/ui/layout_engine.hpp>
@@ -70,12 +71,15 @@ inline const stack_slot& stack_placement(const layout_source& source, const layo
 
 void order_stack_children(layout_source& source); ///< Sort private sibling links with stable ties.
 /// @brief Resolve bounded occupancy before any worker sees an immutable branch.
-void resolve_grid_children(layout_source& source, const element_snapshot& snapshot);
-void order_boundary_children(layout_source& source); ///< Stable topological canvas child links.
+frame_status resolve_grid_children(layout_source& source, const element_snapshot& snapshot);
+frame_status
+order_boundary_children(layout_source& source); ///< Stable topological canvas child links.
 
 /// @brief Measure outputs remain private until the phase joins.
 struct measured_branch
 {
+    geometry_check geometry; ///< Invalid numeric work never leaves this private branch.
+
     explicit measured_branch(std::shared_ptr<const layout_source> input)
         : source(std::move(input)), desired(0, source->memory.get())
     {
@@ -89,6 +93,8 @@ struct measured_branch
 /// @brief Arrange outputs retain their complete measured/source ownership chain.
 struct arranged_branch
 {
+    geometry_check geometry; ///< Invalid numeric work never leaves this private branch.
+
     explicit arranged_branch(std::shared_ptr<const measured_branch> input)
         : measured(std::move(input)), items(0, measured->source->memory.get())
     {
@@ -117,6 +123,7 @@ struct layout_forest
     {
     } ///< Counted metadata construction.
 
+    frame_status status{};                   ///< Resolve every root before admitting workers.
     std::pmr::vector<measure_input> roots;   ///< Independent roots in stable slot order.
     std::pmr::vector<std::uint32_t> records; ///< Slot-to-global-record mapping.
 };
@@ -164,7 +171,7 @@ class layout_snapshot_data
 };
 
 /// @brief Build sparse scroll output only after complete measure/arrange, before cache commit.
-void prepare_scrolls(const element_snapshot& source, layout_snapshot_data& output);
+frame_status prepare_scrolls(const element_snapshot& source, layout_snapshot_data& output);
 void prepare_scrollbars(
     const element_snapshot& source,
     layout_snapshot_data& output); ///< Resolve sparse chrome after scroll extents.
@@ -179,10 +186,15 @@ class layout_engine::impl
     /// @brief Configure injected phases without creating a scheduler.
     impl(jobs::job_dispatcher client, layout_limits policy,
          std::shared_ptr<std::pmr::memory_resource> resource, diagnostics::services services);
-    void check() const; ///< Affinity and reentrancy preflight.
+    bool check() const; ///< Affinity and reentrancy preflight.
     /// @brief Commit the cache only after both phases and flattening succeed.
     std::shared_ptr<const detail::layout_snapshot_data> compute(const element_snapshot& snapshot,
                                                                 const jobs::job_options& options);
+    /// @brief Commit one complete layout after all checked preparation succeeds.
+    std::shared_ptr<const detail::layout_snapshot_data>
+    publish_layout(const element_snapshot& snapshot, const jobs::job_options& options,
+                   const detail::layout_forest& forest,
+                   std::pmr::vector<detail::arrange_output>& next);
     /// @brief Run both joined numeric phases over changed independent roots.
     std::pmr::vector<detail::arrange_output>
     evaluate(std::span<const detail::measure_input> pending, layout_rect viewport,

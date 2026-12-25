@@ -11,7 +11,7 @@
 #include "prepared_versions.hpp"
 #include <algorithm>
 #include <atlas/mvvm_content/detail/prepared_definition.hpp>
-#include <atlas/mvvm_content/detail/prepared_envelope.hpp>
+#include <atlas/mvvm_content/detail/prepared_wire.hpp>
 
 namespace atlas::ui_content
 {
@@ -57,7 +57,8 @@ void serialize_models(detail::binary<Reading>& format, prepared_view& source, bo
                         {
                             if (!record.value)
                             {
-                                throw std::invalid_argument("Missing prepared ViewModel schema");
+                                archive.reject();
+                                return;
                             }
 
                             definition = record.value->describe();
@@ -68,7 +69,14 @@ void serialize_models(detail::binary<Reading>& format, prepared_view& source, bo
                         {
                             if (!archive.error())
                             {
-                                record.value = mvvm::compile(definition);
+                                auto compiled = mvvm::try_compile(definition);
+                                if (!compiled.has_value())
+                                {
+                                    archive.reject();
+                                    return;
+                                }
+
+                                record.value = std::move(*compiled.value_if());
                             }
                         }
                     });
@@ -185,8 +193,8 @@ template <class Archive> void serialize_widgets(Archive& format, prepared_view& 
                             if (!entry.dependencies.empty() || !entry.materials.empty() ||
                                 !entry.models.empty())
                             {
-                                throw std::invalid_argument(
-                                    "embedded widget must use the containing prepared tables");
+                                archive.reject();
+                                return;
                             }
 
                             widget.source = entry.source;
@@ -339,11 +347,11 @@ bool has_accessibility_routes(const document& source)
 }
 
 /// @brief Reject fields whose wire version predates their owning extension.
-void validate_legacy_extensions(const prepared_view& result, std::uint16_t version)
+bool validate_legacy_extensions(const prepared_view& result, std::uint16_t version)
 {
     if (version < 17 && has_text_bindings(result))
     {
-        throw std::invalid_argument("Text bindings require prepared UI version 17");
+        return false;
     }
 
     if (version < 5 && std::ranges::any_of(
@@ -353,7 +361,7 @@ void validate_legacy_extensions(const prepared_view& result, std::uint16_t versi
                                return std::holds_alternative<ui::scroll_layout>(node.panel);
                            }))
     {
-        throw std::invalid_argument("Scroll panel requires prepared UI version 5");
+        return false;
     }
 
     if (version < 9 && std::ranges::any_of(
@@ -368,7 +376,7 @@ void validate_legacy_extensions(const prepared_view& result, std::uint16_t versi
                                                           });
                            }))
     {
-        throw std::invalid_argument("Semantic activation requires prepared UI version 9");
+        return false;
     }
 
     if (version < 10 && std::ranges::any_of(
@@ -383,15 +391,21 @@ void validate_legacy_extensions(const prepared_view& result, std::uint16_t versi
                                                            });
                             }))
     {
-        throw std::invalid_argument("Drag events require prepared UI version 10");
+        return false;
     }
+
+    return true;
 }
 } // namespace
 
 /// @brief Write a deterministic envelope around the validated prepared descriptors.
-std::vector<std::byte> encode_prepared(const prepared_view& source)
+std::optional<std::vector<std::byte>> try_encode_prepared(const prepared_view& source)
 {
-    detail::validate_prepared(source);
+    if (!detail::validate_prepared(source))
+    {
+        return std::nullopt;
+    }
+
     auto copy = source;
     detail::binary<false> payload;
     const auto base = base_encoding_version(source.view);
@@ -477,19 +491,26 @@ std::vector<std::byte> encode_prepared(const prepared_view& source)
     const auto latest = std::ranges::find(extensions.rbegin(), extensions.rend(), true);
     const auto version =
         static_cast<std::uint16_t>(wire_version + (latest.base() - extensions.begin()));
-    return mvvm_content::detail::seal_prepared(payload, magic, version);
-}
-
-/// @brief Reject incorrect extent, version and checksum before decoding typed records.
-prepared_view decode_prepared(std::span<const std::byte> bytes)
-{
-    const auto version = detail::prepared_version(bytes);
-    if (version < wire_version || version > 18)
+    auto sealed = mvvm_content::detail::try_seal_prepared(payload, magic, version);
+    if (!sealed.has_value())
     {
-        throw std::invalid_argument("Unsupported prepared UI version");
+        return std::nullopt;
     }
 
-    detail::binary<true> archive{mvvm_content::detail::open_prepared(bytes, magic, version)};
+    return std::move(*sealed.value_if());
+}
+
+/// @brief Refuse incomplete, incompatible or corrupt envelopes before decoding any fields.
+std::optional<prepared_view> try_decode_prepared(std::span<const std::byte> bytes)
+{
+    const auto envelope = mvvm_content::detail::open_prepared(bytes, magic, wire_version, 18);
+    if (!envelope.has_value())
+    {
+        return std::nullopt;
+    }
+
+    const auto version = detail::prepared_version(bytes);
+    detail::binary<true> archive{envelope};
     prepared_view result;
     serialize(archive, result, version >= 3, version >= 4, version >= 6, version >= 7, version >= 8,
               version >= 9, version >= 10, version >= 12);
@@ -524,17 +545,12 @@ prepared_view decode_prepared(std::span<const std::byte> bytes)
         serialize_animations(archive, result);
     }
 
-    if (!archive.error())
+    if (!archive.exhausted() || !validate_legacy_extensions(result, version) ||
+        !detail::validate_prepared(result))
     {
-        validate_legacy_extensions(result, version);
+        return std::nullopt;
     }
 
-    if (!archive.exhausted())
-    {
-        throw std::invalid_argument("Trailing prepared UI payload");
-    }
-
-    detail::validate_prepared(result);
     return result;
 }
 } // namespace atlas::ui_content

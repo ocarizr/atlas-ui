@@ -212,7 +212,7 @@ CI mapping when adding a real library/application; regression tests compare them
 | --- | --- | --- |
 | testing | GoogleTest | Library and native integration tests |
 | memory | mimalloc | PMR memory resources and application/consumer integration |
-| content | EnTT, pugixml, yaml-cpp, spdlog | Dependency tests and application logging |
+| content | EnTT, pugixml, yaml-cpp, libyaml | Dependency tests and configuration parsing |
 | media | dav1d, libwebm, Opus | Streamer media tests and dependency tests |
 | ipc | gRPC, Protobuf | Protocol and application consumers |
 | graphics | DirectX Shader Compiler | Windows SDK integration tests |

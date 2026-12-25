@@ -54,7 +54,7 @@ TEST_P(phased_workload_tests,
     }
 
     const auto run = workloads::submit_workload(system.dispatcher(), state);
-    run.merge.wait();
+    ASSERT_TRUE(run.merge.wait_result().has_value());
     EXPECT_EQ(state->checksum, reference);
     EXPECT_EQ(state->mapped.load(), parameters.size);
     EXPECT_EQ(state->folded.load(), parameters.size);
@@ -85,7 +85,10 @@ TEST(phased_failure_tests, a_failed_phase_drains_children_and_never_executes_lat
     job_system system{2};
     auto state = workloads::prepare_workload({257, 16, 4, 7, 33});
     const auto run = workloads::submit_workload(system.dispatcher(), state);
-    EXPECT_THROW(run.merge.wait(), job_error);
+    const auto result = run.merge.wait_result();
+    ASSERT_NE(result.error_if(), nullptr);
+    EXPECT_EQ(result.error_if()->code, job_errc::callback_failed);
+    EXPECT_EQ(result.error_if()->detail, 2U);
     EXPECT_EQ(run.map.status(), job_status::failed);
     EXPECT_EQ(run.fold.status(), job_status::skipped);
     EXPECT_EQ(run.merge.status(), job_status::skipped);
@@ -100,12 +103,23 @@ TEST(phased_failure_tests, a_completed_batch_cannot_be_reopened_by_a_late_submis
 {
     job_system system{2};
     auto state = workloads::prepare_workload({17, 3, 4, 42});
-    workloads::submit_workload(system.dispatcher(), state).merge.wait();
+    ASSERT_TRUE(
+        workloads::submit_workload(system.dispatcher(), state).merge.wait_result().has_value());
     const auto checksum = state->checksum;
     const auto late = workloads::submit_workload(system.dispatcher(), state);
-    EXPECT_THROW(late.merge.wait(), job_error);
+    const auto result = late.merge.wait_result();
+    ASSERT_NE(result.error_if(), nullptr);
+    EXPECT_EQ(result.error_if()->code, job_errc::callback_failed);
+    EXPECT_EQ(result.error_if()->detail, 3U);
     EXPECT_EQ(late.fold.status(), job_status::skipped);
     EXPECT_EQ(state->checksum, checksum);
     EXPECT_EQ(state->phase.load(), 3);
+}
+
+/// @brief Invalid grain and rounds reject preparation before any tasks are submitted.
+TEST(phased_failure_tests, invalid_workload_is_not_prepared)
+{
+    EXPECT_EQ(workloads::prepare_workload({1, 0, 1, 42}), nullptr);
+    EXPECT_EQ(workloads::prepare_workload({1, 1, 0, 42}), nullptr);
 }
 } // namespace atlas::jobs::tests

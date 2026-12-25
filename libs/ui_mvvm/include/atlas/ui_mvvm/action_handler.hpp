@@ -32,6 +32,8 @@ class action_handler final : public ui::input_handler
     ui::event_response on_event(const ui::routed_event& event,
                                 ui::command_buffer& commands) override;
     ///< Enqueue matching model actions; frame synchronization/flush remains caller-owned.
+    [[nodiscard]] bool valid() const noexcept; ///< Configuration and resolved sources accepted.
+
   private:
     class impl;                  ///< Immutable compiled action routes and owner dispatch guard.
     std::unique_ptr<impl> impl_; ///< Retains model and protocol arguments, never a UI tree.

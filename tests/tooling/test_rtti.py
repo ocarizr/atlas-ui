@@ -86,7 +86,7 @@ def test_installed_jobs_preserves_consumer_modes(tmp_path, compiler):
         """
 cmake_minimum_required(VERSION 3.25)
 project(consumer LANGUAGES CXX)
-find_package(atlas_jobs 1.1.0 CONFIG REQUIRED)
+find_package(atlas_jobs 2.0.0 CONFIG REQUIRED)
 enable_testing()
 if(NO_UNWIND)
     add_compile_definitions(EXPECT_NO_UNWIND)
@@ -116,11 +116,15 @@ endif()
 #ifdef _HAS_EXCEPTIONS
 #error Atlas exported an STL exception setting
 #endif
+// The consumer owns this choice. MSVC's chrono header otherwise instantiates a handler.
+#if defined(EXPECT_NO_UNWIND) && defined(_MSC_VER) && !defined(__clang__)
+#define _HAS_EXCEPTIONS 0
+#endif
 #include <atlas/jobs/execution.hpp>
 #include <atlas/jobs/job_result.hpp>
-#ifndef EXPECT_NO_UNWIND
+#include <atlas/jobs/job_observer.hpp>
+#include <atlas/jobs/job_trace.hpp>
 #include <atlas/jobs/job_system.hpp>
-#endif
 #if defined(_CPPRTTI) || defined(__GXX_RTTI)
 #ifdef EXPECT_NO_RTTI
 #error Expected disabled RTTI
@@ -150,6 +154,14 @@ int main() {
     if (!atlas::jobs::is_coordinator_thread()) return 3;
 #ifdef EXPECT_NO_UNWIND
     using namespace atlas::jobs;
+    const task_event event{.status = job_status::failed,
+                           .failure = job_failure{job_errc::callback_failed, 7, 1}};
+    if (!event.failure || event.failure->origin != 1) return 4;
+    job_system workers{1};
+    const auto refused = workers.dispatcher().parallel_for(
+        "invalid", std::span<int>{}, 0, [](job_context&, std::span<int>) noexcept {});
+    const auto failure = refused.outcome();
+    if (!failure.error_if() || failure.error_if()->code != job_errc::invalid_range) return 5;
     static_assert(noexcept(nonblocking_scope{}));
     static_assert(noexcept(is_coordinator_thread()));
     static_assert(noexcept(job_result::failure(job_failure{job_errc::callback_failed, 7})));
@@ -158,7 +170,7 @@ int main() {
 #else
     int result = 0;
     atlas::jobs::job_system workers{1};
-    workers.wait(workers.submit([&] { result = 42; }));
+    if (!workers.wait_result(workers.submit([&] { result = 42; })).has_value()) return 1;
     const auto task = workers.dispatcher().run("typed", [](atlas::jobs::job_context&) noexcept {
         return atlas::jobs::job_result::failure(
             atlas::jobs::job_failure{atlas::jobs::job_errc::callback_failed, 7});

@@ -2,12 +2,22 @@
  */
 #include "content_state.hpp"
 #include <algorithm>
-#include <stdexcept>
 
 namespace atlas::mvvm_content::detail
 {
+/// @brief Preserve the first cause without retaining the parser's storage.
+void xml_reader::reject(pugi::xml_node node, const char* message)
+{
+    if (!error)
+    {
+        const auto offset = node.offset_debug();
+        error = content_error{content_errc::vocabulary, message,
+                              offset > 0 ? static_cast<std::size_t>(offset) : 0};
+    }
+}
+
 /// @brief Duplicate/unknown attributes cannot silently change authored meaning.
-void attributes(pugi::xml_node node, std::initializer_list<std::string_view> allowed)
+void xml_reader::attributes(pugi::xml_node node, std::initializer_list<std::string_view> allowed)
 {
     std::vector<std::string_view> seen;
     for (const auto attribute : node.attributes())
@@ -16,8 +26,8 @@ void attributes(pugi::xml_node node, std::initializer_list<std::string_view> all
         if (std::find(allowed.begin(), allowed.end(), name) == allowed.end() ||
             std::find(seen.begin(), seen.end(), name) != seen.end())
         {
-            throw std::invalid_argument("unknown or duplicate MVVM XML attribute: " +
-                                        std::string{name});
+            reject(node, "unknown or duplicate MVVM XML attribute");
+            return;
         }
 
         seen.push_back(name);
@@ -25,20 +35,26 @@ void attributes(pugi::xml_node node, std::initializer_list<std::string_view> all
 }
 
 /// @brief Presence and value emptiness are separate for authored text defaults.
-std::string required(pugi::xml_node node, const char* name)
+std::string xml_reader::required(pugi::xml_node node, const char* name)
 {
     const auto attribute = node.attribute(name);
     if (!attribute)
     {
-        throw std::invalid_argument("missing MVVM XML attribute: " + std::string{name});
+        reject(node, "missing MVVM XML attribute");
+        return {};
     }
 
     return attribute.value();
 }
 
 /// @brief Comments and formatting whitespace do not become application data.
-std::vector<pugi::xml_node> children(pugi::xml_node node)
+std::vector<pugi::xml_node> xml_reader::children(pugi::xml_node node)
 {
+    if (error)
+    {
+        return {};
+    }
+
     std::vector<pugi::xml_node> result;
     for (const auto child : node.children())
     {
@@ -59,18 +75,19 @@ std::vector<pugi::xml_node> children(pugi::xml_node node)
             continue;
         }
 
-        throw std::invalid_argument("unexpected MVVM XML content");
+        reject(node, "unexpected MVVM XML content");
+        return {};
     }
 
     return result;
 }
 
 /// @brief Leaf descriptors cannot hide nested fields or unexpected text.
-void empty(pugi::xml_node node)
+void xml_reader::empty(pugi::xml_node node)
 {
     if (!children(node).empty())
     {
-        throw std::invalid_argument("unexpected nested MVVM XML element");
+        reject(node, "unexpected nested MVVM XML element");
     }
 }
 } // namespace atlas::mvvm_content::detail

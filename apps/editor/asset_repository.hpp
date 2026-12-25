@@ -6,12 +6,26 @@
 
 namespace atlas::editor
 {
+/// @brief Typed inspection failures that prevent an acquired source from being published.
+enum class inspection_issue : std::uint8_t
+{
+    none,                  ///< Inspection accepted the source.
+    acquisition_failed,    ///< The source was unavailable before inspection.
+    source_changed,        ///< Snapshot changed before owner publication.
+    invalid_content,       ///< Source failed its format contract.
+    presentation_mismatch, ///< Authored UI role differs from the catalog role.
+    invalid_shader,        ///< Shader does not match either material binding layout.
+    invalid_view_model,    ///< Authored schema failed semantic or XML validation.
+    invalid_localization   ///< Authored localization contents failed validation.
+};
+
 /// @brief Worker-prepared input for a private owner transaction.
 struct asset_payload
 {
     std::shared_ptr<const streaming::asset_bytes> bytes; ///< Bounded acquired bytes.
     std::vector<assets::asset_ref> dependencies;         ///< Validated typed references.
     std::string digest;                                  ///< SHA-256 of acquired source bytes.
+    inspection_issue issue = inspection_issue::none;     ///< Owner must reject before publication.
 };
 
 /// @brief An acquisition owns all callback state and drains before destruction.
@@ -24,8 +38,9 @@ class asset_read
     virtual void cancel() noexcept = 0; ///< Request cooperative cancellation.
 
     /// @brief Recheck a mutable source after owner-side validation.
-    virtual void verify_source() const
+    virtual bool verify_source() const
     {
+        return true;
     }
 };
 
@@ -46,12 +61,12 @@ class asset_store
     }
 
     virtual bool exists(const assets::source_locator& source) const = 0; ///< Probe metadata.
-    virtual void
+    virtual bool
     create(const assets::source_locator& target,
            std::span<const std::uint8_t> bytes) = 0; ///< Atomic create without replace.
-    virtual void
+    virtual bool
     rollback(const assets::source_locator& target) = 0;        ///< Remove an owned new source.
-    virtual void publish(const assets::catalog& snapshot) = 0; ///< Atomically replace catalog XML.
+    virtual bool publish(const assets::catalog& snapshot) = 0; ///< Atomically replace catalog XML.
 };
 
 /// @brief Import, register, relink and move use the same revision-checked acquisition.
@@ -63,7 +78,7 @@ struct asset_transfer
     std::optional<assets::asset_ref> asset{}; ///< Existing identity for relink/move/refresh.
     bool copy = true;                         ///< False registers bytes already at the target.
     /// @brief Optional validation of changed bytes before admitting a revision.
-    std::function<void(std::span<const std::uint8_t>)> validate_candidate{};
+    std::function<bool(std::span<const std::uint8_t>)> validate_candidate{};
 };
 
 /// @brief Per-record rows remain bounded by the catalog size.
@@ -78,10 +93,16 @@ class asset_repository
 {
   public:
     /// @brief Stage a dependent owner edit, then invoke the durable catalog commit once.
-    using authored_publication = std::function<void(assets::asset_ref, const assets::catalog&,
-                                                    const std::function<void()>&)>;
+    using authored_publication = std::function<bool(assets::asset_ref, const assets::catalog&,
+                                                    const std::function<bool()>&)>;
     asset_repository(assets::catalog initial, std::shared_ptr<asset_store> storage,
                      diagnostics::services sinks = {}); ///< Retain one writable origin.
+
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return storage_ && current_.document().records.size() <= 1024;
+    } ///< Complete bounded origin.
+
     ~asset_repository(); ///< Cancel and drain acquisition before releasing the store.
     asset_repository(const asset_repository&) = delete;             ///< One authoring owner.
     asset_repository& operator=(const asset_repository&) = delete;  ///< Preserve owner identity.
@@ -90,31 +111,32 @@ class asset_repository
     /// @brief Return the project layout provided by the storage adapter.
     [[nodiscard]] const application::project_descriptor* project_layout() const noexcept
     {
-        return storage_->project_layout();
+        return valid() ? storage_->project_layout() : nullptr;
     }
 
     /// @brief Resolve a locator through the repository's authorized storage.
     [[nodiscard]] std::filesystem::path locate(const assets::source_locator& source) const
     {
-        return storage_->locate(source);
+        return valid() ? storage_->locate(source) : std::filesystem::path{};
     }
 
     [[nodiscard]] std::vector<asset_row>
     browse(assets::asset_type type, std::string_view query = {}) const; ///< Filter paths.
     /// @brief Return direct required and derived references.
     [[nodiscard]] std::vector<assets::asset_ref> dependents(assets::asset_ref asset) const;
-    void begin(asset_transfer request); ///< Admit at most one bounded preparation.
+    bool begin(asset_transfer request); ///< Admit at most one bounded preparation.
     /// @brief Persist validated authored bytes at a fresh locator; preserve prior sources for undo.
-    [[nodiscard]] assets::asset_ref write_authored(const assets::source_locator& target,
-                                                   assets::asset_type type, asset_payload payload,
-                                                   std::optional<assets::asset_ref> asset = {},
-                                                   const authored_publication& publish = {});
-    bool poll();   ///< Publish a current successful result, or propagate failure without mutation.
+    [[nodiscard]] std::optional<assets::asset_ref>
+    write_authored(const assets::source_locator& target, assets::asset_type type,
+                   asset_payload payload, std::optional<assets::asset_ref> asset = {},
+                   const authored_publication& publish = {});
+    bool poll(inspection_issue* issue = nullptr); ///< Publish a current successful result, or
+                                                  ///< propagate failure without mutation.
     void cancel(); ///< Invalidate the pending generation before requesting cancellation.
     [[nodiscard]] bool busy() const noexcept; ///< Ready acquisition still needs owner polling.
-    void remove(assets::asset_ref asset);     ///< Reject referenced assets before persistence.
+    bool remove(assets::asset_ref asset);     ///< Reject referenced assets before persistence.
     /// @brief Advance importer settings and invalidate derived products and dependent revisions.
-    void configure(assets::asset_ref asset, std::uint32_t settings_version);
+    bool configure(assets::asset_ref asset, std::uint32_t settings_version);
     /// @brief Persist a previous snapshot, rejecting removal of externally referenced identities.
     bool undo(const std::function<bool(assets::asset_ref)>& referenced = {});
     /// @brief Restore the next snapshot with the same reference protection.
@@ -129,14 +151,16 @@ class asset_repository
         std::uint64_t generation;         ///< Admission catalog generation.
     };
 
-    void
+    bool
     commit(assets::catalog_document draft); ///< Validate and persist before publishing history.
     /// @brief Advance transitive dependents and discard stale derived bindings.
-    void invalidate(assets::catalog_document& draft, assets::asset_ref changed);
+    bool invalidate(assets::catalog_document& draft, assets::asset_ref changed);
     /// @brief Persist history restoration before moving either stack.
     bool restore(bool forward, const std::function<bool(assets::asset_ref)>& referenced);
     /// @brief Require a live identity of the expected type.
-    assets::asset_record& record(assets::catalog_document& draft, assets::asset_ref ref);
+    assets::asset_record* record(assets::catalog_document& draft, assets::asset_ref ref);
+    /// @brief Validate and publish a complete acquisition after the generation check.
+    bool publish_candidate(pending& accepted, asset_payload payload, inspection_issue* issue);
     assets::catalog current_;                  ///< Published read-only metadata.
     std::shared_ptr<asset_store> storage_;     ///< Infrastructure retained through pending reads.
     diagnostics::services sinks_;              ///< Optional logging and CPU profiling.

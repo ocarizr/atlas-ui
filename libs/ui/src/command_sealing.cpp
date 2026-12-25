@@ -1,8 +1,9 @@
 /** @file @brief Deterministic command preparation implementation. */
 #include "command_state.hpp"
+#include "preparation_limit.hpp"
 #include <algorithm>
 #include <array>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cstdio>
 #include <tuple>
 
@@ -84,17 +85,33 @@ void report(const detail::command_data& data, const diagnostics::services& desti
 /// @brief Sort a private snapshot, then commit once all potentially failing preparation succeeds.
 command_batch command_buffer::seal()
 {
-    impl_->check();
+    if (const auto status = check(); !status)
+    {
+        return command_batch{status};
+    }
+
     if (impl_->ordinal >= impl_->limits.max_batches)
     {
-        throw std::overflow_error("UI frame batch capacity exhausted");
+        return command_batch{frame_status{frame_errc::capacity_exceeded}};
     }
 
     const sealing_guard guard{impl_->sealing};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.commands.seal", "ui.cpu"}};
+    diagnostics::operation_measurement scope{impl_->destinations, {"ui.commands.seal", "ui.cpu"}};
+    if (!detail::preparation_limit::admit(impl_->memory.get()))
+    {
+        scope.fail();
+        return command_batch{frame_status{frame_errc::storage_exhausted}};
+    }
+
     auto data =
         std::make_shared<detail::command_data>(impl_->frame, impl_->memory, impl_->ordinal + 1);
     data->session = impl_->session;
+    if (!detail::preparation_limit::admit(impl_->memory.get()))
+    {
+        scope.fail();
+        return command_batch{frame_status{frame_errc::storage_exhausted}};
+    }
+
     std::pmr::vector<property_write> sorted{impl_->history, impl_->memory.get()};
     std::sort(sorted.begin(), sorted.end(),
               [](const auto& first, const auto& second)
@@ -102,7 +119,19 @@ command_batch command_buffer::seal()
                   return sort_key(first) < sort_key(second);
               });
     const auto pending = impl_->history.size() - impl_->sealed;
+    if (!detail::preparation_limit::admit(impl_->memory.get()))
+    {
+        scope.fail();
+        return command_batch{frame_status{frame_errc::storage_exhausted}};
+    }
+
     data->writes.reserve(pending);
+    if (!detail::preparation_limit::admit(impl_->memory.get()))
+    {
+        scope.fail();
+        return command_batch{frame_status{frame_errc::storage_exhausted}};
+    }
+
     data->conflicts.reserve(pending);
     for (std::size_t start = 0; start < sorted.size();)
     {

@@ -97,21 +97,32 @@ class composite_handler final : public ui::input_handler
 } // namespace
 
 /// @brief Acquire a behavior source once per candidate domain.
-void register_behavior_source(assets::asset_ref source, scripting::domain& domain,
+bool register_behavior_source(assets::asset_ref source, scripting::domain& domain,
                               std::set<assets::asset_id>& registered, const construction& options)
 {
     const auto name = assets::format_id(source.id);
     if (registered.insert(source.id).second)
     {
-        const auto info = options.storage.describe(source);
+        const auto metadata = options.storage.try_describe(source);
+        if (!metadata.has_value())
+        {
+            return false;
+        }
+
+        const auto& info = *metadata.value_if();
         const scripting::session_limits limits;
         auto text = acquire(info, limits.max_source_bytes, options);
-        domain.register_source({name, info.revision, "@" + name + ".lua", std::move(text)});
+        return text && domain
+                           .try_register_source(
+                               {name, info.revision, "@" + name + ".lua", std::move(*text)})
+                           .has_value();
     }
+
+    return true;
 }
 
 /// @brief Create a behavior from widget-local context names.
-scripting::instance_handle
+std::optional<scripting::instance_handle>
 make_widget_behavior(const widget_behavior& behavior, scripting::domain& domain,
                      const std::function<std::string(std::string_view)>& context_name,
                      std::span<const authored_animation> animations)
@@ -136,7 +147,13 @@ make_widget_behavior(const widget_behavior& behavior, scripting::domain& domain,
         }
     }
 
-    return domain.create(std::move(spec));
+    const auto created = domain.try_create(spec);
+    if (!created.has_value())
+    {
+        return {};
+    }
+
+    return *created.value_if();
 }
 
 /// @brief Precompiled entry routes retain local models and share the UI's single Lua domain.
@@ -151,8 +168,20 @@ std::shared_ptr<ui::input_handler> make_entry_handler(
     handler->actions.reserve(node.actions.size());
     for (const auto& action : node.actions)
     {
-        handler->actions.push_back(std::make_unique<ui_mvvm::action_handler>(
-            models.at(action.model), std::span{&action.binding, 1}, destinations));
+        const auto model = models.find(action.model);
+        if (model == models.end())
+        {
+            return {};
+        }
+
+        auto route = std::make_unique<ui_mvvm::action_handler>(
+            model->second, std::span{&action.binding, 1}, destinations);
+        if (!route->valid())
+        {
+            return {};
+        }
+
+        handler->actions.push_back(std::move(route));
     }
 
     if (script)
@@ -174,12 +203,28 @@ std::shared_ptr<ui::input_handler> make_handler(const element& node, const model
     std::optional<scripting::instance_handle> script;
     if (node.script)
     {
-        register_behavior_source(node.script->source, *domain, registered, options);
-        script = domain->create({assets::format_id(node.script->source.id), node.script->model});
+        if (!register_behavior_source(node.script->source, *domain, registered, options))
+        {
+            return {};
+        }
+
+        const auto created =
+            domain->try_create({assets::format_id(node.script->source.id), node.script->model});
+        if (!created.has_value())
+        {
+            return {};
+        }
+
+        script = *created.value_if();
     }
 
     auto handler = std::static_pointer_cast<composite_handler>(make_entry_handler(
         node, models, domain, script, events, options.dispatch_event, options.diagnostics));
+    if (!handler)
+    {
+        return {};
+    }
+
     for (const auto& route : options.navigation)
     {
         if (route.element == node.id)

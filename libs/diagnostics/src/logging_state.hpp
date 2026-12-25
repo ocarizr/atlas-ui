@@ -1,123 +1,70 @@
-/**
- * @file
- * @brief Private spdlog backend ownership, flush acknowledgement and admission state.
- */
-
+/** @file @brief Private bounded logger queue, output and flush barrier. */
 #pragma once
 
 #include <atlas/diagnostics/logging.hpp>
-#include <spdlog/async_logger.h>
-#include <spdlog/details/thread_pool.h>
-#include <spdlog/sinks/base_sink.h>
-
 #include <atomic>
 #include <condition_variable>
-#include <map>
 #include <mutex>
+#include <threads.h>
 
 namespace atlas::diagnostics::detail
 {
-/// @brief Guard rejecting recursive logger entry while an output callback is executing.
-inline thread_local bool inside_output = false;
+/// @brief Check whether any output, or one specific backend, is active on this thread.
+bool inside_output(const void* backend = nullptr) noexcept;
 
-/// @brief Thread-local reentrancy guard for output callbacks and sink operations.
-struct output_scope
+/// @brief A queued record owns the bytes underlying all three borrowed views.
+struct message
 {
-    /// @brief Initialize thread-local reentrancy guard for output callbacks and sink operations.
-    output_scope()
-    {
-        inside_output = true;
-    }
-
-    /// @brief Release output scope resources and complete its scoped cleanup.
-    ~output_scope()
-    {
-        inside_output = false;
-    }
-
-    /// @brief Disable copy construction/assignment to preserve unique lifecycle ownership.
-    output_scope(const output_scope&) = delete;
-    /// @brief Disable copy construction/assignment to preserve unique lifecycle ownership.
-    output_scope& operator=(const output_scope&) = delete;
+    log_record entry{}; ///< Views of the formatted text and its category and message portions.
+    std::unique_ptr<char[]> bytes; ///< Text, including the line ending.
+    /// @brief Copy producer fields into checked storage, reserving space for the prefix.
+    bool assign(log_level level, std::string_view category, std::string_view text) noexcept;
+    /// @brief Format the timestamp and metadata on the output thread.
+    bool format() noexcept;
 };
 
-/// @brief Shared backend counters and flush acknowledgement used without recursive error logging.
-struct logging_counts
+/// @brief Category names are retained for the lifetime of the queue.
+struct category
 {
-    /// @brief Submission timestamp or lifetime total of admitted work, as defined by the enclosing
-    /// record.
-    std::atomic<std::uint64_t> submitted{0}, filtered{0}, written{0}, errors{0};
-    /// @brief Synchronization for the enclosing shared registry/capture/execution state.
-    std::mutex mutex;
-    /// @brief Condition variable acknowledging backend flush completion.
-    std::condition_variable flushed;
-    /// @brief Completed backend flush acknowledgements, including failed output flush attempts.
-    std::uint64_t flush_count{0};
-};
-
-/// @brief Private spdlog sink serializing injected output and containing standard/nonstandard
-/// exceptions.
-class output_sink final : public spdlog::sinks::base_sink<std::mutex>
-{
-  public:
-    /// @brief Bind serialized output and validate delegated rotation support before accepting
-    /// messages.
-    output_sink(std::shared_ptr<log_output> output, std::shared_ptr<logging_counts> counts,
-                logging_options options);
-
-  private:
-    /// @brief Format and deliver a record under the sink lock, containing all output exceptions.
-    void sink_it_(const spdlog::details::log_msg& message) override;
-    /// @brief Flush the injected output and always acknowledge completion, including output
-    /// failures.
-    void flush_() override;
-    /// @brief Injected output/storage object; persistence belongs to its implementation.
-    std::shared_ptr<log_output> output_;
-    /// @brief Shared backend counters retained by the sink's output path.
-    std::shared_ptr<logging_counts> counts_;
-    /// @brief Immutable policy/configuration retained by this object.
-    logging_options options_;
-    /// @brief Bytes accepted since delegated rotation, assuming the supplied output starts empty.
-    std::size_t bytes_{0};
+    char bytes[256];                ///< At most 256 bytes, matching the public limit.
+    std::size_t size;               ///< Used bytes of the name.
+    std::unique_ptr<category> next; ///< Next registered category.
 };
 } // namespace atlas::diagnostics::detail
 
 namespace atlas::diagnostics
 {
-/// @brief Private implementation state; callers interact through the enclosing public API.
+/// @brief One backend per logger. Producers exclude each other but never wait for async output.
 struct logger::impl
 {
-    /// @brief Validate logging options and create an explicitly owned sink and optional private
-    /// backend.
-    impl(logging_options options, std::shared_ptr<log_output> output);
-    /// @brief Borrow the diagnostic category associated with this task or create its logging
-    /// backend.
-    std::shared_ptr<spdlog::logger> category(std::string_view name);
-    /// @brief Post a non-droppable control flush and wait for backend acknowledgement outside
-    /// admission locks.
-    bool flush_backend() noexcept;
-    /// @brief Explicit policy/configuration retained for this execution or subsystem.
-    logging_options options;
-    /// @brief Shared observation counters and flush acknowledgement state.
-    std::shared_ptr<detail::logging_counts> counts{std::make_shared<detail::logging_counts>()};
-    /// @brief Private structured sink serializing output callbacks.
-    std::shared_ptr<detail::output_sink> sink;
-    /// @brief Private async logging backend with one persistent thread.
-    std::shared_ptr<spdlog::details::thread_pool> pool;
-    /// @brief Cached category loggers; no global spdlog registry is used.
-    std::map<std::string, std::shared_ptr<spdlog::logger>, std::less<>> categories;
-    /// @brief Mutex protecting logger category creation and producer/flush admission state.
-    mutable std::mutex admission;
-    /// @brief Mutex serializing administrative flush/shutdown operations.
-    std::mutex lifecycle;
-    /// @brief Whether new root submissions/requests/messages are still admitted.
-    bool accepting{true};
-    /// @brief Whether producer attempts are counted as dropped while administrative output is
-    /// draining.
-    bool flushing{false};
-    /// @brief Producer attempts rejected during a logger's administrative flush.
-    std::uint64_t paused_dropped{0};
-    /// @brief Async overflow count retained after the private backend has been released.
-    std::uint64_t retired_dropped{0};
+    /// @brief Validate rotation capability, allocate the ring and start the worker if needed.
+    impl(logging_options configuration, std::shared_ptr<log_output> destination);
+    /// @brief Release the queue and registered categories after the worker exits.
+    void release_storage() noexcept;
+    /// @brief Register a name exactly once, enforcing the user category bound.
+    bool admit_category(std::string_view name) noexcept;
+    /// @brief Drain admitted records and wait for the flush acknowledgement.
+    bool drain(bool stop) noexcept;
+    /// @brief Consume queued records, acknowledging the barrier only after the queue drains.
+    void consume() noexcept;
+    /// @brief Serialize delivery and account for failures on the chosen output thread.
+    void deliver(detail::message& record) noexcept;
+    /// @brief Contain sink failure on both producer and worker flush paths.
+    void flush_output() noexcept;
+
+    const logging_options options;      ///< Immutable admission and rotation limits.
+    std::shared_ptr<log_output> output; ///< Optional storage adapter. Null selects stderr.
+    std::size_t bytes{};                ///< Successfully written bytes since the last rotation.
+    std::unique_ptr<detail::category> categories; ///< Unique names, excluding diagnostics.
+    std::size_t category_count{};                 ///< Count of registered names.
+    std::atomic<std::uint64_t> submitted{}, filtered{}, written{}, dropped{}, errors{}; ///< Totals.
+    std::mutex admission; ///< Protects queue, registration and active lifecycle state.
+    std::mutex lifecycle; ///< Orders administrative requests including shutdown.
+    std::condition_variable pending, drained; ///< Work and acknowledgement signals.
+    std::unique_ptr<detail::message[]> ring;  ///< Worker queue, absent for synchronous delivery.
+    std::size_t head{}, size{};               ///< Oldest record and occupied slot count.
+    thrd_t worker{};  ///< Joined on shutdown after all admitted messages have drained.
+    bool accepting{}; ///< Closed before the final flush.
+    bool flushing{};  ///< Reject new submissions until the worker acknowledges this flush.
 };
 } // namespace atlas::diagnostics

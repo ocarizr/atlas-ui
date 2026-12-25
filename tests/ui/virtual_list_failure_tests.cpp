@@ -17,10 +17,10 @@ TEST_F(virtual_list_fixture, failing_bind_keeps_previous_publication_usable)
                                                  delete static_cast<int*>(pointer);
                                                  ++released;
                                              }});
-        throw std::runtime_error("binding rejected");
+        context.reject();
     };
     list->request_focus(90);
-    EXPECT_THROW(list->update(data, 80), std::runtime_error);
+    EXPECT_EQ(list->update(data, 80).code, frame_errc::callback_failed);
     EXPECT_EQ(tree.snapshot().revision(), before.revision());
     EXPECT_TRUE(list->accepts(ticket));
     EXPECT_EQ(released, 1);
@@ -35,7 +35,7 @@ TEST_F(virtual_list_fixture, visible_admission_failure_does_not_mutate_the_tree)
     update();
     const auto before = tree.snapshot();
     const auto large = std::make_shared<fixed_item_source>(fixed_item_options{10000, 20});
-    EXPECT_THROW(list->update(large, 10000), std::overflow_error);
+    EXPECT_EQ(list->update(large, 10000).code, frame_errc::capacity_exceeded);
     EXPECT_EQ(tree.snapshot().revision(), before.revision());
 }
 
@@ -48,7 +48,7 @@ TEST_F(virtual_list_fixture, cancelled_metadata_never_publishes_rows)
     cancellation.request_stop();
     jobs::job_options options;
     options.cancellation = cancellation.get_token();
-    EXPECT_THROW(list->update(data, 80, options), jobs::job_cancelled);
+    EXPECT_EQ(list->update(data, 80, options).code, frame_errc::cancelled);
     EXPECT_EQ(tree.snapshot().revision(), before.revision());
     EXPECT_EQ(list->rows().size(), 6);
 }
@@ -60,10 +60,10 @@ TEST_F(virtual_list_fixture, failed_ticket_never_aliases_a_later_successful_bind
     building = [&](row_context& context)
     {
         escaped = context.row().ticket;
-        throw std::runtime_error("discard this binding");
+        context.reject();
     };
     data = std::make_shared<fixed_item_source>(fixed_item_options{100, 20});
-    EXPECT_THROW(list->update(data, 80), std::runtime_error);
+    EXPECT_EQ(list->update(data, 80).code, frame_errc::callback_failed);
     EXPECT_EQ(tree.size(), 1);
     building = {};
     list->update(data, 80);
@@ -76,7 +76,7 @@ TEST_F(virtual_list_fixture, active_frame_and_oversized_factory_cannot_publish)
 {
     update();
     open();
-    EXPECT_THROW(list->update(data, 80), std::logic_error);
+    EXPECT_EQ(list->update(data, 80).code, frame_errc::invalid_state);
     input.process({});
     finish();
     const auto before = tree.snapshot();
@@ -88,7 +88,7 @@ TEST_F(virtual_list_fixture, active_frame_and_oversized_factory_cannot_publish)
         }
     };
     list->request_focus(90);
-    EXPECT_THROW(list->update(data, 80), std::overflow_error);
+    EXPECT_EQ(list->update(data, 80).code, frame_errc::capacity_exceeded);
     EXPECT_EQ(tree.snapshot().revision(), before.revision());
 }
 
@@ -107,7 +107,7 @@ TEST_F(virtual_list_fixture, closed_shared_dispatcher_rejects_parallel_admission
         limits);
     workers.shutdown();
     data = std::make_shared<fixed_item_source>(fixed_item_options{100, 20});
-    EXPECT_THROW(list->update(data, 80), std::exception);
+    EXPECT_EQ(list->update(data, 80).code, frame_errc::stopped);
     EXPECT_EQ(tree.size(), 1);
     EXPECT_TRUE(list->rows().empty());
 }
@@ -123,8 +123,8 @@ TEST_F(virtual_list_fixture, cancellation_during_binding_rolls_back_before_publi
         stop.request_stop();
     };
     list->request_focus(90);
-    EXPECT_THROW(list->update(data, 80, {jobs::job_priority::normal, stop.get_token()}),
-                 jobs::job_cancelled);
+    EXPECT_EQ(list->update(data, 80, {jobs::job_priority::normal, stop.get_token()}).code,
+              frame_errc::cancelled);
     EXPECT_EQ(tree.snapshot().revision(), before.revision());
 }
 } // namespace atlas::ui::tests

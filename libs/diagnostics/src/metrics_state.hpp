@@ -32,7 +32,6 @@ struct metrics::impl
     /// @brief Retain validated immutable registry limits without starting sampling or transport.
     explicit impl(metrics_options configuration) : options{configuration}
     {
-        validate(options);
     }
 
     /// @brief Validate and canonicalize one numeric observation before applying a bounded registry

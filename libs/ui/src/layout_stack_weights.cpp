@@ -57,7 +57,7 @@ void correct_stack_rounding(const stack_axis& axis, std::span<const weighted_slo
 
     if (candidate != no_layout_node)
     {
-        axis.current(candidate) = layout_float(axis.current(candidate) + residual);
+        axis.current(candidate) = axis.output.geometry.narrow(axis.current(candidate) + residual);
     }
 }
 
@@ -86,7 +86,7 @@ void redistribute_stack(const stack_axis& axis, double delta, bool growing,
     {
         if (axis.stop.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return;
         }
 
         const double original = axis.desired(entry.index);
@@ -94,7 +94,7 @@ void redistribute_stack(const stack_axis& axis, double delta, bool growing,
         const double ideal = std::clamp(original + (growing ? amount : -amount),
                                         static_cast<double>(axis.minimum(entry.index)),
                                         static_cast<double>(axis.maximum(entry.index)));
-        axis.current(entry.index) = layout_float(ideal);
+        axis.current(entry.index) = axis.output.geometry.narrow(ideal);
         residual += ideal - axis.current(entry.index);
     }
 

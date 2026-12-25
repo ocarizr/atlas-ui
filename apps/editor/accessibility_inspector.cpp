@@ -1,5 +1,6 @@
 /** @file @brief Dedicated semantic inspector controls and single-revision Apply. */
 #include "accessibility_inspector.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 #include <charconv>
 
@@ -199,24 +200,40 @@ bool accessibility_inspector::execute(std::string_view command, document_session
     }
     else if (command.starts_with("field:"))
     {
-        field_ = command.substr(6);
-        text_.begin(value(field_));
+        const auto field = command.substr(6);
+        if (std::ranges::find(fields, field) == fields.end())
+        {
+            status_ = "Unknown accessibility field";
+            return false;
+        }
+
+        if (admit_field(text_.begin(value(field)), status_))
+        {
+            field_ = field;
+        }
     }
     else if (command == "apply")
     {
         if (!field_.empty())
         {
-            throw std::logic_error("Confirm or cancel the active field first");
+            status_ = "Confirm or cancel the active field first";
+            return false;
         }
 
-        (void)session.set_accessibility(mode_ == 1 ? std::optional{draft_} : std::nullopt,
-                                        mode_ == 2);
+        if (!session.set_accessibility(mode_ == 1 ? std::optional{draft_} : std::nullopt,
+                                       mode_ == 2))
+        {
+            status_ = "Invalid accessibility settings";
+            return false;
+        }
+
         revision_ = session.revision_id();
         status_ = "Applied";
     }
     else
     {
-        throw std::invalid_argument("Unknown accessibility inspector command");
+        status_ = "Unknown accessibility inspector command";
+        return false;
     }
 
     return true;
@@ -268,16 +285,14 @@ bool accessibility_inspector::input(std::span<const input::event> events, docume
         }
         else if (event.control == static_cast<unsigned>(input::key::enter))
         {
-            try
+            if (!assign({field_, text_.value()}))
             {
-                assign({field_, text_.value()});
-                field_.clear();
-                status_.clear();
+                status_ = "Expected a finite scalar in range";
+                break;
             }
-            catch (const std::exception& error)
-            {
-                status_ = error.what();
-            }
+
+            field_.clear();
+            status_.clear();
 
             break;
         }

@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_mvvm_benchmark numeric_benchmark.cpp)
 target_link_libraries(atlas_mvvm_benchmark PRIVATE atlas::mvvm)
 atlas_configure_target(atlas_mvvm_benchmark)

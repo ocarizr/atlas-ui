@@ -1,6 +1,6 @@
 /** @file @brief Iterative state publication and bounded serial observer dispatch. */
 #include "runtime_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::mvvm
 {
@@ -24,7 +24,7 @@ bool view_model::impl::matches(std::uint32_t field, const value& data) const
 }
 
 /// @brief Column layout is fixed at schema compilation; no runtime field-name dispatch occurs.
-void view_model::impl::commit(std::uint32_t field, const value& data)
+bool view_model::impl::commit(std::uint32_t field, const value& data)
 {
     const auto index = layout->offsets[field];
     switch (type_of(data))
@@ -39,15 +39,25 @@ void view_model::impl::commit(std::uint32_t field, const value& data)
             numbers[index] = std::get<double>(data);
             break;
         case value_type::text:
-            texts[index] = std::get<std::string>(data);
+        {
+            const auto& text = std::get<std::string>(data);
+            if (text.size() > texts[index].capacity() && !reserve_bytes(text.size() + 1))
+            {
+                return false;
+            }
+
+            texts[index] = text;
             break;
+        }
     }
+
+    return true;
 }
 
-/// @brief Retain the current observer through self-unsubscription and callback exceptions.
-void view_model::impl::deliver(const queued_command& command)
+/// @brief Retain each observer through self-unsubscription and report the first failed callback.
+dispatch_result view_model::impl::deliver(const queued_command& command)
 {
-    std::exception_ptr first;
+    bool failed = false;
     const auto none = std::numeric_limits<std::size_t>::max();
     for (auto i = buckets[bucket(command.kind, command.index)].head; i != none;
          i = listeners[i].next)
@@ -59,90 +69,105 @@ void view_model::impl::deliver(const queued_command& command)
 
         if (stats.callbacks == limits.max_callbacks)
         {
-            if (first)
-            {
-                std::rethrow_exception(first);
-            }
-
-            throw std::overflow_error("MVVM callback/cycle budget exhausted");
+            return dispatch_result::failure(failed ? dispatch_error::publication
+                                                   : dispatch_error::callbacks);
         }
 
         auto listener = listeners[i].listener;
         ++stats.callbacks;
-        const diagnostics::operation_scope scope{destinations, {"mvvm.callback", "mvvm.dispatch"}};
-        try
+        diagnostics::operation_measurement scope{destinations, {"mvvm.callback", "mvvm.dispatch"}};
+        if (!listener->on_notify({command.kind, command.index,
+                                  std::span{arguments}.subspan(command.offset, command.count),
+                                  stats.frame, command.collection.get()},
+                                 *facade))
         {
-            listener->on_notify({command.kind, command.index,
-                                 std::span{arguments}.subspan(command.offset, command.count),
-                                 stats.frame, command.collection.get()},
-                                *facade);
-        }
-        catch (...)
-        {
-            if (!first)
-            {
-                first = std::current_exception();
-            }
+            scope.fail();
+            failed = true;
         }
     }
 
-    if (first)
-    {
-        std::rethrow_exception(first);
-    }
+    return failed ? dispatch_result::failure(dispatch_error::publication)
+                  : dispatch_result::success();
 }
 
-/// @brief Callback demands append rather than recursively entering dispatch or crossing a frame.
-void view_model::flush()
+/// @brief Report rejection at the caller's explicit owner boundary.
+bool view_model::flush()
 {
-    impl_->writable();
-    if (impl_->flushing || impl_->admitting)
+    return try_flush().has_value();
+}
+
+/// @brief Preflight before entering the shared owner loop or consuming any pending demands.
+dispatch_result view_model::try_flush() noexcept
+{
+    if (!impl_->owner() || impl_->flushing || impl_->admitting || !impl_->stats.frame ||
+        impl_->stats.failed)
     {
-        throw std::logic_error("recursive MVVM flush");
+        return dispatch_result::failure(dispatch_error::unavailable);
     }
 
+    return drain();
+}
+
+/// @brief Preserve the committed prefix and retire the queue exactly once on failure.
+dispatch_result view_model::drain()
+{
     const detail::flag_guard guard{impl_->flushing};
-    const diagnostics::operation_scope scope{impl_->destinations, {"mvvm.flush", "mvvm.cpu"}};
+    diagnostics::operation_measurement scope{impl_->destinations, {"mvvm.flush", "mvvm.cpu"}};
     ++impl_->segment;
-    try
+    const auto finish = [&](bool failed)
     {
-        for (std::size_t i = 0; i < impl_->queue.size(); ++i)
+        impl_->stats.failed = failed;
+        impl_->queue.clear();
+        impl_->arguments.clear();
+        ++impl_->segment;
+        if (failed)
         {
-            const auto command = impl_->queue[i];
-            ++impl_->segment;
-            if (command.kind == notification_kind::changed)
-            {
-                auto& data = impl_->arguments[command.offset];
-                impl_->resolve(command, data);
-                if (impl_->matches(command.index, data))
-                {
-                    continue;
-                }
+            scope.fail();
+            diagnostics::write(
+                impl_->destinations, diagnostics::log_level::warning, "mvvm",
+                "dispatch failed; explicit reset required; committed values retained");
+        }
+    };
 
-                impl_->commit(command.index, data);
+    for (std::size_t i = 0; i < impl_->queue.size(); ++i)
+    {
+        const auto command = impl_->queue[i];
+        ++impl_->segment;
+        if (command.kind == notification_kind::changed)
+        {
+            auto& data = impl_->arguments[command.offset];
+            if (!impl_->resolve(command, data))
+            {
+                finish(true);
+                return dispatch_result::failure(dispatch_error::overflow);
             }
 
-            if (command.collection)
+            if (impl_->matches(command.index, data))
             {
-                impl_->collections[command.index] = command.collection->after.data_;
+                continue;
             }
 
-            impl_->deliver(command);
+            if (!impl_->commit(command.index, data))
+            {
+                finish(true);
+                return dispatch_result::failure(dispatch_error::publication);
+            }
         }
 
-        impl_->queue.clear();
-        impl_->arguments.clear();
-        ++impl_->segment;
+        if (command.collection)
+        {
+            impl_->collections[command.index] = command.collection->after.data_;
+        }
+
+        auto delivered = impl_->deliver(command);
+        if (!delivered.has_value())
+        {
+            finish(true);
+            return delivered;
+        }
     }
-    catch (...)
-    {
-        impl_->stats.failed = true;
-        impl_->queue.clear();
-        impl_->arguments.clear();
-        ++impl_->segment;
-        diagnostics::write(impl_->destinations, diagnostics::log_level::warning, "mvvm",
-                           "dispatch failed; explicit reset required; committed values retained");
-        throw;
-    }
+
+    finish(false);
+    return dispatch_result::success();
 }
 } // namespace atlas::mvvm

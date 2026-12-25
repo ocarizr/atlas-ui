@@ -18,6 +18,7 @@ TEST_F(workspace_shell_test, ProjectSettingsReloadsSavedValuesAndRestoresRibbonF
     actions.settings.save = [&](const auto& value)
     {
         saved = value;
+        return true;
     };
     view->bind_project_actions(std::move(actions));
     frame();
@@ -48,9 +49,11 @@ TEST_F(workspace_shell_test, ProjectSettingsKeepsActionsVisibleOnShortThemedView
     };
     actions.settings.save = [](const auto&)
     {
+        return true;
     };
     actions.settings.encryption = []
     {
+        return true;
     };
     view->bind_project_actions(std::move(actions));
     frame();
@@ -60,7 +63,7 @@ TEST_F(workspace_shell_test, ProjectSettingsKeepsActionsVisibleOnShortThemedView
     state.height = 370;
     frame();
     EXPECT_TRUE(node("Close").enabled);
-    EXPECT_THROW((void)node("Bundle Encryption..."), std::runtime_error);
+    EXPECT_FALSE(has_node("Bundle Encryption..."));
     for (unsigned row = 0; row < 7 && node("Down").enabled; ++row)
     {
         invoke("Down");
@@ -92,7 +95,7 @@ TEST_F(workspace_shell_test, ProjectRibbonPackagesOutsideSettingsAndReportsCompl
     frame();
     invoke("Project");
     invoke("Project Settings");
-    EXPECT_THROW((void)node("Package Project"), std::runtime_error);
+    EXPECT_FALSE(has_node("Package Project"));
     invoke("Close");
     invoke("Incremental Cook");
     invoke("Package Project");
@@ -164,10 +167,11 @@ TEST_F(workspace_shell_test, ProjectRibbonSelectsIncrementalOrFullCook)
     invoke("Incremental Cook");
     EXPECT_FALSE(node("Incremental Cook").checked);
     invoke("Cook Project");
-    full.set_exception(std::make_exception_ptr(std::runtime_error("Cook failed")));
+    full.set_value(std::filesystem::path{});
     frame();
     EXPECT_TRUE(node("Cook Project").enabled);
-    EXPECT_EQ(node("Cook failed").kind, accessibility::role::text);
+    EXPECT_EQ(node("Could not read project assets. No output published.").kind,
+              accessibility::role::text);
     EXPECT_EQ(modes, (std::vector<bool>{true, false}));
 }
 
@@ -176,10 +180,10 @@ TEST_F(workspace_shell_test, ProjectTabSeparatesProjectCommandsFromFileActions)
 {
     EXPECT_TRUE(node("File").enabled);
     EXPECT_TRUE(node("New Document").enabled);
-    EXPECT_THROW((void)node("New Project"), std::runtime_error);
+    EXPECT_FALSE(has_node("New Project"));
     invoke("Project");
     EXPECT_TRUE(node("Project").selected);
-    EXPECT_THROW((void)node("New Document"), std::runtime_error);
+    EXPECT_FALSE(has_node("New Document"));
     EXPECT_FALSE(node("New Project").enabled);
     EXPECT_FALSE(node("Open Project").enabled);
     EXPECT_FALSE(node("Save Project").enabled);
@@ -188,10 +192,12 @@ TEST_F(workspace_shell_test, ProjectTabSeparatesProjectCommandsFromFileActions)
     view->bind_project_actions({[&](const auto&)
                                 {
                                     calls.emplace_back("new");
+                                    return true;
                                 },
                                 [&]
                                 {
                                     calls.emplace_back("open");
+                                    return true;
                                 },
                                 [&]
                                 {
@@ -225,10 +231,7 @@ TEST_F(workspace_shell_test, ProjectPromptValidatesAndRetriesPointerSubmission)
     view->bind_project_actions({[&](const auto& folder)
                                 {
                                     destination = folder;
-                                    if (++attempts == 1)
-                                    {
-                                        throw std::runtime_error("Creation failed");
-                                    }
+                                    return ++attempts != 1;
                                 },
                                 {},
                                 {}});
@@ -299,6 +302,6 @@ TEST(workspace_shell, DefaultDesignerRegionsAndInvalidPreferences)
     EXPECT_GT(compact.preview.width, 0.F);
     EXPECT_EQ(compact.hierarchy.width, 0.F);
     EXPECT_EQ(compact.content.height, 0.F);
-    EXPECT_THROW((void)parse_workspace_preferences("version: 2"), std::invalid_argument);
+    EXPECT_FALSE(parse_workspace_preferences("version: 2"));
 }
 } // namespace atlas::editor::tests

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
-#include <stdexcept>
 
 namespace atlas::scripting
 {
@@ -16,7 +15,7 @@ std::uint64_t detail::next_owner_identity()
     {
         if (value == std::numeric_limits<std::uint64_t>::max())
         {
-            throw std::overflow_error("script owner identities exhausted");
+            return {};
         }
     } while (!next.compare_exchange_weak(value, value + 1));
 
@@ -28,8 +27,13 @@ domain::domain(session_limits limits, std::shared_ptr<std::pmr::memory_resource>
                diagnostics::services destinations, script_diagnostics_options script_diagnostics)
     : impl_(std::make_unique<impl>())
 {
-    detail::validate_limits(limits);
-    impl_->limits = limits;
+    if (!detail::validate_limits(limits))
+    {
+        impl_->closed = true;
+        return;
+    }
+
+    impl_->limits = std::move(limits);
     impl_->memory =
         memory
             ? std::move(memory)
@@ -39,71 +43,83 @@ domain::domain(session_limits limits, std::shared_ptr<std::pmr::memory_resource>
     impl_->destinations = std::move(destinations);
     impl_->script_diagnostics = std::move(script_diagnostics);
     impl_->identity = detail::next_owner_identity();
+    impl_->closed = !impl_->identity;
 }
 
 /// @brief Destruction outside the coordinator/dispatch contract is a host programming error.
 domain::~domain()
 {
-    try
-    {
-        shutdown();
-    }
-    catch (...)
+    if (!shutdown())
     {
         std::terminate();
     }
 }
 
 /// @brief No domain structural operation may reenter the shared physical interpreter.
-void domain::impl::check() const
+bool domain::impl::available() const noexcept
 {
-    if (owner != std::this_thread::get_id() || busy || closed ||
-        (interpreter && (interpreter->executing || interpreter->dispatching)))
-    {
-        throw std::logic_error("domain is foreign, busy or closed");
-    }
+    return owner == std::this_thread::get_id() && !busy && !closed &&
+           (!interpreter || (!interpreter->executing && !interpreter->dispatching));
+}
+
+/// @brief Expose domain configuration and coordinator availability.
+bool domain::valid() const noexcept
+{
+    return impl_->available();
 }
 
 /// @brief Resolve only live handles from the exact domain and reload generation.
-domain::impl::entry& domain::impl::get(instance_handle handle)
+domain::impl::entry* domain::impl::find(instance_handle handle) noexcept
 {
     for (auto& entry : entries)
     {
         if (entry.identity == handle)
         {
-            return entry;
+            return &entry;
         }
     }
 
-    throw std::invalid_argument("stale or foreign behavior instance");
+    return nullptr;
 }
 
 /// @brief Named model contexts retain their independent source-of-truth ownership.
-void domain::bind_context(std::string name, std::shared_ptr<mvvm::view_model> model)
+bool domain::bind_context(std::string name, std::shared_ptr<mvvm::view_model> model)
 {
-    impl_->check();
-    mvvm::validate_text(name, 128);
-    if (name.empty() || !model || impl_->contexts.size() >= 256 || impl_->contexts.contains(name))
+
+    if (!valid())
     {
-        throw std::invalid_argument("invalid or duplicate model context");
+        return false;
+    }
+
+    if (!mvvm::validate_text(name, 128))
+    {
+        return false;
+    }
+
+    if (name.empty() || !model || !model->valid() || impl_->contexts.size() >= 256 ||
+        impl_->contexts.contains(name))
+    {
+        return {};
     }
 
     (void)model->description();
     impl_->contexts.emplace(std::move(name), std::move(model));
+    return true;
 }
 
 /// @brief Context retirement keeps repeated widget replacement within live registration bounds.
-void domain::release_context(std::string_view name)
+bool domain::release_context(std::string_view name)
 {
+
     if (impl_->owner != std::this_thread::get_id() || impl_->busy ||
         (impl_->interpreter && (impl_->interpreter->executing || impl_->interpreter->dispatching)))
     {
-        throw std::logic_error("invalid script context retirement owner/reentry");
+        return {};
     }
 
     if (impl_->closed)
     {
-        return;
+        return true;
     }
 
     const detail::busy_guard guard{impl_->busy};
@@ -138,14 +154,19 @@ void domain::release_context(std::string_view name)
     {
         impl_->contexts.erase(found);
     }
+
+    return true;
 }
 
-/// @brief Publishing bytes does not reload live instances or perform storage access.
-void domain::register_source(source_asset source)
+/// @brief Validate source metadata and revision before copying the catalog.
+script_result<void> domain::try_register_source(source_asset source) noexcept
 {
-    impl_->check();
-    mvvm::validate_text(source.identity, 128);
-    mvvm::validate_text(source.source_name, 1024);
+    if (!impl_->available() || source.identity.size() > 128 || source.source_name.size() > 1024 ||
+        mvvm::invalid_text_byte(source.identity) || mvvm::invalid_text_byte(source.source_name))
+    {
+        return script_result<void>::failure();
+    }
+
     const auto found = impl_->sources->find(source.identity);
     if (source.identity.empty() || !source.revision || source.source_name.empty() ||
         source.source_name.find_first_of("\r\n") != std::string::npos || source.text.empty() ||
@@ -153,9 +174,25 @@ void domain::register_source(source_asset source)
         (found != impl_->sources->end() && source.revision <= found->second->revision) ||
         (found == impl_->sources->end() && impl_->sources->size() >= 256))
     {
-        throw std::invalid_argument("invalid or stale source revision");
+        return script_result<void>::failure();
     }
 
+    return detail::checked_operation<void>(
+        [&](detail::failure_slot)
+        {
+            publish_source(std::move(source));
+        });
+}
+
+/// @brief Publishing bytes does not reload live instances or perform storage access.
+bool domain::register_source(source_asset source)
+{
+    return try_register_source(std::move(source)).has_value();
+}
+
+/// @brief Existing behaviors retain their prior immutable catalog snapshot.
+void domain::publish_source(source_asset source)
+{
     auto retained = std::make_shared<const source_asset>(std::move(source));
     auto next = std::make_shared<impl::source_catalog>(*impl_->sources);
     next->insert_or_assign(retained->identity, retained);
@@ -163,19 +200,24 @@ void domain::register_source(source_asset source)
 }
 
 /// @brief Cancel all behavior instances without affecting any other domain.
-void domain::shutdown()
+bool domain::shutdown()
 {
+
     if (impl_->owner != std::this_thread::get_id() || impl_->busy)
     {
-        throw std::logic_error("invalid domain shutdown owner/reentry");
+        return {};
     }
 
     if (impl_->closed)
     {
-        return;
+        return true;
     }
 
-    impl_->check();
+    if (!valid())
+    {
+        return false;
+    }
+
     const detail::busy_guard guard{impl_->busy};
     for (auto& entry : impl_->entries)
     {
@@ -198,12 +240,17 @@ void domain::shutdown()
     impl_->closed = true;
     diagnostics::write(impl_->destinations, diagnostics::log_level::debug, "scripting",
                        "closed Lua domain and retired behavior instances");
+    return true;
 }
 
 /// @brief Aggregate actual physical interpreter memory rather than summing per-instance aliases.
 domain_statistics domain::inspect() const
 {
-    impl_->check();
+    if (!valid())
+    {
+        return {};
+    }
+
     domain_statistics result{impl_->frame, impl_->entries.size()};
     for (const auto& entry : impl_->entries)
     {

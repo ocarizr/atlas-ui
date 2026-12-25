@@ -156,16 +156,7 @@ void editor_view::impl::project_settings_command(std::string_view target)
 {
     if (target == "project-settings")
     {
-        auto data = projects.settings.load();
-        auto& state = project_settings.emplace();
-        state.data = std::move(data);
-        const auto& value = state.data.values;
-        state.fields[0].begin(value.launch.name);
-        state.fields[1].begin(value.launch.version);
-        state.fields[2].begin(caption(value.destination));
-        state.fields[3].begin(caption(value.runtime));
-        state.fields[4].begin(caption(value.icon));
-        restored_focus = control_action{command, "settings-name"};
+        open_project_settings();
         return;
     }
 
@@ -184,57 +175,68 @@ void editor_view::impl::project_settings_command(std::string_view target)
     auto& state = *project_settings;
     constexpr std::string_view browse = "settings-browse-";
     constexpr std::string_view profile = "settings-profile-";
-    try
+    if (target.starts_with(browse))
     {
-        if (target.starts_with(browse))
+        const auto field = "settings-" + std::string{target.substr(browse.size())};
+        auto* entry = project_settings_field(field);
+        if (!entry)
         {
-            const auto field = "settings-" + std::string{target.substr(browse.size())};
-            auto& text = *project_settings_field(field);
-            const auto path = field == "settings-icon" ? choose_project_icon()
-                                                       : browse_project_location(path_field(text));
-            if (path)
-            {
-                text.begin(caption(*path));
-            }
+            state.message = "Unknown project setting";
+            return;
+        }
 
-            restored_focus = control_action{command, field};
-        }
-        else if (target.starts_with(profile))
+        auto& text = *entry;
+        const auto path = field == "settings-icon" ? choose_project_icon()
+                                                   : browse_project_location(path_field(text));
+        if (path)
         {
-            state.data.values.profile = target.substr(profile.size());
+            if (!admit_field(text.begin(caption(*path)), state.message))
+            {
+                return;
+            }
         }
-        else if (target == "settings-flow" && !state.data.flows.empty())
+
+        restored_focus = control_action{command, field};
+    }
+    else if (target.starts_with(profile))
+    {
+        state.data.values.profile = target.substr(profile.size());
+    }
+    else if (target == "settings-flow" && !state.data.flows.empty())
+    {
+        const auto& flows = state.data.flows;
+        const auto current = std::ranges::find(flows, state.data.values.launch.flow,
+                                               &decltype(state.data.flows)::value_type::first);
+        const auto next =
+            current == flows.end()
+                ? 0U
+                : (static_cast<std::size_t>(current - flows.begin()) + 1) % flows.size();
+        state.data.values.launch.flow = flows[next].first;
+    }
+    else if (target == "settings-encryption")
+    {
+        if (!projects.settings.encryption || !projects.settings.encryption())
         {
-            const auto& flows = state.data.flows;
-            const auto current = std::ranges::find(flows, state.data.values.launch.flow,
-                                                   &decltype(state.data.flows)::value_type::first);
-            const auto next =
-                current == flows.end()
-                    ? 0U
-                    : (static_cast<std::size_t>(current - flows.begin()) + 1) % flows.size();
-            state.data.values.launch.flow = flows[next].first;
-        }
-        else if (target == "settings-encryption")
-        {
-            projects.settings.encryption();
-        }
-        else if (target == "settings-save")
-        {
-            projects.settings.save(read_settings(state));
-            state.message = "Project settings saved.";
-        }
-        else if (target == "settings-up" && state.row)
-        {
-            --state.row;
-        }
-        else if (target == "settings-down" && state.row < 7)
-        {
-            ++state.row;
+            state.message = "Cannot edit encryption settings";
         }
     }
-    catch (const std::exception& error)
+    else if (target == "settings-save")
     {
-        state.message = error.what();
+        if (!projects.settings.save || !projects.settings.save(read_settings(state)))
+        {
+            state.message = "Could not save project settings. Check the name, version and paths.";
+            return;
+        }
+
+        state.message = "Project settings saved.";
+    }
+    else if (target == "settings-up" && state.row)
+    {
+        --state.row;
+    }
+    else if (target == "settings-down" && state.row < 7)
+    {
+        ++state.row;
     }
 }
 
@@ -301,5 +303,38 @@ void editor_view::impl::compose_project_settings(panel_plan& plan, ui::layout_re
     button({left, footer, width * 0.18F, 26 * step}, "Save", "settings-save", "control",
            bool(projects.settings.save));
     button({left + width * 0.80F, footer, width * 0.20F, 26 * step}, "Close", "settings-close");
+}
+
+/// @brief Admit every saved field before replacing the current settings draft.
+void editor_view::impl::open_project_settings()
+{
+    project_settings_state state;
+    if (!projects.settings.load)
+    {
+        return;
+    }
+
+    auto loaded = projects.settings.load();
+    if (!loaded)
+    {
+        status = "Invalid project settings";
+        return;
+    }
+
+    state.data = std::move(*loaded);
+    const auto& value = state.data.values;
+    const std::array values{value.launch.name, value.launch.version, caption(value.destination),
+                            caption(value.runtime), caption(value.icon)};
+    for (std::size_t i = 0; i < values.size(); ++i)
+    {
+        if (!admit_field(state.fields[i].begin(values[i]), status))
+        {
+            return;
+        }
+    }
+
+    project_settings.emplace(std::move(state));
+    restored_focus = control_action{command, "settings-name"};
+    return;
 }
 } // namespace atlas::editor

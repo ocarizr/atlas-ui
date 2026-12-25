@@ -87,7 +87,10 @@ struct callable_binding
 class condition_context
 {
   public:
-    mvvm::value get(std::string_view field) const; ///< Read committed model state by stable name.
+    void fail(std::string_view reason)
+        const noexcept; ///< Reject this invocation and discard staged work.
+    std::optional<mvvm::value>
+    get(std::string_view field) const; ///< Read committed model state by stable name.
     condition_context(const condition_context&) =
         delete; ///< Never retain borrowed invocation state.
     condition_context& operator=(const condition_context&) = delete; ///< Preserve scoped lifetime.
@@ -102,12 +105,12 @@ class condition_context
 class action_context : public condition_context
 {
   public:
-    void set(std::string_view field, mvvm::value value); ///< Queue an exact typed field assignment.
-    void invoke(std::string_view action,
+    bool set(std::string_view field, mvvm::value value); ///< Queue an exact typed field assignment.
+    bool invoke(std::string_view action,
                 std::span<const mvvm::value> arguments = {}); ///< Queue a model action.
-    void emit(std::string_view event,
+    bool emit(std::string_view event,
               std::span<const mvvm::value> arguments = {}); ///< Queue a model event.
-    void request(std::string_view operation,
+    bool request(std::string_view operation,
                  std::span<const mvvm::value> arguments = {}); ///< Queue owned native work.
   private:
     friend class domain;         ///< Only the owning registry supplies a write capability.

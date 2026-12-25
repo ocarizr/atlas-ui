@@ -59,14 +59,66 @@ std::optional<std::size_t> retire_generation(generation_candidate& candidate,
 
         for (const auto binding : old->bindings)
         {
-            edit.retire(binding);
+            if (!edit.retire(binding))
+            {
+                candidate.rejected = true;
+                return {};
+            }
         }
 
-        edit.tree().remove(edit.staged(old->cell.generation ? old->cell : old->ticket.root));
+        if (!edit.tree().remove(edit.staged(old->cell.generation ? old->cell : old->ticket.root)))
+        {
+            candidate.rejected = true;
+            return {};
+        }
     }
 
     return removed_focus;
 }
+
+namespace
+{
+/// @brief Run entry callbacks only while all preceding authoring and binding steps succeeded.
+bool configure_entry(generation_host& host, entry_draft& draft, entry_context& context)
+{
+    if (draft.creating)
+    {
+        const auto before = draft.edit.tree().size();
+        if (host.factory.create)
+        {
+            host.factory.create(context);
+            if (draft.rejected)
+            {
+                return false;
+            }
+        }
+
+        if (!draft.entry->root_bound && context.item())
+        {
+            context.bind(context.root(), {}, {true, true, true});
+            if (draft.rejected)
+            {
+                return false;
+            }
+        }
+
+        const auto after = draft.edit.tree().size();
+        if (after < before || (after - before) >= draft.limits.max_nodes_per_cell)
+        {
+            return false;
+        }
+
+        draft.entry->nodes = after - before + 1;
+    }
+
+    if (host.factory.refresh)
+    {
+        host.factory.refresh(context);
+    }
+
+    return !draft.rejected && draft.edit.valid();
+}
+} // namespace
 
 /// @brief Prepare complete entry state, scoped bindings and source order before publication.
 std::optional<ui::element_handle>
@@ -88,7 +140,17 @@ stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
     }
 
     const auto parent = stage_generation_canvas(candidate, edit);
+    if (!edit.tree().contains(parent))
+    {
+        candidate.rejected = true;
+        return {};
+    }
+
     const auto removed_focus = retire_generation(candidate, edit, focused_ancestors);
+    if (candidate.rejected)
+    {
+        return {};
+    }
 
     std::pmr::vector<ui::element_handle> ordered(0, candidate.entries.get_allocator().resource());
     ordered.reserve(count);
@@ -105,14 +167,27 @@ stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
         auto entry = creating ? std::make_shared<detail::generation_entry>() : *old;
         const auto cell =
             host.virtualized ? stage_generation_cell(candidate, edit, i, entry) : parent;
+        if (!edit.tree().contains(cell))
+        {
+            candidate.rejected = true;
+            return {};
+        }
+
         if (creating)
         {
             if (serial == std::numeric_limits<std::uint64_t>::max())
             {
-                throw std::overflow_error("generated binding identities exhausted");
+                candidate.rejected = true;
+                return {};
             }
 
             const auto root = edit.tree().create(cell);
+            if (!root.generation)
+            {
+                candidate.rejected = true;
+                return {};
+            }
+
             entry->ticket = {session, candidate.id, ++serial, item, i, edit.published(root)};
             if (host.virtualized)
             {
@@ -123,29 +198,10 @@ stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
 
         detail::entry_draft draft{edit, candidate.source, entry, limits, creating};
         entry_context context{draft};
-        if (creating)
+        if (!configure_entry(host, draft, context))
         {
-            const auto before = edit.tree().size();
-            if (host.factory.create)
-            {
-                host.factory.create(context);
-            }
-
-            if (!entry->root_bound && item)
-            {
-                context.bind(context.root(), {}, {true, true, true});
-            }
-
-            entry->nodes = edit.tree().size() - before + 1;
-            if (entry->nodes > limits.max_nodes_per_cell)
-            {
-                throw std::overflow_error("generated node admission exhausted");
-            }
-        }
-
-        if (host.factory.refresh)
-        {
-            host.factory.refresh(context);
+            candidate.rejected = true;
+            return {};
         }
 
         candidate.entries.push_back(entry);
@@ -153,7 +209,12 @@ stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
         ordered.push_back(entry->cell.generation ? cell : context.root());
     }
 
-    edit.order_children(parent, ordered);
+    if (!edit.order_children(parent, ordered))
+    {
+        candidate.rejected = true;
+        return {};
+    }
+
     if (removed_focus && !host.virtualized)
     {
         const auto available = std::min(count, candidate.source.size());

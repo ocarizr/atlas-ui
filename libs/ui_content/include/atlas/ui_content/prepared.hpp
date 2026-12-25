@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/ui_content/flow.hpp>
+#include <optional>
 
 namespace atlas::ui_content
 {
@@ -48,13 +49,16 @@ struct prepared_view
 };
 
 /// @brief Prepare the current XML UI revision and its material closure from a catalog mount.
-[[nodiscard]] prepared_view prepare_view(assets::asset_ref source, const construction& options);
-/// @brief Encode the typed data as bounded, deterministic prepared bytes.
-[[nodiscard]] std::vector<std::byte> encode_prepared(const prepared_view& source);
-/// @brief Validate and decode a complete prepared payload without parsing XML.
-[[nodiscard]] prepared_view decode_prepared(std::span<const std::byte> bytes);
+[[nodiscard]] std::optional<prepared_view> prepare_view(assets::asset_ref source,
+                                                        const construction& options);
+/// @brief Return no record when the prepared view or its envelope is rejected.
+[[nodiscard]] std::optional<std::vector<std::byte>>
+try_encode_prepared(const prepared_view& source);
+/// @brief Return no view for a bad envelope or incomplete archive.
+[[nodiscard]] std::optional<prepared_view> try_decode_prepared(std::span<const std::byte> bytes);
 /// @brief Read a prepared UI record through the current storage mount.
-[[nodiscard]] prepared_view load_prepared(assets::asset_ref source, const construction& options);
+[[nodiscard]] std::optional<prepared_view> load_prepared(assets::asset_ref source,
+                                                         const construction& options);
 /// @brief Check mounted revisions and construct a private runtime instance.
 [[nodiscard]] std::unique_ptr<instance> build_prepared(const prepared_view& source,
                                                        const construction& options);
@@ -75,16 +79,20 @@ struct prepared_flow
 };
 
 /// @brief Read the authored graph and prepare the exact dependency contract for every screen.
-[[nodiscard]] prepared_flow prepare_flow(assets::asset_ref source, const construction& options);
+[[nodiscard]] std::optional<prepared_flow> prepare_flow(assets::asset_ref source,
+                                                        const construction& options);
 /// @brief Collect the sorted unique Flow, screen and transitive dependency revisions.
-[[nodiscard]] std::vector<prepared_dependency> flow_dependencies(const prepared_flow& source);
-/// @brief Encode a validated graph and its screen contracts with a version and checksum.
-[[nodiscard]] std::vector<std::byte> encode_prepared(const prepared_flow& source);
-/// @brief Decode a binary graph without XML parsing.
-[[nodiscard]] prepared_flow decode_prepared_flow(std::span<const std::byte> bytes);
+[[nodiscard]] std::optional<std::vector<prepared_dependency>>
+flow_dependencies(const prepared_flow& source);
+/// @brief Return no record when the prepared flow or its envelope is rejected.
+[[nodiscard]] std::optional<std::vector<std::byte>>
+try_encode_prepared(const prepared_flow& source);
+/// @brief Reject incompatible, damaged or inconsistent Flow records.
+[[nodiscard]] std::optional<prepared_flow>
+try_decode_prepared_flow(std::span<const std::byte> bytes);
 /// @brief Read and verify a typed binary Flow asset and its mounted dependency revisions.
-[[nodiscard]] prepared_flow load_prepared_flow(assets::asset_ref source,
-                                               const construction& options);
+[[nodiscard]] std::optional<prepared_flow> load_prepared_flow(assets::asset_ref source,
+                                                              const construction& options);
 /// @brief Construct the normal Flow Manager with nonblocking prepared screen reads.
 [[nodiscard]] std::unique_ptr<flow_manager> build_prepared_flow(const prepared_flow& source,
                                                                 const construction& options);

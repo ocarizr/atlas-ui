@@ -11,8 +11,18 @@ std::shared_ptr<native_pipeline> make_pipeline(native_device& device, scenario s
     description.program = shape.textured ? shader_program::textured : shader_program::colored;
     description.blend = blend_mode::straight_alpha;
     description.depth = shape.depth ? depth_mode::read_write : depth_mode::disabled;
-    auto output =
-        std::static_pointer_cast<native_pipeline>(create_pass_pipeline(device, description));
+    const auto created = create_pass_pipeline(device, description);
+    if (!created.has_value())
+    {
+        return {};
+    }
+
+    auto output = std::static_pointer_cast<native_pipeline>(*created.value_if());
+    if (!output)
+    {
+        return {};
+    }
+
     if (!instances)
     {
         return output;
@@ -38,9 +48,21 @@ float4 textured_main(output_data input) : SV_Target {
     return image.Sample(image_sampler,input.uv)*input.color;
 }
 )";
-    const auto vs = compile_pass_shader({source, "vertex_main", false});
-    const auto ps =
+    const auto vertex_code = compile_pass_shader({source, "vertex_main", false});
+    const auto pixel_code =
         compile_pass_shader({source, shape.textured ? "textured_main" : "pixel_main", true});
+    if (!vertex_code.has_value() || !pixel_code.has_value())
+    {
+        return {};
+    }
+
+    const auto& vs = *vertex_code.value_if();
+    const auto& ps = *pixel_code.value_if();
+    if (!vs.code || !ps.code)
+    {
+        return {};
+    }
+
     const D3D12_INPUT_ELEMENT_DESC elements[]{{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,
                                                D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
                                               {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12,
@@ -73,8 +95,11 @@ float4 textured_main(output_data input) : SV_Target {
     pipeline.NumRenderTargets = 1;
     pipeline.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
     pipeline.SampleDesc.Count = 1;
-    check(device.gpu->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output->state)),
-          "create experimental instance pipeline");
+    if (FAILED(device.gpu->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output->state))))
+    {
+        return {};
+    }
+
     return output;
 }
 } // namespace atlas::renderer::benchmarks

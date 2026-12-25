@@ -52,12 +52,13 @@ struct callable_context
 /// @brief One invocation stages everything before model/native-work admission.
 struct call_scope
 {
-    mvvm::view_model& model;             ///< Borrowed owner-affine state.
-    session_limits limits;               ///< Existing scalar/command/text caps.
-    bool read_only = false;              ///< Conditions cannot create demands.
-    std::vector<mvvm::command> commands; ///< Private model transaction.
-    std::vector<pending_work> requests;  ///< Owned value-only work descriptions.
-    void demand();                       ///< Enforce permission and per-invocation command count.
+    mvvm::view_model& model;                 ///< Borrowed owner-affine state.
+    session_limits limits;                   ///< Existing scalar/command/text caps.
+    bool read_only = false;                  ///< Conditions cannot create demands.
+    std::vector<mvvm::command> commands;     ///< Private model transaction.
+    std::vector<pending_work> requests;      ///< Owned value-only work descriptions.
+    std::optional<script_failure> failure{}; ///< First native capability rejection.
+    bool demand(); ///< Enforce permission and per-invocation command count.
 };
 
 /// @brief Domain-owned registry limits bound retained metadata, contexts and predicate work.
@@ -74,13 +75,13 @@ struct callable_state
 std::size_t callable_metadata_bytes(const callable_descriptor& descriptor);
 
 /// @brief Validate namespaced IDs and scalar/default/choice protocols before publication.
-void validate_callable(const callable_origin& origin, const callable_descriptor& descriptor);
+bool validate_callable(const callable_origin& origin, const callable_descriptor& descriptor);
 /// @brief Validate a descriptor independent of origin for code generation and Lua parsing.
-void validate_callable_descriptor(const callable_descriptor& descriptor);
+bool validate_callable_descriptor(const callable_descriptor& descriptor);
 /// @brief Fill only omitted trailing defaults and reject all type/choice coercion.
-std::vector<mvvm::value> callable_arguments(const callable_descriptor& descriptor,
-                                            std::span<const mvvm::value> arguments,
-                                            std::size_t max_text);
+std::optional<std::vector<mvvm::value>> callable_arguments(const callable_descriptor& descriptor,
+                                                           std::span<const mvvm::value> arguments,
+                                                           std::size_t max_text);
 /// @brief Share one physical interpreter, while registration gets isolated libraries and globals.
 std::unique_ptr<lua_vm> load_callable_vm(std::shared_ptr<mvvm::view_model> model,
                                          const callable_module_state& module, session_limits limits,

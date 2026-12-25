@@ -11,6 +11,12 @@ input_session& input_edit::configuration(element_tree& draft)
     {
         auto candidate = std::make_unique<input_session>(
             draft, input_.impl_->limits, input_.impl_->memory, input_.impl_->destinations);
+        if (!candidate->initialization())
+        {
+            configuration_ = std::move(candidate);
+            return *configuration_;
+        }
+
         auto& target = *candidate->impl_;
         const auto& source = *input_.impl_;
         target.bindings = bindings_;
@@ -36,12 +42,14 @@ input_session& input_edit::configuration(element_tree& draft)
 }
 
 /// @brief Publication may not import a draft that has started routing events.
-void input_edit::validate_configuration() const
+frame_status input_edit::validate_configuration() const
 {
     if (configuration_)
     {
-        require_idle(*configuration_);
+        return require_idle(*configuration_);
     }
+
+    return {};
 }
 
 /// @brief Translate every stored physical reference without allocating or invoking user code.

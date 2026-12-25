@@ -2,7 +2,6 @@
 #include "debugger_state.hpp"
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
 
 namespace atlas::scripting::detail
 {
@@ -82,7 +81,7 @@ int lua_vm::require_debug_module()
     }
 
     lua_rawgeti(state, LUA_REGISTRYINDEX, debug.environment);
-    lua_getfield(state, -1, std::string{name}.c_str());
+    lua_getfield(state, -1, name.data());
     return 1;
 }
 
@@ -96,11 +95,7 @@ static int send_message(lua_State* state, lua_vm::debug_state& debug)
         return luaL_error(state, "debugger message limit exceeded");
     }
 
-    if (!contain_host(
-            [&]
-            {
-                debug.options.transport->send({bytes, size});
-            }))
+    if (!debug.options.transport->send({bytes, size}))
     {
         return -1;
     }
@@ -112,12 +107,9 @@ static int send_message(lua_State* state, lua_vm::debug_state& debug)
 /// @brief Keep a host transport failure distinct from errors raised by the Lua API.
 static int receive_message(lua_State* state, lua_vm::debug_state& debug)
 {
-    debug_message message;
-    if (!contain_host(
-            [&]
-            {
-                message = debug.options.transport->receive(debug.timeout);
-            }))
+    debug.incoming = debug.options.transport->receive(debug.timeout);
+    const auto& message = debug.incoming;
+    if (message.state == debug_message::status::failed)
     {
         return -1;
     }
@@ -155,15 +147,7 @@ int lua_vm::debug_operation(int code)
             return luaL_error(state, "loopback endpoint required");
         }
 
-        if (!contain_host(
-                [&]
-                {
-                    debug.connection_failed = !debug.options.transport->connect(debug.options.port);
-                }))
-        {
-            fault = script_failure{script_error::host};
-            return -1;
-        }
+        debug.connection_failed = !debug.options.transport->connect(debug.options.port);
 
         if (!debug.connection_failed)
         {

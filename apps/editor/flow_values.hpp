@@ -13,14 +13,14 @@ inline std::string flow_number_text(double value)
 {
     if (!std::isfinite(value))
     {
-        throw std::invalid_argument("Expected a finite numeric value");
+        return {};
     }
 
     std::array<char, 64> buffer{};
     const auto encoded = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
     if (encoded.ec != std::errc{})
     {
-        throw std::invalid_argument("Cannot format numeric value");
+        return {};
     }
 
     std::string result{buffer.data(), encoded.ptr};
@@ -37,7 +37,7 @@ inline std::string step_flow_number(std::string_view text, int direction)
 {
     if (direction != 1 && direction != -1)
     {
-        throw std::invalid_argument("Numeric step direction must be one or minus one");
+        return {};
     }
 
     const bool fractional = text.find_first_of(".eE") != std::string_view::npos;
@@ -49,7 +49,7 @@ inline std::string step_flow_number(std::string_view text, int direction)
         if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
             !std::isfinite(value))
         {
-            throw std::invalid_argument("Cannot step this numeric value");
+            return {};
         }
 
         return flow_number_text(value);
@@ -61,7 +61,7 @@ inline std::string step_flow_number(std::string_view text, int direction)
         (direction > 0 && value == std::numeric_limits<std::int64_t>::max()) ||
         (direction < 0 && value == std::numeric_limits<std::int64_t>::min()))
     {
-        throw std::invalid_argument("Cannot step this integer value");
+        return {};
     }
 
     return std::to_string(value + direction);
@@ -95,10 +95,11 @@ inline std::string flow_value(const mvvm::value& value)
 }
 
 /// @brief Reject malformed numeric/boolean input without changing a field's schema type.
-inline mvvm::value parse_flow_value(const mvvm::value& prototype, std::string_view text)
+inline std::optional<mvvm::value> parse_flow_value(const mvvm::value& prototype,
+                                                   std::string_view text)
 {
     return std::visit(
-        [&](const auto& scalar) -> mvvm::value
+        [&](const auto& scalar) -> std::optional<mvvm::value>
         {
             using type = std::remove_cvref_t<decltype(scalar)>; ///< Retain exact argument schema.
             if constexpr (std::is_same_v<type, std::string>)
@@ -109,7 +110,7 @@ inline mvvm::value parse_flow_value(const mvvm::value& prototype, std::string_vi
             {
                 if (text != "true" && text != "false")
                 {
-                    throw std::invalid_argument("Expected true or false");
+                    return {};
                 }
 
                 return text == "true";
@@ -120,14 +121,14 @@ inline mvvm::value parse_flow_value(const mvvm::value& prototype, std::string_vi
                 const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
                 if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
                 {
-                    throw std::invalid_argument("Expected an exact typed number");
+                    return {};
                 }
 
                 if constexpr (std::is_same_v<type, double>)
                 {
                     if (!std::isfinite(result))
                     {
-                        throw std::invalid_argument("Expected a finite numeric value");
+                        return {};
                     }
                 }
 

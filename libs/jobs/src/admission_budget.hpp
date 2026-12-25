@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace atlas::jobs::detail
@@ -26,10 +27,9 @@ struct admission_budget : std::enable_shared_from_this<admission_budget>
     }
 
     /// @brief Reserve before preparing storage, or reject without waiting for workers.
-    std::shared_ptr<admission_lease> reserve(std::size_t records);
-    /// @brief Reserve inline ownership for direct-task cycle metadata without a separate heap node.
-    admission_lease reserve_direct(std::size_t records);
-
+    std::optional<std::shared_ptr<admission_lease>> reserve(std::size_t records);
+    /// @brief Try a direct reservation without throwing for expected backpressure.
+    [[nodiscard]] std::optional<admission_lease> try_reserve_direct(std::size_t records) noexcept;
     /// @brief Configured record limit, immutable after construction.
     const std::size_t limit;
     /// @brief Reservations in preparation, execution or retained results/markers.
@@ -100,11 +100,18 @@ struct admission_lease
 };
 
 /// @brief Reserve atomically before allocation and roll back allocation failures.
-inline admission_lease admission_budget::reserve_direct(std::size_t records)
+inline std::optional<admission_lease>
+admission_budget::try_reserve_direct(std::size_t records) noexcept
 {
     if (!limit || !records)
     {
-        return {};
+        return admission_lease{};
+    }
+
+    auto self = weak_from_this().lock();
+    if (!self)
+    {
+        return std::nullopt;
     }
 
     // These atomics account for storage only. Scheduler locks and terminal status
@@ -115,7 +122,7 @@ inline admission_lease admission_budget::reserve_direct(std::size_t records)
         if (records > limit - previous)
         {
             rejected.fetch_add(1, std::memory_order_relaxed);
-            throw job_capacity_exceeded{};
+            return std::nullopt;
         }
     } while (!used.compare_exchange_weak(previous, previous + records, std::memory_order_relaxed));
 
@@ -125,26 +132,24 @@ inline admission_lease admission_budget::reserve_direct(std::size_t records)
     {
     }
 
-    try
-    {
-        return admission_lease{shared_from_this(), records};
-    }
-    catch (...)
-    {
-        used.fetch_sub(records, std::memory_order_relaxed);
-        throw;
-    }
+    return admission_lease{std::move(self), records};
 }
 
-/// @brief Legacy graph/result owners share one heap lease; direct tasks retain theirs inline.
-inline std::shared_ptr<admission_lease> admission_budget::reserve(std::size_t records)
+/// @brief Only bounded graph and independent results require a shared lease.
+inline std::optional<std::shared_ptr<admission_lease>>
+admission_budget::reserve(std::size_t records)
 {
-    auto reservation = reserve_direct(records);
+    auto reservation = try_reserve_direct(records);
     if (!reservation)
     {
-        return {};
+        return std::nullopt;
     }
 
-    return std::make_shared<admission_lease>(std::move(reservation));
+    if (!*reservation)
+    {
+        return std::shared_ptr<admission_lease>{};
+    }
+
+    return std::make_shared<admission_lease>(std::move(*reservation));
 }
 } // namespace atlas::jobs::detail

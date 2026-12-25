@@ -45,7 +45,8 @@ inline std::array<mvvm::value, 18> arguments(const ui::routed_event& event)
 }
 
 /// @brief Optional values extend the original five booleans without changing existing scripts.
-inline ui::event_response response(std::span<const mvvm::value> values, ui::event_kind kind)
+inline std::optional<ui::event_response> response(std::span<const mvvm::value> values,
+                                                  ui::event_kind kind)
 {
     const auto flag = [&](std::size_t index)
     {
@@ -59,9 +60,10 @@ inline ui::event_response response(std::span<const mvvm::value> values, ui::even
     };
     if (!text(5).empty() || !text(6).empty())
     {
-        if (kind != ui::event_kind::drag_prepare)
+        if (kind != ui::event_kind::drag_prepare || !ui::drag_payload::valid_type(text(5)) ||
+            text(6).size() > 65536 || mvvm::invalid_text_byte(text(6)))
         {
-            throw std::invalid_argument("drag offer is only valid during prepare");
+            return std::nullopt;
         }
 
         result.offer = ui::drag_payload::text(text(5), text(6));
@@ -74,7 +76,7 @@ inline ui::event_response response(std::span<const mvvm::value> values, ui::even
     if (number(7) < 0 || number(7) > 2 || number(8) < 0 || number(8) > 2 ||
         (kind != ui::event_kind::drag_query && (number(7) || number(8))))
     {
-        throw std::invalid_argument("invalid Lua drag negotiation response");
+        return std::nullopt;
     }
 
     result.acceptance = static_cast<ui::drag_acceptance>(number(7));

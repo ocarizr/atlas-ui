@@ -82,16 +82,20 @@ TEST(worker_reuse_tests, a_worker_is_reused_across_separate_submissions)
     job_system system{1};
     std::thread::id first;
     std::thread::id second;
-    system.wait(system.submit(
-        [&]
-        {
-            first = std::this_thread::get_id();
-        }));
-    system.wait(system.submit(
-        [&]
-        {
-            second = std::this_thread::get_id();
-        }));
+    ASSERT_TRUE(system
+                    .wait_result(system.submit(
+                        [&]
+                        {
+                            first = std::this_thread::get_id();
+                        }))
+                    .has_value());
+    ASSERT_TRUE(system
+                    .wait_result(system.submit(
+                        [&]
+                        {
+                            second = std::this_thread::get_id();
+                        }))
+                    .has_value());
     EXPECT_EQ(first, second);
 }
 

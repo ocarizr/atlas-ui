@@ -25,13 +25,14 @@ TEST_F(drag_fixture, FailingQueryLeavesNoCaptureOrUnsealedDemands)
     {
         if (event.kind == event_kind::drag_query)
         {
-            throw std::runtime_error("query failed");
+            return event_response{.rejected = true};
         }
 
         return event_response{};
     };
     begin();
-    EXPECT_THROW((void)drag.lift(input, source), std::runtime_error);
+    EXPECT_FALSE(drag.lift(input, source));
+    EXPECT_EQ(drag.status().code, frame_errc::callback_failed);
     EXPECT_EQ(drag.feedback().phase, drag_phase::idle);
     EXPECT_EQ(input.captured(), element_handle{});
     EXPECT_FALSE(drag.completion().committed);
@@ -46,7 +47,7 @@ TEST_F(drag_fixture, CompletionFailureDoesNotReclassifyCommittedDataAsCancelled)
     {
         if (event.kind == event_kind::drag_completed)
         {
-            throw std::runtime_error("completion failed");
+            return event_response{.rejected = true};
         }
 
         return event_response{};
@@ -54,7 +55,7 @@ TEST_F(drag_fixture, CompletionFailureDoesNotReclassifyCommittedDataAsCancelled)
     begin();
     pointer_drop();
     const auto request = pending();
-    EXPECT_THROW(drag.resolve(request.transfer, true), std::runtime_error);
+    EXPECT_EQ(drag.resolve(request.transfer, true).code, frame_errc::callback_failed);
     EXPECT_TRUE(drag.completion().committed);
     EXPECT_EQ(drag.feedback().phase, drag_phase::idle);
     EXPECT_EQ(count(*source_handler, event_kind::drag_cancelled), 0);
@@ -65,7 +66,7 @@ TEST_F(drag_fixture, CompletionFailureDoesNotReclassifyCommittedDataAsCancelled)
 TEST_F(drag_fixture, InputCannotCloseBeforeDomainReleasesItsFrame)
 {
     begin();
-    EXPECT_THROW(input.tick(), std::logic_error);
+    EXPECT_EQ(input.tick().code, frame_errc::invalid_state);
     finish();
 }
 
@@ -89,7 +90,7 @@ TEST_F(drag_fixture, CompletionAttemptsBothParticipantsAfterCommit)
     {
         if (event.kind == event_kind::drag_completed)
         {
-            throw std::runtime_error("target completion failed");
+            return event_response{.rejected = true};
         }
 
         return event_response{};
@@ -97,7 +98,7 @@ TEST_F(drag_fixture, CompletionAttemptsBothParticipantsAfterCommit)
     begin();
     pointer_drop();
     const auto request = pending();
-    EXPECT_THROW(drag.resolve(request.transfer, true), std::runtime_error);
+    EXPECT_EQ(drag.resolve(request.transfer, true).code, frame_errc::callback_failed);
     EXPECT_TRUE(drag.completion().committed);
     EXPECT_EQ(count(*source_handler, event_kind::drag_completed), 1);
     EXPECT_EQ(count(*source_handler, event_kind::drag_cancelled), 0);

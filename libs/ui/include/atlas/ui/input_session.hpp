@@ -41,7 +41,7 @@ struct input_event
 }; ///< Value-only, replayable primary-pointer/key packet; no platform or device ownership.
 
 /// @brief Validate a complete replay batch before any view can receive callbacks or mutations.
-void validate_input_events(std::span<const input_event> events);
+frame_status validate_input_events(std::span<const input_event> events);
 
 /// @brief Direct lifecycle events and routed input share one serial handler interface.
 enum class event_kind : std::uint8_t
@@ -120,6 +120,7 @@ struct event_response
     drag_payload offer{};         ///< Optional replacement from drag_prepare only.
     drag_acceptance acceptance = drag_acceptance::defer; ///< drag_query policy.
     drag_operation operation = drag_operation::none;     ///< Optional negotiated query choice.
+    bool rejected = false; ///< Fail this frame and discard unsealed work on a rejected callback.
 }; ///< Direct notifications ignore responses; ensure-visible honors only stop.
 
 /// @brief Retained adapter for native behavior and future Lua dispatch.
@@ -157,6 +158,7 @@ struct input_statistics
     std::size_t callbacks = 0; ///< Callback attempts, including one that throws.
     bool closed = true;        ///< End-frame or shutdown completed.
     bool failed = false;       ///< Further dispatch waits for a newer begin-frame or shutdown.
+    frame_status status{};     ///< First failure of the active input frame.
     std::size_t navigation_candidates = 0; ///< Cumulative visits across this frame.
 };
 
@@ -178,71 +180,97 @@ class input_session
     ~input_session(); ///< Owner-only, no implicit callbacks; explicit shutdown delivers cleanup.
     input_session(const input_session&) = delete;            ///< One serial interaction owner.
     input_session& operator=(const input_session&) = delete; ///< Never alias mutable state.
-    void bind(element_handle target, std::shared_ptr<input_handler> handler,
-              interaction_options options = {}); ///< Between frames; retain handler ownership.
-    void configure(element_handle target, interaction_options options); ///< Between frames only.
-    void configure_scroll_navigation(
+    frame_status
+    bind(element_handle target, std::shared_ptr<input_handler> handler,
+         interaction_options options = {}); ///< Between frames; retain handler ownership.
+    frame_status configure(element_handle target,
+                           interaction_options options); ///< Between frames only.
+    frame_status configure_scroll_navigation(
         scroll_navigation_actions actions); ///< Between-frame semantic input mappings.
     /// @brief Configure optional keyboard and global semantic navigation between frames.
-    void configure_navigation(focus_navigation_actions actions = {}, bool keyboard = true);
+    frame_status configure_navigation(focus_navigation_actions actions = {}, bool keyboard = true);
     ///< Opt into keys and/or globally mapped semantic focus requests between frames.
-    void configure_keyboard_activation(bool enabled = true); ///< Opt-in Enter/Space release policy.
+    frame_status
+    configure_keyboard_activation(bool enabled = true); ///< Opt-in Enter/Space release policy.
     /// @brief Set sparse explicit/blocked destinations and ordered traversal metadata.
-    void configure_navigation(element_handle target, const focus_navigation_options& options);
+    frame_status configure_navigation(element_handle target,
+                                      const focus_navigation_options& options);
     ///< Set sparse explicit destinations, blocked directions and ordered focus policy.
     /// @brief Configure a search group and optional group-targeted semantic actions.
-    void configure_navigation_scope(element_handle root, focus_navigation_scope options = {});
+    frame_status configure_navigation_scope(element_handle root,
+                                            focus_navigation_scope options = {});
     ///< Configure a bounded group and optional independent next/previous actions.
-    void reset_navigation_scope(element_handle root); ///< Restore enclosing/root automatic policy.
+    frame_status
+    reset_navigation_scope(element_handle root); ///< Restore enclosing/root automatic policy.
     /// @brief Move focus during an open owner frame without synthesizing activation.
     [[nodiscard]] bool navigate(focus_direction direction, element_handle scope = {});
     ///< Move focus during an open frame; never synthesize activation.
-    void configure_accessibility(element_handle target,
-                                 accessible_element value); ///< Between frames.
-    void
+    frame_status configure_accessibility(element_handle target,
+                                         accessible_element value); ///< Between frames.
+    frame_status
     reset_accessibility(element_handle target); ///< Omit a decorative or no-longer-semantic node.
     [[nodiscard]] std::vector<accessibility::node>
     accessibility_nodes(accessibility_view view = {},
                         const accessible_text& resolve = {}) const; ///< Owner capture.
-    void process_accessibility(std::span<const accessibility::request> requests,
-                               element_handle modal_root = {}); ///< Open input phase.
-    void configure_drag_source(element_handle target,
-                               drag_source_options options); ///< Between frames.
-    void configure_drop_target(element_handle target,
-                               drop_target_options options); ///< Between frames.
-    void reset_drag_source(element_handle target);           ///< Remove a source at a boundary.
-    void reset_drop_target(element_handle target); ///< Remove a destination at a boundary.
-    void unbind(element_handle target); ///< Retire at next begin-frame, with disable/end cleanup.
+    frame_status process_accessibility(std::span<const accessibility::request> requests,
+                                       element_handle modal_root = {}); ///< Open input phase.
+    frame_status configure_drag_source(element_handle target,
+                                       drag_source_options options); ///< Between frames.
+    frame_status configure_drop_target(element_handle target,
+                                       drop_target_options options); ///< Between frames.
+    frame_status reset_drag_source(element_handle target); ///< Remove a source at a boundary.
+    frame_status reset_drop_target(element_handle target); ///< Remove a destination at a boundary.
+    frame_status
+    unbind(element_handle target); ///< Retire at next begin-frame, with disable/end cleanup.
     /// @brief Prepare matching geometry, begin commands, then start/enable registered handlers.
-    void begin_frame(std::uint64_t frame, const element_snapshot& source,
-                     const layout_snapshot& geometry, float delta_seconds = 0);
+    frame_status begin_frame(std::uint64_t frame, const element_snapshot& source,
+                             const layout_snapshot& geometry, float delta_seconds = 0);
     ///< Prepare matching geometry, begin the tree's command frame, then start/enable handlers.
-    void process(std::span<const input_event> events); ///< Exactly once, before tick.
+    frame_status process(std::span<const input_event> events); ///< Exactly once, before tick.
     /// @brief Append routed packets before tick, sharing the original frame/event budget.
-    void process_more(std::span<const input_event> events);
-    void tick();      ///< Broadcast after input; callers can join work between serial stages.
-    void late_tick(); ///< Broadcast after tick and any caller-owned sync point.
-    void end_frame(); ///< Broadcast after late tick; caller seals/applies remaining commands.
-    void focus(element_handle target); ///< During an open frame; empty clears focus.
-    void ensure_visible(
+    frame_status process_more(std::span<const input_event> events);
+    frame_status tick(); ///< Broadcast after input; callers can join work between serial stages.
+    frame_status late_tick(); ///< Broadcast after tick and any caller-owned sync point.
+    frame_status
+    end_frame(); ///< Broadcast after late tick; caller seals/applies remaining commands.
+    frame_status focus(element_handle target); ///< During an open frame; empty clears focus.
+    frame_status ensure_visible(
         element_handle target); ///< Queue immediate minimal reveal through scroll ancestors.
-    void scroll_by(
+    frame_status scroll_by(
         element_handle viewport,
         layout_point delta); ///< Queue logical-unit scrolling, including semantic gamepad actions.
     [[nodiscard]] bool can_focus(element_handle target) const; ///< Check current input eligibility.
-    element_handle focused() const;   ///< Owner-only observation outside callbacks.
+
+    [[nodiscard]] frame_status initialization() const noexcept
+    {
+        return initialization_;
+    } ///< Rejected policy admits no work.
+
+    [[nodiscard]] std::optional<element_handle>
+    try_focused() const; ///< Empty for denied observations.
+    [[nodiscard]] std::optional<std::vector<accessibility::node>> try_accessibility_nodes(
+        accessibility_view view = {},
+        const accessible_text& resolve = {}) const; ///< Empty on invalid semantic publication.
+    element_handle focused() const;                 ///< Owner-only observation outside callbacks.
     std::uint64_t session_id() const; ///< Stable tree namespace, independent of focus/slot reuse.
-    element_handle captured() const;  ///< Primary-pointer capture, or empty.
-    element_handle hovered() const;   ///< Geometric hover, independent of capture.
+    [[nodiscard]] std::optional<element_handle>
+    try_captured() const;                              ///< Empty for denied capture observation.
+    element_handle captured() const;                   ///< Primary-pointer capture, or empty.
+    element_handle hovered() const;                    ///< Geometric hover, independent of capture.
     element_handle hit_test(layout_point point) const; ///< Half-open bounds and ancestor clips.
-    void shutdown(std::uint64_t frame);  ///< New terminal command frame; disable/end exactly once.
-    void suspend(std::uint64_t frame);   ///< Release interaction and disable until the next frame.
+    frame_status
+    shutdown(std::uint64_t frame); ///< New terminal command frame; disable/end exactly once.
+    frame_status
+    suspend(std::uint64_t frame);        ///< Release interaction and disable until the next frame.
     input_statistics statistics() const; ///< Serial owner observation.
   private:
     friend class drag_drop_session;  ///< Window domain borrows checked input phases.
     friend class detail::input_edit; ///< Prepare recycling without publishing partial handlers.
-    void process_packets(std::span<const input_event> events, bool append); ///< Shared preflight.
-    void close_lifecycle(std::uint64_t frame, bool terminal); ///< Shared suspension and teardown.
+    frame_status process_packets(std::span<const input_event> events,
+                                 bool append); ///< Shared preflight.
+    frame_status close_lifecycle(std::uint64_t frame,
+                                 bool terminal); ///< Shared suspension and teardown.
+    frame_status initialization_{};              ///< Failure at policy or storage admission.
     class impl; ///< Bounded handlers, immutable presentation and owner lifecycle state.
     std::unique_ptr<impl> impl_; ///< Tree and services must outlive synchronous calls.
 }; ///< No private pool, blocking worker or callbacks from jobs into mutable session state.

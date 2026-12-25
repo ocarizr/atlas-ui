@@ -1,7 +1,7 @@
 /** @file @brief Standard Atlas input capture drives bounded graph gestures after dispatch. */
 #include "canvas_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <ranges>
 #include <utility>
 
@@ -238,7 +238,7 @@ bool canvas::process(std::span<const ui::input_event> events, bool extend, bool 
         return false;
     }
 
-    const diagnostics::operation_scope scope{impl_->sinks, {"editor.flow.input", "editor.flow"}};
+    diagnostics::operation_measurement scope{impl_->sinks, {"editor.flow.input", "editor.flow"}};
     impl_->pending.clear();
     impl_->input.begin_frame(++impl_->frame, impl_->source, impl_->geometry);
     impl_->input.process(events);

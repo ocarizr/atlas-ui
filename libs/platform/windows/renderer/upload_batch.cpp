@@ -118,24 +118,16 @@ std::pair<std::uint64_t, std::uint64_t> place_uploads(std::span<upload_layout> l
 
     if (end == 0)
     {
-        throw std::length_error("GPU upload staging ring exhausted");
+        return {};
     }
 
     return {start, end};
 }
-} // namespace
 
-/// @brief Snapshot into a free contiguous range, then publish a single queue fence.
-std::uint64_t native_resources::upload(std::span<const gpu_upload> requests,
-                                       std::stop_token cancellation)
+/// @brief Resolve copy footprints before laying out the protected ring allocation.
+void describe_uploads(ID3D12Device& gpu, std::span<const gpu_upload> requests,
+                      std::pmr::vector<upload_layout>& layouts)
 {
-    collect(completed());
-    if (pending.size() >= limits.max_transfers)
-    {
-        throw std::overflow_error("GPU transfer slots exhausted");
-    }
-
-    std::pmr::vector<upload_layout> layouts{context->memory.get()};
     layouts.resize(requests.size());
     for (std::size_t index = 0; index < requests.size(); ++index)
     {
@@ -145,15 +137,44 @@ std::uint64_t native_resources::upload(std::span<const gpu_upload> requests,
         if (native->description.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D)
         {
             layout.levels = native->description.MipLevels;
-            context->gpu->GetCopyableFootprints(&native->description, 0, layout.levels, 0,
-                                                layout.footprints.data(), layout.rows.data(),
-                                                layout.row_bytes.data(), &layout.size);
+            gpu.GetCopyableFootprints(&native->description, 0, layout.levels, 0,
+                                      layout.footprints.data(), layout.rows.data(),
+                                      layout.row_bytes.data(), &layout.size);
         }
     }
+}
+} // namespace
 
+/// @brief Snapshot into a free contiguous range, then publish a single queue fence.
+resource_result<std::uint64_t> native_resources::upload(std::span<const gpu_upload> requests,
+                                                        std::stop_token cancellation)
+{
+    const auto ready = refresh();
+    if (const auto* error = ready.error_if())
+    {
+        return resource_result<std::uint64_t>::failure(*error);
+    }
+
+    if (pending.size() >= limits.max_transfers)
+    {
+        return resource_result<std::uint64_t>::failure(resource_errc::capacity_exceeded);
+    }
+
+    std::pmr::vector<upload_layout> layouts{context->memory.get()};
+    describe_uploads(*context->gpu.Get(), requests, layouts);
     const auto [start, end] = place_uploads(layouts, pending, limits, upload_cursor);
+    if (end == 0)
+    {
+        return resource_result<std::uint64_t>::failure(resource_errc::staging_budget);
+    }
 
-    auto batch = begin(requests.front().resource, end - start);
+    transfer_batch batch{context->memory.get()};
+    const auto begun = begin(batch, requests.front().resource, end - start);
+    if (const auto* error = begun.error_if())
+    {
+        return resource_result<std::uint64_t>::failure(*error);
+    }
+
     batch.destinations.reserve(requests.size());
     for (const auto& request : requests)
     {
@@ -162,7 +183,7 @@ std::uint64_t native_resources::upload(std::span<const gpu_upload> requests,
 
     if (cancellation.stop_requested())
     {
-        throw std::runtime_error("GPU upload cancelled");
+        return resource_result<std::uint64_t>::failure(resource_errc::cancelled);
     }
 
     if (!upload_ring)
@@ -171,10 +192,19 @@ std::uint64_t native_resources::upload(std::span<const gpu_upload> requests,
                                D3D12_RESOURCE_STATE_GENERIC_READ);
     }
 
+    if (!upload_ring)
+    {
+        return resource_result<std::uint64_t>::failure(resource_errc::backend_failed);
+    }
+
     auto* staging = upload_ring->GetResource();
     void* mapped = nullptr;
     const D3D12_RANGE empty{0, 0};
-    check(staging->Map(0, &empty, &mapped), "map upload ring");
+    if (FAILED(staging->Map(0, &empty, &mapped)))
+    {
+        return resource_result<std::uint64_t>::failure(resource_errc::backend_failed);
+    }
+
     for (std::size_t index = 0; index < requests.size(); ++index)
     {
         layouts[index].pack(static_cast<std::byte*>(mapped), requests[index].bytes);
@@ -198,12 +228,17 @@ std::uint64_t native_resources::upload(std::span<const gpu_upload> requests,
     // This is the last cancellation point; submitted GPU work always retains its fence.
     if (cancellation.stop_requested())
     {
-        throw std::runtime_error("GPU upload cancelled");
+        return resource_result<std::uint64_t>::failure(resource_errc::cancelled);
     }
 
     batch.bytes = end - start;
     batch.offset = start;
-    const auto fence = submit(std::move(batch));
+    auto fence = submit(std::move(batch));
+    if (!fence.has_value())
+    {
+        return fence;
+    }
+
     upload_cursor = end;
     ++upload_submissions;
     return fence;

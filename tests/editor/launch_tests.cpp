@@ -26,6 +26,15 @@ INSTANTIATE_TEST_SUITE_P(launch, editor_option_test,
                          testing::Values("--document", "--project", "--asset-root", "--flow",
                                          "--flow-actions"));
 
+/// @brief Invalid Flow action identities surface a command-line diagnostic.
+TEST(editor_launch, RejectsMalformedFlowActions)
+{
+    const char* args[] = {"--flow-actions", "bad-id"};
+    const auto result = parse_options(args);
+    ASSERT_NE(result.error_if(), nullptr);
+    EXPECT_NE(result.error_if()->find("--flow-actions"), std::string::npos);
+}
+
 /// @brief Document order and shell overrides survive the parser boundary.
 TEST(editor_launch, KeepsExplicitTargetsAndRejectsConflictingRoots)
 {

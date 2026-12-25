@@ -12,10 +12,13 @@ bool document_session::attach_model(ui_content::model_context context,
 {
     auto candidate = document();
     const auto& storage = mount ? *mount : asset_mount_ ? *asset_mount_ : options_.storage;
-    (void)storage.describe(context.source);
+    if (!storage.try_metadata(context.source).has_value())
+    {
+        return false;
+    }
+
     candidate.models.push_back(std::move(context));
-    publish_edit(std::move(candidate), current_.selected, std::move(mount));
-    return true;
+    return publish_edit(std::move(candidate), current_.selected, std::move(mount));
 }
 
 /// @brief Filter against the same default conversion used by runtime.
@@ -29,26 +32,17 @@ std::vector<std::string> document_session::compatible_fields(std::string_view co
         return result;
     }
 
-    const mvvm::definition* schema = nullptr;
-    try
-    {
-        schema = &preview_->model(context).description().describe();
-    }
-    catch (const std::out_of_range&)
+    const auto* model = preview_->try_model(context);
+    if (!model)
     {
         return result;
     }
 
-    for (const auto& field : schema->fields)
+    for (const auto& field : model->description().describe().fields)
     {
-        try
+        if (ui_mvvm::convert_property(field.initial, property))
         {
-            (void)ui_mvvm::convert_property(field.initial, property);
             result.push_back(field.name);
-        }
-        catch (const std::invalid_argument&)
-        {
-            continue;
         }
     }
 
@@ -112,58 +106,54 @@ document_session::property_binding_value(const ui_content::property_binding& rou
         return "Missing context " + route.model;
     }
 
-    const mvvm::view_model* model = nullptr;
-    try
-    {
-        model = &preview_->model(route.model);
-    }
-    catch (const std::out_of_range&)
+    const auto* model = preview_->try_model(route.model);
+    if (!model)
     {
         return "Preview model unavailable";
     }
 
-    try
-    {
-        const auto slot = model->description().field(route.binding.source);
-        const auto value = ui_mvvm::convert_property(model->read(slot), route.binding.target);
-        if (const auto* boolean = std::get_if<bool>(&value))
-        {
-            return std::format("Resolved value | {}", *boolean);
-        }
-
-        if (const auto* text = std::get_if<std::shared_ptr<const std::string>>(&value))
-        {
-            return "Resolved value | " + **text;
-        }
-
-        return std::format("Resolved value | {}", std::get<float>(value));
-    }
-    catch (const std::out_of_range&)
+    const auto source = model->try_read(route.binding.source);
+    if (!source)
     {
         return "Missing Field " + route.binding.source;
     }
-    catch (const std::invalid_argument& error)
+
+    const auto value = ui_mvvm::convert_property(*source, route.binding.target);
+    if (!value)
     {
-        return error.what();
+        return "Invalid Field conversion";
     }
+
+    if (const auto* boolean = std::get_if<bool>(&*value))
+    {
+        return std::format("Resolved value | {}", *boolean);
+    }
+
+    if (const auto* text = std::get_if<std::shared_ptr<const std::string>>(&*value))
+    {
+        return "Resolved value | " + **text;
+    }
+
+    return std::format("Resolved value | {}", std::get<float>(*value));
 }
 
 /// @brief Borrow the current model only long enough to copy the Field value.
-mvvm::value document_session::preview_value(const ui_content::property_binding& route) const
+std::optional<mvvm::value>
+document_session::preview_value(const ui_content::property_binding& route) const
 {
-    const auto& model = preview_->model(route.model);
-    return model.read(model.description().field(route.binding.source));
+    const auto* model = preview_->try_model(route.model);
+    return model ? model->try_read(route.binding.source) : std::nullopt;
 }
 
 /// @brief Publish a private candidate only after typed overrides and bound targets are valid.
-void document_session::set_preview_value(std::string_view context, std::string_view field,
+bool document_session::set_preview_value(std::string_view context, std::string_view field,
                                          const mvvm::value& value)
 {
-    const auto& current_model = preview_->model(context);
-    if (mvvm::type_of(value) !=
-        mvvm::type_of(current_model.read(current_model.description().field(field))))
+    const auto* current_model = preview_->try_model(context);
+    const auto original = current_model ? current_model->try_read(field) : std::nullopt;
+    if (!original || mvvm::type_of(value) != mvvm::type_of(*original))
     {
-        throw std::invalid_argument("Preview value must match the Field type");
+        return false;
     }
 
     for (const auto& element : document().elements)
@@ -172,7 +162,10 @@ void document_session::set_preview_value(std::string_view context, std::string_v
         {
             if (route.model == context && route.binding.source == field)
             {
-                (void)ui_mvvm::convert_property(value, route.binding.target);
+                if (!ui_mvvm::convert_property(value, route.binding.target))
+                {
+                    return false;
+                }
             }
         }
     }
@@ -180,12 +173,21 @@ void document_session::set_preview_value(std::string_view context, std::string_v
     std::vector<preview_override> overrides;
     for (const auto& entry : document().models)
     {
-        const auto& model = preview_->model(entry.name);
-        for (const auto& definition : model.description().describe().fields)
+        const auto* model = preview_->try_model(entry.name);
+        if (!model)
         {
-            auto current = entry.name == context && definition.name == field
-                               ? value
-                               : model.read(model.description().field(definition.name));
+            return false;
+        }
+
+        for (const auto& definition : model->description().describe().fields)
+        {
+            auto stored = model->try_read(definition.name);
+            if (!stored)
+            {
+                return false;
+            }
+
+            auto current = entry.name == context && definition.name == field ? value : *stored;
             if (current != definition.initial)
             {
                 overrides.push_back({entry.name, definition.name, std::move(current)});
@@ -193,38 +195,51 @@ void document_session::set_preview_value(std::string_view context, std::string_v
         }
     }
 
-    preview_ = make_preview(document(), {}, {}, overrides);
+    auto ready = make_preview(document(), {}, {}, overrides);
+    if (!ready)
+    {
+        return false;
+    }
+
+    preview_ = std::move(ready);
+    return true;
 }
 
 /// @brief Reapply the immutable schema default without disturbing other test values.
-void document_session::reset_preview_value(std::string_view context, std::string_view field)
+bool document_session::reset_preview_value(std::string_view context, std::string_view field)
 {
-    const auto& description = preview_->model(context).description();
-    const auto slot = description.field(field);
-    set_preview_value(context, field, description.describe().fields.at(slot.index).initial);
+    const auto* model = preview_->try_model(context);
+    if (!model)
+    {
+        return false;
+    }
+
+    const auto& description = model->description();
+    const auto slot = description.find_field(field);
+    return slot &&
+           set_preview_value(context, field, description.describe().fields[slot->index].initial);
 }
 
 /// @brief Copy Event signatures from the preview's independent model.
 std::vector<mvvm::signal_definition> document_session::model_events(std::string_view context) const
 {
-    try
-    {
-        return preview_->model(context).description().describe().events;
-    }
-    catch (const std::out_of_range&)
+    const auto* model = preview_->try_model(context);
+    if (!model)
     {
         return {};
     }
+
+    return model->description().describe().events;
 }
 
 /// @brief Publish widget-level behavior into the UI document history.
-void document_session::set_widget_behavior(std::optional<ui_content::widget_behavior> behavior,
+bool document_session::set_widget_behavior(std::optional<ui_content::widget_behavior> behavior,
                                            std::shared_ptr<streaming::catalog_streamer> mount,
-                                           const std::function<void()>& persist)
+                                           const std::function<bool()>& persist)
 {
     auto candidate = document();
     candidate.script = std::move(behavior);
-    publish_edit(std::move(candidate), current_.selected, std::move(mount), persist);
+    return publish_edit(std::move(candidate), current_.selected, std::move(mount), persist);
 }
 
 } // namespace atlas::editor

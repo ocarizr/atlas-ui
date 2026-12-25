@@ -1,39 +1,47 @@
 /** @file @brief Atomic owner publication and deterministic cancellation-aware notifications. */
 #include "state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+
 #include <limits>
-#include <stdexcept>
+#include <new>
 
 namespace atlas::localization::detail
 {
 /// @brief All callbacks and mutation are owner-affine; cancellation tokens are independently safe.
-void context_state::check(bool mutation) const
+validation_result context_state::check(bool mutation) const noexcept
 {
     if (owner != std::this_thread::get_id())
     {
-        throw std::logic_error("localization context belongs to another thread");
+        return validation_result::failure(
+            catalog_error{catalog_errc::wrong_owner, catalog_operation::context});
     }
 
     if (mutation && notifying)
     {
-        throw std::logic_error("localization mutation during notification");
+        return validation_result::failure(
+            catalog_error{catalog_errc::notifying, catalog_operation::publish});
     }
+
+    return validation_result::success();
 }
 
 namespace
 {
 /// @brief Exact tag, progressively shorter parents, then explicit fallback are tried per key.
-std::vector<translation> resolve_all(const catalog& tables, std::string tag)
+void resolve_all(const catalog& tables, std::string_view tag,
+                 std::span<translation> result) noexcept
 {
-    std::vector<std::size_t> order;
-    while (!tag.empty())
+    // At most one entry for each distinct table, plus the explicit fallback.
+    std::array<std::size_t, 129> order{};
+    std::size_t count = 0;
+    while (!tag.empty() && count < order.size() - 1)
     {
         for (std::size_t i = 0; i < tables.data.languages.size(); ++i)
         {
             if (tables.data.languages[i].tag == tag)
             {
-                order.push_back(i);
+                order[count++] = i;
+                break;
             }
         }
 
@@ -43,52 +51,80 @@ std::vector<translation> resolve_all(const catalog& tables, std::string tag)
             break;
         }
 
-        tag.resize(separator);
+        tag = tag.substr(0, separator);
     }
 
     for (std::size_t i = 0; i < tables.data.languages.size(); ++i)
     {
-        if (tables.data.languages[i].tag == tables.data.fallback)
+        if (count < order.size() && tables.data.languages[i].tag == tables.data.fallback)
         {
-            order.push_back(i);
+            order[count++] = i;
+            break;
         }
     }
 
-    std::vector<translation> result;
-    result.reserve(tables.keys.size());
     for (std::size_t key = 0; key < tables.keys.size(); ++key)
     {
-        for (const auto table : order)
+        for (const auto table : std::span{order}.first(count))
         {
             if (const auto* entry = tables.entries[table][key])
             {
-                result.push_back({&tables.data.languages[table], entry});
+                result[key] = {&tables.data.languages[table], entry};
                 break;
             }
         }
     }
+}
 
-    return result;
+/// @brief Limits were checked at admission. Account only for successful requests.
+template <class T>
+std::unique_ptr<T[]> allocate_buffer(std::size_t size, publication_statistics& stats) noexcept
+{
+    if (!size)
+    {
+        return {};
+    }
+
+    std::unique_ptr<T[]> buffer{new (std::nothrow) T[size]};
+    if (buffer)
+    {
+        ++stats.calls;
+        stats.requested_bytes += sizeof(T) * size;
+    }
+
+    return buffer;
 }
 } // namespace
 
-/// @brief All potentially throwing preparation precedes the no-throw state swap.
-void context_state::publish(std::shared_ptr<const catalog> candidate, std::string tag)
+/// @brief Complete preparation before publishing a new revision.
+validation_result context_state::publish(std::shared_ptr<const catalog> candidate,
+                                         std::string tag) noexcept
 {
-    const diagnostics::operation_scope scope{sinks, {"localization.publish", "localization.cpu"}};
+    diagnostics::operation_measurement scope{sinks, {"localization.publish", "localization.cpu"}};
     if (revision == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("localization revisions exhausted");
+        scope.fail();
+        return validation_result::failure(
+            catalog_error{catalog_errc::exhausted, catalog_operation::publish});
     }
 
-    auto resolved_candidate = resolve_all(*candidate, tag);
-    std::vector<std::shared_ptr<observer>> notifications;
-    notifications.reserve(observers.size());
+    const auto keys = candidate->keys.size();
+    auto resolved_candidate = allocate_buffer<translation>(keys, allocations);
+    auto notifications = allocate_buffer<std::shared_ptr<observer>>(observers.size(), allocations);
+    if ((keys && !resolved_candidate) || (!observers.empty() && !notifications))
+    {
+        scope.fail();
+        return validation_result::failure(
+            catalog_error{catalog_errc::exhausted, catalog_operation::publish});
+    }
+
+    resolve_all(*candidate, tag, {resolved_candidate.get(), keys});
+    std::size_t count = 0;
     for (const auto& reference : observers)
     {
         if (auto live = reference.lock(); live && live->active.load())
         {
-            notifications.push_back(std::move(live));
+            notifications[count++] = std::move(live);
         }
     }
 
@@ -97,18 +133,14 @@ void context_state::publish(std::shared_ptr<const catalog> candidate, std::strin
     resolved.swap(resolved_candidate);
     ++revision;
     notifying = true;
-    for (const auto& observer : notifications)
+    for (const auto& observer : std::span{notifications.get(), count})
     {
         if (!observer->active.load())
         {
             continue;
         }
 
-        try
-        {
-            observer->callback(revision);
-        }
-        catch (...)
+        if (!observer->callback(revision))
         {
             diagnostics::write(sinks, diagnostics::log_level::error, "localization",
                                "change observer failed");
@@ -122,15 +154,22 @@ void context_state::publish(std::shared_ptr<const catalog> candidate, std::strin
                       const auto live = item.lock();
                       return !live || !live->active.load();
                   });
+    return validation_result::success();
 }
 } // namespace atlas::localization::detail
 
 namespace atlas::localization
 {
 /// @brief Registration is bounded and cannot change the active notification batch.
-subscription context::observe(std::function<void(std::uint64_t)> callback)
+catalog_result<subscription>
+context::subscribe(std::function<bool(std::uint64_t)> callback) noexcept
 {
-    state_->check(true);
+    const auto access = state_->check(true);
+    if (const auto* error = access.error_if())
+    {
+        return catalog_result<subscription>::failure(*error);
+    }
+
     std::erase_if(state_->observers,
                   [](const auto& item)
                   {
@@ -139,18 +178,20 @@ subscription context::observe(std::function<void(std::uint64_t)> callback)
                   });
     if (!callback)
     {
-        throw std::invalid_argument("empty localization observer");
+        return catalog_result<subscription>::failure(
+            catalog_error{catalog_errc::invalid_observer, catalog_operation::observe});
     }
 
     if (state_->observers.size() >= 1024)
     {
-        throw std::overflow_error("localization observer budget exceeded");
+        return catalog_result<subscription>::failure(
+            catalog_error{catalog_errc::observer_limit, catalog_operation::observe});
     }
 
     auto item = std::make_shared<detail::observer>();
     item->callback = std::move(callback);
     state_->observers.push_back(item);
-    return subscription{std::move(item)};
+    return catalog_result<subscription>::success(subscription{std::move(item)});
 }
 
 /// @brief A token retains only cancellation and callback state, not a context cycle.

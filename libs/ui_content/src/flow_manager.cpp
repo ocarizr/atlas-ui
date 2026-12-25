@@ -1,7 +1,7 @@
 /** @file @brief Public owner-thread Flow Manager and deferred navigation commands. */
 #include "flow_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 
 namespace atlas::ui_content
@@ -36,10 +36,11 @@ flow_manager::impl::impl(flow_document source, flow_loader factory, diagnostics:
       diagnostics{std::move(sinks)}, admission{std::make_shared<detail::flow_admission>()},
       current(graph.regions.size())
 {
-    validate_flow(graph);
-    if (!loader)
+    if (!validate_flow(graph) || !loader)
     {
-        throw std::invalid_argument("Flow needs a screen loader");
+        failure = "Flow requires a valid graph and a screen loader";
+        closed = true;
+        return;
     }
 
     for (const auto& value : graph.regions)
@@ -57,12 +58,9 @@ flow_manager::impl::impl(flow_document source, flow_loader factory, diagnostics:
 }
 
 /// @brief Navigation is an owner service with a single publication at a time.
-void flow_manager::impl::check() const
+bool flow_manager::impl::check() const noexcept
 {
-    if (admission->owner != std::this_thread::get_id() || busy || closed)
-    {
-        throw std::logic_error("Flow requires its active owner outside publication");
-    }
+    return admission->owner == std::this_thread::get_id() && !busy && !closed;
 }
 
 /// @brief Retain graph and load policy in one independent viewport owner.
@@ -78,7 +76,11 @@ flow_manager::~flow_manager() = default; ///< Discard pending work and release o
 /// @brief Diagnostics copy only names, including inactive lightweight history bookmarks.
 std::vector<std::pair<std::string, std::vector<std::string>>> flow_manager::history() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     std::vector<std::pair<std::string, std::vector<std::string>>> result;
     for (std::size_t index = 0; index < impl_->current.size(); ++index)
     {
@@ -95,27 +97,40 @@ std::vector<std::pair<std::string, std::vector<std::string>>> flow_manager::hist
 }
 
 /// @brief Queue initialization for the next owner publication point.
-void flow_manager::start(std::string_view entry)
+bool flow_manager::start(std::string_view entry)
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return false;
+    }
+
     if (!impl_->current.at(impl_->root).empty() || impl_->admission->command || impl_->candidate)
     {
-        throw std::logic_error("Flow already has a viewport or pending request");
+        return false;
     }
 
     detail::flow_command command;
     if (!entry.empty())
     {
         command.entry = impl_->screen(entry);
+        if (*command.entry >= impl_->graph.screens.size())
+        {
+            return false;
+        }
     }
 
     impl_->admission->command = std::move(command);
+    return true;
 }
 
 /// @brief Admit only one explicit action before the next sync point.
 bool flow_manager::request(std::string_view transition)
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return false;
+    }
+
     auto& admission = *impl_->admission;
     if (admission.busy || admission.command || transition.empty() || transition.size() > 64)
     {
@@ -127,105 +142,130 @@ bool flow_manager::request(std::string_view transition)
 }
 
 /// @brief Copy an exact host value while keeping authored parameter types immutable.
-void flow_manager::set_parameter(std::string_view name, mvvm::value value)
+bool flow_manager::set_parameter(std::string_view name, mvvm::value value)
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return false;
+    }
+
     const auto& parameters = impl_->graph.parameters;
     const auto found = std::ranges::find(parameters, name, &flow_parameter::id);
     if (found == parameters.end() || mvvm::type_of(found->value) != mvvm::type_of(value))
     {
-        throw std::invalid_argument("Unknown flow parameter or mismatched type");
+        return false;
     }
 
     if (const auto* number = std::get_if<double>(&value); number && !std::isfinite(*number))
     {
-        throw std::invalid_argument("Nonfinite flow parameter");
+        return false;
     }
 
     if (const auto* text = std::get_if<std::string>(&value))
     {
-        mvvm::validate_text(*text, 4096);
+        if (text->size() > 4096 || mvvm::invalid_text_byte(*text))
+        {
+            return false;
+        }
     }
 
     impl_->parameters.at(static_cast<std::size_t>(found - parameters.begin())) = std::move(value);
+    return true;
 }
 
 /// @brief Cancel unpublished state and reopen the command slot.
-void flow_manager::cancel()
+bool flow_manager::cancel()
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return false;
+    }
+
     impl_->clear_candidate();
+    return true;
 }
 
 /// @brief Observe completion and publish at an explicit owner frame boundary.
 flow_status flow_manager::advance(std::uint64_t frame)
 {
-    impl_->check();
+    if (!impl_->check() || !impl_->check_frame(frame))
+    {
+        return flow_status::rejected;
+    }
+
     const sync_guard sync{impl_->busy};
-    impl_->check_frame(frame);
     impl_->frame = frame;
     if (!impl_->candidate && !impl_->admission->command)
     {
         return flow_status::idle;
     }
 
-    const diagnostics::operation_scope scope{impl_->diagnostics, {"ui.flow.advance", "ui.content"}};
+    diagnostics::operation_measurement scope{impl_->diagnostics, {"ui.flow.advance", "ui.content"}};
     impl_->failure = {};
-    try
+    impl_->admission->busy = true;
+    if (auto& command = impl_->admission->command; command)
     {
-        impl_->admission->busy = true;
-        if (auto& command = impl_->admission->command; command)
-        {
-            auto next = std::move(*command);
-            command.reset();
-            if (!impl_->plan(next))
-            {
-                impl_->clear_candidate();
-                return flow_status::rejected;
-            }
-        }
-
-        const auto& candidate = impl_->candidate;
-        if (candidate && candidate->edge && !impl_->enabled(*candidate->edge))
+        auto next = std::move(*command);
+        command.reset();
+        if (!impl_->plan(next))
         {
             impl_->clear_candidate();
-            return flow_status::rejected;
+            scope.fail();
+            return impl_->failure ? flow_status::failed : flow_status::rejected;
         }
+    }
 
-        if (!impl_->poll())
-        {
-            return flow_status::loading;
-        }
+    const auto& candidate = impl_->candidate;
+    if (candidate && candidate->edge && !impl_->enabled(*candidate->edge))
+    {
+        impl_->clear_candidate();
+        scope.fail();
+        return impl_->failure ? flow_status::failed : flow_status::rejected;
+    }
 
-        if (candidate && candidate->edge && !impl_->enabled(*candidate->edge))
+    if (!impl_->poll())
+    {
+        if (impl_->failure)
         {
             impl_->clear_candidate();
-            return flow_status::rejected;
+            scope.fail();
+            return flow_status::failed;
         }
 
-        impl_->publish(frame);
-        impl_->clear_candidate();
-        return flow_status::committed;
+        return flow_status::loading;
     }
-    catch (...)
+
+    if (candidate && candidate->edge && !impl_->enabled(*candidate->edge))
     {
-        impl_->failure = std::current_exception();
         impl_->clear_candidate();
-        return flow_status::failed;
+        scope.fail();
+        return impl_->failure ? flow_status::failed : flow_status::rejected;
     }
+
+    impl_->publish(frame);
+    impl_->clear_candidate();
+    return flow_status::committed;
 }
 
-/// @brief Expose the last asynchronous load or cleanup error without throwing it again.
-std::exception_ptr flow_manager::failure() const
+/// @brief Expose the last asynchronous load or cleanup error.
+std::optional<std::string> flow_manager::failure() const
 {
-    impl_->check();
+    if (impl_->admission->owner != std::this_thread::get_id())
+    {
+        return std::nullopt;
+    }
+
     return impl_->failure;
 }
 
 /// @brief Borrow the published list in painter order.
 std::vector<flow_presentation> flow_manager::presentation() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     std::vector<flow_presentation> result;
     for (const auto& position : impl_->visible(impl_->current))
     {
@@ -266,17 +306,8 @@ bool restore(instance& view, const std::string& name)
         return false;
     }
 
-    ui::element_handle target;
-    try
-    {
-        target = view.find(name);
-    }
-    catch (const std::out_of_range&)
-    {
-        return false;
-    }
-
-    if (!view.input().can_focus(target))
+    const auto target = view.find(name);
+    if (!view.tree().contains(target) || !view.input().can_focus(target))
     {
         return false;
     }
@@ -289,7 +320,11 @@ bool restore(instance& view, const std::string& name)
 /// @brief Restore a remembered authored focus ID or the menu's default when usable.
 void flow_manager::restore_focus(instance& view)
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return;
+    }
+
     const sync_guard sync{impl_->busy};
     for (const auto& position : impl_->visible(impl_->current))
     {
@@ -310,31 +345,22 @@ void flow_manager::restore_focus(instance& view)
 }
 
 /// @brief Cancel outstanding requests and deliver terminal lifecycle to all live screens.
-void flow_manager::shutdown(std::uint64_t frame)
+bool flow_manager::shutdown(std::uint64_t frame)
 {
-    impl_->check();
-    const sync_guard sync{impl_->busy};
-    impl_->check_frame(frame);
-    impl_->clear_candidate();
-    impl_->failure = {};
-    try
+    if (!impl_->check() || !impl_->check_frame(frame))
     {
-        impl_->candidate.emplace(
-            detail::flow_candidate{detail::flow_stacks(impl_->current.size()), {}, nullptr});
-        impl_->admission->busy = true;
-        impl_->publish(frame);
-    }
-    catch (...)
-    {
-        impl_->clear_candidate();
-        throw;
+        return false;
     }
 
+    const sync_guard sync{impl_->busy};
+    impl_->clear_candidate();
+    impl_->failure.reset();
+    impl_->candidate.emplace(
+        detail::flow_candidate{detail::flow_stacks(impl_->current.size()), {}, nullptr});
+    impl_->admission->busy = true;
+    impl_->publish(frame);
     impl_->clear_candidate();
     impl_->closed = true;
-    if (impl_->failure)
-    {
-        std::rethrow_exception(impl_->failure);
-    }
+    return !impl_->failure;
 }
 } // namespace atlas::ui_content

@@ -6,6 +6,18 @@
 
 namespace atlas::editor_flow::tests
 {
+/// @brief Require a successful setup operation before inspecting its value.
+template <typename T> T accepted(std::optional<T> value)
+{
+    if (!value)
+    {
+        ADD_FAILURE() << "Unexpected failure in Flow fixture";
+        return {};
+    }
+
+    return std::move(*value);
+}
+
 /// @brief Fixed IDs make source and runtime equivalence reproducible.
 inline document example()
 {
@@ -36,19 +48,21 @@ class memory_storage
                 {
                     if (fail_write)
                     {
-                        throw std::runtime_error("Interrupted atomic replacement");
+                        return false;
                     }
 
                     files[path] = bytes;
+                    return true;
                 },
                 [this](const auto& path)
                 {
                     if (fail_remove)
                     {
-                        throw std::runtime_error("Recovery cleanup failed");
+                        return false;
                     }
 
                     files.erase(path);
+                    return true;
                 }};
     }
 

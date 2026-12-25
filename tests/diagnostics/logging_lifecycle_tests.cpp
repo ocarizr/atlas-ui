@@ -6,7 +6,7 @@
 #include <atlas/diagnostics/logging.hpp>
 #include <gtest/gtest.h>
 
-#include <future>
+#include <semaphore>
 #include <thread>
 #include <vector>
 
@@ -17,14 +17,16 @@ class counting_output : public log_output
 {
   public:
     /// @brief Record or deliberately fail output as selected by this isolated logging scenario.
-    void append(std::string_view) override
+    bool append(std::string_view) noexcept override
     {
         ++writes;
+        return true;
     }
 
     /// @brief Acknowledge or deliberately fail the scenario's controlled output flush.
-    void flush() override
+    bool flush() noexcept override
     {
+        return true;
     }
 
     /// @brief Scenario-owned writes used to observe behavior and cleanup without sharing mutable
@@ -40,27 +42,28 @@ TEST(logging_lifecycle_tests, bounded_overflow_drops_old_records_without_blockin
     {
       public:
         /// @brief Record or deliberately fail output as selected by this isolated logging scenario.
-        void append(std::string_view text) override
+        bool append(std::string_view text) noexcept override
         {
             if (writes == 0)
             {
-                started.set_value();
-                released.wait();
+                started.release();
+                released.acquire();
             }
 
-            counting_output::append(text);
+            delivered.append(text);
+            return counting_output::append(text);
         }
 
+        std::string delivered; ///< Accepted text in output order.
         /// @brief Scenario-owned started used to observe behavior and cleanup without sharing
         /// mutable state between tests.
-        std::promise<void> started, release;
+        std::binary_semaphore started{0};
         /// @brief Scenario-owned released used to observe behavior and cleanup without sharing
         /// mutable state between tests.
-        std::shared_future<void> released{release.get_future().share()};
+        std::binary_semaphore released{0};
     };
 
     auto output = std::make_shared<gated_output>();
-    auto started = output->started.get_future();
     logging_options options;
     options.queue_capacity = 2;
     logger log{options, output};
@@ -75,30 +78,30 @@ TEST(logging_lifecycle_tests, bounded_overflow_drops_old_records_without_blockin
         /// @brief Release cleanup resources and complete its scoped cleanup.
         ~cleanup()
         {
-            try
-            {
-                output->release.set_value();
-            }
-            catch (...)
-            {
-                std::terminate();
-            }
+            output->released.release();
         }
     };
 
     {
         cleanup release{output};
         EXPECT_TRUE(log.write(log_level::info, "test", "first"));
-        EXPECT_EQ(started.wait_for(std::chrono::seconds{3}), std::future_status::ready);
-        for (int index = 0; index < 20; ++index)
+        EXPECT_TRUE(output->started.try_acquire_for(std::chrono::seconds{3}));
+        for (int index = 0; index < 18; ++index)
         {
-            EXPECT_TRUE(log.write(log_level::info, "test", "queued"));
+            EXPECT_TRUE(log.write(log_level::info, "test", "evicted"));
         }
+
+        EXPECT_TRUE(log.write(log_level::info, "test", "penultimate"));
+        EXPECT_TRUE(log.write(log_level::info, "test", "final"));
 
         EXPECT_EQ(log.statistics().dropped, 18U);
     }
     EXPECT_TRUE(log.flush());
     EXPECT_EQ(output->writes, 3);
+    EXPECT_EQ(output->delivered.find("evicted"), std::string::npos);
+    EXPECT_LT(output->delivered.find("first"), output->delivered.find("penultimate"));
+    EXPECT_LT(output->delivered.find("penultimate"), output->delivered.find("final"));
+    EXPECT_NE(output->delivered.find("final"), std::string::npos);
     EXPECT_EQ(log.statistics().written, 3U);
 }
 
@@ -135,12 +138,12 @@ TEST(logging_lifecycle_tests, output_reentrancy_is_rejected_without_deadlocking)
     {
       public:
         /// @brief Record or deliberately fail output as selected by this isolated logging scenario.
-        void append(std::string_view text) override
+        bool append(std::string_view text) noexcept override
         {
             EXPECT_FALSE(log->write(log_level::info, "test", "recursive"));
             EXPECT_FALSE(log->flush());
-            EXPECT_THROW((void)log->statistics(), std::logic_error);
-            counting_output::append(text);
+            EXPECT_EQ(log->statistics().errors, 2U);
+            return counting_output::append(text);
         }
 
         /// @brief Scenario-owned log used to observe behavior and cleanup without sharing mutable
@@ -155,6 +158,35 @@ TEST(logging_lifecycle_tests, output_reentrancy_is_rejected_without_deadlocking)
     (void)log.flush();
     EXPECT_EQ(output->writes, 1);
     EXPECT_EQ(log.statistics().errors, 2U);
+}
+
+/// @brief An unrelated worker retired by a callback must drain and close admission before release.
+TEST(logging_lifecycle_tests, output_can_retire_an_independent_logger)
+{
+    /// @brief Model an output that owns an independent backend with no callbacks to its parent.
+    class retiring_output final : public counting_output
+    {
+      public:
+        /// @brief Orderly retirement must remain possible during delivery to the outer sink.
+        bool append(std::string_view) noexcept override
+        {
+            worker.shutdown();
+            return true;
+        }
+
+        std::shared_ptr<counting_output> destination =
+            std::make_shared<counting_output>(); ///< Observe after join.
+        logger worker{{}, destination};          ///< Independent asynchronous queue.
+    };
+
+    auto output = std::make_shared<retiring_output>();
+    logging_options options;
+    options.asynchronous = false;
+    logger log{options, output};
+    ASSERT_TRUE(output->worker.write(log_level::info, "test", "before"));
+    ASSERT_TRUE(log.write(log_level::info, "test", "retire"));
+    ASSERT_FALSE(output->worker.write(log_level::info, "test", "after"));
+    EXPECT_EQ(output->destination->writes, 1);
 }
 
 /// @brief Verify record and category limits fail observably.
@@ -178,14 +210,16 @@ TEST(logging_lifecycle_tests, producers_do_not_wait_for_external_io_during_flush
     {
       public:
         /// @brief Acknowledge or deliberately fail the scenario's controlled output flush.
-        void flush() override
+        bool flush() noexcept override
         {
             if (first)
             {
                 first = false;
-                started.set_value();
-                released.wait();
+                started.release();
+                released.acquire();
             }
+
+            return true;
         }
 
         /// @brief Scenario-owned first used to observe behavior and cleanup without sharing mutable
@@ -193,31 +227,34 @@ TEST(logging_lifecycle_tests, producers_do_not_wait_for_external_io_during_flush
         bool first{true};
         /// @brief Scenario-owned started used to observe behavior and cleanup without sharing
         /// mutable state between tests.
-        std::promise<void> started, release;
+        std::binary_semaphore started{0};
         /// @brief Scenario-owned released used to observe behavior and cleanup without sharing
         /// mutable state between tests.
-        std::shared_future<void> released{release.get_future().share()};
+        std::binary_semaphore released{0};
     };
 
     auto output = std::make_shared<slow_flush>();
-    auto started = output->started.get_future();
     logger log{{}, output};
-    auto flushing = std::async(std::launch::async,
-                               [&]
-                               {
-                                   return log.flush();
-                               });
-    EXPECT_EQ(started.wait_for(std::chrono::seconds{3}), std::future_status::ready);
-    auto writing = std::async(std::launch::async,
-                              [&]
-                              {
-                                  return log.write(log_level::info, "test", "during flush");
-                              });
-    const auto ready = writing.wait_for(std::chrono::seconds{3});
-    output->release.set_value();
-    EXPECT_EQ(ready, std::future_status::ready);
-    EXPECT_FALSE(writing.get());
-    EXPECT_TRUE(flushing.get());
+    bool flushed = false;
+    bool written = true;
+    std::binary_semaphore complete{0};
+    std::jthread flushing{[&]
+                          {
+                              flushed = log.flush();
+                          }};
+    EXPECT_TRUE(output->started.try_acquire_for(std::chrono::seconds{3}));
+    std::jthread writing{[&]
+                         {
+                             written = log.write(log_level::info, "test", "during flush");
+                             complete.release();
+                         }};
+    const auto ready = complete.try_acquire_for(std::chrono::seconds{3});
+    output->released.release();
+    writing.join();
+    flushing.join();
+    EXPECT_TRUE(ready);
+    EXPECT_FALSE(written);
+    EXPECT_TRUE(flushed);
     EXPECT_EQ(log.statistics().dropped, 1U);
 }
 } // namespace atlas::diagnostics::tests

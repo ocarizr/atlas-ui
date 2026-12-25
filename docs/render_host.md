@@ -76,22 +76,27 @@ failure. Shutdown must tolerate a failed drain. A failed factory has no handler
 to close. The worker discards queued frames after a factory or render failure
 and releases their leases outside the queue lock. After join the queue is empty
 and `accepted == completed + failed + discarded`. A completed frame counts a
-returned CPU handler. Only a device fence establishes GPU completion.
+successful CPU handler result. Only a device fence establishes GPU completion.
 
 Call `try_stop_and_join(pump)` on the main owner to dispatch messages until
 graphics destruction and join. The result retains the first worker failure
 with its phase and the frame ID for a failed render. `outcome()` reports
-`not_ready` before `finished()` publishes the terminal result. Existing
-`stop_and_join(pump)` callers still receive the original exception.
+`not_ready` before `finished()` publishes the terminal result. Use a
+nonthrowing factory and pump. Each handler operation reports success or
+failure. Callers that use a backend with a separate failure boundary can
+supply it to `guarded_factory`. A missing pump or wrong-thread join does
+not close admission. Use `try_admit` to distinguish invalid IDs and
+wrong-thread submissions from backpressure or a stopped queue.
 The pump runs outside all queue locks, as do factories, handlers, diagnostics and
-packet destruction. The game/editor exception path also uses this pumping drain.
+packet destruction. Game and editor use the same pumping drain when a frame fails.
 The destructor's joining fallback is not a replacement for explicit pumping when
 the handler uses native presentation.
 
 The default drain deadline is 15 seconds and is configurable. Exceeding it logs a
-critical diagnostic and terminates: the host cannot safely detach a live handler
-that borrows windows or application resources. User handlers/observers must return
-and cooperate with cancellation; arbitrary callbacks cannot be forcibly preempted.
+critical diagnostic. The owner continues pumping until all borrowed windows
+and application resources are released. A late join reports `deadline_exceeded`
+unless the worker already reported an earlier failure. A handler must return
+and cooperate with cancellation. The host cannot preempt a blocked callback.
 
 This ownership matters because [DXGI can synchronously send messages to the window owner](https://learn.microsoft.com/en-us/windows/win32/direct3darticles/dxgi-best-practices).
 Main must not block waiting for render initialization, resize or destruction while
@@ -99,7 +104,7 @@ withholding that message dispatch.
 
 ## Device loss and visibility
 
-`device::status()` returns a platform-neutral `device_status` with the native reason
+`device::try_status()` returns a platform-neutral `device_status` with the native reason
 bits and a healthy/removed/reset/hung/driver-error classification. GPU boundaries
 check native health; terminal loss is reported with `device_lost` where a removal
 reason is available. Native call failures retain operation context. The current

@@ -31,9 +31,11 @@ rounds native colors to the nearest sRGB8 representation; it is not a lossless
 storage format for arbitrary native floating-point values. ICC/display color
 management is outside this contract.
 
-Use `palette::compile` for native/prepared construction, `parse_palette_xml` for
+Use `palette::try_compile` for native/prepared construction, `parse_palette_xml` for
 source bytes, or `load_palette` for a typed `asset_type::palette` reference. The
-streamer is the only read boundary. Source and prepared palette payloads are
+streamer is the only read boundary. Invalid definitions and malformed XML
+return a null palette. Use `try_find` and `try_color` for checked lookups.
+A failed `palette_context::select` returns false and retains the previous selection. Source and prepared palette payloads are
 limited to 64 KiB. Bootstrap loading can wait on the owner; frame-time acquisition
 must use staged completed reads, not block CPU workers on I/O. `publish_palette`
 checks the captured catalog revision/mount generation before selecting a candidate.

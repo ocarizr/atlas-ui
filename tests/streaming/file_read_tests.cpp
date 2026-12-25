@@ -62,7 +62,9 @@ TEST_F(file_read_tests, cancellation_precedes_source_validation)
             .get();
         EXPECT_EQ(streamer.statistics().resident_bytes, 0U);
     }
-    EXPECT_NO_THROW(std::filesystem::resize_file(assets.path(), 1));
+    std::error_code resize_error;
+    std::filesystem::resize_file(assets.path(), 1, resize_error);
+    EXPECT_FALSE(resize_error);
 }
 
 /// @brief A failed source check remains observable even if no worker can deliver it.

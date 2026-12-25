@@ -1,12 +1,12 @@
 /** @file @brief Transactional owner invocation and bounded native/Lua predicate execution. */
 #include "domain_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <limits>
 
 namespace atlas::scripting
 {
 /// @brief Reserve all fallible work bookkeeping before admitting any model commands.
-void domain::impl::admit_callable(detail::callable_context& context, callable_binding binding,
+bool domain::impl::admit_callable(detail::callable_context& context, callable_binding binding,
                                   detail::call_scope& scope)
 {
     std::size_t text = 0, bytes = 0;
@@ -25,18 +25,17 @@ void domain::impl::admit_callable(detail::callable_context& context, callable_bi
 
     if (text > limits.max_text_bytes)
     {
-        throw std::overflow_error("Callable aggregate text budget exhausted");
+        return false;
     }
 
     if (scope.requests.empty())
     {
-        context.model->submit(scope.commands);
-        return;
+        return scope.commands.empty() || context.model->submit(scope.commands);
     }
 
     if (scope.requests.size() > std::numeric_limits<std::uint64_t>::max() - context.next_request)
     {
-        throw std::overflow_error("Callable work identities exhausted");
+        return false;
     }
 
     auto next = context.requests;
@@ -52,11 +51,15 @@ void domain::impl::admit_callable(detail::callable_context& context, callable_bi
         scope.requests.size() > limits.max_pending_work - context.mail->pending.size() ||
         bytes > context.mail->limit - context.mail->bytes)
     {
-        throw std::overflow_error("Callable pending-work budget exhausted");
+        return false;
     }
 
     context.mail->pending.reserve(limits.max_pending_work);
-    context.model->submit(scope.commands);
+    if (!scope.commands.empty() && !context.model->submit(scope.commands))
+    {
+        return false;
+    }
+
     for (auto& request : scope.requests)
     {
         context.mail->pending.push_back(std::move(request));
@@ -65,121 +68,143 @@ void domain::impl::admit_callable(detail::callable_context& context, callable_bi
     context.requests.swap(next);
     context.next_request = next_ticket;
     context.mail->bytes += bytes;
+    return true;
 }
 
 /// @brief Actions always produce demands; even native implementations cannot mutate through this
 /// API.
-void domain::invoke_action(callable_binding binding, std::span<const mvvm::value> arguments)
+bool domain::invoke_action(callable_binding binding, std::span<const mvvm::value> arguments)
 {
-    impl_->check();
-    auto& entry = impl_->callable(binding);
-    auto& context = impl_->callable_context(binding);
-    if (entry.descriptor.kind != callable_kind::action || context.failed || !impl_->frame ||
-        context.model->inspect().frame != impl_->frame || context.model->inspect().failed)
+    if (!valid())
     {
-        throw std::logic_error("Action requires a healthy matching owner/model frame");
+        return false;
     }
 
-    if (impl_->callables.calls++ >= impl_->limits.max_calls)
+    auto* entry = impl_->callable(binding);
+    auto* context = impl_->callable_context(binding);
+    if (!entry || !context || entry->descriptor.kind != callable_kind::action || context->failed ||
+        !impl_->frame || context->model->inspect().frame != impl_->frame ||
+        context->model->inspect().failed || impl_->callables.calls >= impl_->limits.max_calls)
     {
-        throw std::overflow_error("Callable frame call budget exhausted");
+        return false;
     }
 
+    ++impl_->callables.calls;
     auto values =
-        detail::callable_arguments(entry.descriptor, arguments, impl_->limits.max_text_bytes);
+        detail::callable_arguments(entry->descriptor, arguments, impl_->limits.max_text_bytes);
+    if (!values)
+    {
+        return false;
+    }
+
     const detail::busy_guard guard{impl_->busy};
-    const diagnostics::operation_scope trace{impl_->destinations, {"script.action", "script.cpu"}};
-    detail::call_scope scope{*context.model, impl_->limits, false, {}, {}};
-    try
+    diagnostics::operation_measurement trace{impl_->destinations, {"script.action", "script.cpu"}};
+    detail::call_scope scope{*context->model, impl_->limits, false, {}, {}};
+    if (entry->module)
     {
-        if (entry.module)
+        context->vm->callable_scope = &scope;
+        const auto result = context->vm->call(entry->descriptor.id, *values, &scope.failure);
+        context->vm->callable_scope = nullptr;
+        if (!result.empty())
         {
-            context.vm->callable_scope = &scope;
-            const auto result = context.vm->call(entry.descriptor.id, values);
-            context.vm->callable_scope = nullptr;
-            if (!result.empty())
-            {
-                throw std::invalid_argument("Registered actions must not return values");
-            }
+            detail::reject(&scope.failure, "Registered actions must not return values");
         }
-        else
-        {
-            action_context capability{scope};
-            entry.action(capability, values);
-        }
-
-        impl_->admit_callable(context, binding, scope);
     }
-    catch (...)
+    else
     {
-        if (context.vm)
-        {
-            context.vm->callable_scope = nullptr;
-            context.failed = true;
-            context.mail->close();
-            context.requests.clear();
-        }
-
-        diagnostics::write(impl_->destinations, diagnostics::log_level::warning,
-                           "scripting.actions",
-                           "Registered action failed; staged demands were discarded");
-        throw;
+        action_context capability{scope};
+        entry->action(capability, *values);
     }
+
+    if (!scope.failure && impl_->admit_callable(*context, binding, scope))
+    {
+        return true;
+    }
+
+    trace.fail();
+    if (context->vm)
+    {
+        context->failed = true;
+        context->mail->close();
+        context->requests.clear();
+    }
+
+    diagnostics::write(impl_->destinations, diagnostics::log_level::warning, "scripting.actions",
+                       "Registered action failed; staged demands were discarded");
+    return false;
 }
 
-/// @brief Conditions return exactly one boolean and receive only committed read capabilities.
-bool domain::impl::run_condition(callable_binding binding, std::span<const mvvm::value> arguments)
+/// @brief Distinguish a denied predicate from a failed invocation.
+script_result<bool> domain::impl::run_condition(callable_binding binding,
+                                                std::span<const mvvm::value> arguments)
 {
-    auto& entry = callable(binding);
-    auto& context = callable_context(binding);
-    if (entry.descriptor.kind != callable_kind::condition || context.failed || !frame ||
-        context.model->inspect().frame != frame || context.model->inspect().failed)
+    auto* entry = callable(binding);
+    auto* context = callable_context(binding);
+    if (!entry || !context || entry->descriptor.kind != callable_kind::condition ||
+        context->failed || !frame || context->model->inspect().frame != frame ||
+        context->model->inspect().failed || callables.calls >= limits.max_calls)
     {
-        throw std::logic_error("Condition requires a healthy matching owner/model frame");
+        script_failure error;
+        error.describe("Condition requires an available binding, model frame and call budget");
+        return script_result<bool>::failure(error);
     }
 
-    if (callables.calls++ >= limits.max_calls)
-    {
-        throw std::overflow_error("Callable frame call budget exhausted");
-    }
-
+    ++callables.calls;
     const auto values =
-        detail::callable_arguments(entry.descriptor, arguments, limits.max_text_bytes);
-    const diagnostics::operation_scope trace{destinations, {"script.condition", "script.cpu"}};
-    detail::call_scope scope{*context.model, limits, true, {}, {}};
-    if (!entry.module)
+        detail::callable_arguments(entry->descriptor, arguments, limits.max_text_bytes);
+    if (!values)
+    {
+        return script_result<bool>::failure();
+    }
+
+    diagnostics::operation_measurement trace{destinations, {"script.condition", "script.cpu"}};
+    detail::call_scope scope{*context->model, limits, true, {}, {}};
+    if (!entry->module)
     {
         const condition_context capability{scope};
-        return entry.condition(capability, values);
-    }
-
-    try
-    {
-        context.vm->callable_scope = &scope;
-        const auto result = context.vm->call(entry.descriptor.id, values);
-        context.vm->callable_scope = nullptr;
-        if (result.size() != 1 || !std::holds_alternative<bool>(result.front()))
+        bool result = entry->condition(capability, *values);
+        if (scope.failure)
         {
-            throw std::invalid_argument("Navigation condition must return exactly one boolean");
+            trace.fail();
+            return script_result<bool>::failure(*scope.failure);
         }
 
-        return std::get<bool>(result.front());
+        return script_result<bool>::success(result);
     }
-    catch (...)
+
+    context->vm->callable_scope = &scope;
+    const auto result = context->vm->call(entry->descriptor.id, *values, &scope.failure);
+    context->vm->callable_scope = nullptr;
+    if (!scope.failure && result.size() == 1 && std::holds_alternative<bool>(result.front()))
     {
-        context.vm->callable_scope = nullptr;
-        context.failed = true;
-        context.mail->close();
-        context.requests.clear();
-        throw;
+        return script_result<bool>::success(std::get<bool>(result.front()));
     }
+
+    detail::reject(&scope.failure, "Navigation condition must return exactly one boolean");
+    trace.fail();
+    context->failed = true;
+    context->mail->close();
+    context->requests.clear();
+    return script_result<bool>::failure(*scope.failure);
 }
 
-/// @brief Direct predicate calls throw on misuse; grouped evaluation converts failures to denial.
-bool domain::evaluate_condition(callable_binding binding, std::span<const mvvm::value> arguments)
+/// @brief Invoke a predicate under the domain reentry guard.
+script_result<bool> domain::try_evaluate_condition(callable_binding binding,
+                                                   std::span<const mvvm::value> arguments)
 {
-    impl_->check();
+    if (!valid())
+    {
+        return script_result<bool>::failure();
+    }
+
     const detail::busy_guard guard{impl_->busy};
     return impl_->run_condition(binding, arguments);
+}
+
+/// @brief Deny navigation on either false or an invalid generation.
+bool domain::evaluate_condition(callable_binding binding, std::span<const mvvm::value> arguments)
+{
+    const auto result = try_evaluate_condition(binding, arguments);
+    return result.has_value() && *result.value_if();
 }
 } // namespace atlas::scripting

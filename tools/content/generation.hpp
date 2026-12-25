@@ -23,5 +23,6 @@ struct generation_file
 /// @brief Determine the representation prescribed by the cooked directory version.
 [[nodiscard]] asset_bundles::representation cooked_form(assets::asset_type type);
 /// @brief Publish together at a fresh destination or accept an exact existing generation.
-void publish(const std::filesystem::path& destination, std::span<const generation_file> files);
+[[nodiscard]] bool publish(const std::filesystem::path& destination,
+                           std::span<const generation_file> files);
 } // namespace atlas::content_tools

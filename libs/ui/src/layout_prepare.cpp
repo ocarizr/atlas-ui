@@ -1,5 +1,6 @@
 /** @file @brief Iterative immutable forest preparation with exact geometry-input copies. */
 #include "layout_state.hpp"
+#include "preparation_limit.hpp"
 #include <algorithm>
 
 namespace atlas::ui::detail
@@ -7,8 +8,8 @@ namespace atlas::ui::detail
 namespace
 {
 /// @brief Index captured identities once, before following any relationship.
-std::pmr::vector<std::uint32_t> map_records(const element_snapshot& snapshot,
-                                            std::pmr::memory_resource* memory)
+std::optional<std::pmr::vector<std::uint32_t>> map_records(const element_snapshot& snapshot,
+                                                           std::pmr::memory_resource* memory)
 {
     const auto elements = snapshot.elements();
     std::size_t slots = 0;
@@ -19,7 +20,7 @@ std::pmr::vector<std::uint32_t> map_records(const element_snapshot& snapshot,
 
     if (slots > 65536)
     {
-        throw std::invalid_argument("invalid layout snapshot slot range");
+        return std::nullopt;
     }
 
     auto records = std::pmr::vector<std::uint32_t>(slots, no_layout_node, memory);
@@ -29,7 +30,7 @@ std::pmr::vector<std::uint32_t> map_records(const element_snapshot& snapshot,
         if (target.session != snapshot.session() || target.generation == 0 ||
             records[target.index] != no_layout_node)
         {
-            throw std::invalid_argument("invalid layout snapshot identity");
+            return std::nullopt;
         }
 
         records[target.index] = index;
@@ -106,6 +107,52 @@ void append_nodes(layout_source& source, const element_snapshot& snapshot,
         }
     }
 }
+
+/// @brief Collect an immutable subtree iteratively and reject cycles before copying links.
+template <class Lookup>
+bool collect_tree(const element_snapshot& snapshot, std::uint32_t root, const Lookup& lookup,
+                  std::pmr::vector<std::uint32_t>& local, std::pmr::vector<unsigned char>& visited,
+                  std::pmr::vector<std::uint32_t>& order)
+{
+    const auto elements = snapshot.elements();
+    order.clear();
+    auto current = root;
+    while (true)
+    {
+        if (current == no_layout_node || visited[current])
+        {
+            return false;
+        }
+
+        visited[current] = 1;
+        local[current] = static_cast<std::uint32_t>(order.size());
+        order.push_back(current);
+        if (elements[current].first_child != element_handle{})
+        {
+            current = lookup(elements[current].first_child);
+            continue;
+        }
+
+        std::size_t climbed = 0;
+        while (current != root && elements[current].next_sibling == element_handle{})
+        {
+            current = lookup(elements[current].parent);
+            if (current == no_layout_node || ++climbed > elements.size())
+            {
+                return false;
+            }
+        }
+
+        if (current == root)
+        {
+            break;
+        }
+
+        current = lookup(elements[current].next_sibling);
+    }
+
+    return true;
+}
 } // namespace
 
 /// @brief Only a tree-created snapshot can supply input; validate identities before local indexing.
@@ -114,7 +161,20 @@ layout_forest prepare_layout(const element_snapshot& snapshot,
 {
     layout_forest result{memory.get()};
     const auto elements = snapshot.elements();
-    result.records = map_records(snapshot, memory.get());
+    if (!preparation_limit::admit(memory.get()))
+    {
+        result.status = {frame_errc::storage_exhausted};
+        return result;
+    }
+
+    auto records = map_records(snapshot, memory.get());
+    if (!records)
+    {
+        result.status = {frame_errc::invalid_request};
+        return result;
+    }
+
+    result.records = std::move(*records);
     const auto lookup = [&](element_handle handle)
     {
         if (handle == element_handle{})
@@ -126,11 +186,18 @@ layout_forest prepare_layout(const element_snapshot& snapshot,
             result.records[handle.index] == no_layout_node ||
             elements[result.records[handle.index]].target != handle)
         {
-            throw std::invalid_argument("invalid layout snapshot relationship");
+            result.status = {frame_errc::invalid_request};
+            return no_layout_node;
         }
 
         return result.records[handle.index];
     };
+    if (!preparation_limit::admit(memory.get()))
+    {
+        result.status = {frame_errc::storage_exhausted};
+        return result;
+    }
+
     std::pmr::vector<std::uint32_t> local(elements.size(), no_layout_node, memory.get());
     std::pmr::vector<unsigned char> visited(elements.size(), 0, memory.get());
     std::pmr::vector<std::uint32_t> order(0, memory.get());
@@ -143,40 +210,16 @@ layout_forest prepare_layout(const element_snapshot& snapshot,
             continue;
         }
 
-        order.clear();
-        auto current = root;
-        while (true)
+        if (!collect_tree(snapshot, root, lookup, local, visited, order))
         {
-            if (visited[current])
-            {
-                throw std::invalid_argument("layout snapshot contains a cycle");
-            }
+            result.status = {frame_errc::invalid_request};
+            return result;
+        }
 
-            visited[current] = 1;
-            local[current] = static_cast<std::uint32_t>(order.size());
-            order.push_back(current);
-            if (elements[current].first_child != element_handle{})
-            {
-                current = lookup(elements[current].first_child);
-                continue;
-            }
-
-            std::size_t climbed = 0;
-            while (current != root && elements[current].next_sibling == element_handle{})
-            {
-                current = lookup(elements[current].parent);
-                if (current == no_layout_node || ++climbed > elements.size())
-                {
-                    throw std::invalid_argument("invalid layout snapshot ancestry");
-                }
-            }
-
-            if (current == root)
-            {
-                break;
-            }
-
-            current = lookup(elements[current].next_sibling);
+        if (!preparation_limit::admit(memory.get()))
+        {
+            result.status = {frame_errc::storage_exhausted};
+            return result;
         }
 
         auto source = std::make_shared<layout_source>(memory);
@@ -186,9 +229,23 @@ layout_forest prepare_layout(const element_snapshot& snapshot,
             return index == no_layout_node ? no_layout_node : local[index];
         };
         append_nodes(*source, snapshot, order, link);
-        resolve_grid_children(*source, snapshot);
+        if (!result.status)
+        {
+            return result;
+        }
+
+        result.status = resolve_grid_children(*source, snapshot);
+        if (!result.status)
+        {
+            return result;
+        }
+
         order_stack_children(*source);
-        order_boundary_children(*source);
+        result.status = order_boundary_children(*source);
+        if (!result.status)
+        {
+            return result;
+        }
 
         total += order.size();
         result.roots.push_back(std::move(source));
@@ -196,7 +253,8 @@ layout_forest prepare_layout(const element_snapshot& snapshot,
 
     if (total != elements.size())
     {
-        throw std::invalid_argument("layout snapshot has no valid root forest");
+        result.status = {frame_errc::invalid_request};
+        return result;
     }
 
     return result;

@@ -1,6 +1,6 @@
 /** @file @brief Validated hierarchy edits and iterative conservative invalidation. */
 #include "tree_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui
 {
@@ -93,29 +93,40 @@ void element_tree::impl::subtree(std::uint32_t index, bool layout)
 /// @brief Failed registry construction leaves the public slot and topology unchanged.
 element_handle element_tree::create(element_handle parent)
 {
-    impl_->check();
+    if (!access())
+    {
+        return {};
+    }
+
+    if (parent != element_handle{} && !impl_->live(parent))
+    {
+        return {};
+    }
+
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.tree.create", "ui.cpu"}};
-    const auto parent_index = parent == element_handle{} ? impl::none : impl_->require(parent);
-    impl_->validate_parent(parent_index);
-    impl_->ensure_layout_revision();
+    diagnostics::operation_measurement scope{impl_->destinations, {"ui.tree.create", "ui.cpu"}};
+    const auto parent_index = parent == element_handle{} ? impl::none : parent.index;
+    if (!impl_->validate_parent(parent_index))
+    {
+        scope.fail();
+        return {};
+    }
+
+    if (!impl_->ensure_layout_revision())
+    {
+        scope.fail();
+        return {};
+    }
+
     if (impl_->free.empty())
     {
-        throw std::overflow_error("UI tree element capacity exhausted");
+        scope.fail();
+        return {};
     }
 
     const auto index = impl_->free.back();
     const auto entity = impl_->registry.create();
-    try
-    {
-        impl_->registry.emplace<impl::node>(entity);
-    }
-    catch (...)
-    {
-        impl_->registry.destroy(entity);
-        throw;
-    }
-
+    impl_->registry.emplace<impl::node>(entity);
     impl_->slots[index].entity = entity;
     impl_->free.pop_back();
     ++impl_->count;
@@ -127,31 +138,61 @@ element_handle element_tree::create(element_handle parent)
 
 /// @brief A bounded ancestor walk validates cycles before any structural changes.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) -- Conventional target, new-parent order.
-void element_tree::reparent(element_handle target, element_handle parent)
+frame_status element_tree::reparent(element_handle target, element_handle parent)
 {
-    impl_->check();
+    if (const auto status = access(); !status)
+    {
+        return status;
+    }
+
+    if (!impl_->live(target))
+    {
+        return {frame_errc::invalid_request};
+    }
+
+    if (parent != element_handle{} && !impl_->live(parent))
+    {
+        return {frame_errc::invalid_request};
+    }
+
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.tree.reparent", "ui.cpu"}};
-    const auto index = impl_->require(target);
-    const auto parent_index = parent == element_handle{} ? impl::none : impl_->require(parent);
+    diagnostics::operation_measurement scope{impl_->destinations, {"ui.tree.reparent", "ui.cpu"}};
+    const auto index = target.index;
+    const auto parent_index = parent == element_handle{} ? impl::none : parent.index;
     for (auto ancestor = parent_index; ancestor != impl::none;
          ancestor = impl_->at(ancestor).parent)
     {
         if (ancestor == index)
         {
-            throw std::invalid_argument("UI tree hierarchy cycle");
+            scope.fail();
+            return {frame_errc::invalid_request};
         }
     }
 
     const auto previous = impl_->at(index).parent;
     if (previous == parent_index)
     {
-        return;
+        return {};
     }
 
-    impl_->validate_parent(parent_index);
-    impl_->ensure_layout_revision();
-    impl_->require_unreferenced(index);
+    if (!impl_->validate_parent(parent_index))
+    {
+        scope.fail();
+        return {frame_errc::invalid_request};
+    }
+
+    if (!impl_->ensure_layout_revision())
+    {
+        scope.fail();
+        return {frame_errc::capacity_exceeded};
+    }
+
+    if (!impl_->require_unreferenced(index))
+    {
+        scope.fail();
+        return {frame_errc::invalid_request};
+    }
+
     impl_->registry.remove<canvas_slot, stack_slot, grid_slot, layout_boundaries>(
         impl_->slots[index].entity);
     impl_->detach(index);
@@ -160,18 +201,38 @@ void element_tree::reparent(element_handle target, element_handle parent)
     impl_->ancestors(previous);
     impl_->ancestors(parent_index);
     impl_->subtree(index, true);
+    return {};
 }
 
 /// @brief Collect descendants before destruction; recycled identities always advance generation.
-void element_tree::remove(element_handle target)
+frame_status element_tree::remove(element_handle target)
 {
-    impl_->check();
+    if (const auto status = access(); !status)
+    {
+        return status;
+    }
+
+    if (!impl_->live(target))
+    {
+        return {frame_errc::invalid_request};
+    }
+
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.tree.remove", "ui.cpu"}};
-    const auto index = impl_->require(target);
+    diagnostics::operation_measurement scope{impl_->destinations, {"ui.tree.remove", "ui.cpu"}};
+    const auto index = target.index;
     const auto parent = impl_->at(index).parent;
-    impl_->require_unreferenced(index);
-    impl_->ensure_layout_revision();
+    if (!impl_->require_unreferenced(index))
+    {
+        scope.fail();
+        return {frame_errc::invalid_request};
+    }
+
+    if (!impl_->ensure_layout_revision())
+    {
+        scope.fail();
+        return {frame_errc::capacity_exceeded};
+    }
+
     impl_->subtree(index, true);
     impl_->detach(index);
     impl_->ancestors(parent);
@@ -190,5 +251,6 @@ void element_tree::remove(element_handle target)
     }
 
     ++impl_->layout_revision;
+    return {};
 }
 } // namespace atlas::ui

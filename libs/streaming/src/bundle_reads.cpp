@@ -2,7 +2,7 @@
 #include "streamer_state.hpp"
 #include <algorithm>
 #include <array>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <zstd.h>
 
 namespace atlas::streaming::detail
@@ -24,24 +24,16 @@ constexpr auto digits = []
     return result;
 }(); ///< Lookup table for strict padded Base64.
 
-/// @brief Reject a malformed or damaged chunk with bounded route context.
-void require_chunk(bool condition, const read_operation& read, const bundle_chunk& chunk)
-{
-    if (!condition)
-    {
-        throw std::invalid_argument("Bundle chunk integrity or encoding failure for asset " +
-                                    read.request.asset_id + ", member " +
-                                    std::to_string(chunk.member) + ", logical offset " +
-                                    std::to_string(chunk.logical_offset));
-    }
-}
-
 /// @brief Validate canonical Base64 while writing only the selected decoded interval.
-void decode_base64(const read_operation& read, const bundle_chunk& chunk,
-                   std::span<const std::uint8_t> stored, std::size_t decoded_size,
+bool decode_base64(std::span<const std::uint8_t> stored, std::size_t decoded_size,
                    std::size_t first, std::span<std::uint8_t> output)
 {
     const auto padding = (3 - decoded_size % 3) % 3;
+    if (padding > stored.size())
+    {
+        return false;
+    }
+
     const auto encoded_digits = stored.size() - padding;
     unsigned bits = 0;
     unsigned pending = 0;
@@ -49,7 +41,11 @@ void decode_base64(const read_operation& read, const bundle_chunk& chunk,
     for (auto value : stored.first(encoded_digits))
     {
         const auto digit = digits[value];
-        require_chunk(digit != invalid_digit, read, chunk);
+        if (!(digit != invalid_digit))
+        {
+            return false;
+        }
+
         bits = (bits << 6) | digit;
         pending += 6;
         if (pending >= 8)
@@ -64,27 +60,32 @@ void decode_base64(const read_operation& read, const bundle_chunk& chunk,
         }
     }
 
-    require_chunk(position == decoded_size && (bits & ((1U << pending) - 1)) == 0 &&
-                      std::ranges::all_of(stored.last(padding),
-                                          [](auto byte)
-                                          {
-                                              return byte == '=';
-                                          }),
-                  read, chunk);
+    if (!(position == decoded_size && (bits & ((1U << pending) - 1)) == 0 &&
+          std::ranges::all_of(stored.last(padding),
+                              [](auto byte)
+                              {
+                                  return byte == '=';
+                              })))
+    {
+        return false;
+    }
+
+    return true;
 }
 
 /// @brief Decode exactly one current, self-contained frame into the reserved logical extent.
-void decode_zstd(read_operation& read, const bundle_chunk& chunk,
-                 std::span<const std::uint8_t> frame, std::span<std::uint8_t> decoded,
-                 std::size_t first, std::span<std::uint8_t> output)
+bool decode_zstd(read_operation& read, std::span<const std::uint8_t> frame,
+                 std::span<std::uint8_t> decoded, std::size_t first, std::span<std::uint8_t> output)
 {
 
     constexpr std::array<std::uint8_t, 4> magic{0x28, 0xb5, 0x2f, 0xfd};
-    require_chunk(std::ranges::equal(frame.first(magic.size()), magic) &&
-                      ZSTD_getFrameContentSize(frame.data(), frame.size()) == decoded.size() &&
-                      ZSTD_getDictID_fromFrame(frame.data(), frame.size()) == 0 &&
-                      ZSTD_findFrameCompressedSize(frame.data(), frame.size()) == frame.size(),
-                  read, chunk);
+    if (!(frame.size() >= magic.size() && std::ranges::equal(frame.first(magic.size()), magic) &&
+          ZSTD_getFrameContentSize(frame.data(), frame.size()) == decoded.size() &&
+          ZSTD_getDictID_fromFrame(frame.data(), frame.size()) == 0 &&
+          ZSTD_findFrameCompressedSize(frame.data(), frame.size()) == frame.size()))
+    {
+        return false;
+    }
 
     // The pinned one-shot decoder uses a fixed-size context and the destination as its history.
     const std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> context{ZSTD_createDCtx(),
@@ -92,32 +93,42 @@ void decode_zstd(read_operation& read, const bundle_chunk& chunk,
     if (!context)
     {
         read.failure_code = read_errc::out_of_memory;
-        throw std::bad_alloc{};
+        return false;
     }
 
-    require_chunk(ZSTD_sizeof_DCtx(context.get()) <= zstd_context_budget &&
-                      ZSTD_decompressDCtx(context.get(), decoded.data(), decoded.size(),
-                                          frame.data(), frame.size()) == decoded.size(),
-                  read, chunk);
+    if (!(ZSTD_sizeof_DCtx(context.get()) <= zstd_context_budget &&
+          ZSTD_decompressDCtx(context.get(), decoded.data(), decoded.size(), frame.data(),
+                              frame.size()) == decoded.size()))
+    {
+        return false;
+    }
+
     std::ranges::copy(decoded.subspan(first, output.size()), output.begin());
+    return true;
 }
 
 /// @brief Verify the entire stored chunk and copy just its intersection with the logical read.
-void copy_chunk(read_operation& read, std::span<const std::uint8_t> transfer,
+bool copy_chunk(read_operation& read, std::span<const std::uint8_t> transfer,
                 const diagnostics::services& destinations)
 {
     auto& plan = *read.bundle;
     const auto& chunk = plan.remaining.front();
-    require_chunk(transfer.size() == chunk.padding + chunk.stored_size, read, chunk);
+    if (!(transfer.size() == chunk.padding + chunk.stored_size))
+    {
+        return false;
+    }
+
     const auto stored = transfer.subspan(chunk.padding);
     const auto gap = transfer.first(chunk.padding);
-    require_chunk(std::ranges::all_of(gap,
-                                      [](auto byte)
-                                      {
-                                          return byte == 0;
-                                      }) &&
-                      bundle_check(stored) == chunk.check,
-                  read, chunk);
+    if (!(std::ranges::all_of(gap,
+                              [](auto byte)
+                              {
+                                  return byte == 0;
+                              }) &&
+          bundle_check(stored) == chunk.check))
+    {
+        return false;
+    }
 
     const auto first = std::max(chunk.logical_offset, read.request.offset);
     const auto last = std::min(chunk.logical_offset + chunk.logical_size,
@@ -131,9 +142,18 @@ void copy_chunk(read_operation& read, std::span<const std::uint8_t> transfer,
         const auto decoded_size = chunk.frame_size ? chunk.logical_size : 0;
         read.failure_code = read_errc::out_of_memory;
         auto scratch = allocate_buffer(plan.temporary, extent + decoded_size);
+        if (!scratch)
+        {
+            return false;
+        }
+
         read.failure_code = read_errc::invalid_data;
         auto transformed = std::span(*scratch).first(extent);
-        decode_base64(read, chunk, stored, extent, 0, transformed);
+        if (!decode_base64(stored, extent, 0, transformed))
+        {
+            return false;
+        }
+
         auto bytes = transformed.first(size);
         if (chunk.cipher)
         {
@@ -141,14 +161,21 @@ void copy_chunk(read_operation& read, std::span<const std::uint8_t> transfer,
             std::ranges::copy(std::as_bytes(transformed.last(proof.size())), proof.begin());
             const auto opened =
                 chunk.cipher->open(chunk.counter, {}, std::as_writable_bytes(bytes), proof);
-            require_chunk(opened.has_value(), read, chunk);
+            if (!(opened.has_value()))
+            {
+                return false;
+            }
         }
 
         if (chunk.frame_size)
         {
-            const diagnostics::operation_scope scope{destinations,
+            diagnostics::operation_measurement scope{destinations,
                                                      {"bundle.decompress", "streaming.cpu"}};
-            decode_zstd(read, chunk, bytes, std::span(*scratch).subspan(extent), skip, output);
+            if (!decode_zstd(read, bytes, std::span(*scratch).subspan(extent), skip, output))
+            {
+                scope.fail();
+                return false;
+            }
         }
         else
         {
@@ -157,10 +184,14 @@ void copy_chunk(read_operation& read, std::span<const std::uint8_t> transfer,
     }
     else
     {
-        decode_base64(read, chunk, stored, chunk.logical_size, skip, output);
+        if (!decode_base64(stored, chunk.logical_size, skip, output))
+        {
+            return false;
+        }
     }
 
     plan.remaining = plan.remaining.subspan(1);
+    return true;
 }
 } // namespace
 
@@ -189,58 +220,71 @@ void streamer_state::continue_bundle(const std::shared_ptr<read_operation>& oper
         operation->reservation.reset();
     }
 
-    acquisition terminal;
-    try
+    const auto retire_failed = [&](read_failure error)
     {
-        if (parent->options.cancellation.stop_requested())
-        {
-            throw jobs::job_cancelled{};
-        }
+        result.reset();
+        plan.output.reset();
+        plan.temporary.reset();
+        deliver(parent, error);
+    };
+    if (result && std::holds_alternative<read_failure>(*result))
+    {
+        retire_failed(std::get<read_failure>(*result));
+        return;
+    }
 
-        if (result && std::holds_alternative<std::exception_ptr>(*result))
-        {
-            parent->failure_code = operation->failure_code;
-            std::rethrow_exception(std::get<std::exception_ptr>(*result));
-        }
+    if (parent->options.cancellation.stop_requested())
+    {
+        retire_failed({read_errc::cancelled});
+        return;
+    }
 
+    acquisition terminal;
+    if (!plan.output)
+    {
+        parent->failure_code = read_errc::out_of_memory;
+        plan.output = allocate_buffer(parent->reservation);
         if (!plan.output)
         {
-            parent->failure_code = read_errc::out_of_memory;
-            plan.output = allocate_buffer(parent->reservation);
+            retire_failed({parent->failure_code});
+            return;
+        }
+    }
+
+    if (result)
+    {
+        parent->failure_code = read_errc::invalid_data;
+        if (!copy_chunk(*parent, *std::get<std::shared_ptr<const asset_bytes>>(*result),
+                        destinations))
+        {
+            retire_failed({parent->failure_code});
+            return;
         }
 
-        if (result)
+        result.reset();
+        if (parent->options.cancellation.stop_requested())
         {
-            parent->failure_code = read_errc::invalid_data;
-            copy_chunk(*parent, *std::get<std::shared_ptr<const asset_bytes>>(*result),
-                       destinations);
-            result.reset();
-            if (parent->options.cancellation.stop_requested())
-            {
-                throw jobs::job_cancelled{};
-            }
+            retire_failed({read_errc::cancelled});
+            return;
         }
+    }
 
-        if (!plan.remaining.empty())
+    if (!plan.remaining.empty())
+    {
+        const std::lock_guard lock{mutex};
+        if (!storage_failure)
         {
-            const std::lock_guard lock{mutex};
-            if (storage_failure)
-            {
-                parent->failure_code = read_errc::io_error;
-                std::rethrow_exception(storage_failure);
-            }
-
             parent->failure_code = read_errc::out_of_memory;
             queue.push_back(bundle_transfer(parent));
             files->wake();
             return;
         }
 
-        terminal = std::shared_ptr<const asset_bytes>{std::move(plan.output)};
+        terminal = *storage_failure;
     }
-    catch (...)
+    else
     {
-        terminal = std::current_exception();
+        terminal = std::shared_ptr<const asset_bytes>{std::move(plan.output)};
     }
 
     result.reset();

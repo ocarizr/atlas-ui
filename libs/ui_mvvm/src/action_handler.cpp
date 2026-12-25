@@ -1,6 +1,6 @@
 /** @file @brief Owner-thread UI event/action mapping with prevalidated constant protocols. */
 #include "binding_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/ui_mvvm/action_handler.hpp>
 #include <stdexcept>
 
@@ -20,6 +20,7 @@ class action_handler::impl
     std::shared_ptr<mvvm::view_model> model; ///< Mutable owner source of truth.
     std::vector<route> routes;               ///< At most 64 authored routes.
     diagnostics::services destinations;      ///< Optional profiling/log destinations.
+    bool compiled = false;                   ///< Filters passed validation.
     bool busy = false;                       ///< Reentry guard for synchronous diagnostic hooks.
     const std::thread::id owner = std::this_thread::get_id(); ///< Immutable dispatch affinity.
 };
@@ -30,15 +31,15 @@ action_handler::action_handler(std::shared_ptr<mvvm::view_model> model,
                                diagnostics::services destinations)
     : impl_(std::make_unique<impl>())
 {
-    if (!model || bindings.size() > 64)
+    if (!model || !model->valid() || bindings.size() > 64)
     {
-        throw std::invalid_argument("invalid UI MVVM action handler configuration");
+        return;
     }
 
     impl_->model = std::move(model);
     impl_->destinations = std::move(destinations);
     impl_->routes.reserve(bindings.size());
-    const diagnostics::operation_scope scope{impl_->destinations,
+    diagnostics::operation_measurement scope{impl_->destinations,
                                              {"ui.mvvm.actions.compile", "ui.cpu"}};
     for (const auto& binding : bindings)
     {
@@ -47,13 +48,27 @@ action_handler::action_handler(std::shared_ptr<mvvm::view_model> model,
             binding.input_phase > input::action_phase::cancelled ||
             ((binding.event == ui::event_kind::action) != (binding.input_action != 0)))
         {
-            throw std::invalid_argument("invalid UI MVVM action event filter");
+            scope.fail();
+            return;
         }
 
         const auto action = impl_->model->description().action(binding.action);
-        impl_->model->description().validate(action, binding.arguments);
+        if (!impl_->model->description().accepts(action, binding.arguments))
+        {
+            scope.fail();
+            return;
+        }
+
         impl_->routes.push_back({binding, action});
     }
+
+    impl_->compiled = true;
+}
+
+/// @brief Expose configuration admission independently of dispatch.
+bool action_handler::valid() const noexcept
+{
+    return impl_->compiled;
 }
 
 /// @brief Handler lifetime follows UI registration without introducing a model subscription cycle.
@@ -70,16 +85,16 @@ ui::event_response action_handler::on_event(const ui::routed_event& event, ui::c
 {
     if (impl_->owner != std::this_thread::get_id())
     {
-        throw std::logic_error("UI MVVM action handler requires its owner");
+        return {.rejected = true};
     }
 
-    if (impl_->busy)
+    if (!valid() || impl_->busy)
     {
-        throw std::logic_error("UI MVVM action handler is not reentrant");
+        return {.rejected = true};
     }
 
     const operation_guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations,
+    diagnostics::operation_measurement scope{impl_->destinations,
                                              {"ui.mvvm.action", "ui.dispatch"}};
     for (const auto& route : impl_->routes)
     {
@@ -96,7 +111,11 @@ ui::event_response action_handler::on_event(const ui::routed_event& event, ui::c
             continue;
         }
 
-        impl_->model->invoke(route.action, filter.arguments);
+        if (!impl_->model->invoke(route.action, filter.arguments))
+        {
+            scope.fail();
+            return {.rejected = true};
+        }
     }
 
     return {};

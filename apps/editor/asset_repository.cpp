@@ -1,7 +1,7 @@
 /** @file @brief Bounded catalog views and revision-stamped source preparation. */
 #include "asset_repository.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <limits>
 
 namespace atlas::editor
@@ -14,7 +14,7 @@ asset_repository::asset_repository(assets::catalog initial, std::shared_ptr<asse
 {
     if (!storage_ || current_.document().records.size() > 1024)
     {
-        throw std::invalid_argument("Asset repository requires storage and at most 1024 records");
+        return;
     }
 
     undo_.reserve(16);
@@ -40,6 +40,11 @@ const assets::catalog& asset_repository::snapshot() const noexcept
 std::vector<asset_row> asset_repository::browse(assets::asset_type type,
                                                 std::string_view query) const
 {
+    if (!valid())
+    {
+        return {};
+    }
+
     const auto folded = [](std::string text)
     {
         std::ranges::transform(text, text.begin(),
@@ -67,7 +72,11 @@ std::vector<asset_row> asset_repository::browse(assets::asset_type type,
 /// @brief Both explicit dependencies and derived-product bindings prevent dangling deletion.
 std::vector<assets::asset_ref> asset_repository::dependents(assets::asset_ref asset) const
 {
-    (void)current_.resolve(asset);
+    if (!current_.try_resolve(asset).has_value())
+    {
+        return {};
+    }
+
     std::vector<assets::asset_ref> output;
     for (const auto& item : current_.document().records)
     {
@@ -86,32 +95,34 @@ std::vector<assets::asset_ref> asset_repository::dependents(assets::asset_ref as
 }
 
 /// @brief Require a catalog-owned identity before changing its locator or importer state.
-assets::asset_record& asset_repository::record(assets::catalog_document& draft,
+assets::asset_record* asset_repository::record(assets::catalog_document& draft,
                                                assets::asset_ref ref)
 {
     const auto found = std::ranges::find(draft.records, ref, &assets::asset_record::reference);
     if (found == draft.records.end())
     {
-        throw std::invalid_argument("Unknown or incorrectly typed editor asset");
+        return nullptr;
     }
 
-    return *found;
+    return &*found;
 }
 
 /// @brief Validate names and reserve the result before any asynchronous acquisition.
-void asset_repository::begin(asset_transfer request)
+bool asset_repository::begin(asset_transfer request)
 {
-    const diagnostics::operation_scope scope{sinks_, {"editor.assets.prepare", "editor.assets"}};
-    if (pending_)
+    diagnostics::operation_measurement scope{sinks_, {"editor.assets.prepare", "editor.assets"}};
+    if (!valid() || pending_)
     {
-        throw std::logic_error("An asset preparation is already pending");
+        scope.fail();
+        return false;
     }
 
     if (request.target.root != assets::format_type(request.type) &&
         !(project_layout() && request.type == assets::asset_type::script &&
           request.target.root == "application_script"))
     {
-        throw std::invalid_argument("Asset source root must match its type");
+        scope.fail();
+        return false;
     }
 
     auto draft = current_.document();
@@ -120,26 +131,48 @@ void asset_repository::begin(asset_transfer request)
     {
         if (request.asset->type != request.type)
         {
-            throw std::invalid_argument("Relink cannot change asset type");
+            scope.fail();
+            return false;
         }
 
-        record(draft, *request.asset).source = request.target;
+        auto* found = record(draft, *request.asset);
+        if (!found)
+        {
+            scope.fail();
+            return false;
+        }
+
+        found->source = request.target;
     }
     else
     {
         if (draft.records.size() == 1024)
         {
-            throw std::length_error("Editor asset record capacity exhausted");
+            scope.fail();
+            return false;
         }
 
-        draft.records.push_back({{assets::allocate_id(draft), request.type}, request.target});
+        const auto id = assets::try_allocate_id(draft);
+        if (!id.has_value())
+        {
+            scope.fail();
+            return false;
+        }
+
+        draft.records.push_back({{*id.value_if(), request.type}, request.target});
     }
 
-    (void)assets::catalog::compile(std::move(draft), sinks_);
-    const auto target = storage_->locate(request.target);
-    if (request.copy && storage_->exists(request.target))
+    if (!assets::try_compile(std::move(draft), sinks_).has_value())
     {
-        throw std::invalid_argument("Asset destination is occupied");
+        scope.fail();
+        return false;
+    }
+
+    const auto target = storage_->locate(request.target);
+    if (target.empty() || (request.copy && storage_->exists(request.target)))
+    {
+        scope.fail();
+        return false;
     }
 
     if (!request.copy)
@@ -150,10 +183,12 @@ void asset_repository::begin(asset_transfer request)
     auto read = storage_->read(request.source, request.type);
     if (!read)
     {
-        throw std::runtime_error("Asset storage did not return an acquisition");
+        scope.fail();
+        return false;
     }
 
     pending_.emplace(pending{std::move(request), std::move(read), generation_});
+    return true;
 }
 
 /// @brief Invalidate delivery before asking storage to cancel.
@@ -161,7 +196,13 @@ void asset_repository::cancel()
 {
     if (generation_ == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("Asset publication generations exhausted");
+        if (pending_)
+        {
+            pending_->generation = 0;
+            pending_->read->cancel();
+        }
+
+        return;
     }
 
     ++generation_;
@@ -178,8 +219,13 @@ bool asset_repository::busy() const noexcept
 }
 
 /// @brief Validate complete worker output before persisting a source and its metadata.
-bool asset_repository::poll()
+bool asset_repository::poll(inspection_issue* issue)
 {
+    if (issue)
+    {
+        *issue = inspection_issue::none;
+    }
+
     if (!pending_ || !pending_->read->ready())
     {
         return false;
@@ -192,16 +238,55 @@ bool asset_repository::poll()
         return false;
     }
 
-    const diagnostics::operation_scope scope{sinks_, {"editor.assets.publish", "editor.assets"}};
+    diagnostics::operation_measurement scope{sinks_, {"editor.assets.publish", "editor.assets"}};
     auto payload = accepted.read->take();
+    if (payload.issue != inspection_issue::none)
+    {
+        if (issue)
+        {
+            *issue = payload.issue;
+        }
+
+        auto message = "Asset source acquisition failed";
+        if (payload.issue == inspection_issue::presentation_mismatch)
+        {
+            message = "UI presentation kind differs from its catalog type";
+        }
+        else if (payload.issue == inspection_issue::invalid_view_model)
+        {
+            message = "Invalid ViewModel definition";
+        }
+        else if (payload.issue == inspection_issue::invalid_localization)
+        {
+            message = "Invalid localization collection";
+        }
+
+        diagnostics::write(sinks_, diagnostics::log_level::error, "editor.assets", message);
+        scope.fail();
+        return false;
+    }
+
+    auto measured = publish_candidate(accepted, std::move(payload), issue);
+    if (!measured)
+    {
+        scope.fail();
+    }
+
+    return measured;
+}
+
+/// @brief Stage a complete source revision and roll back copied files on failure.
+bool asset_repository::publish_candidate(pending& accepted, asset_payload payload,
+                                         inspection_issue* issue)
+{
     if (!payload.bytes || payload.bytes->size() > std::size_t{16} * 1024 * 1024)
     {
-        throw std::length_error("Asset preparation exceeds the 16 MiB buffer budget");
+        return false;
     }
 
     if (payload.digest.size() != 64)
     {
-        throw std::invalid_argument("Prepared assets require a SHA-256 fingerprint");
+        return false;
     }
 
     std::ranges::sort(payload.dependencies);
@@ -210,16 +295,31 @@ bool asset_repository::poll()
     auto ref = accepted.request.asset;
     if (!ref)
     {
-        ref = assets::asset_ref{assets::allocate_id(draft), accepted.request.type};
+        const auto id = assets::try_allocate_id(draft);
+        if (!id.has_value())
+        {
+            return false;
+        }
+
+        ref = assets::asset_ref{*id.value_if(), accepted.request.type};
         draft.records.push_back({*ref, accepted.request.target});
     }
     else
     {
-        const auto& previous = record(draft, *ref);
+        const auto* found = record(draft, *ref);
+        if (!found)
+        {
+            return false;
+        }
+
+        const auto& previous = *found;
         if (previous.source_hash != payload.digest || previous.byte_size != payload.bytes->size() ||
             previous.dependencies != payload.dependencies)
         {
-            invalidate(draft, *ref);
+            if (!invalidate(draft, *ref))
+            {
+                return false;
+            }
         }
         else if (!accepted.request.copy && previous.source == accepted.request.target)
         {
@@ -229,39 +329,54 @@ bool asset_repository::poll()
 
     if (accepted.request.validate_candidate)
     {
-        accepted.request.validate_candidate(*payload.bytes);
-        accepted.read->verify_source();
+        if (!accepted.request.validate_candidate(*payload.bytes))
+        {
+            if (issue)
+            {
+                *issue = inspection_issue::invalid_shader;
+            }
+
+            return false;
+        }
+
+        if (!accepted.read->verify_source())
+        {
+            return false;
+        }
     }
 
-    auto& item = record(draft, *ref);
+    auto* found = record(draft, *ref);
+    if (!found)
+    {
+        return false;
+    }
+
+    auto& item = *found;
     item.source = accepted.request.target;
     item.byte_size = payload.bytes->size();
     item.source_hash = std::move(payload.digest);
     item.dependencies = std::move(payload.dependencies);
-    const auto validated = assets::catalog::compile(draft, sinks_);
-    (void)validated;
-    bool created = false;
-    try
+    if (!assets::try_compile(draft, sinks_).has_value())
     {
-        if (accepted.request.copy)
-        {
-            storage_->create(item.source, *payload.bytes);
-            created = true;
-        }
-
-        commit(std::move(draft));
-    }
-    catch (...)
-    {
-        const auto failure = std::current_exception();
-        if (created)
-        {
-            storage_->rollback(accepted.request.target);
-        }
-
-        std::rethrow_exception(failure);
+        return false;
     }
 
-    return true;
+    if (accepted.request.copy && !storage_->create(item.source, *payload.bytes))
+    {
+        return false;
+    }
+
+    if (commit(std::move(draft)))
+    {
+        return true;
+    }
+
+    if (accepted.request.copy && !storage_->rollback(accepted.request.target))
+    {
+        diagnostics::write(sinks_, diagnostics::log_level::error, "editor.assets",
+                           "Failed to remove staged source");
+    }
+
+    return false;
 }
 } // namespace atlas::editor

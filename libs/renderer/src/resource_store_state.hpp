@@ -1,8 +1,9 @@
 /** @file @brief Fixed-capacity generational registries and lifetime accounting. */
 #pragma once
 #include "resource_backend.hpp"
+#include "surface_backend.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <limits>
 #include <type_traits>
 
@@ -64,10 +65,11 @@ class resource_store::impl
   public:
     /// @brief Reserve fixed registry capacity and retain the selected device, allocator and
     /// diagnostics.
-    impl(std::shared_ptr<detail::device_backend> graphics, resource_limits budgets,
+    impl(std::shared_ptr<detail::device_backend> graphics,
+         std::shared_ptr<detail::resource_backend> selected, resource_limits budgets,
          diagnostics::services output)
-        : device(std::move(graphics)), backend(detail::make_resource_backend(device, budgets)),
-          limits(budgets), destinations(std::move(output)), entries(backend->memory()),
+        : device(std::move(graphics)), backend(std::move(selected)), limits(budgets),
+          destinations(std::move(output)), entries(backend->memory()),
           descriptors(backend->memory())
     {
         entries.resize(limits.max_resources);
@@ -76,63 +78,28 @@ class resource_store::impl
 
     ~impl()
     {
-        const diagnostics::operation_scope scope{destinations,
+        diagnostics::operation_measurement scope{destinations,
                                                  {"resource_store.shutdown", "renderer.cpu_wait"}};
         backend->drain();
         diagnostics::write(destinations, diagnostics::log_level::info, "renderer.resources",
                            "GPU resource store drained");
     } ///< Drain before member destruction releases any allocation.
 
-    /// @brief Reject foreign threads and callbacks reentering a resolved submission.
-    void check_access() const
+    /// @brief Test thread ownership before inspecting mutable transaction state.
+    result<void, resource_errc> access() const noexcept
     {
-        device->check_owner();
+        using status = result<void, resource_errc>; ///< Coordinator operation status.
+        if (!device->owns_thread())
+        {
+            return status::failure(resource_errc::wrong_thread);
+        }
+
         if (submitting)
         {
-            throw std::logic_error("GPU resource store is recording a submission");
-        }
-    }
-
-    /// @brief Resolve a live allocation on the coordinator.
-    template <class Tag> resource_entry& get(resource_handle<Tag> handle) const
-    {
-        check_access();
-        auto* entry = live_slot(entries, identity, handle);
-        if (!entry)
-        {
-            reject_handle(handle.owner == identity && handle.index < entries.size());
+            return status::failure(resource_errc::recording);
         }
 
-        return *entry;
-    }
-
-    /// @brief Preserve the distinction between invalid identities and retired slots.
-    [[noreturn]] static void reject_handle(bool known_slot = false)
-    {
-        if (!known_slot)
-        {
-            throw std::invalid_argument("foreign or invalid resource handle");
-        }
-
-        throw std::invalid_argument("stale or mismatched resource handle");
-    }
-
-    /// @brief Resolve a live descriptor on the coordinator.
-    descriptor_entry& get(descriptor_handle handle) const
-    {
-        check_access();
-        auto* entry = live_slot(descriptors, identity, handle);
-        if (!entry)
-        {
-            if (handle.owner != identity || handle.index >= descriptors.size())
-            {
-                throw std::invalid_argument("foreign descriptor handle");
-            }
-
-            throw std::invalid_argument("stale descriptor handle");
-        }
-
-        return *entry;
+        return status::success();
     }
 
     /// @brief Check provenance before observing any device progress.
@@ -143,132 +110,45 @@ class resource_store::impl
                 value.value <= backend->issued());
     }
 
-    /// @brief Accept only empty or already-issued completion values from this device.
-    std::uint64_t token(completion_token value) const
-    {
-        check_access();
-        if (!accepts(value))
-        {
-            throw std::invalid_argument("foreign or unissued GPU completion token");
-        }
+    /// @brief Preflight all payloads before one native submission.
+    resource_result<completion_token> upload(std::span<const resource_upload> requests,
+                                             std::stop_token cancellation);
 
-        return value.value;
+    /// @brief Reserve a shader descriptor for an already validated parent.
+    resource_result<descriptor_handle> allocate_view(resource_entry& parent,
+                                                     std::uint32_t texture_index);
+
+    /// @brief Allocate native storage only after verifying both registry and byte capacity.
+    template <class Tag, class Description>
+    resource_result<resource_handle<Tag>> allocate(Description description);
+
+    /// @brief Reject unknown state values before testing a resource role.
+    static bool supported(resource_state target) noexcept
+    {
+        return target == resource_state::copy_source ||
+               target == resource_state::copy_destination ||
+               target == resource_state::shader_read || target == resource_state::render_target ||
+               target == resource_state::depth_write;
     }
 
-    /// @brief Allocate only after slot and aligned-byte admission checks have succeeded.
-    template <class Tag, class Description> resource_handle<Tag> create(Description description)
+    /// @brief Buffers and sampled, color and depth textures have distinct state sets.
+    static bool compatible(const resource_entry& entry, resource_state target) noexcept
     {
-        check_access();
-        description.validate();
-        const diagnostics::operation_scope scope{destinations, {"resource.create", "renderer.cpu"}};
-        const auto found =
-            std::find_if(entries.begin(), entries.end(),
-                         [](const auto& entry)
-                         {
-                             return !entry.allocation &&
-                                    entry.generation != std::numeric_limits<std::uint64_t>::max();
-                         });
-        if (found == entries.end())
+        switch (target)
         {
-            throw std::overflow_error("GPU resource slots exhausted; collect retired work");
+            case resource_state::render_target:
+                return entry.texture && entry.description.role == texture_role::color_target;
+            case resource_state::depth_write:
+                return entry.texture && entry.description.role == texture_role::depth_target;
+            case resource_state::shader_read:
+                return !entry.texture || entry.description.role != texture_role::depth_target;
+            default:
+                return true;
         }
-
-        const auto charge = backend->requirements(description);
-        if (charge > limits.max_allocation_bytes - allocation_bytes)
-        {
-            throw std::length_error("GPU allocation budget exhausted");
-        }
-
-        auto allocation = backend->create(description);
-        found->allocation = std::move(allocation);
-        found->charge = charge;
-        if constexpr (std::is_same_v<Tag, texture_tag>)
-        {
-            found->payload = description.payload_size();
-            found->texture = true;
-            found->description = description;
-        }
-        else
-        {
-            found->payload = description.size;
-            found->texture = false;
-        }
-
-        found->live = true;
-        found->initialized = false;
-        found->last_use = 0;
-        found->views = 0;
-        found->state = resource_state::copy_destination;
-        allocation_bytes += charge;
-        return {identity, static_cast<std::uint32_t>(found - entries.begin()), found->generation};
     }
 
-    /// @brief Schedule an explicit native state change and extend the resource lifetime.
-    template <class Tag>
-    completion_token transition(resource_handle<Tag> handle, resource_state target)
-    {
-        auto& entry = get(handle);
-        if (target != resource_state::copy_source && target != resource_state::copy_destination &&
-            target != resource_state::shader_read && target != resource_state::render_target &&
-            target != resource_state::depth_write)
-        {
-            throw std::invalid_argument("unsupported resource state");
-        }
-
-        if ((!entry.texture &&
-             (target == resource_state::render_target || target == resource_state::depth_write)) ||
-            (entry.texture && ((target == resource_state::render_target &&
-                                entry.description.role != texture_role::color_target) ||
-                               (target == resource_state::depth_write &&
-                                entry.description.role != texture_role::depth_target) ||
-                               (target == resource_state::shader_read &&
-                                entry.description.role == texture_role::depth_target))))
-        {
-            throw std::invalid_argument("resource state is incompatible with its allocation role");
-        }
-
-        const diagnostics::operation_scope scope{destinations,
-                                                 {"resource.transition", "renderer.cpu"}};
-        const auto fence = backend->transition(entry.allocation, entry.state, target);
-        entry.last_use = fence;
-        entry.state = target;
-        return {device->identity, fence};
-    }
-
-    /// @brief Extend the protecting queue value without changing the resource identity.
-    template <class Tag> void mark(resource_handle<Tag> handle, completion_token after)
-    {
-        auto& entry = get(handle);
-        entry.last_use = std::max(entry.last_use, token(after));
-    }
-
-    /// @brief Invalidate the public identity immediately while retaining storage through GPU
-    /// completion.
-    template <class Tag> void release(resource_handle<Tag> handle, completion_token after)
-    {
-        mark(handle, after);
-        get(handle).live = false;
-    }
-
-    /// @brief Copy initialized GPU data to CPU bytes and restore the scheduled resource state.
-    template <class Tag>
-    std::vector<std::byte> readback(resource_handle<Tag> handle, std::uint16_t mip = 0)
-    {
-        auto& entry = get(handle);
-        if (mip >= entry.description.mip_levels)
-        {
-            throw std::invalid_argument("readback mip exceeds the allocated texture chain");
-        }
-
-        if (!entry.initialized)
-        {
-            throw std::logic_error("resource must be fully initialized before readback");
-        }
-
-        const diagnostics::operation_scope scope{destinations,
-                                                 {"resource.readback", "renderer.cpu_wait"}};
-        return backend->readback(entry.allocation, entry.state, mip);
-    }
+    /// @brief Reclaim completed transfers and retired slots under checked coordinator access.
+    collection_result collect(completion_token token);
 
     bool submitting = false; ///< Coordinator-only transaction guard across joined recording.
     std::shared_ptr<detail::device_backend> device;    ///< Pins queue provenance and native owner.

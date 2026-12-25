@@ -33,19 +33,8 @@ bool alignment(layout_alignment value)
 }
 } // namespace
 
-/// @brief Logical results use doubles during accumulation, with checked conversion at boundaries.
-float layout_float(double value)
-{
-    if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max())
-    {
-        throw std::overflow_error("UI layout arithmetic exceeded finite float geometry");
-    }
-
-    return static_cast<float>(value);
-}
-
 /// @brief Validation precedes live state mutation.
-void validate_style(const layout_style& value)
+bool validate_style(const layout_style& value)
 {
     if (!nonnegative(value.intrinsic.width) || !nonnegative(value.intrinsic.height) ||
         !insets(value.padding) || !insets(value.margin) ||
@@ -53,19 +42,23 @@ void validate_style(const layout_style& value)
         !bound(value.constraints.minimum.height, value.constraints.maximum.height) ||
         !alignment(value.horizontal) || !alignment(value.vertical))
     {
-        throw std::invalid_argument("invalid UI layout style or constraints");
+        return false;
     }
+
+    return true;
 }
 
 /// @brief The root's right/bottom coordinates must be representable too.
-void validate_viewport(layout_rect value)
+bool validate_viewport(layout_rect value)
 {
     if (!std::isfinite(value.x) || !std::isfinite(value.y) || !nonnegative(value.width) ||
         !nonnegative(value.height) ||
         std::abs(static_cast<double>(value.x) + value.width) > std::numeric_limits<float>::max() ||
         std::abs(static_cast<double>(value.y) + value.height) > std::numeric_limits<float>::max())
     {
-        throw std::invalid_argument("invalid finite UI viewport");
+        return false;
     }
+
+    return true;
 }
 } // namespace atlas::ui::detail

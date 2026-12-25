@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_ui_text_tests atlas_tests.cpp)
 target_link_libraries(atlas_ui_text_tests PRIVATE atlas::ui_text GTest::gtest_main)
 if(ATLAS_BUILD_WINDOWS_INTEGRATION)

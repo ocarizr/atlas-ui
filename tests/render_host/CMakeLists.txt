@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_render_host_tests handoff_tests.cpp)
 target_sources(atlas_render_host_tests PRIVATE failure_tests.cpp)
 target_link_libraries(atlas_render_host_tests PRIVATE atlas::render_host GTest::gtest_main)

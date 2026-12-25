@@ -8,6 +8,7 @@ namespace atlas::ui_content::detail
 struct generation_candidate
 {
     std::size_t id;               ///< Session-local host index.
+    bool rejected{};              ///< No staged work can be published after an admission failure.
     generation_host& host;        ///< Destination after all staging succeeds.
     mvvm::collection_view source; ///< Complete next collection capture.
     std::pmr::vector<std::shared_ptr<detail::generation_entry>>
@@ -34,7 +35,7 @@ struct generation_candidate
 /// @brief Resolve exact logical count independently of geometric host policy.
 std::size_t generation_count(const generation_host& host, const mvvm::collection_view& source);
 /// @brief Prepare bounded realization and authoritative extents without editing the live tree.
-void prepare_generation_window(generation_candidate& candidate, const ui::element_tree& tree,
+bool prepare_generation_window(generation_candidate& candidate, const ui::element_tree& tree,
                                const generation_limits& limits,
                                const std::shared_ptr<std::pmr::memory_resource>& memory);
 /// @brief Admit one viewport navigation binding and exact geometry inside the shared transaction.

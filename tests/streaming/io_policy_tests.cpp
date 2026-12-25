@@ -14,7 +14,7 @@ TEST(io_policy_tests, rejects_zero_io_concurrency)
     jobs::job_system jobs{1};
     streamer_limits limits;
     limits.max_io_requests = 0;
-    EXPECT_THROW((asset_streamer{jobs, {}, limits}), std::invalid_argument);
+    EXPECT_FALSE((asset_streamer{jobs, {}, limits}).valid());
 }
 
 /// @brief Accepted file reads drain exactly once without exceeding the configured I/O cap.

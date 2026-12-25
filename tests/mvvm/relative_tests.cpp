@@ -39,7 +39,7 @@ TEST_P(integer_overflow, RejectsAtCommitBoundary)
     const auto xp = schema.field("xp");
     model.begin_frame(1);
     model.add_integer(xp, delta);
-    EXPECT_THROW(model.flush(), std::overflow_error);
+    EXPECT_FALSE(model.flush());
     EXPECT_EQ(model.integer(xp), initial);
     EXPECT_TRUE(model.inspect().failed);
 }
@@ -67,12 +67,12 @@ TEST(mvvm_relative, PreservesNumberDeltasAndRejectsNonfiniteResults)
     model.add_number(number, 0.25);
     model.add_number(number, 0.25);
     model.flush();
-    EXPECT_DOUBLE_EQ(model.number(number), 1);
-    EXPECT_THROW(model.add_integer(number, 1), std::invalid_argument);
+    EXPECT_EQ(model.number(number), 1);
+    EXPECT_FALSE(model.add_integer(number, 1));
     model.set(number, std::numeric_limits<double>::max());
     model.flush();
     model.add_number(number, std::numeric_limits<double>::max());
-    EXPECT_THROW(model.flush(), std::overflow_error);
-    EXPECT_DOUBLE_EQ(model.number(number), std::numeric_limits<double>::max());
+    EXPECT_FALSE(model.flush());
+    EXPECT_EQ(model.number(number), std::numeric_limits<double>::max());
 }
 } // namespace atlas::mvvm::tests

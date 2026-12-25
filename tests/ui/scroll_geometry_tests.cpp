@@ -73,9 +73,11 @@ TEST_F(scroll_fixture, EmptyShortAndZeroViewportHaveFiniteRanges)
 TEST_F(scroll_fixture, RejectsInvalidOffsetsAndMultipleContentsAtomically)
 {
     const auto before = tree.snapshot();
-    EXPECT_THROW(offset({0, std::numeric_limits<float>::infinity()}), std::invalid_argument);
-    EXPECT_THROW(offset({std::numeric_limits<float>::quiet_NaN(), 0}), std::invalid_argument);
-    EXPECT_THROW(tree.create(viewport), std::invalid_argument);
+    EXPECT_EQ(offset({0, std::numeric_limits<float>::infinity()}).code,
+              frame_errc::invalid_request);
+    EXPECT_EQ(offset({std::numeric_limits<float>::quiet_NaN(), 0}).code,
+              frame_errc::invalid_request);
+    EXPECT_EQ(tree.create(viewport), element_handle{});
     EXPECT_EQ(tree.snapshot().revision(), before.revision());
     EXPECT_EQ(tree.size(), 2U);
 }

@@ -17,11 +17,17 @@ class incremental_cook
     incremental_cook(const assets::catalog& catalog, const streaming::storage_mount& captured,
                      const std::filesystem::path& previous);
 
+    /// @brief Input fingerprints must be complete before publishing a reuse index.
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return inputs_.size() == records_.size();
+    }
+
     /// @brief Return verified prepared bytes within the caller's remaining budget.
     [[nodiscard]] std::optional<asset_bundles::buffer> reuse(assets::asset_ref ref,
                                                              std::size_t limit);
     /// @brief Index a freshly cooked payload for the next generation.
-    void remember(assets::asset_ref ref, std::span<const std::byte> bytes);
+    [[nodiscard]] bool remember(assets::asset_ref ref, std::span<const std::byte> bytes);
 
     /// @brief Return the deterministic index in catalog order.
     [[nodiscard]] const std::string& index_text() const noexcept
@@ -44,7 +50,7 @@ class incremental_cook
     };
 
     /// @brief Serialize one verified entry using its current source identity.
-    void append(std::size_t index, std::string_view payload);
+    [[nodiscard]] bool append(std::size_t index, std::string_view payload);
 
     const std::vector<assets::asset_record>& records_;               ///< Stable catalog order.
     std::vector<std::string> inputs_;                                ///< Transitive input keys.

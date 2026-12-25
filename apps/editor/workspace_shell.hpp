@@ -2,6 +2,7 @@
 #pragma once
 #include "panels.hpp"
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace atlas::editor
@@ -110,7 +111,8 @@ struct workspace_regions
 [[nodiscard]] workspace_regions arrange_workspace(ui::layout_rect surface,
                                                   const dock_preferences& preferences);
 /// @brief Validate the complete YAML document before returning a preference candidate.
-[[nodiscard]] workspace_preferences parse_workspace_preferences(std::string_view bytes);
+[[nodiscard]] std::optional<workspace_preferences>
+parse_workspace_preferences(std::string_view bytes);
 /// @brief Serialize a complete validated preference candidate.
 [[nodiscard]] std::string write_workspace_preferences(const workspace_preferences& preferences);
 } // namespace atlas::editor

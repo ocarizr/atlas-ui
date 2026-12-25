@@ -12,10 +12,23 @@ namespace atlas::editor::tests
 TEST_F(native_assets_test, MaterialAssignedToImageExposesAndAnimatesInspectorSlot)
 {
     auto repository = open_asset_repository(root, workers, {});
-    const auto shader = create_material_shader(*repository, {"shader", "image.hlsl"});
+    const auto shader_result = create_material_shader(*repository, {"shader", "image.hlsl"});
+    if (!shader_result)
+    {
+        FAIL() << "Expected shader result";
+    }
+
+    const auto& shader = *shader_result;
     ui_content::material_edit authored{.kind = ui::material_kind::shape, .shader = shader};
     authored.parameters.push_back({ui::property::material_union, 0.25F});
-    const auto material = save_material_asset(*repository, {"material", "image.xml"}, authored, {});
+    const auto material_result =
+        save_material_asset(*repository, {"material", "image.xml"}, authored, {});
+    if (!material_result)
+    {
+        FAIL() << "Expected material result";
+    }
+
+    const auto& material = *material_result;
     auto mount = mount_editor_assets(*repository, root, workers, {});
     document_session session{new_document(), {*mount}, mount};
     ASSERT_TRUE(session.insert_element(element_type::visual, session.selected()));
@@ -90,8 +103,14 @@ TEST_F(native_assets_test, SampledMaterialBindsImageAndAnimatesUvScale)
     ASSERT_TRUE(finish(*repository));
     const auto texture = repository->snapshot().document().records.front().reference;
     const ui_content::material_edit authored{.texture = texture};
-    const auto material =
+    const auto material_result =
         save_material_asset(*repository, {"material", "sampled.xml"}, authored, {});
+    if (!material_result)
+    {
+        FAIL() << "Expected material result";
+    }
+
+    const auto& material = *material_result;
     auto mount = mount_editor_assets(*repository, root, workers, {});
     document_session session{new_document(), {*mount}, mount};
     ASSERT_TRUE(session.insert_element(element_type::visual, session.selected()));
@@ -145,7 +164,13 @@ TEST_F(native_assets_test, SampledMaterialBindsImageAndAnimatesUvScale)
 TEST_F(native_assets_test, CreatesAndEditsSharedMaterialThroughContentBrowser)
 {
     auto repository = open_asset_repository(root, workers, {});
-    const auto shader = create_material_shader(*repository, {"shader", "panel.hlsl"});
+    const auto shader_result = create_material_shader(*repository, {"shader", "panel.hlsl"});
+    if (!shader_result)
+    {
+        FAIL() << "Expected shader result";
+    }
+
+    const auto& shader = *shader_result;
     asset_panel panel{*repository, root};
     const auto run = [&](control_kind kind, std::string target)
     {
@@ -183,7 +208,13 @@ TEST_F(native_assets_test, CreatesAndEditsSharedMaterialThroughContentBrowser)
         return ui_content::parse_material_edit_xml(
             {read_registered_source(*repository, material, workers, {})});
     };
-    EXPECT_TRUE(load().parameters.empty());
+    const auto initial_values = load();
+    if (!initial_values)
+    {
+        FAIL() << "Expected a readable material edit";
+    }
+
+    EXPECT_TRUE(initial_values->parameters.empty());
 
     run(control_kind::assets_content,
         "material/field/" + std::to_string(static_cast<unsigned>(ui::property::material_alpha)));
@@ -195,12 +226,24 @@ TEST_F(native_assets_test, CreatesAndEditsSharedMaterialThroughContentBrowser)
 
     run(control_kind::assets_content, "material/apply-value");
     run(control_kind::assets_content, "material/save");
-    const auto changed = load();
+    const auto changed_result = load();
+    if (!changed_result)
+    {
+        FAIL() << "Expected changed result";
+    }
+
+    const auto& changed = *changed_result;
     ASSERT_EQ(changed.parameters.size(), 1U);
     EXPECT_FLOAT_EQ(changed.parameters.front().value, 0.5F);
     run(control_kind::assets_content, "material/undo");
     run(control_kind::assets_content, "material/save");
-    EXPECT_TRUE(load().parameters.empty());
+    const auto restored_values = load();
+    if (!restored_values)
+    {
+        FAIL() << "Expected a readable material edit";
+    }
+
+    EXPECT_TRUE(restored_values->parameters.empty());
     EXPECT_GT(repository->snapshot().resolve(ref).revision, 1U);
 }
 
@@ -208,7 +251,13 @@ TEST_F(native_assets_test, CreatesAndEditsSharedMaterialThroughContentBrowser)
 TEST_F(native_assets_test, MigratesMaterialAssignmentsOnlyAfterShaderConfirmation)
 {
     auto repository = open_asset_repository(root, workers, {});
-    const auto shape = create_material_shader(*repository, {"shader", "shape.hlsl"});
+    const auto shape_result = create_material_shader(*repository, {"shader", "shape.hlsl"});
+    if (!shape_result)
+    {
+        FAIL() << "Expected shape result";
+    }
+
+    const auto& shape = *shape_result;
     const auto sampled_path = files.path().parent_path() / "sampled.hlsl";
     write_editor_source(sampled_path, R"(
 cbuffer material : register(b1) { float4 uv_transform; };
@@ -226,7 +275,14 @@ float4 atlas_material(float4 color, float2 uv)
     ui_content::material_edit initial{.kind = ui::material_kind::shape, .shader = shape};
     initial.parameters = {{ui::property::material_union, 0.25F},
                           {ui::property::material_red, 0.5F}};
-    const auto asset = save_material_asset(*repository, {"material", "replace.xml"}, initial, {});
+    const auto asset_result =
+        save_material_asset(*repository, {"material", "replace.xml"}, initial, {});
+    if (!asset_result)
+    {
+        FAIL() << "Expected asset result";
+    }
+
+    const auto& asset = *asset_result;
     asset_panel panel{*repository, root};
     ASSERT_TRUE(panel.execute({control_kind::assets_select, assets::format_id(asset.id)}, nullptr,
                               workers, {}));
@@ -244,10 +300,22 @@ float4 atlas_material(float4 color, float2 uv)
 
     command("material/shader");
     command("material/pick/" + assets::format_id(sampled.id));
-    EXPECT_EQ(load().shader, shape);
+    const auto before_replace = load();
+    if (!before_replace)
+    {
+        FAIL() << "Expected a readable material edit";
+    }
+
+    EXPECT_EQ(before_replace->shader, shape);
     command("material/replace");
     command("material/save");
-    const auto draft = load();
+    const auto draft_result = load();
+    if (!draft_result)
+    {
+        FAIL() << "Expected draft result";
+    }
+
+    const auto& draft = *draft_result;
     EXPECT_EQ(draft.shader, sampled);
     EXPECT_FALSE(draft.texture);
     ASSERT_EQ(draft.parameters.size(), 1U);
@@ -255,21 +323,27 @@ float4 atlas_material(float4 color, float2 uv)
     EXPECT_FLOAT_EQ(draft.parameters.front().value, 0.5F);
     command("material/undo");
     command("material/save");
-    EXPECT_EQ(load().shader, shape);
-    EXPECT_EQ(load().parameters.size(), 2U);
+    const auto restored_edit = load();
+    if (!restored_edit)
+    {
+        FAIL() << "Expected a readable material edit";
+    }
+
+    EXPECT_EQ(restored_edit->shader, shape);
+    EXPECT_EQ(restored_edit->parameters.size(), 2U);
 }
 
 /// @brief The created Lua table attaches to the widget while a visual child remains selected.
 TEST_F(native_assets_test, CreatesWidgetOwnedLuaSourceWithVisualChildSelected)
 {
     auto repository = open_asset_repository(root, workers, {});
-    const auto model = save_view_model_asset(
-        *repository, "hud.xml",
-        mvvm_content::write_xml({"hud", {{"label", std::string{"Initial"}}}, {}, {{"changed"}}}),
-        {});
+    const auto xml = mvvm_content::try_write_xml(
+        {"hud", {{"label", std::string{"Initial"}}}, {}, {{"changed"}}});
+    ASSERT_NE(xml.value_if(), nullptr);
+    const auto model = save_view_model_asset(*repository, "hud.xml", *xml.value_if(), {});
     auto mount = mount_editor_assets(*repository, root, workers, {});
     document_session widget{new_document(), {*mount}, mount};
-    ASSERT_TRUE(widget.attach_model({"hud", model}, mount));
+    ASSERT_TRUE(widget.attach_model({"hud", *model}, mount));
     ASSERT_TRUE(widget.insert_element(element_type::visual, widget.selected()));
     const auto child = std::string{widget.selected()};
     asset_panel panel{*repository, root};
@@ -277,7 +351,8 @@ TEST_F(native_assets_test, CreatesWidgetOwnedLuaSourceWithVisualChildSelected)
     EXPECT_EQ(path, "widgets/hud.lua");
     EXPECT_EQ(repository->browse(assets::asset_type::script).size(), 0U);
 
-    panel.create_widget_script(widget, path, "hud", workers, {});
+    EXPECT_FALSE(panel.create_widget_script(widget, path, "missing", workers, {}));
+    ASSERT_TRUE(panel.create_widget_script(widget, path, "hud", workers, {}));
     const auto& behavior = widget.document().script;
     if (!behavior)
     {
@@ -339,8 +414,10 @@ TEST_F(native_assets_test, ContentDockCreatesCompilableShaderInCurrentFolder)
     EXPECT_EQ(record.reference.type, assets::asset_type::shader);
     EXPECT_EQ(record.source, (assets::source_locator{"shader", "buttons/button_glow.hlsl"}));
     const auto source = read_editor_source(destination, workers, {});
-    EXPECT_FALSE(
-        ui_renderer::reflect_material_parameters({1, ui::material_kind::shape, source}).empty());
+    const auto parameters =
+        ui_renderer::reflect_material_parameters({1, ui::material_kind::shape, source});
+    ASSERT_NE(parameters.value_if(), nullptr);
+    EXPECT_FALSE(parameters.value_if()->empty());
 
     ASSERT_NO_FATAL_FAILURE(click("+"));
     ASSERT_NO_FATAL_FAILURE(click("Create shader"));
@@ -352,8 +429,13 @@ TEST_F(native_assets_test, ContentDockCreatesCompilableShaderInCurrentFolder)
     renderer::device graphics{{renderer::adapter_preference::software}};
     renderer::resource_store resources{graphics};
     renderer::pass_renderer passes{resources};
-    ui_renderer::paint_renderer painter{resources, passes};
-    const auto target = resources.create_texture({16, 16, renderer::texture_role::color_target});
+    auto rendering = ui_renderer::paint_renderer::create(resources, passes);
+    ASSERT_NE(rendering.value_if(), nullptr);
+    auto& painter = **rendering.value_if();
+    const auto target_result =
+        resources.try_create_texture({16, 16, renderer::texture_role::color_target});
+    ASSERT_TRUE(target_result.has_value());
+    const auto target = *target_result.value_if();
     ui::paint_quad quad;
     quad.bounds = quad.clip = {0, 0, 16, 16};
     constexpr std::array<ui::layout_point, 6> uv{{{0, 0}, {1, 0}, {0, 1}, {0, 1}, {1, 0}, {1, 1}}};
@@ -362,10 +444,15 @@ TEST_F(native_assets_test, ContentDockCreatesCompilableShaderInCurrentFolder)
         quad.vertices.at(i) = {{uv.at(i).x * 16, uv.at(i).y * 16}, uv.at(i), {1, 1, 1, 1}};
     }
 
-    painter.register_shader({1, ui::material_kind::shape, source});
+    ASSERT_TRUE(painter.register_shader({1, ui::material_kind::shape, source}).has_value());
     quad.material = ui::material_style{.kind = ui::material_kind::shape, .shader = 1};
-    resources.wait(painter.submit_quads({quad.bounds, std::span{&quad, 1}}, target, {16, 16}));
-    const auto pixels = resources.readback(target);
+    const auto submitted =
+        painter.submit_quads({quad.bounds, std::span{&quad, 1}}, target, {16, 16});
+    ASSERT_NE(submitted.value_if(), nullptr);
+    ASSERT_TRUE(resources.try_wait(*submitted.value_if()).has_value());
+    const auto pixels_result = resources.try_readback(target);
+    ASSERT_TRUE(pixels_result.has_value());
+    const auto& pixels = *pixels_result.value_if();
     const auto left = (8U * 16 + 2) * 4;
     const auto right = (8U * 16 + 13) * 4;
     EXPECT_LT(pixels.at(left), pixels.at(right));
@@ -381,14 +468,28 @@ TEST_F(native_assets_test, OpensMovedShaderInItsProjectCodeWorkspace)
     const auto workspace = project_root / "project.code-workspace";
     write_editor_source(descriptor, "version: 1\n");
     write_editor_source(workspace, "{\"folders\":[{\"path\":\".\"}]}");
-    const auto project = application::load_project_descriptor(descriptor);
+    const auto project_result = application::load_project_descriptor(descriptor);
+    if (!project_result)
+    {
+        FAIL() << "Expected project result";
+    }
+
+    const auto& project = *project_result;
     auto repository = open_asset_repository(project, workers, {});
-    const auto shader = create_material_shader(*repository, {"shader", "old.hlsl"});
-    const auto previous = project.source_root("shader") / "old.hlsl";
+    const auto shader_result = create_material_shader(*repository, {"shader", "old.hlsl"});
+    if (!shader_result)
+    {
+        FAIL() << "Expected shader result";
+    }
+
+    const auto& shader = *shader_result;
+    ASSERT_TRUE(project.source_root("shader"));
+    const auto previous = *project.source_root("shader") / "old.hlsl";
     repository->begin({previous, {"shader", "moved.hlsl"}, shader.type, shader});
     ASSERT_TRUE(finish(*repository));
 
-    const auto moved = project.source_root("shader") / "moved.hlsl";
+    ASSERT_TRUE(project.source_root("shader"));
+    const auto moved = *project.source_root("shader") / "moved.hlsl";
     std::vector<std::filesystem::path> arguments;
     // Windows can expand an 8.3 alias when resolving the project directory.
     const auto expect_code_arguments = [&]
@@ -400,6 +501,7 @@ TEST_F(native_assets_test, OpensMovedShaderInItsProjectCodeWorkspace)
     asset_panel panel{*repository, project_root, [&](std::span<const std::filesystem::path> paths)
                       {
                           arguments.assign(paths.begin(), paths.end());
+                          return true;
                       }};
     ASSERT_TRUE(panel.execute({control_kind::assets_open, assets::format_id(shader.id)}, nullptr,
                               workers, {}));
@@ -412,9 +514,8 @@ TEST_F(native_assets_test, OpensMovedShaderInItsProjectCodeWorkspace)
     ASSERT_NO_FATAL_FAILURE(expect_code_arguments());
     arguments.clear();
     ASSERT_TRUE(std::filesystem::remove(moved));
-    EXPECT_THROW(panel.execute({control_kind::assets_open, assets::format_id(shader.id)}, nullptr,
-                               workers, {}),
-                 std::invalid_argument);
+    EXPECT_FALSE(panel.execute({control_kind::assets_open, assets::format_id(shader.id)}, nullptr,
+                               workers, {}));
     EXPECT_TRUE(arguments.empty());
 }
 
@@ -423,10 +524,22 @@ TEST_F(native_assets_test, ShaderRefreshOnlyPublishesCompilableChanges)
 {
     auto repository = open_asset_repository(root, workers, {});
     const assets::source_locator locator{"shader", "panel.hlsl"};
-    const auto shader = create_material_shader(*repository, locator);
-    const auto material =
+    const auto shader_result = create_material_shader(*repository, locator);
+    if (!shader_result)
+    {
+        FAIL() << "Expected shader result";
+    }
+
+    const auto& shader = *shader_result;
+    const auto material_result =
         save_material_asset(*repository, {"material", "panel.xml"},
                             {.kind = ui::material_kind::shape, .shader = shader}, {});
+    if (!material_result)
+    {
+        FAIL() << "Expected material result";
+    }
+
+    const auto& material = *material_result;
     const auto path = repository->locate(locator);
     const auto original = read_editor_source(path, workers, {});
     const auto initial = repository->snapshot();

@@ -61,6 +61,7 @@ std::string member_name(std::uint64_t member);
 std::uint64_t bundle_check(std::span<const std::uint8_t> bytes,
                            std::uint64_t state = 14695981039346656037ULL) noexcept;
 /// @brief Acquire the manifest and headers through the existing exact file reader.
-bundle_package load_bundle_package(jobs::job_system& jobs, const bundle_mount& mount,
-                                   streamer_limits limits, const diagnostics::services& sinks);
+std::optional<bundle_package> load_bundle_package(std::string_view& error, jobs::job_system& jobs,
+                                                  const bundle_mount& mount, streamer_limits limits,
+                                                  const diagnostics::services& sinks);
 } // namespace atlas::streaming::detail

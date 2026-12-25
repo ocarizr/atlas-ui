@@ -4,20 +4,26 @@
 namespace atlas::ui
 {
 /// @brief Bound candidate and policy work for this domain frame.
-void drag_drop_session::impl::visit()
+bool drag_drop_session::impl::visit()
 {
     if (queries == limits.max_queries)
     {
-        throw std::overflow_error("drag query budget exhausted");
+        reject(frame_errc::capacity_exceeded);
+        return false;
     }
 
     ++queries;
+    return true;
 }
 
 /// @brief Intersect typed capabilities before asking a pure dynamic destination policy.
 drag_operation drag_drop_session::impl::negotiate(const endpoint& candidate)
 {
-    visit();
+    if (!visit())
+    {
+        return drag_operation::none;
+    }
+
     const auto* options = target_options(candidate);
     if (!valid(candidate) || !options || candidate.target == source.target ||
         std::find(options->types.begin(), options->types.end(), payload.type()) ==
@@ -48,23 +54,13 @@ drag_operation drag_drop_session::impl::negotiate(const endpoint& candidate)
     const auto old_target = target;
     feedback.operation = operation;
     target = candidate;
-    event_response response;
-    try
-    {
-        response = emit(candidate, event_kind::drag_query);
-    }
-    catch (...)
-    {
-        target = old_target;
-        feedback.operation = old_operation;
-        throw;
-    }
-
+    const auto response = emit(candidate, event_kind::drag_query);
     target = old_target;
     feedback.operation = old_operation;
     if (response.acceptance > drag_acceptance::reject || response.operation > drag_operation::move)
     {
-        throw std::invalid_argument("invalid drag query response");
+        reject(frame_errc::invalid_request);
+        return drag_operation::none;
     }
 
     if (!valid(candidate) || response.acceptance == drag_acceptance::reject)
@@ -134,7 +130,11 @@ void drag_drop_session::impl::point(layout_point position)
         }
 
         auto& input = *lease->owner;
-        visit();
+        if (!visit())
+        {
+            return;
+        }
+
         auto node = input.impl_->hit(position);
         if (!node.generation)
         {
@@ -145,6 +145,11 @@ void drag_drop_session::impl::point(layout_point position)
         {
             const auto candidate = capture(input, node);
             const auto operation = negotiate(candidate);
+            if (!last)
+            {
+                return;
+            }
+
             if (operation != drag_operation::none)
             {
                 select(candidate, operation);
@@ -181,7 +186,7 @@ void drag_drop_session::impl::next(bool previous)
         return;
     }
 
-    endpoint first{}, last{}, before{}, after{};
+    endpoint first{}, final{}, before{}, after{};
     drag_operation first_op{}, last_op{}, before_op{}, after_op{};
     bool found = !target.target.generation;
     for (const auto& weak : views)
@@ -197,6 +202,11 @@ void drag_drop_session::impl::next(bool previous)
         {
             const auto candidate = capture(input, region.target);
             const auto operation = negotiate(candidate);
+            if (!last)
+            {
+                return;
+            }
+
             const auto visible = intersect_clip(region.bounds, region.clip);
             if (operation == drag_operation::none || visible.width <= 0 || visible.height <= 0)
             {
@@ -209,7 +219,7 @@ void drag_drop_session::impl::next(bool previous)
                 first_op = operation;
             }
 
-            last = candidate;
+            final = candidate;
             last_op = operation;
             const bool current = target.target == candidate.target &&
                                  target.lifetime.lock() == candidate.lifetime.lock();
@@ -235,7 +245,7 @@ void drag_drop_session::impl::next(bool previous)
 
     if (previous)
     {
-        select(before.target.generation ? before : last,
+        select(before.target.generation ? before : final,
                before.target.generation ? before_op : last_op);
     }
     else

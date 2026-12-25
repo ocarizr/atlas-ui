@@ -1,5 +1,6 @@
 /** @file @brief Shared controlled Flow loading and owner-frame test fixture. */
 #pragma once
+#include "xml_support.hpp"
 #include <atlas/ui/layout_engine.hpp>
 #include <atlas/ui_content/flow.hpp>
 #include <chrono>
@@ -38,21 +39,21 @@ class controlled_load final : public flow_load
     } ///< Borrow owner-thread fixture gates.
 
     /// @brief Publish only when the fixture releases the pending request.
-    std::unique_ptr<instance> poll() override
+    flow_load_result poll() override
     {
         if (gate_ == load_gate::waiting)
         {
-            return {};
+            return flow_load_result::success(nullptr);
         }
 
         if (gate_ == load_gate::failed)
         {
-            throw std::runtime_error("fixture rejected this load");
+            return flow_load_result::failure(std::string{"fixture rejected this load"});
         }
 
         options_.navigate = request_.dispatch;
         options_.navigation = request_.controls;
-        return instance::build(parse_xml({screen_xml}), options_);
+        return flow_load_result::success(instance::build(parsed_document({screen_xml}), options_));
     }
 
   private:

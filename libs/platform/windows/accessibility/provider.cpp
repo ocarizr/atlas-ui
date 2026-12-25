@@ -263,15 +263,7 @@ HRESULT provider::get_Value(BSTR* output)
         return UIA_E_ELEMENTNOTAVAILABLE;
     }
 
-    try
-    {
-        *output = text(value->value);
-        return S_OK;
-    }
-    catch (...)
-    {
-        return E_OUTOFMEMORY;
-    }
+    return text(value->value, *output);
 }
 
 /// @brief Selected state never follows keyboard focus implicitly.
@@ -310,14 +302,7 @@ HRESULT provider::get_SelectionContainer(IRawElementProviderSimple** output)
         return UIA_E_ELEMENTNOTAVAILABLE;
     }
 
-    try
-    {
-        *output = new provider{endpoint_, value->parent};
-        return S_OK;
-    }
-    catch (...)
-    {
-        return E_OUTOFMEMORY;
-    }
+    *output = new (std::nothrow) provider{endpoint_, value->parent};
+    return *output ? S_OK : E_OUTOFMEMORY;
 }
 } // namespace atlas::accessibility_host::detail

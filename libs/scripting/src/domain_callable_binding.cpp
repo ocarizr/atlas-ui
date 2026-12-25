@@ -15,11 +15,23 @@ std::unique_ptr<lua_vm> load_callable_vm(std::shared_ptr<mvvm::view_model> model
     bindings->source = module.sources->source;
     bindings->registry = std::make_shared<callable_registration>();
     bindings->registry->origin = module.spec.origin;
-    auto vm = std::make_unique<lua_vm>(std::move(model), limits, std::move(memory), host, bindings);
-    vm->load(module.text, module.source_name);
+    std::optional<script_failure> failure;
+    auto vm = std::make_unique<lua_vm>(std::move(model), std::move(limits), std::move(memory), host,
+                                       bindings, nullptr, &failure);
+    if (failure)
+    {
+        return nullptr;
+    }
+
+    vm->load(module.text, module.source_name, &failure);
+    if (failure)
+    {
+        return nullptr;
+    }
+
     if (!module.definitions.empty() && bindings->registry->definitions != module.definitions)
     {
-        throw std::invalid_argument("Callable module discovery schema changed during binding");
+        return {};
     }
 
     if (!module.definitions.empty())
@@ -34,46 +46,57 @@ std::unique_ptr<lua_vm> load_callable_vm(std::shared_ptr<mvvm::view_model> model
 namespace atlas::scripting
 {
 /// @brief Public handles never retain a domain, implementation pointer or private interpreter.
-detail::callable_entry& domain::impl::callable(callable_binding binding)
+detail::callable_entry* domain::impl::callable(callable_binding binding)
 {
     if (binding.domain != identity || !binding.sequence ||
         binding.sequence > callables.entries.size())
     {
-        throw std::invalid_argument("Stale or foreign callable binding");
+        return {};
     }
 
-    auto& entry = callables.entries.at(static_cast<std::size_t>(binding.sequence - 1));
+    auto& entry = callables.entries[static_cast<std::size_t>(binding.sequence - 1)];
     if (!entry.active || entry.generation != binding.generation)
     {
-        throw std::invalid_argument("Stale callable registration generation");
+        return {};
     }
 
-    return entry;
+    return &entry;
 }
 
 /// @brief Match both the entry generation and exact bound model context before any invocation.
-detail::callable_context& domain::impl::callable_context(callable_binding binding)
+detail::callable_context* domain::impl::callable_context(callable_binding binding)
 {
-    const auto& entry = callable(binding);
+    const auto* record = callable(binding);
+    if (!record)
+    {
+        return nullptr;
+    }
+
+    const auto& entry = *record;
     const auto found = callables.contexts.find(binding.context);
     if (found == callables.contexts.end() || found->second->module != entry.module ||
         (!entry.module && found->second->native_entry != binding.sequence))
     {
-        throw std::invalid_argument("Stale callable model context");
+        return {};
     }
 
-    return *found->second;
+    return found->second.get();
 }
 
 /// @brief Module contexts are shared by their functions but isolated between bound models.
-detail::callable_context& domain::impl::bind_callable_context(std::size_t index,
+detail::callable_context* domain::impl::bind_callable_context(std::size_t index,
                                                               std::string_view name)
 {
-    auto& entry = callables.entries.at(index);
+    if (index >= callables.entries.size())
+    {
+        return nullptr;
+    }
+
+    auto& entry = callables.entries[index];
     const auto model = contexts.find(name);
     if (model == contexts.end())
     {
-        throw std::invalid_argument("Unknown callable model context");
+        return {};
     }
 
     for (const auto& [id, context] : callables.contexts)
@@ -81,14 +104,14 @@ detail::callable_context& domain::impl::bind_callable_context(std::size_t index,
         if (context->name == name && context->module == entry.module &&
             (entry.module || context->native_entry == index + 1))
         {
-            return *context;
+            return context.get();
         }
     }
 
     if (callables.contexts.size() >= 128 ||
         callables.sequence == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::length_error("Callable context capacity exhausted");
+        return {};
     }
 
     auto candidate = std::make_unique<detail::callable_context>();
@@ -102,10 +125,14 @@ detail::callable_context& domain::impl::bind_callable_context(std::size_t index,
     {
         candidate->vm =
             detail::load_callable_vm(model->second, *entry.module, limits, interpreter, memory);
+        if (!candidate->vm)
+        {
+            return nullptr;
+        }
     }
 
     const auto id = ++callables.sequence;
-    return *callables.contexts.emplace(id, std::move(candidate)).first->second;
+    return callables.contexts.emplace(id, std::move(candidate)).first->second.get();
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters) -- Mirrors existing source/context binding
@@ -113,7 +140,11 @@ detail::callable_context& domain::impl::bind_callable_context(std::size_t index,
 /// @brief Bind a stable registry ID to the explicitly selected model context.
 callable_binding domain::bind_callable(std::string_view id, std::string_view context)
 {
-    impl_->check();
+    if (!valid())
+    {
+        return {};
+    }
+
     const auto found = std::ranges::find(impl_->callables.entries, id,
                                          [](const auto& item) -> std::string_view
                                          {
@@ -121,21 +152,26 @@ callable_binding domain::bind_callable(std::string_view id, std::string_view con
                                          });
     if (found == impl_->callables.entries.end() || !found->active)
     {
-        throw std::invalid_argument("Unknown callable ID");
+        return {};
     }
 
     const detail::busy_guard guard{impl_->busy};
     const auto index = static_cast<std::size_t>(found - impl_->callables.entries.begin());
-    const auto& bound = impl_->bind_callable_context(index, context);
+    const auto* bound = impl_->bind_callable_context(index, context);
+    if (!bound)
+    {
+        return {};
+    }
+
     for (const auto& [identity, candidate] : impl_->callables.contexts)
     {
-        if (candidate.get() == &bound)
+        if (candidate.get() == bound)
         {
             return {impl_->identity, index + 1, found->generation, identity};
         }
     }
 
-    throw std::logic_error("Callable context was not retained");
+    return {};
 }
 
 // NOLINTEND(bugprone-easily-swappable-parameters)
@@ -143,15 +179,6 @@ callable_binding domain::bind_callable(std::string_view id, std::string_view con
 /// @brief A liveness query is still owner-only, but stale/foreign tokens simply return false.
 bool domain::callable_current(callable_binding binding) const
 {
-    impl_->check();
-    try
-    {
-        (void)impl_->callable_context(binding);
-        return true;
-    }
-    catch (const std::invalid_argument&)
-    {
-        return false;
-    }
+    return valid() && impl_->callable_context(binding);
 }
 } // namespace atlas::scripting

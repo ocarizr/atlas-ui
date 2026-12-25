@@ -177,7 +177,7 @@ class view_model_panel
     /// @brief Pending Lua function name.
     std::string route_handler_;
     /// @brief Committed Unicode field input.
-    input::text_entry text_{65536};
+    input::text_entry text_ = input::text_entry::bounded<65536>();
     /// @brief Identity of the current text field.
     std::string editing_;
     /// @brief Latest save, validation or recovery result.

@@ -5,7 +5,7 @@ property-binding and widget Event-to-Lua workflow. Delivery owners are linked in
 [UX design index](editor_ux.md); the runtime contracts below remain authoritative.
 
 `atlas::mvvm` owns reusable observable state and action/event protocols. It links
-diagnostics and has no UI, input, renderer, scheduler, editor or storage dependency.
+the diagnostics and result libraries. It has no UI, input, renderer, scheduler, editor or storage dependency.
 `atlas::mvvm_content` adds XML authoring and C++ factory generation. `atlas::ui_mvvm`
 adapts an independent model to UI properties and routed events. Consumers can use
 the runtime and installed headers without either adapter. The
@@ -43,23 +43,36 @@ traversal. Current scalar types are boolean, signed 64-bit integer, finite doubl
 and UTF-8 text. Typed collections use those same scalar field types. Nested models,
 computed properties and nullable types are not implemented.
 
-`parse_xml` consumes borrowed UTF-8 bytes provided by the streamer/caller. It never
-opens a path. `write_xml` returns canonical UTF-8 for an editor persistence service;
-the current streamer remains read-only. Parsing rejects unsupported versions,
+`try_parse_xml` consumes borrowed UTF-8 bytes provided by the streamer/caller. It never
+opens a path. `try_write_xml` returns canonical UTF-8 for an editor persistence service.
+The current streamer remains read-only. Parsing rejects unsupported versions,
 unknown/duplicate attributes or groups, unexpected text/elements, DTDs, processing
 instructions, malformed Unicode, invalid scalar spellings and exceeded bounds.
 Canonical writing preserves declaration order, integer extremes, text escapes and
 finite double values, including negative-zero default bits.
 
+Checked calls publish only complete values. The returned `content_error` identifies
+the failure phase, retains a byte offset for malformed input and carries the
+underlying `schema_error` for semantic failures. `mvvm::try_compile` validates
+the same budgets and names before publishing immutable metadata. Use
+`try_parse_xml`, `try_write_xml` and `try_compile` for authored inputs. The
+convenience factory `compile` returns a schema with `valid() == false` if
+construction fails. A model can reject a bounded reservation through
+`runtime_limits::admit_storage` before using its supplied memory resource.
+Process-wide allocation failure remains outside these contracts.
+
 ```cpp
-const auto authored = atlas::mvvm_content::parse_xml(xml_bytes);
-const auto schema = atlas::mvvm::compile(authored);
+const auto authored = atlas::mvvm_content::try_parse_xml(xml_bytes);
+if (!authored.has_value()) { return false; }
+const auto compiled = atlas::mvvm::try_compile(*authored.value_if());
+if (!compiled.has_value()) { return false; }
+const auto& schema = *compiled.value_if();
 auto model = std::make_shared<atlas::mvvm::view_model>(
     schema, atlas::mvvm::runtime_limits{}, shared_memory, diagnostics);
+if (!model->valid()) { return false; }
 const auto experience = schema.field("experience"); // Resolve once during wiring.
-model->begin_frame(frame);
-model->set(experience, std::int64_t{10});             // Demand, not immediate mutation.
-model->flush();
+if (!model->begin_frame(frame) || !model->set(experience, std::int64_t{10}) ||
+    !model->flush()) { return false; }
 const auto current = model->integer(experience);    // Checked indexed column read.
 ```
 
@@ -74,8 +87,9 @@ name indexes and per-type offsets. Resolve names to field/action/event handles a
 setup. Instances use separate dense boolean-byte, integer, double and PMR-string
 columns; a typed read checks owner, schema identity, index and type, then loads its
 column. It performs no name lookup, XML interpretation or generic value boxing.
-Generic `read` returns an owned variant and copies text; `text` returns a borrowed
-view valid until a commit changes that field.
+Model `read` returns an optional owned variant and copies text. Typed accessors
+return optional values, including a borrowed `text` view valid until a commit
+changes that field.
 
 Handles identify one compiled schema in this process. Instances sharing that
 schema can use the same handles while retaining independent values. Recompiling
@@ -161,9 +175,9 @@ same key creates a new generation; old handles cannot address the new item.
 
 `capture(collection)` returns a cheap shared immutable `collection_view`. Ordered
 `item(position)` is O(1); `find(key)` uses a sorted numeric index. Typed reads
-validate full identity and layout; incorrect scalar access throws
-`std::bad_variant_access`, while foreign/stale identities throw
-`std::invalid_argument`. A retained view owns its schema, record values and shared
+validate the complete identity and layout. A stale, foreign or mismatched
+slot produces an empty optional. Generic collection reads return a borrowed
+pointer, or null when the lookup fails. A retained view owns its schema, record values and shared
 PMR lifetime independently of the model. It may be safely published to workers;
 mutable model access remains owner-only. The final capture release deallocates
 through its injected PMR: use a thread-safe resource for cross-thread last release,
@@ -259,6 +273,12 @@ and typed constant arguments. Setup validates protocols before registering with 
 input session. Dispatch only queues matching actions; focus/capture/widget policy
 remains in UI. It creates no custom native class per authored ViewModel.
 
+Checked owners use `try_begin_frame` to reject stale frames and queued work
+without clearing the current state, and `try_read(name)` for optional scalar
+lookups. `try_flush` reports invalid entry, arithmetic overflow, callback budget
+exhaustion or publication failure. An admitted dispatch failure retains
+committed values, discards pending work and requires an explicit reset.
+
 An application can begin the model frame, process UI input/lifecycle events, flush
 model demands, publish dirty bindings, seal/apply UI commands and join dependent
 layout/paint work. Repeat this sequence at chosen sync points. `input_session`
@@ -267,8 +287,7 @@ the entire dirty group before its first write. On overflow, earlier producers'
 commands remain intact and the bindings stay dirty for retry. Sealed writes still
 count against the frame. Use `try_publish()` to distinguish `command_capacity::commands`
 from `command_capacity::batches` and defer the group. A clean group returns
-`available` without needing a batch. The original `publish()` reports overflow
-by exception. Both entry points still enforce owner and value conversion rules.
+`available` without needing a batch. `publish()` returns false on overflow. Both entry points still enforce owner and value conversion rules.
 
 UI XML persistence of these descriptors belongs to
 [#75](https://github.com/ocarizr/atlas-ui/issues/75). [Lua behavior](scripting.md)
@@ -286,8 +305,15 @@ Runtime instances built from the same decoded schema share its metadata and own 
 state. The prepared UI format embeds these definitions and checks their typed
 asset IDs and revisions through the runtime catalog.
 
-`generate_factory_cpp(definition, "make_hud")` returns C++20 source defining
-`atlas::generated::make_hud(runtime_limits, shared_memory, diagnostics)`. Compiling
+`try_encode_prepared` and `try_decode_prepared` distinguish `prepared_error`
+from `mvvm::schema_error`. The former retains the absolute byte offset and
+field bound. The latter reports a complete definition rejected by compilation.
+
+`try_generate_factory_cpp(definition, "make_hud")` returns a checked result
+containing C++20 source defining
+`atlas::generated::make_hud(runtime_limits, shared_memory, diagnostics)`.
+The factory borrows runtime limits by const reference. Regenerate factories
+and rebuild callers together. Compiling
 it produces a function returning an owning `std::unique_ptr<view_model>`. The
 instance is never copied or moved; callers can promote ownership to `shared_ptr`
 when an adapter needs to retain it. It does not call an XML

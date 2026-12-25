@@ -5,11 +5,11 @@
 namespace atlas::ui_content
 {
 /// @brief A sync point must precede the next UI frame on every presented composition.
-void flow_manager::impl::check_frame(std::uint64_t next) const
+bool flow_manager::impl::check_frame(std::uint64_t next) const
 {
     if (next < 2 || next <= frame)
     {
-        throw std::invalid_argument("Flow requires an increasing owner frame");
+        return false;
     }
 
     for (const auto& stack : current)
@@ -21,11 +21,13 @@ void flow_manager::impl::check_frame(std::uint64_t next) const
                 const auto input = entry.session->view->input().statistics();
                 if ((!input.closed && !input.failed) || input.frame >= next)
                 {
-                    throw std::logic_error("Flow sync requires closed input frames");
+                    return false;
                 }
             }
         }
     }
+
+    return true;
 }
 
 /// @brief Retain ready views privately while other active regions are still loading.
@@ -33,7 +35,8 @@ bool flow_manager::impl::poll()
 {
     if (!candidate)
     {
-        throw std::logic_error("Missing flow candidate");
+        failure = "Missing flow candidate";
+        return false;
     }
 
     bool complete = true;
@@ -44,7 +47,14 @@ bool flow_manager::impl::poll()
             continue;
         }
 
-        auto ready = pending.load->poll();
+        auto result = pending.load->poll();
+        if (auto* error = result.error_if())
+        {
+            failure = std::move(*error);
+            return false;
+        }
+
+        auto ready = std::move(*result.value_if());
         if (!ready)
         {
             complete = false;
@@ -53,12 +63,13 @@ bool flow_manager::impl::poll()
 
         auto& entry = candidate->stacks.at(pending.position.region).at(pending.position.index);
         const auto& authored = graph.screens.at(entry.screen).focus;
-        if (!authored.empty())
+        if ((!authored.empty() && !ready->tree().contains(ready->find(authored))) ||
+            !validate_view(pending, *ready))
         {
-            (void)ready->find(authored);
+            failure = "Invalid Flow focus or presentation";
+            return false;
         }
 
-        validate_view(pending, *ready);
         entry.session = std::make_shared<detail::flow_session>(
             detail::flow_session{pending.generation, std::move(ready)});
         entry.focus_pending = true;
@@ -117,7 +128,8 @@ void flow_manager::impl::publish(std::uint64_t next)
 {
     if (!candidate)
     {
-        throw std::logic_error("Missing flow candidate");
+        failure = "Missing flow candidate";
+        return;
     }
 
     auto& state = candidate->stacks;
@@ -151,28 +163,14 @@ void flow_manager::impl::publish(std::uint64_t next)
             continue;
         }
 
-        try
+        auto& view = *entry.session->view;
+        const auto started = view.begin_models(next);
+        const auto lifecycle = kept ? view.input().suspend(next) : view.input().shutdown(next);
+        if ((!started || !lifecycle || !view.synchronize() ||
+             !view.tree().apply(view.tree().commands().seal())) &&
+            !failure)
         {
-            auto& view = *entry.session->view;
-            view.begin_models(next);
-            if (kept)
-            {
-                view.input().suspend(next);
-            }
-            else
-            {
-                view.input().shutdown(next);
-            }
-
-            view.synchronize();
-            view.tree().apply(view.tree().commands().seal());
-        }
-        catch (...)
-        {
-            if (!failure)
-            {
-                failure = std::current_exception();
-            }
+            failure = "Flow outgoing screen cleanup failed";
         }
 
         entry.session.reset();

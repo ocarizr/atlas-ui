@@ -31,6 +31,10 @@ class tool_registry
     tools() const noexcept; ///< Editor then project order.
 
   private:
+    /// @brief Only installed content can register the shared shell.
+    bool mount(const std::filesystem::path& directory, bool installed, jobs::job_system& jobs,
+               const diagnostics::services& sinks);
+
     std::vector<std::unique_ptr<streaming::catalog_streamer>> mounts_; ///< Registry-owned sources.
     std::optional<tool_entry> shell_; ///< Reserved editor-level shell only.
     std::vector<tool_entry> tools_;   ///< Selectable authored contributions.

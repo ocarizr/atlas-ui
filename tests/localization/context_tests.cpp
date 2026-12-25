@@ -5,68 +5,90 @@
 
 namespace atlas::localization::tests
 {
+/// @brief Explicit publication buffers must stay idle across normalized no-op selections.
+TEST_F(context_fixture, observes_publication_allocation_requests)
+{
+    const auto initial = accepted(source->publication_stats());
+    ASSERT_TRUE(source->select("EN").has_value());
+    EXPECT_EQ(accepted(source->publication_stats()).calls, initial.calls);
+    auto token = accepted(source->observe(
+        [](auto) noexcept
+        {
+            return true;
+        }));
+    ASSERT_TRUE(source->select("ar").has_value());
+    const auto published = accepted(source->publication_stats());
+    EXPECT_EQ(published.calls - initial.calls, 2U);
+    EXPECT_GT(published.requested_bytes, initial.requested_bytes);
+}
+
 /// @brief Requested and translation locales stay distinct during exact/parent/default fallback.
 TEST_F(context_fixture, resolves_exact_parent_and_default_with_stable_handles)
 {
-    auto title = source.key("title");
-    auto fallback = source.key("only_default");
-    EXPECT_EQ(source.resolve(title).text, "Settings");
-    source.select("PT-br");
-    EXPECT_EQ(source.selected_language(), "pt-br");
-    EXPECT_EQ(source.resolve(title).text, "Configurações");
-    EXPECT_EQ(source.resolve(title).locale, "pt");
-    EXPECT_EQ(source.resolve(fallback).locale, "en");
-    EXPECT_EQ(source.resolve(source.key("empty")).text, " ");
-    source.select("de-DE");
-    EXPECT_EQ(source.resolve(title).text, "Settings");
-    EXPECT_THROW((void)source.key("missing"), std::out_of_range);
+    auto title = accepted(source->key("title"));
+    auto fallback = accepted(source->key("only_default"));
+    EXPECT_EQ(accepted(source->resolve(title)).text, "Settings");
+    ASSERT_TRUE(source->select("PT-br").has_value());
+    EXPECT_EQ(accepted(source->selected_language()), "pt-br");
+    EXPECT_EQ(accepted(source->resolve(title)).text, "Configurações");
+    EXPECT_EQ(accepted(source->resolve(title)).locale, "pt");
+    EXPECT_EQ(accepted(source->resolve(fallback)).locale, "en");
+    EXPECT_EQ(accepted(source->resolve(accepted(source->key("empty")))).text, " ");
+    ASSERT_TRUE(source->select("de-DE").has_value());
+    EXPECT_EQ(accepted(source->resolve(title)).text, "Settings");
+    rejected(source->key("missing"), catalog_errc::unknown_key);
 }
 
 /// @brief Fallback plurals must use the translated language, never the requested one.
 TEST_F(context_fixture, plurals_use_translation_locale_and_require_count)
 {
     std::string actual;
-    context translated{fixture(), [&](std::string_view tag, double count)
-                       {
-                           actual = tag;
-                           return fake_rule(tag, count);
-                       }};
-    translated.select("pt-br");
-    const auto key = translated.key("items");
-    EXPECT_EQ(translated.resolve(key, 1).text, "One item");
+    auto translated = accepted(context::create(fixture(),
+                                               [&](std::string_view tag, double count) noexcept
+                                               {
+                                                   actual = tag;
+                                                   return fake_rule(tag, count);
+                                               }));
+    ASSERT_NE(translated, nullptr);
+    ASSERT_TRUE(translated->select("pt-br").has_value());
+    const auto key = accepted(translated->key("items"));
+    EXPECT_EQ(accepted(translated->resolve(key, 1)).text, "One item");
     EXPECT_EQ(actual, "en");
-    EXPECT_EQ(translated.resolve(key, 2).text, "Items");
-    EXPECT_THROW((void)translated.resolve(key), std::invalid_argument);
+    EXPECT_EQ(accepted(translated->resolve(key, 2)).text, "Items");
+    rejected(translated->resolve(key), catalog_errc::missing_count);
 }
 
 /// @brief Subscriptions run in registration order and observe the fully committed new revision.
 TEST_F(context_fixture, notifies_once_on_change_and_disallows_recursive_mutation)
 {
     std::vector<int> order;
-    auto first = source.observe(
-        [&](auto revision)
+    auto first = accepted(source->observe(
+        [&](auto revision) noexcept
         {
             order.push_back(1);
-            EXPECT_EQ(source.revision(), revision);
-            EXPECT_THROW(source.select("en"), std::logic_error);
-        });
-    auto second = source.observe(
-        [&](auto)
+            EXPECT_EQ(accepted(source->revision()), revision);
+            rejected(source->select("en"), catalog_errc::notifying);
+            return true;
+        }));
+    auto second = accepted(source->observe(
+        [&](auto) noexcept
         {
             order.push_back(2);
-            throw std::runtime_error("observer failed");
-        });
-    auto third = source.observe(
-        [&](auto)
+            return false;
+        }));
+    auto third = accepted(source->observe(
+        [&](auto) noexcept
         {
             order.push_back(3);
-        });
-    source.select("en");
+            return true;
+        }));
+    ASSERT_TRUE(source->select("en").has_value());
     EXPECT_TRUE(order.empty());
-    EXPECT_EQ(source.revision(), 1U);
-    source.select("ar");
+    EXPECT_EQ(accepted(source->revision()), 1U);
+    ASSERT_TRUE(source->select("ar").has_value());
     EXPECT_EQ(order, (std::vector<int>{1, 2, 3}));
-    EXPECT_EQ(source.resolve(source.key("title")).direction, text_direction::right_to_left);
+    EXPECT_EQ(accepted(source->resolve(accepted(source->key("title")))).direction,
+              text_direction::right_to_left);
 }
 
 /// @brief Cancellation within a captured batch suppresses later callbacks without stale references.
@@ -74,28 +96,31 @@ TEST_F(context_fixture, token_reset_and_move_cancel_the_correct_registration)
 {
     unsigned calls = 0;
     subscription later;
-    auto first = source.observe(
-        [&](auto)
+    auto first = accepted(source->observe(
+        [&](auto) noexcept
         {
             later.reset();
-        });
-    later = source.observe(
-        [&](auto)
+            return true;
+        }));
+    later = accepted(source->observe(
+        [&](auto) noexcept
         {
             ++calls;
-        });
-    source.select("pt");
+            return true;
+        }));
+    ASSERT_TRUE(source->select("pt").has_value());
     EXPECT_EQ(calls, 0U);
-    auto another = source.observe(
-        [&](auto)
+    auto another = accepted(source->observe(
+        [&](auto) noexcept
         {
             ++calls;
-        });
+            return true;
+        }));
     subscription moved = std::move(another);
-    source.select("ar");
+    ASSERT_TRUE(source->select("ar").has_value());
     EXPECT_EQ(calls, 1U);
     moved.reset();
-    source.select("en");
+    ASSERT_TRUE(source->select("en").has_value());
     EXPECT_EQ(calls, 1U);
 }
 
@@ -108,14 +133,15 @@ class rejected_reload : public context_fixture, public ::testing::WithParamInter
 /// intact.
 TEST_P(rejected_reload, reload_is_atomic_and_stable_across_source_reordering)
 {
-    auto key = source.key("title");
-    auto retained = source.resolve(key);
+    auto key = accepted(source->key("title"));
+    auto retained = accepted(source->resolve(key));
     unsigned notifications = 0;
-    auto observer = source.observe(
-        [&](auto)
+    auto observer = accepted(source->observe(
+        [&](auto) noexcept
         {
             ++notifications;
-        });
+            return true;
+        }));
     auto invalid = fixture();
     if (GetParam())
     {
@@ -126,19 +152,20 @@ TEST_P(rejected_reload, reload_is_atomic_and_stable_across_source_reordering)
         invalid.languages[0].messages.pop_back();
     }
 
-    EXPECT_THROW(source.reload(std::move(invalid)), std::invalid_argument);
-    EXPECT_EQ(source.revision(), 1U);
+    rejected(source->reload(std::move(invalid)),
+             GetParam() ? catalog_errc::unknown_key : catalog_errc::schema_changed);
+    EXPECT_EQ(accepted(source->revision()), 1U);
     EXPECT_EQ(notifications, 0U);
-    EXPECT_EQ(source.resolve(key).text, "Settings");
+    EXPECT_EQ(accepted(source->resolve(key)).text, "Settings");
     std::stop_source stop;
     stop.request_stop();
-    EXPECT_THROW(source.reload(fixture(), stop.get_token()), std::runtime_error);
+    rejected(source->reload(fixture(), stop.get_token()), catalog_errc::cancelled);
     auto changed = fixture();
     std::reverse(changed.languages.begin(), changed.languages.end());
     changed.languages.back().messages[0].text = "New settings";
-    source.reload(std::move(changed));
+    ASSERT_TRUE(source->reload(std::move(changed)).has_value());
     EXPECT_EQ(notifications, 1U);
-    EXPECT_EQ(source.resolve(key).text, "New settings");
+    EXPECT_EQ(accepted(source->resolve(key)).text, "New settings");
     EXPECT_EQ(retained.text, "Settings");
 }
 
@@ -147,35 +174,33 @@ INSTANTIATE_TEST_SUITE_P(publication, rejected_reload, ::testing::Bool());
 /// @brief Keys cannot cross contexts and native owner state cannot be read from a worker.
 TEST_F(context_fixture, rejects_foreign_keys_and_worker_access)
 {
-    context other{fixture(), fake_rule};
-    EXPECT_THROW((void)other.resolve(source.key("title")), std::invalid_argument);
-    bool rejected = false;
+    auto other = accepted(context::create(fixture(), fake_rule));
+    ASSERT_NE(other, nullptr);
+    rejected(other->resolve(accepted(source->key("title"))), catalog_errc::invalid_handle);
+    bool denied = false;
     std::thread worker{[&]
                        {
-                           try
-                           {
-                               (void)source.revision();
-                           }
-                           catch (const std::logic_error&)
-                           {
-                               rejected = true;
-                           }
+                           const auto read = source->revision();
+                           denied = read.error_if() &&
+                                    read.error_if()->code == catalog_errc::wrong_owner;
                        }};
     worker.join();
-    EXPECT_TRUE(rejected);
+    EXPECT_TRUE(denied);
 }
 
 /// @brief Retained text and cancellation tokens do not borrow a destroyed context.
 TEST(localized_lifetime, retains_owned_text_and_supports_owner_destruction_during_callback)
 {
-    auto source = std::make_unique<context>(fixture(), fake_rule);
-    auto text = source->resolve(source->key("title"));
-    auto token = source->observe(
-        [&](auto)
+    auto source = accepted(context::create(fixture(), fake_rule));
+    ASSERT_NE(source, nullptr);
+    auto text = accepted(source->resolve(accepted(source->key("title"))));
+    auto token = accepted(source->observe(
+        [&](auto) noexcept
         {
             source.reset();
-        });
-    source->select("ar");
+            return true;
+        }));
+    ASSERT_TRUE(source->select("ar").has_value());
     EXPECT_FALSE(source);
     EXPECT_EQ(text.text, "Settings");
     token.reset();
@@ -188,22 +213,29 @@ TEST_F(context_fixture, bounds_observers_and_reclaims_cancelled_registrations)
     tokens.reserve(1024);
     for (unsigned i = 0; i < 1024; ++i)
     {
-        tokens.push_back(source.observe(
-            [](auto)
+        auto registered = source->observe(
+            [](auto) noexcept
             {
-            }));
+                return true;
+            });
+        ASSERT_NE(registered.value_if(), nullptr);
+        tokens.push_back(std::move(*registered.value_if()));
     }
 
-    EXPECT_THROW((void)source.observe(
-                     [](auto)
-                     {
-                     }),
-                 std::overflow_error);
+    rejected(source->observe(
+                 [](auto) noexcept
+                 {
+                     return true;
+                 }),
+             catalog_errc::observer_limit);
     tokens.clear();
-    EXPECT_NO_THROW((void)source.observe(
-        [](auto)
-        {
-        }));
+    EXPECT_TRUE(source
+                    ->observe(
+                        [](auto) noexcept
+                        {
+                            return true;
+                        })
+                    .has_value());
 }
 
 /// @brief Cancelling an idle registration releases captured resources without a locale change.
@@ -211,11 +243,12 @@ TEST_F(context_fixture, cancellation_releases_capture_immediately)
 {
     auto payload = std::make_shared<int>(1);
     std::weak_ptr<int> retained = payload;
-    auto token = source.observe(
-        [hold = payload](auto)
+    auto token = accepted(source->observe(
+        [hold = payload](auto) noexcept
         {
             (void)hold;
-        });
+            return true;
+        }));
     payload.reset();
     ASSERT_FALSE(retained.expired());
     token.reset();
@@ -226,15 +259,16 @@ TEST_F(context_fixture, cancellation_releases_capture_immediately)
 TEST(localization_diagnostics, records_injected_operations_and_parse_failures)
 {
     diagnostics::services sinks{{}, std::make_shared<diagnostics::profiler>()};
-    auto data = parse_xml(
+    auto data = accepted(parse_xml(
         R"(<localization fallback="en"><language tag="en" direction="ltr"><string key="title">Settings</string></language></localization>)",
-        sinks);
-    context source{std::move(data), fake_rule, sinks};
-    source.select("en-us");
-    (void)source.resolve(source.key("title"));
-    EXPECT_THROW((void)parse_xml("<wrong/>", sinks), std::invalid_argument);
+        sinks));
+    auto source = accepted(context::create(std::move(data), fake_rule, sinks));
+    ASSERT_NE(source, nullptr);
+    ASSERT_TRUE(source->select("en-us").has_value());
+    EXPECT_TRUE(source->resolve(accepted(source->key("title"))).has_value());
+    rejected(parse_xml("<wrong/>", sinks), catalog_errc::xml_structure);
     std::ostringstream trace;
-    sinks.profile->write_chrome_trace(trace);
+    EXPECT_TRUE(sinks.profile->write_chrome_trace(trace));
     for (const char* name : {"localization.parse", "localization.construct", "localization.publish",
                              "localization.resolve"})
     {
