@@ -8,13 +8,39 @@
 namespace atlas::ui_content::tests
 {
 
+/// @brief Reject invalid owner operations without replacing the active screen or queued entry.
+TEST_F(flow_runtime_test, RejectedInputsKeepPublishedState)
+{
+    flow_manager invalid{graph(), {}};
+    EXPECT_FALSE(invalid.start());
+    EXPECT_TRUE(invalid.failure().has_value());
+    flow_manager active{graph(), loader()};
+    EXPECT_FALSE(active.start("missing"));
+    ASSERT_TRUE(active.start());
+    EXPECT_FALSE(active.start());
+    EXPECT_EQ(active.advance(1), flow_status::rejected);
+    ASSERT_EQ(active.advance(2), flow_status::committed);
+    const auto initial = active.history();
+    EXPECT_FALSE(active.set_parameter("missing", true));
+    EXPECT_FALSE(active.shutdown(2));
+    EXPECT_EQ(active.history(), initial);
+    EXPECT_TRUE(active.shutdown(3));
+    EXPECT_FALSE(active.start());
+}
+
 /// @brief Execute a generated path through a real pointer binding, tabs and modal history.
 TEST_F(flow_runtime_test, PublishesNestedTabsOverlayAndBackWithRestoredFocus)
 {
     auto authored = graph();
     authored.screens.front().focus.clear();
     const auto path = plan_flow_path(authored, "home", "second");
-    ASSERT_EQ(path, (std::vector<std::string>{"open", "tab"}));
+    if (!path)
+    {
+        FAIL() << "No path found";
+        return;
+    }
+
+    ASSERT_EQ(*path, (std::vector<std::string>{"open", "tab"}));
     flow_manager flow{authored, loader()};
     flow.start();
     ASSERT_EQ(flow.advance(2), flow_status::committed);
@@ -28,7 +54,7 @@ TEST_F(flow_runtime_test, PublishesNestedTabsOverlayAndBackWithRestoredFocus)
     items = flow.presentation();
     ASSERT_EQ(items.size(), 2U);
     EXPECT_EQ(items.back().screen, "first");
-    ASSERT_TRUE(flow.request(path.back()));
+    ASSERT_TRUE(flow.request(path->back()));
     ASSERT_EQ(flow.advance(4), flow_status::committed);
     EXPECT_EQ(flow.presentation().back().screen, "second");
 
@@ -49,7 +75,7 @@ TEST_F(flow_runtime_test, PublishesNestedTabsOverlayAndBackWithRestoredFocus)
     ASSERT_EQ(items.size(), 1U);
     EXPECT_EQ(items.front().screen, "home");
     render_frame(flow, *items.front().view, 7, {});
-    EXPECT_NO_THROW(flow.shutdown(8));
+    EXPECT_TRUE(flow.shutdown(8));
     EXPECT_FALSE(callbacks.back()("open"));
 }
 
@@ -90,7 +116,7 @@ TEST_F(flow_runtime_test, FailedCancelledAndStaleLoadsLeaveCurrentScreen)
     EXPECT_EQ(flow.advance(3), flow_status::rejected);
     ASSERT_TRUE(flow.request("disabled"));
     EXPECT_EQ(flow.advance(4), flow_status::rejected);
-    EXPECT_THROW(flow.set_parameter("allowed", std::int64_t{1}), std::invalid_argument);
+    EXPECT_FALSE(flow.set_parameter("allowed", std::int64_t{1}));
     flow.set_parameter("allowed", true);
     gate = load_gate::waiting;
     ASSERT_TRUE(flow.request("open"));
@@ -158,8 +184,9 @@ TEST(menu_flow, StreamerPreparesViewAndModelBeforeOwnerPublication)
     ASSERT_EQ(status, flow_status::committed);
     const auto visible = flow.presentation();
     ASSERT_EQ(visible.size(), 1U);
-    auto& view_model = visible.front().view->model("hud");
-    EXPECT_EQ(view_model.integer(view_model.description().field("xp")), 7);
+    auto* view_model = visible.front().view->try_model("hud");
+    ASSERT_NE(view_model, nullptr);
+    EXPECT_EQ(view_model->integer(view_model->description().field("xp")), 7);
     flow.shutdown(frame);
 }
 } // namespace atlas::ui_content::tests

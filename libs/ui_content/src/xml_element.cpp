@@ -17,21 +17,31 @@ void widget_fields(fields& xml, assets::asset_ref& widget)
 }
 
 /// @brief Decode an attribute-only section into its own typed element metadata.
-template <class T, class Codec> void read_section(pugi::xml_node node, T& target, Codec codec)
+template <class T, class Codec> bool read_section(pugi::xml_node node, T& target, Codec codec)
 {
     fields xml{node, true};
     codec(xml, target);
-    xml.finish();
-    expect_empty(node);
+    if (!xml.finish())
+    {
+        return false;
+    }
+
+    if (!expect_empty(node))
+    {
+        return false;
+    }
+
+    return true;
 }
 
 /// @brief Encode one typed section using the same attribute schema as the reader.
 template <class T, class Codec>
-void write_section(pugi::xml_node node, const char* name, const T& source, Codec codec)
+bool write_section(pugi::xml_node node, const char* name, const T& source, Codec codec)
 {
     auto data = source;
     fields xml{node.append_child(name), false};
     codec(xml, data);
+    return xml.finish();
 }
 
 /// @brief Read optional metadata that may appear at most once per element.
@@ -40,73 +50,164 @@ bool read_metadata(pugi::xml_node node, element& target)
     const std::string_view kind = node.name();
     if (kind == "generate")
     {
-        read_section(node, target.generation.emplace(), generation_fields);
+        return read_section(node, target.generation.emplace(), generation_fields);
     }
-    else if (kind == "widget")
+
+    if (kind == "widget")
     {
-        read_section(node, target.widget.emplace(), widget_fields);
+        return read_section(node, target.widget.emplace(), widget_fields);
     }
-    else if (kind == "drag-source")
+
+    if (kind == "drag-source")
     {
-        read_section(node, target.drag_source.emplace(), drag_source_fields);
+        return read_section(node, target.drag_source.emplace(), drag_source_fields);
     }
-    else if (kind == "drop-target")
+
+    if (kind == "drop-target")
     {
-        read_section(node, target.drop_target.emplace(), drop_target_fields);
+        return read_section(node, target.drop_target.emplace(), drop_target_fields);
     }
-    else if (kind == "accessibility")
+
+    if (kind == "accessibility")
     {
-        read_section(node, target.accessible.emplace(), accessibility_fields);
+        return read_section(node, target.accessible.emplace(), accessibility_fields);
     }
-    else if (kind == "focus")
+
+    if (kind == "focus")
     {
-        read_section(node, target.focus.emplace(), focus_fields);
+        return read_section(node, target.focus.emplace(), focus_fields);
     }
-    else if (kind == "focus-scope")
+
+    if (kind == "focus-scope")
     {
-        read_section(node, target.focus_scope.emplace(), focus_scope_fields);
+        return read_section(node, target.focus_scope.emplace(), focus_scope_fields);
     }
-    else if (kind == "grid")
+
+    if (kind == "grid")
     {
-        read_grid(node, target);
+        return read_grid(node, target);
     }
-    else if (kind == "grid-slot")
+
+    if (kind == "grid-slot")
     {
-        read_section(node, target.grid.emplace(), grid_fields);
+        return read_section(node, target.grid.emplace(), grid_fields);
     }
-    else if (kind == "layout")
+
+    if (kind == "layout")
     {
-        read_section(node, target.layout, layout_fields);
+        return read_section(node, target.layout, layout_fields);
     }
-    else if (kind == "paint")
+
+    if (kind == "paint")
     {
-        read_section(node, target, paint_fields);
+        return read_section(node, target, paint_fields);
     }
-    else if (kind == "canvas-slot")
+
+    if (kind == "canvas-slot")
     {
-        read_section(node, target.canvas.emplace(), canvas_fields);
+        return read_section(node, target.canvas.emplace(), canvas_fields);
     }
-    else if (kind == "stack-slot")
+
+    if (kind == "stack-slot")
     {
-        read_section(node, target.stack.emplace(), stack_fields);
+        return read_section(node, target.stack.emplace(), stack_fields);
     }
-    else if (kind == "horizontal-boundary")
+
+    if (kind == "horizontal-boundary")
     {
-        read_section(node, target.horizontal.emplace(), boundary_fields);
+        return read_section(node, target.horizontal.emplace(), boundary_fields);
     }
-    else if (kind == "vertical-boundary")
+
+    if (kind == "vertical-boundary")
     {
-        read_section(node, target.vertical.emplace(), boundary_fields);
+        return read_section(node, target.vertical.emplace(), boundary_fields);
     }
-    else if (kind == "scrollbar")
+
+    if (kind == "scrollbar")
     {
-        read_section(node, target.scrollbar.emplace(), scrollbar_fields);
+        return read_section(node, target.scrollbar.emplace(), scrollbar_fields);
     }
-    else if (kind == "interaction")
+
+    if (kind == "interaction")
     {
-        read_section(node, target.interaction.emplace(), interaction_fields);
+        return read_section(node, target.interaction.emplace(), interaction_fields);
     }
-    else
+
+    return false;
+}
+
+/// @brief Preserve interaction, accessibility and focus ordering in serialized descriptors.
+bool write_input_metadata(pugi::xml_node node, const element& source)
+{
+    if (source.drag_source &&
+        !write_section(node, "drag-source", *source.drag_source, drag_source_fields))
+    {
+        return false;
+    }
+
+    if (source.drop_target &&
+        !write_section(node, "drop-target", *source.drop_target, drop_target_fields))
+    {
+        return false;
+    }
+
+    if (source.accessible &&
+        !write_section(node, "accessibility", *source.accessible, accessibility_fields))
+    {
+        return false;
+    }
+
+    if (source.focus && !write_section(node, "focus", *source.focus, focus_fields))
+    {
+        return false;
+    }
+
+    if (source.focus_scope &&
+        !write_section(node, "focus-scope", *source.focus_scope, focus_scope_fields))
+    {
+        return false;
+    }
+
+    return true;
+}
+
+/// @brief Preserve authored slot and boundary order before emitting the event routes.
+bool write_slot_metadata(pugi::xml_node node, const element& source)
+{
+    if (source.canvas && !write_section(node, "canvas-slot", *source.canvas, canvas_fields))
+    {
+        return false;
+    }
+
+    if (source.stack && !write_section(node, "stack-slot", *source.stack, stack_fields))
+    {
+        return false;
+    }
+
+    if (source.grid && !write_section(node, "grid-slot", *source.grid, grid_fields))
+    {
+        return false;
+    }
+
+    if (source.horizontal &&
+        !write_section(node, "horizontal-boundary", *source.horizontal, boundary_fields))
+    {
+        return false;
+    }
+
+    if (source.vertical &&
+        !write_section(node, "vertical-boundary", *source.vertical, boundary_fields))
+    {
+        return false;
+    }
+
+    if (source.interaction &&
+        !write_section(node, "interaction", *source.interaction, interaction_fields))
+    {
+        return false;
+    }
+
+    if (source.scrollbar && !write_section(node, "scrollbar", *source.scrollbar, scrollbar_fields))
     {
         return false;
     }
@@ -116,11 +217,15 @@ bool read_metadata(pugi::xml_node node, element& target)
 } // namespace
 
 /// @brief Identify source line context via the caller's node wrapper.
-void read_element(pugi::xml_node node, element& target, const item_context_definition* context)
+bool read_element(pugi::xml_node node, element& target, const item_context_definition* context)
 {
     fields xml{node, true};
     element_fields(xml, target);
-    xml.finish();
+    if (!xml.finish())
+    {
+        return false;
+    }
+
     std::set<std::string_view> sections;
     for (auto child : node.children())
     {
@@ -131,28 +236,33 @@ void read_element(pugi::xml_node node, element& target, const item_context_defin
 
         if (child.type() != pugi::node_element)
         {
-            throw std::invalid_argument("Unexpected element content");
+            return false;
         }
 
         if (read_metadata(child, target))
         {
             if (!sections.insert(child.name()).second)
             {
-                throw std::invalid_argument(std::string{"Duplicate UI section: "} + child.name());
+                return false;
             }
         }
         else
         {
             if (!read_item_binding(child, target, context))
             {
-                read_binding(child, target);
+                if (!read_binding(child, target))
+                {
+                    return false;
+                }
             }
         }
     }
+
+    return true;
 }
 
 /// @brief Emit common sections in a fixed order and preserve descriptor declaration order.
-void write_element(pugi::xml_node node, const element& source)
+bool write_element(pugi::xml_node node, const element& source)
 {
     element attributes;
     attributes.id = source.id;
@@ -164,48 +274,50 @@ void write_element(pugi::xml_node node, const element& source)
     attributes.requested = source.requested;
     fields xml{node, false};
     element_fields(xml, attributes);
+    if (!xml.finish())
+    {
+        return false;
+    }
+
     if (source.generation)
     {
-        write_section(node, "generate", *source.generation, generation_fields);
+        if (!write_section(node, "generate", *source.generation, generation_fields))
+        {
+            return false;
+        }
     }
 
     if (source.widget)
     {
-        write_section(node, "widget", *source.widget, widget_fields);
+        if (!write_section(node, "widget", *source.widget, widget_fields))
+        {
+            return false;
+        }
     }
 
-    write_item_bindings(node, source);
+    if (!write_item_bindings(node, source))
+    {
+        return false;
+    }
+
     if (const auto* grid = std::get_if<ui::grid_layout>(&source.panel))
     {
-        write_grid(node, *grid);
+        if (!write_grid(node, *grid))
+        {
+            return false;
+        }
     }
 
-    if (source.drag_source)
+    if (!write_input_metadata(node, source))
     {
-        write_section(node, "drag-source", *source.drag_source, drag_source_fields);
+        return false;
     }
 
-    if (source.drop_target)
+    if (!write_section(node, "layout", source.layout, layout_fields))
     {
-        write_section(node, "drop-target", *source.drop_target, drop_target_fields);
+        return false;
     }
 
-    if (source.accessible)
-    {
-        write_section(node, "accessibility", *source.accessible, accessibility_fields);
-    }
-
-    if (source.focus)
-    {
-        write_section(node, "focus", *source.focus, focus_fields);
-    }
-
-    if (source.focus_scope)
-    {
-        write_section(node, "focus-scope", *source.focus_scope, focus_scope_fields);
-    }
-
-    write_section(node, "layout", source.layout, layout_fields);
     attributes.paint = source.paint;
     attributes.visual = source.visual;
     attributes.texture = source.texture;
@@ -214,41 +326,6 @@ void write_element(pugi::xml_node node, const element& source)
     attributes.material_color_key = source.material_color_key;
     fields paint{node.append_child("paint"), false};
     paint_fields(paint, attributes);
-    if (source.canvas)
-    {
-        write_section(node, "canvas-slot", *source.canvas, canvas_fields);
-    }
-
-    if (source.stack)
-    {
-        write_section(node, "stack-slot", *source.stack, stack_fields);
-    }
-
-    if (source.grid)
-    {
-        write_section(node, "grid-slot", *source.grid, grid_fields);
-    }
-
-    if (source.horizontal)
-    {
-        write_section(node, "horizontal-boundary", *source.horizontal, boundary_fields);
-    }
-
-    if (source.vertical)
-    {
-        write_section(node, "vertical-boundary", *source.vertical, boundary_fields);
-    }
-
-    if (source.interaction)
-    {
-        write_section(node, "interaction", *source.interaction, interaction_fields);
-    }
-
-    if (source.scrollbar)
-    {
-        write_section(node, "scrollbar", *source.scrollbar, scrollbar_fields);
-    }
-
-    write_bindings(node, source);
+    return paint.finish() && write_slot_metadata(node, source) && write_bindings(node, source);
 }
 } // namespace atlas::ui_content::detail

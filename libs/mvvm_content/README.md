@@ -29,6 +29,6 @@ layers in one operation.
 
 The shared archive stops at the first error. `try_seal_prepared` refuses to
 checksum a partial writer. `try_encode_prepared` checks semantic and wire limits.
-The existing editor, UI and offline cook interfaces still use exceptions for
-rejected input and output. Allocation failure remains outside the checked
-contract. Standalone and embedded definitions use the same field order.
+Editor, UI and offline cook callers can reject malformed input before publishing
+a replacement or writing an artifact. Allocation failure remains outside the
+checked contract. Standalone and embedded definitions use the same field order.

@@ -2,34 +2,59 @@
 #include "boundary_validation.hpp"
 #include "canvas_validation.hpp"
 #include "tree_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui
 {
 /// @brief Fail before mutation for roots, noncanvas parents or invalid slot policies.
-void element_tree::set_canvas_slot(element_handle target, const canvas_slot& slot)
+frame_status element_tree::set_canvas_slot(element_handle target, const canvas_slot& slot)
 {
-    impl_->check();
+    if (const auto status = access(); !status)
+    {
+        return status;
+    }
+
+    if (!impl_->live(target))
+    {
+        return {frame_errc::invalid_request};
+    }
+
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations,
+    diagnostics::operation_measurement scope{impl_->destinations,
                                              {"ui.tree.set_canvas_slot", "ui.cpu"}};
-    const auto index = impl_->require(target);
+    const auto index = target.index;
     const auto parent = impl_->at(index).parent;
     const auto* canvas =
         parent == impl::none ? nullptr : std::get_if<canvas_layout>(&impl_->at(parent).panel);
     if (!canvas)
     {
-        throw std::invalid_argument("canvas slot requires a canvas parent");
+        scope.fail();
+        return {frame_errc::invalid_request};
     }
 
-    detail::validate_slot(slot, *canvas);
-    detail::validate_boundary_values(impl_->child_boundaries(index), slot);
+    if (!detail::validate_slot(slot, *canvas))
+    {
+        scope.fail();
+        return {frame_errc::invalid_request};
+    }
+
+    if (!detail::validate_boundary_values(impl_->child_boundaries(index), slot))
+    {
+        scope.fail();
+        return {frame_errc::invalid_request};
+    }
+
     if (impl_->child_slot(index) == slot)
     {
-        return;
+        return {};
     }
 
-    impl_->ensure_layout_revision();
+    if (!impl_->ensure_layout_revision())
+    {
+        scope.fail();
+        return {frame_errc::capacity_exceeded};
+    }
+
     if (slot == canvas_slot{})
     {
         impl_->registry.remove<canvas_slot>(impl_->slots[index].entity);
@@ -42,20 +67,30 @@ void element_tree::set_canvas_slot(element_handle target, const canvas_slot& slo
     impl_->subtree(index, true);
     impl_->ancestors(parent);
     ++impl_->layout_revision;
+    return {};
 }
 
 /// @brief Reset is an ordinary validated default-slot assignment, retaining strong failure
 /// behavior.
-void element_tree::reset_canvas_slot(element_handle target)
+frame_status element_tree::reset_canvas_slot(element_handle target)
 {
-    set_canvas_slot(target, {});
+    return set_canvas_slot(target, {});
 }
 
 /// @brief Default canvas placement is synthesized instead of stored on every child.
 std::optional<canvas_slot> element_tree::canvas_slot_for(element_handle target) const
 {
-    impl_->check();
-    const auto index = impl_->require(target);
+    if (!access())
+    {
+        return {};
+    }
+
+    if (!impl_->live(target))
+    {
+        return {};
+    }
+
+    const auto index = target.index;
     const auto parent = impl_->at(index).parent;
     return parent != impl::none && std::holds_alternative<canvas_layout>(impl_->at(parent).panel)
                ? std::optional{impl_->child_slot(index)}

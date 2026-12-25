@@ -19,9 +19,9 @@ class animation_action final : public mvvm::observer
     {
     } ///< The instance retires the model route before destroying playback state.
 
-    void on_notify(const mvvm::notification&, mvvm::view_model&) override
+    bool on_notify(const mvvm::notification&, mvvm::view_model&) override
     {
-        (void)view_.start_animation(clip_, options_);
+        return view_.start_animation(clip_, options_).value != 0;
     } ///< Invoke on the model owner during its normal synchronization phase.
 
   private:
@@ -46,18 +46,22 @@ animation_time validate_options(const animation_clip& clip, const animation_opti
         options.repeat > animation_repeat::ping_pong || !std::isfinite(options.weight) ||
         options.weight < 0 || options.weight > 1 || clip.markers.size() > 128)
     {
-        throw std::invalid_argument("Invalid animation playback options");
+        return {};
     }
 
     animation_time previous{};
     for (const auto& marker : clip.markers)
     {
-        mvvm::validate_text(marker.name, 128);
+        if (!mvvm::validate_text(marker.name, 128))
+        {
+            return {};
+        }
+
         if (marker.id == 0 || marker.time < previous || marker.time > clip.duration ||
             marker.target > animation_event_target::audio ||
             (marker.name.empty() && marker.target != animation_event_target::cue))
         {
-            throw std::invalid_argument("Invalid or unordered animation marker");
+            return {};
         }
 
         previous = marker.time;
@@ -68,19 +72,28 @@ animation_time validate_options(const animation_clip& clip, const animation_opti
 } // namespace
 
 /// @brief Keep reusable definitions independent from their live playback clocks.
-void instance::register_animation(std::string name, animation_clip clip)
+bool instance::register_animation(std::string name, animation_clip clip)
 {
     (void)impl_->tree.size();
     if (name.empty() || name.size() > 64 || impl_->named_animations.size() == 32 ||
         impl_->named_animations.contains(name))
     {
-        throw std::invalid_argument("Invalid, duplicate or excessive named animation");
+        return {};
     }
 
-    (void)validate_options(clip, {});
+    if (!validate_options(clip, {}).count())
+    {
+        return false;
+    }
+
     auto candidate = clip;
-    (void)impl_->resolve(*this, candidate, animation_repeat::once);
+    if (!impl_->resolve(*this, candidate, animation_repeat::once).duration.count())
+    {
+        return false;
+    }
+
     impl_->named_animations.emplace(std::move(name), std::move(clip));
+    return true;
 }
 
 /// @brief A named definition can drive multiple independent players.
@@ -90,25 +103,45 @@ animation_handle instance::start_named_animation(std::string_view name, animatio
     const auto match = impl_->named_animations.find(name);
     if (match == impl_->named_animations.end())
     {
-        throw std::out_of_range("Unknown named animation");
+        return {};
     }
 
     return start_animation(match->second, options);
 }
 
 /// @brief Semantic input and Lua can both invoke the same typed model action.
-void instance::bind_animation_action(animation_action_route route, animation_clip clip,
+bool instance::bind_animation_action(animation_action_route route, animation_clip clip,
                                      animation_options options)
 {
-    (void)validate_options(clip, options);
-    auto& source = model(route.context);
+    if (!validate_options(clip, options).count())
+    {
+        return false;
+    }
+
+    auto* model = try_model(route.context);
+    if (!model)
+    {
+        return false;
+    }
+
+    auto& source = *model;
     const auto slot = source.description().action(route.action);
     auto validate = clip;
-    (void)impl_->resolve(*this, validate, animation_repeat::once);
+    if (!impl_->resolve(*this, validate, animation_repeat::once).duration.count())
+    {
+        return false;
+    }
+
     impl_->animation_routes.reserve(impl_->animation_routes.size() + 1);
     const auto subscription =
         source.subscribe(slot, std::make_shared<animation_action>(*this, std::move(clip), options));
+    if (!subscription.sequence)
+    {
+        return false;
+    }
+
     impl_->animation_routes.emplace_back(&source, subscription);
+    return true;
 }
 
 /// @brief Share the base of an already animated channel and diagnose equal-priority aliases.
@@ -123,15 +156,20 @@ animation_handle instance::start_named_animation(const entry_ticket& entry, std:
 {
     if (!impl_->generated)
     {
-        throw std::invalid_argument("UI instance has no generated hosts");
+        return {};
     }
 
     const auto state = impl_->generated->local(entry);
+    if (!state)
+    {
+        return {};
+    }
+
     const auto& clips = state->compiled->value.animations;
     const auto found = std::ranges::find(clips, name, &authored_animation::id);
     if (found == clips.end())
     {
-        throw std::out_of_range("Unknown widget animation");
+        return {};
     }
 
     return start_scoped_animation(found->clip, options, entry);
@@ -144,6 +182,11 @@ animation_handle instance::start_scoped_animation(animation_clip clip, animation
     (void)impl_->tree.size();
     impl_->retire_detached_animations();
     auto next = impl_->prepare_player(*this, std::move(clip), options, entry, {});
+    if (!next.handle.value)
+    {
+        return {};
+    }
+
     const auto handle = next.handle;
     impl_->players.push_back(std::move(next));
     impl_->animation_sequence = handle.value;
@@ -158,17 +201,22 @@ instance::impl::player instance::impl::prepare_player(const instance& view, anim
 {
     if (animation)
     {
-        throw std::logic_error("Stop legacy playback before starting concurrent clips");
+        return {};
     }
 
     if (staged.size() >= detail::max_animation_players - players.size() ||
         staged.size() >= std::numeric_limits<std::uint64_t>::max() - animation_sequence)
     {
-        throw std::overflow_error("UI animation player capacity exhausted");
+        return {};
     }
 
     const auto end = validate_options(clip, options);
     auto candidate = resolve(view, clip, animation_repeat::once, entry);
+    if (!end.count() || !candidate.duration.count())
+    {
+        return {};
+    }
+
     if (options.repeat == animation_repeat::once)
     {
         options.traversals = 1;
@@ -180,7 +228,7 @@ instance::impl::player instance::impl::prepare_player(const instance& view, anim
         track.base = detail::read_animation_value(tree, track.target, track.property);
         if (options.additive && !supports_addition(track.property))
         {
-            throw std::invalid_argument("Additive playback requires a signed visual channel");
+            return {};
         }
 
         const auto inherit = [&](std::span<const player> layers)
@@ -233,11 +281,11 @@ instance::start_animation_group(std::span<const animation_group_entry> group,
     if (group.empty() || group.size() > detail::max_animation_players - impl_->players.size() ||
         order > animation_group_order::sequential)
     {
-        throw std::invalid_argument("Invalid animation group size or order");
+        return {};
     }
 
     // Resolve relative times and shared base channels entirely within the candidate group.
-    auto candidates = [&]
+    auto candidates = [&]() -> std::vector<impl::player>
     {
         std::vector<impl::player> staged;
         staged.reserve(group.size());
@@ -245,6 +293,11 @@ instance::start_animation_group(std::span<const animation_group_entry> group,
         for (const auto& entry : group)
         {
             auto next = impl_->prepare_player(*this, entry.clip, entry.options, {}, staged);
+            if (!next.handle.value)
+            {
+                return {};
+            }
+
             auto& options = next.options;
             if (order == animation_group_order::sequential)
             {
@@ -253,8 +306,7 @@ instance::start_animation_group(std::span<const animation_group_entry> group,
                 if (options.repeat != animation_repeat::once || options.rate_percent != 100 ||
                     options.delay > available || span > available - options.delay)
                 {
-                    throw std::invalid_argument(
-                        "Sequential group requires bounded normal-rate clips");
+                    return {};
                 }
 
                 options.delay += cursor;
@@ -267,6 +319,11 @@ instance::start_animation_group(std::span<const animation_group_entry> group,
 
         return staged;
     }();
+
+    if (candidates.empty())
+    {
+        return {};
+    }
 
     std::vector<animation_handle> handles;
     handles.reserve(candidates.size());
@@ -292,10 +349,15 @@ animation_handle instance::tween_animation(std::string_view element, ui::propert
                                            float value, animation_time duration)
 {
     const auto target = find(element);
+    if (!impl_->tree.contains(target))
+    {
+        return {};
+    }
+
     const auto current = detail::read_animation_value(impl_->tree, target, field);
     if (!std::holds_alternative<float>(current))
     {
-        throw std::invalid_argument("Tween requires an explicit numeric starting value");
+        return {};
     }
 
     const auto overlaps = [&](const impl::player& active)
@@ -310,7 +372,7 @@ animation_handle instance::tween_animation(std::string_view element, ui::propert
     {
         if (overlaps(active) && active.clip.tracks.size() != 1)
         {
-            throw std::invalid_argument("Tween cannot replace part of a multi-track clip");
+            return {};
         }
     }
 
@@ -319,6 +381,11 @@ animation_handle instance::tween_animation(std::string_view element, ui::propert
          {{std::string{element},
            field,
            {{animation_time::zero(), std::get<float>(current)}, {duration, value}}}}});
+    if (!handle.value)
+    {
+        return {};
+    }
+
     std::erase_if(impl_->players,
                   [&](const auto& active)
                   {
@@ -328,44 +395,65 @@ animation_handle instance::tween_animation(std::string_view element, ui::propert
 }
 
 /// @brief A stale or foreign identity cannot affect another clip.
-instance::impl::player& instance::impl::require_player(animation_handle handle)
+instance::impl::player* instance::impl::find_player(animation_handle handle)
 {
     (void)tree.size();
     const auto found = std::ranges::find(players, handle, &player::handle);
     if (found == players.end() || found->retired)
     {
-        throw std::invalid_argument("Unknown or retired animation handle");
+        return {};
     }
 
-    return *found;
+    return &*found;
 }
 
 /// @brief Paused clips retain their current contribution.
-void instance::pause_animation(animation_handle handle, bool paused)
+bool instance::pause_animation(animation_handle handle, bool paused)
 {
-    impl_->require_player(handle).paused = paused;
+    auto* selected = impl_->find_player(handle);
+    if (!selected)
+    {
+        return false;
+    }
+
+    selected->paused = paused;
+    return true;
 }
 
 /// @brief Only the clock direction changes.
-void instance::reverse_animation(animation_handle handle)
+bool instance::reverse_animation(animation_handle handle)
 {
-    auto& active = impl_->require_player(handle);
+    auto* selected = impl_->find_player(handle);
+    if (!selected)
+    {
+        return false;
+    }
+
+    auto& active = *selected;
     active.options.backwards = !active.options.backwards;
+    return true;
 }
 
 /// @brief Scrub the pose without marker or lifecycle delivery.
-void instance::seek_animation(animation_handle handle, animation_time position)
+bool instance::seek_animation(animation_handle handle, animation_time position)
 {
-    auto& active = impl_->require_player(handle);
+    auto* selected = impl_->find_player(handle);
+    if (!selected)
+    {
+        return false;
+    }
+
+    auto& active = *selected;
     if (position < animation_time::zero())
     {
-        throw std::invalid_argument("Animation seek time must be nonnegative");
+        return {};
     }
 
     active.clip.position = std::clamp(position, active.options.start, active.end);
     active.clip.dirty = true;
     active.remainder = 0;
     active.entry_markers = false;
+    return true;
 }
 
 /// @brief A terminal sample remains observable until publication retires the player.
@@ -377,39 +465,63 @@ std::optional<animation_time> instance::animation_position(animation_handle hand
 }
 
 /// @brief Validate a single channel with the same admission path as a clip.
-ui::property_value instance::animation_value(std::string_view element, ui::property field)
+std::optional<ui::property_value> instance::try_animation_value(std::string_view element,
+                                                                ui::property field)
 {
     animation_clip probe{animation_time{1}, {{std::string{element}, field, {{{}, 0.F}}}}};
     auto candidate = impl_->resolve(*this, probe, animation_repeat::once);
+    if (candidate.tracks.empty())
+    {
+        return {};
+    }
+
     return detail::read_animation_value(impl_->tree, candidate.tracks.front().target, field);
 }
 
 /// @brief Cancel the active layer and let the next publication apply its end policy.
-void instance::cancel_animation(animation_handle handle)
+bool instance::cancel_animation(animation_handle handle)
 {
-    auto& active = impl_->require_player(handle);
-    impl_->queue_event({handle,
-                        animation_event_kind::cancelled,
-                        0,
-                        {},
-                        animation_event_target::cue,
-                        active.entry});
+    auto* selected = impl_->find_player(handle);
+    if (!selected)
+    {
+        return false;
+    }
+
+    auto& active = *selected;
+    if (!impl_->queue_event({handle,
+                             animation_event_kind::cancelled,
+                             0,
+                             {},
+                             animation_event_target::cue,
+                             active.entry}))
+    {
+        return false;
+    }
+
     active.cancelled = true;
     active.retired = true;
     active.clip.dirty = true;
+    return true;
 }
 
 /// @brief Change blend weight without changing the clock.
-void instance::set_animation_weight(animation_handle handle, float weight)
+bool instance::set_animation_weight(animation_handle handle, float weight)
 {
-    auto& active = impl_->require_player(handle);
+    auto* selected = impl_->find_player(handle);
+    if (!selected)
+    {
+        return false;
+    }
+
+    auto& active = *selected;
     if (!std::isfinite(weight) || weight < 0 || weight > 1)
     {
-        throw std::invalid_argument("Animation weight must be in [0, 1]");
+        return {};
     }
 
     active.clip.dirty |= active.options.weight != weight;
     active.options.weight = weight;
+    return true;
 }
 
 /// @brief The host controls reduced motion independently of application time.
@@ -434,7 +546,7 @@ std::vector<animation_event> instance::take_animation_events()
 }
 
 /// @brief Seek never queues markers, and script calls stay within the current widget instance.
-void instance::dispatch_animation_events()
+bool instance::dispatch_animation_events()
 {
     for (const auto& event : take_animation_events())
     {
@@ -455,7 +567,10 @@ void instance::dispatch_animation_events()
                                       : impl_->widget_behavior;
             if (behavior)
             {
-                (void)impl_->domain->call(*behavior, event.name);
+                if (!impl_->domain->try_call(*behavior, event.name).has_value())
+                {
+                    return false;
+                }
             }
         }
         else if (impl_->dispatch_animation_event)
@@ -463,5 +578,7 @@ void instance::dispatch_animation_events()
             impl_->dispatch_animation_event(event);
         }
     }
+
+    return true;
 }
 } // namespace atlas::ui_content

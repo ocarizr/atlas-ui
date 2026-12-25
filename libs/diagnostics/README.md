@@ -19,10 +19,9 @@ alive until the scope ends. Call `fail()` before returning an error. A failed
 scope records one error and, when enabled, one failed CPU interval. Calling
 `fail()` again does not duplicate the report.
 
-Legacy code that depends on automatic failure reporting during unwinding
-must include `<atlas/diagnostics/instrumentation.hpp>` directly for
-`operation_scope`. Service-bearing public headers no longer import that
-scope. Rebuild consumers when upgrading.
+Use `operation_measurement` from `services.hpp`. Call `fail()` before returning
+a rejection so logging and profiling observe the same outcome. The automatic
+unwinding scope has been removed. Rebuild consumers when upgrading.
 
 ## Emergency memory reports
 
@@ -242,7 +241,7 @@ of XML application content and YAML configuration. Open it in Perfetto's trace U
 `event_context::device_track` selects a separate `Device queue <id>` track for explicitly
 calibrated device intervals. Zero retains CPU thread attribution. Producers must
 translate timestamps into the profiler's steady-clock domain before calling
-`duration`; a device track does not perform clock conversion. `operation_scope`
+`duration`; a device track does not perform clock conversion. `operation_measurement`
 accepts optional borrowed correlation metadata whose text must outlive the scope.
 `flow` records explicit Chrome `s`/`f` endpoints. Export assigns numeric document-local
 IDs to each `(origin, id)` pair, retaining provenance in event arguments. CPU and

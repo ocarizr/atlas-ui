@@ -23,10 +23,10 @@ struct project_package_sources
 };
 
 /// @brief Read a project-owned settings sidecar, with defaults for old projects.
-project_package_settings
+std::optional<project_package_settings>
 load_project_package_settings(const application::project_descriptor& project);
 /// @brief Validate and persist settings without storing bundle secrets.
-void save_project_package_settings(const application::project_descriptor& project,
+bool save_project_package_settings(const application::project_descriptor& project,
                                    const project_package_settings& settings);
 /// @brief Resolve the most recently published cook in the project's cache.
 std::filesystem::path latest_project_cook(const application::project_descriptor& project);

@@ -68,12 +68,13 @@ class image_renderer
                        ///< it.
     image_renderer(const image_renderer&) = delete; ///< One owner tracks last-use fences.
     image_renderer& operator=(const image_renderer&) = delete; ///< Never alias residency mutation.
-    void collect(); ///< Nonblocking upload polling and fence-safe release of retired entries.
+    bool valid() const noexcept; ///< Configuration, painter and placeholder admitted.
+    bool collect(); ///< Nonblocking upload polling and fence-safe release of retired entries.
     bool ready();   ///< Whether the fallback is initialized; no CPU worker or GPU fence wait.
     /// @brief Resolve image states and record every successfully submitted last-use fence.
-    renderer::completion_token submit(const frame_payload& frame, renderer::texture_handle target,
-                                      renderer::surface_extent extent,
-                                      renderer::recording_executor* recorder = nullptr);
+    ui_renderer::paint_result<renderer::completion_token>
+    submit(const frame_payload& frame, renderer::texture_handle target,
+           renderer::surface_extent extent, renderer::recording_executor* recorder = nullptr);
     ///< Resolve requested paint keys, admit bounded uploads and automatically record last use.
     residency_statistics statistics() const; ///< Owner-only state, excluding external resources.
   private:

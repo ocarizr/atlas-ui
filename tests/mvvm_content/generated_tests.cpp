@@ -10,13 +10,13 @@ namespace atlas::generated
 {
 /// @brief Native factory generated and compiled from the authored fixture.
 std::unique_ptr<mvvm::view_model>
-make_fixture(mvvm::runtime_limits limits = {},
+make_fixture(const mvvm::runtime_limits& limits = {},
              std::shared_ptr<std::pmr::memory_resource> memory = {},
              const diagnostics::services& destinations = {});
 ///< Test declaration for the native function generated from data/hud.xml at build time.
 /// @brief Native factory containing a text default beyond the MSVC single-literal limit.
 std::unique_ptr<mvvm::view_model>
-make_large_fixture(mvvm::runtime_limits limits = {},
+make_large_fixture(const mvvm::runtime_limits& limits = {},
                    std::shared_ptr<std::pmr::memory_resource> memory = {},
                    const diagnostics::services& destinations = {});
 } // namespace atlas::generated
@@ -82,9 +82,9 @@ TEST(mvvm_codegen, CompiledFactoryMatchesInterpretedModelAndSharesItsSchema)
     ASSERT_NE(prepared_xml_result.value_if(), nullptr);
     const auto& prepared_xml = *prepared_xml_result.value_if();
     EXPECT_EQ(interpreted_xml, prepared_xml);
-    EXPECT_EQ(std::bit_cast<std::uint64_t>(
-                  generated->number(generated->description().field("negative_zero"))),
-              std::bit_cast<std::uint64_t>(-0.0));
+    const auto negative_zero = generated->number(generated->description().field("negative_zero"));
+    ASSERT_TRUE(negative_zero.has_value());
+    EXPECT_EQ(std::bit_cast<std::uint64_t>(*negative_zero), std::bit_cast<std::uint64_t>(-0.0));
     generated->begin_frame(1);
     generated->set(generated->description().field("xp"), std::int64_t{11});
     generated->flush();

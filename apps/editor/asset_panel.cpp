@@ -20,14 +20,13 @@ asset_panel::asset_panel(asset_repository& repository, std::filesystem::path roo
 }
 
 /// @brief Refuse stale row actions after deletion or type changes.
-assets::asset_ref asset_panel::selected() const
+std::optional<assets::asset_ref> asset_panel::selected() const
 {
-    if (!selected_)
+    if (!selected_ || !repository_.snapshot().try_resolve(*selected_).has_value())
     {
-        throw std::logic_error("Select an asset first");
+        return {};
     }
 
-    (void)repository_.snapshot().resolve(*selected_);
     return *selected_;
 }
 
@@ -245,58 +244,89 @@ bool asset_panel::poll(document_workspace* documents, jobs::job_system& jobs,
         return image_changed;
     }
 
-    try
+    inspection_issue issue{};
+    if (repository_.poll(&issue))
     {
-        if (repository_.poll())
+        if (const auto refreshed = std::exchange(refreshing_shader_, std::nullopt))
         {
-            if (const auto refreshed = std::exchange(refreshing_shader_, std::nullopt))
-            {
-                status_ = "Shader source refreshed";
-                materials_.catalog_changed(*refreshed, jobs, sinks);
-            }
-            else
-            {
-                status_ = active_import_.empty() ? "Catalog saved" : "Imported " + active_import_;
-            }
-
-            files_.reset();
-            active_import_.clear();
-            if (documents)
-            {
-                documents->refresh_assets(mount_editor_assets(repository_, root_, jobs, sinks));
-            }
-
-            return true;
-        }
-
-        if (!repository_.busy())
-        {
-            active_import_.clear();
-        }
-
-        if (!repository_.busy() && std::exchange(refreshing_shader_, std::nullopt))
-        {
-            status_ = "Shader source unchanged";
-        }
-
-        return image_changed || !repository_.busy();
-    }
-    catch (const std::exception& error)
-    {
-        if (const auto rejected = std::exchange(refreshing_shader_, std::nullopt))
-        {
-            status_ =
-                std::string{"Shader refresh failed. Preview revision unchanged. "} + error.what();
-            materials_.stale(*rejected, error.what());
+            status_ = "Shader source refreshed";
+            materials_.catalog_changed(*refreshed, jobs, sinks);
         }
         else
         {
-            status_ = active_import_.empty() ? error.what() : active_import_ + " - " + error.what();
+            status_ = active_import_.empty() ? "Catalog saved" : "Imported " + active_import_;
         }
 
+        files_.reset();
         active_import_.clear();
-        diagnostics::write(sinks, diagnostics::log_level::warning, "editor.assets", status_);
+        if (documents)
+        {
+            if (!documents->refresh_assets(mount_editor_assets(repository_, root_, jobs, sinks)))
+            {
+                status_ = "Preview refresh failed";
+            }
+        }
+
         return true;
     }
+
+    if (issue == inspection_issue::invalid_shader)
+    {
+        status_ = "Shader refresh failed. Preview revision unchanged. Shader bindings are "
+                  "incompatible";
+        if (const auto rejected = std::exchange(refreshing_shader_, std::nullopt))
+        {
+            materials_.stale(*rejected, "Shader bindings are incompatible");
+        }
+
+        diagnostics::write(sinks, diagnostics::log_level::warning, "editor.assets", status_);
+    }
+
+    if (issue == inspection_issue::source_changed || issue == inspection_issue::invalid_content)
+    {
+        status_ = "Asset source changed or invalid";
+        if (const auto rejected = std::exchange(refreshing_shader_, std::nullopt))
+        {
+            materials_.stale(*rejected, status_);
+        }
+
+        diagnostics::write(sinks, diagnostics::log_level::warning, "editor.assets", status_);
+    }
+
+    if (issue == inspection_issue::acquisition_failed)
+    {
+        status_ = "Asset source acquisition failed";
+        if (const auto rejected = std::exchange(refreshing_shader_, std::nullopt))
+        {
+            materials_.stale(*rejected, status_);
+        }
+    }
+
+    if (issue == inspection_issue::presentation_mismatch)
+    {
+        status_ = "UI presentation kind differs from its catalog type";
+    }
+
+    if (issue == inspection_issue::invalid_view_model)
+    {
+        status_ = "Invalid ViewModel definition";
+    }
+
+    if (issue == inspection_issue::invalid_localization)
+    {
+        status_ = "Invalid localization collection";
+    }
+
+    if (!repository_.busy())
+    {
+        active_import_.clear();
+    }
+
+    if (!repository_.busy() && std::exchange(refreshing_shader_, std::nullopt))
+    {
+        status_ = "Shader source unchanged";
+    }
+
+    return image_changed || !repository_.busy();
 }
 } // namespace atlas::editor

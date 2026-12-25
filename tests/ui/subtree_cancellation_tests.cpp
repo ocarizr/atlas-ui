@@ -27,7 +27,7 @@ TEST(subtree_cancellation, queued_root_joins_before_borrowed_plan_is_released)
         state->entered.release();
         if (!state->release.try_acquire_for(std::chrono::seconds{5}))
         {
-            throw std::runtime_error("controlled worker release timed out");
+            ADD_FAILURE() << "controlled worker release timed out";
         }
     };
     const auto first = pool.dispatcher().run({"controlled worker", "test"}, &gate, block);
@@ -54,11 +54,13 @@ TEST(subtree_cancellation, queued_root_joins_before_borrowed_plan_is_released)
                                 stop.request_stop();
                                 gate.release.release(2);
                             }};
-    EXPECT_THROW(engine.calculate(tree.snapshot(), {jobs::job_priority::normal, stop.get_token()}),
-                 jobs::job_cancelled);
+    EXPECT_EQ(engine.calculate(tree.snapshot(), {jobs::job_priority::normal, stop.get_token()})
+                  .status()
+                  .code,
+              frame_errc::cancelled);
     controller.join();
-    first.wait();
-    second.wait();
+    EXPECT_TRUE(first.wait_result().has_value());
+    EXPECT_TRUE(second.wait_result().has_value());
     pool.wait_idle();
     EXPECT_FALSE(tree.computed(root));
     EXPECT_TRUE(engine.statistics().failed);
@@ -79,7 +81,7 @@ TEST(subtree_cancellation, closed_pool_rejects_admission_and_preserves_existing_
     style.intrinsic = {100, 100};
     tree.set_layout(root, style);
     pool.shutdown();
-    EXPECT_THROW(engine.calculate(tree.snapshot()), std::logic_error);
+    EXPECT_EQ(engine.calculate(tree.snapshot()).status().code, frame_errc::stopped);
     EXPECT_EQ(engine.statistics().admitted_jobs, 0U);
     EXPECT_EQ(engine.calculate(original).find(root), result.find(root));
     EXPECT_FALSE(tree.computed(root));

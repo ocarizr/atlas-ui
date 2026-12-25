@@ -15,6 +15,23 @@ enum class strategy : std::uint8_t
     instanced ///< One rectangle record per quad, coalesced by state run.
 }; ///< Submission representations.
 
+/// @brief Distinguish admission, validation and backend failure without parsing diagnostics.
+enum class study_errc : std::uint8_t
+{
+    invalid_geometry, ///< Requested geometry exceeds the reproducible fixture.
+    cancelled,        ///< Work was rejected before recording.
+    native_failure,   ///< A native operation failed.
+    timestamp,        ///< The recorded GPU interval is invalid.
+    no_paint,         ///< The reference did not paint the first quad.
+    mismatch,         ///< Strategy did not match reference pixels.
+    side_effect,      ///< Cancelled work changed a queue counter or target.
+    draw_count,       ///< Unexpected number of emitted calls.
+    validation        ///< Native validation reported errors.
+};
+
+/// @brief Borrowed native work returns an explicit status or measured value.
+template <class T = void> using study_result = result<T, study_errc>;
+
 /// @brief Explicit boundaries shared by all four representations.
 struct scenario
 {
@@ -31,7 +48,8 @@ struct geometry
     std::vector<UINT> indices;    ///< Empty unless indexed; 32-bit indices cover the full fixture.
 };
 
-geometry prepare(strategy mode, UINT count); ///< Deterministic overlapping colored rectangles.
+study_result<geometry> prepare(strategy mode,
+                               UINT count); ///< Deterministic overlapping colored rectangles.
 std::shared_ptr<native_pipeline> make_pipeline(native_device& device, scenario shape,
                                                bool instances); ///< Experiment-only instance ABI.
 ID3D12Resource* native(const std::shared_ptr<gpu_resource>& value); ///< Borrow retained storage.
@@ -50,11 +68,14 @@ struct prepared_geometry
 class study
 {
   public:
-    study(bool warp, bool debug); ///< Create one offscreen queue and reusable native context.
-    ~study(); ///< Drain before releasing any resources, including exceptional exits.
+    study() = default; ///< Allocate no GPU objects until initialization.
+    bool initialize(bool warp,
+                    bool debug); ///< Create one offscreen queue and reusable native context.
+    ~study(); ///< Drain before releasing any resources, including failed initialization.
     study(const study&) = delete;            ///< Recording state has exactly one coordinator owner.
     study& operator=(const study&) = delete; ///< Never alias a resettable command context.
-    void run(scenario shape, UINT count, bool smoke); ///< Verify pixels before reporting timings.
+    study_result<> run(scenario shape, UINT count,
+                       bool smoke); ///< Verify pixels before reporting timings.
 
     const device_info& info() const
     {
@@ -62,6 +83,8 @@ class study
     } ///< Selected adapter.
 
   private:
+    bool initialize_commands(); ///< Initialize attachment descriptors and command storage.
+
     /// @brief Independent CPU/GPU observations and the actual emitted call count.
     struct measurement
     {
@@ -71,11 +94,12 @@ class study
     };
 
     /// @brief Record and complete one sample, or reject cancellation before any native work.
-    measurement submit(const prepared_geometry& input, scenario shape, UINT count,
-                       const std::stop_token& stop = {});
+    study_result<measurement> submit(const prepared_geometry& input, scenario shape, UINT count,
+                                     const std::stop_token& stop = {});
     UINT record_draws(const prepared_geometry& input, scenario shape, UINT count); ///< Stable runs.
-    void verify(const prepared_geometry& input, scenario shape, UINT count,
-                std::vector<std::byte>& reference); ///< Exact pixels and cancellation side effects.
+    study_result<>
+    verify(const prepared_geometry& input, scenario shape, UINT count,
+           std::vector<std::byte>& reference); ///< Exact pixels and cancellation side effects.
     std::shared_ptr<gpu_resource>
     upload(std::span<const std::byte> bytes);      ///< Complete setup copy.
     std::shared_ptr<native_device> device_;        ///< Declared first, released last.

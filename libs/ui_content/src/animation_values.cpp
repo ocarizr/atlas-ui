@@ -47,7 +47,7 @@ double ease(animation_curve curve, std::array<float, 2> controls, double fractio
         }
     }
 
-    throw std::invalid_argument("Unknown animation curve");
+    return 0;
 }
 
 namespace
@@ -81,7 +81,8 @@ float layout_value(const ui::element_tree& tree, ui::element_handle target, ui::
             return row->spacing;
         }
 
-        return std::get<ui::vertical_layout>(panel).spacing;
+        const auto* column = std::get_if<ui::vertical_layout>(&panel);
+        return column ? column->spacing : 0.F;
     }
 
     const auto slot = tree.canvas_slot_for(target).value_or(ui::canvas_slot{});
@@ -102,10 +103,10 @@ ui::property_value read_animation_value(const ui::element_tree& tree, ui::elemen
     {
         if (auto material = tree.material(target))
         {
-            return ui::material_value(*material, field);
+            return *ui::try_material_value(*material, field);
         }
 
-        throw std::invalid_argument("Animation material no longer exists");
+        return std::monostate{};
     }
 
     if (ui::paint_color_slot(field))
@@ -137,7 +138,7 @@ ui::property_value read_animation_value(const ui::element_tree& tree, ui::elemen
         case opacity:
             return base.opacity;
         default:
-            throw std::invalid_argument("Unsupported animation base property");
+            return std::monostate{};
     }
 }
 } // namespace atlas::ui_content::detail

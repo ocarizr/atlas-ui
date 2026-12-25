@@ -155,8 +155,9 @@ generated_source try_generate_factory_cpp(const mvvm::definition& source,
     };
     append("std::unique_ptr<mvvm::view_model> ");
     append(function_name);
-    append("(mvvm::runtime_limits limits, std::shared_ptr<std::pmr::memory_resource> memory, "
-           "const diagnostics::services& destinations) {\n");
+    append(
+        "(const mvvm::runtime_limits& limits, std::shared_ptr<std::pmr::memory_resource> memory, "
+        "const diagnostics::services& destinations) {\n");
     append("static const auto description = [] { mvvm::definition data; data.name = ");
     append(literal(source.name));
     append(";\n");

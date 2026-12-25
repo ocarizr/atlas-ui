@@ -95,11 +95,11 @@ TEST_F(paint_fixture, InvalidPaintIsRejectedWithoutMutation)
     const auto before = tree.paint(node);
     auto invalid = before;
     invalid.color[0] = std::numeric_limits<float>::quiet_NaN();
-    EXPECT_THROW(tree.set_paint(node, invalid), std::invalid_argument);
+    EXPECT_EQ(tree.set_paint(node, invalid).code, frame_errc::invalid_request);
     EXPECT_EQ(tree.paint(node), before);
     invalid = before;
     invalid.uv = {0.8f, 0, 0.5f, 1};
-    EXPECT_THROW(tree.set_paint(node, invalid), std::invalid_argument);
+    EXPECT_EQ(tree.set_paint(node, invalid).code, frame_errc::invalid_request);
     EXPECT_EQ(tree.paint(node), before);
 }
 
@@ -107,6 +107,13 @@ TEST_F(paint_fixture, InvalidPaintIsRejectedWithoutMutation)
 TEST(PaintClips, EmptyAndInvalidIntersectionsAreExplicit)
 {
     EXPECT_EQ(intersect_clip({0, 0, 10, 10}, {20, 0, 10, 10}).width, 0);
-    EXPECT_THROW(intersect_clip({0, 0, -1, 10}, {}), std::invalid_argument);
+    EXPECT_FALSE(try_intersect_clip({0, 0, -1, 10}, {}));
+}
+
+/// @brief Invalid overrides fail without partial publication.
+TEST(material_validation, rejects_non_material_commands)
+{
+    const std::array overrides{material_override{property::width, 1.F}};
+    EXPECT_FALSE(try_resolve_material({}, overrides));
 }
 } // namespace atlas::ui::tests

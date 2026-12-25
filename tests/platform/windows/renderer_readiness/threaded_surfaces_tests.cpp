@@ -1,15 +1,45 @@
 /** @file @brief Dedicated graphics coordination while main keeps multiple native windows
  * responsive. */
-#include "native_renderer.hpp"
+#include "native_device.hpp"
 #include <atlas/render_host/render_loop.hpp>
 #include <atlas/renderer/renderer.hpp>
 #include <atomic>
+#include <future>
 #include <gtest/gtest.h>
 #include <sstream>
 #include <thread>
 
 namespace atlas::renderer::tests
 {
+/// @brief Native waits cannot be admitted on a foreign thread or on an invalid configuration.
+TEST(renderer_readiness, checks_device_ownership_before_signalling)
+{
+    device_options invalid;
+    invalid.gpu_wait_timeout_ms = 0;
+    const auto refused = device::try_create(invalid);
+    ASSERT_NE(refused.error_if(), nullptr);
+    EXPECT_EQ(*refused.error_if(), device_errc::invalid_options);
+
+    auto created = device::try_create({adapter_preference::software});
+    ASSERT_TRUE(created.has_value());
+    auto& graphics = **created.value_if();
+    auto retained = detail::device_access::try_retain(graphics);
+    ASSERT_NE(retained, nullptr);
+    const auto native = std::static_pointer_cast<detail::native_device>(retained);
+    const auto before = native->next_fence;
+    auto observed = std::async(std::launch::async,
+                               [&]
+                               {
+                                   EXPECT_FALSE(detail::device_access::try_retain(graphics));
+                                   return graphics.try_wait_idle();
+                               });
+    const auto result = observed.get();
+    ASSERT_NE(result.error_if(), nullptr);
+    EXPECT_EQ(*result.error_if(), device_errc::wrong_owner);
+    EXPECT_EQ(native->next_fence, before);
+    EXPECT_TRUE(graphics.try_wait_idle().has_value());
+}
+
 /// @brief Worker writes results; main reads only after the corresponding release publication/join.
 struct surface_observations
 {
@@ -33,26 +63,40 @@ class dual_surface_handler final : public render_host::frame_handler
         results_.graphics_thread = std::this_thread::get_id();
     } ///< Initialize exclusively on render.
 
-    void render(const render_host::frame_snapshot& frame) override
+    bool render(const render_host::frame_snapshot& frame) noexcept override
     {
-        primary_.resize(frame.window.minimized
-                            ? surface_extent{}
-                            : surface_extent{frame.window.width, frame.window.height});
-        results_.primary.push_back(primary_.render_frame());
-        results_.secondary.push_back(secondary_.render_frame());
+        const auto resized = primary_.try_resize(
+            frame.window.minimized ? surface_extent{}
+                                   : surface_extent{frame.window.width, frame.window.height});
+        if (!resized.has_value())
+        {
+            return false;
+        }
+
+        const auto primary = primary_.try_render_frame();
+        const auto secondary = secondary_.try_render_frame();
+        if (!primary.has_value() || !secondary.has_value())
+        {
+            return false;
+        }
+
+        results_.primary.push_back(*primary.value_if());
+        results_.secondary.push_back(*secondary.value_if());
         results_.completed.store(frame.id, std::memory_order_release);
+        return true;
     } ///< Suspend one surface without starving or closing the other.
 
-    void drain() override
+    bool drain() noexcept override
     {
         EXPECT_EQ(results_.graphics_thread, std::this_thread::get_id());
-        graphics_.wait_idle();
+        return graphics_.try_wait_idle().has_value();
     } ///< Complete both surfaces before validation.
 
-    void shutdown() override
+    bool shutdown() noexcept override
     {
         EXPECT_EQ(results_.graphics_thread, std::this_thread::get_id());
-        EXPECT_EQ(graphics_.debug_error_count(), 0U);
+        const auto errors = graphics_.try_debug_error_count();
+        return errors.has_value() && *errors.value_if() == 0;
     } ///< Drain before handler destruction and before main releases native windows.
   private:
     device graphics_;                ///< Single queue shared by both surfaces.
@@ -72,18 +116,13 @@ class surface_drain
 
     ~surface_drain()
     {
-        try
-        {
-            loop_.stop_and_join(
-                [&]
-                {
-                    pump();
-                });
-        }
-        catch (...)
-        {
-            std::terminate();
-        }
+        EXPECT_TRUE(loop_
+                        .try_stop_and_join(
+                            [&]() noexcept
+                            {
+                                pump();
+                            })
+                        .has_value());
     } ///< Never strand DXGI behind an assertion exit.
 
     void pump()
@@ -127,7 +166,7 @@ TEST(renderer_readiness, threaded_multi_surface_lifecycle_soak)
     const auto first = primary.share_presentation(), second = secondary.share_presentation();
     auto capture = std::make_shared<diagnostics::profiler>();
     surface_observations results;
-    render_host::render_loop loop{[&]
+    render_host::render_loop loop{[&]() noexcept
                                   {
                                       return std::make_unique<dual_surface_handler>(
                                           first, second, results,
@@ -163,11 +202,12 @@ TEST(renderer_readiness, threaded_multi_surface_lifecycle_soak)
                                << loop.finished();
     }
 
-    loop.stop_and_join(
-        [&]
-        {
-            cleanup.pump();
-        });
+    ASSERT_TRUE(loop.try_stop_and_join(
+                        [&]() noexcept
+                        {
+                            cleanup.pump();
+                        })
+                    .has_value());
     EXPECT_NE(results.graphics_thread, std::this_thread::get_id());
     EXPECT_EQ(loop.statistics().completed, 32U);
     EXPECT_LE(loop.statistics().peak_queued, 2U);
@@ -189,7 +229,7 @@ struct removal_record
     bool removed = false;   ///< Distinguish injection from unrelated initialization failures.
     int drains = 0;         ///< A failed submission must still reach explicit drain.
     int shutdowns = 0;      ///< Drain failure must still reach shutdown.
-    bool destroyed = false; ///< Completed handler destruction, excluding constructor failure.
+    bool destroyed = false; ///< Release even after partial factory failure.
 };
 
 /// @brief Exercise real device loss at initialization, submission, GPU drain and final teardown.
@@ -200,8 +240,20 @@ class removal_handler final : public render_host::frame_handler
         : surface_(graphics_, target, {2, false}), record_(record)
     {
         record_.worker = std::this_thread::get_id();
-        remove_at(render_host::loop_phase::factory);
-    } ///< The partially constructed surface must also release its lease before join.
+    } ///< Retain the surface through the factory check.
+
+    /// @brief Release the complete device and presentation lease even when initialization fails.
+    static std::unique_ptr<render_host::frame_handler>
+    create(const window::presentation_target& target, removal_record& record) noexcept
+    {
+        auto owner = std::make_unique<removal_handler>(target, record);
+        if (!owner->remove_at(render_host::loop_phase::factory))
+        {
+            return {};
+        }
+
+        return owner;
+    }
 
     ~removal_handler() override
     {
@@ -209,45 +261,65 @@ class removal_handler final : public render_host::frame_handler
         record_.destroyed = true;
     } ///< Native members tear down on their creating thread.
 
-    void render(const render_host::frame_snapshot&) override
+    bool render(const render_host::frame_snapshot&) noexcept override
     {
-        EXPECT_EQ(surface_.render_frame(), frame_result::presented);
-        remove_at(render_host::loop_phase::render);
+        const auto shown = surface_.try_render_frame();
+        if (!shown.has_value())
+        {
+            return false;
+        }
+
+        EXPECT_EQ(*shown.value_if(), frame_result::presented);
+        return remove_at(render_host::loop_phase::render);
     } ///< Lose the device after submitting real work.
 
-    void drain() override
+    bool drain() noexcept override
     {
         ++record_.drains;
-        remove_at(render_host::loop_phase::drain);
-        graphics_.wait_idle();
+        return remove_at(render_host::loop_phase::drain) && graphics_.try_wait_idle().has_value();
     } ///< A previous render loss makes this operation fail too.
 
-    void shutdown() override
+    bool shutdown() noexcept override
     {
         ++record_.shutdowns;
-        remove_at(render_host::loop_phase::shutdown);
+        return remove_at(render_host::loop_phase::shutdown);
     } ///< The host invokes shutdown even after an unsuccessful wait.
 
   private:
-    void remove_at(render_host::loop_phase phase)
+    bool remove_at(render_host::loop_phase phase) noexcept
     {
         EXPECT_EQ(record_.worker, std::this_thread::get_id());
         if (phase != record_.phase)
         {
-            return;
+            return true;
         }
 
         auto native = std::static_pointer_cast<detail::native_device>(
-            detail::device_access::retain(graphics_));
+            detail::device_access::try_retain(graphics_));
         detail::com_ptr<ID3D12Device5> removable;
-        ASSERT_TRUE(SUCCEEDED(native->gpu.As(&removable)));
+        if (!native || FAILED(native->gpu.As(&removable)))
+        {
+            return false;
+        }
+
         // Remove only an idle WARP device. A software rasterizer may still be writing
         // the presented surface after the CPU handler returns from render_frame().
-        graphics_.wait_idle();
+        if (!graphics_.try_wait_idle().has_value())
+        {
+            return false;
+        }
+
         removable->RemoveDevice();
-        record_.removed = graphics_.status().lost();
-        graphics_.wait_idle();
-        FAIL() << "A removed device must reject a GPU wait";
+        const auto lost = graphics_.try_status();
+        record_.removed = lost.has_value() && lost.value_if()->lost();
+        const auto rejected = graphics_.try_wait_idle();
+        EXPECT_NE(rejected.error_if(), nullptr);
+        if (const auto* code = rejected.error_if())
+        {
+            EXPECT_EQ(*code, device_errc::lost);
+        }
+
+        return rejected.has_value();
     } ///< Only the software device created by this test is removed.
 
     device graphics_{{adapter_preference::software, debug_validation::disabled}}; ///< Local WARP.
@@ -266,9 +338,9 @@ TEST_P(threaded_device_loss, joins_and_releases_the_window_after_device_removal)
     auto target = std::make_unique<window::window>(window::window_options{"Loss", 96, 64, false});
     ASSERT_TRUE(target->valid());
     removal_record record{GetParam()};
-    render_host::render_loop loop{[lease = target->share_presentation(), &record]
+    render_host::render_loop loop{[lease = target->share_presentation(), &record]() noexcept
                                   {
-                                      return std::make_unique<removal_handler>(lease, record);
+                                      return removal_handler::create(lease, record);
                                   }};
     const bool initialized = GetParam() != render_host::loop_phase::factory;
     if (initialized)
@@ -277,7 +349,7 @@ TEST_P(threaded_device_loss, joins_and_releases_the_window_after_device_removal)
     }
 
     const auto result = loop.try_stop_and_join(
-        [&]
+        [&]() noexcept
         {
             EXPECT_TRUE(target->poll_events().error.ok());
             EXPECT_TRUE(target->wait_for_events(1).ok());
@@ -291,7 +363,7 @@ TEST_P(threaded_device_loss, joins_and_releases_the_window_after_device_removal)
     EXPECT_EQ(result.error_if()->frame_id, render_failed ? 17U : 0U);
     EXPECT_EQ(record.drains, initialized ? 1 : 0);
     EXPECT_EQ(record.shutdowns, initialized ? 1 : 0);
-    EXPECT_EQ(record.destroyed, initialized);
+    EXPECT_TRUE(record.destroyed);
     EXPECT_NE(record.worker, std::this_thread::get_id());
     const auto counts = loop.statistics();
     EXPECT_EQ(counts.accepted, initialized ? 1U : 0U);

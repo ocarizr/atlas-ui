@@ -47,25 +47,36 @@ TEST(gpu_causal_trace, correlates_joined_jobs_submission_and_ordered_passes)
     renderer::resource_store resources{graphics};
     renderer::pass_renderer passes{resources};
     renderer::pass_description description;
-    description.color.target =
-        resources.create_texture({8, 8, renderer::texture_role::color_target});
+    const auto created_texture =
+        resources.try_create_texture({8, 8, renderer::texture_role::color_target});
+    ASSERT_TRUE(created_texture.has_value());
+    description.color.target = *created_texture.value_if();
     const std::array<renderer::vertex, 3> vertices{{{{-1, -1, 0}, {1, 1, 1, 1}, {}},
                                                     {{-1, 3, 0}, {1, 1, 1, 1}, {}},
                                                     {{3, -1, 0}, {1, 1, 1, 1}, {}}}};
-    const auto geometry = resources.create_buffer({sizeof(vertices)});
-    resources.upload(geometry, std::as_bytes(std::span{vertices}));
+    const auto geometry_result = resources.try_create_buffer({sizeof(vertices)});
+    ASSERT_TRUE(geometry_result.has_value());
+    const auto geometry = *geometry_result.value_if();
+    ASSERT_TRUE(resources.try_upload(geometry, std::as_bytes(std::span{vertices})).has_value());
     renderer::draw_packet draw;
-    draw.pipeline = passes.create_pipeline({});
+    const auto compiled_pipeline = passes.try_create_pipeline({});
+    ASSERT_NE(compiled_pipeline.value_if(), nullptr);
+    draw.pipeline = *compiled_pipeline.value_if();
     draw.vertices = geometry;
     draw.vertex_count = 3;
     description.draws.push_back(draw);
     const std::array plan{description, description, description, description};
-    const auto done = passes.submit(renderer::frame_plan{plan}, adapter, {1, 4, true});
-    resources.wait(done);
-    passes.collect();
+    const auto done = passes.try_submit(renderer::frame_plan{plan}, adapter, {1, 4, true});
+    ASSERT_NE(done.value_if(), nullptr);
+    ASSERT_TRUE(resources.try_wait(*done.value_if()).has_value());
+    ASSERT_TRUE(passes.try_collect().has_value());
     pool.shutdown();
-    EXPECT_EQ(passes.last_recording().worker_batches, 4U);
-    EXPECT_EQ(graphics.debug_error_count(), 0U);
+    const auto recorded = passes.try_last_recording();
+    ASSERT_TRUE(recorded.has_value());
+    EXPECT_EQ(recorded.value_if()->worker_batches, 4U);
+    const auto errors = graphics.try_debug_error_count();
+    ASSERT_TRUE(errors.has_value());
+    EXPECT_EQ(*errors.value_if(), 0U);
     EXPECT_EQ(capture->statistics().errors, 0U);
     std::ostringstream output;
     EXPECT_TRUE(capture->write_chrome_trace(output));
@@ -76,8 +87,12 @@ TEST(gpu_causal_trace, correlates_joined_jobs_submission_and_ordered_passes)
         return;
     }
 
-    ASSERT_EQ(passes.gpu_timing().calibration_failures, 0U);
-    ASSERT_EQ(passes.gpu_timing().completed_passes, 4U);
+    const auto timing = passes.try_gpu_timing();
+    ASSERT_TRUE(timing.has_value());
+    ASSERT_EQ(timing.value_if()->calibration_failures, 0U);
+    const auto timing_2 = passes.try_gpu_timing();
+    ASSERT_TRUE(timing_2.has_value());
+    ASSERT_EQ(timing_2.value_if()->completed_passes, 4U);
     const auto batch = event(trace, "renderer.record.batch");
     const auto job = event(trace, "renderer recording");
     const auto submit = event(trace, "renderer.queue.submit");

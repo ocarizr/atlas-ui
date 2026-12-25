@@ -21,15 +21,7 @@ constexpr std::array<float, 4> button{0.14F, 0.21F, 0.30F, 1.F};
 /// @brief Preserve every previously admitted property range for a default-only revision.
 bool admits(const mvvm::value& value, ui::property property)
 {
-    try
-    {
-        (void)ui_mvvm::convert_property(value, property);
-        return true;
-    }
-    catch (const std::invalid_argument&)
-    {
-        return false;
-    }
+    return ui_mvvm::convert_property(value, property).has_value();
 }
 
 /// @brief Consumers identify fields by name and type. Default updates keep their valid ranges.
@@ -59,7 +51,9 @@ bool preserves_field_contracts(const mvvm::definition& before, const mvvm::defin
     auto protocols_after = after;
     protocols_before.fields.clear();
     protocols_after.fields.clear();
-    return mvvm_content::write_xml(protocols_before) == mvvm_content::write_xml(protocols_after);
+    const auto prior = mvvm_content::try_write_xml(protocols_before);
+    const auto candidate = mvvm_content::try_write_xml(protocols_after);
+    return prior.has_value() && candidate.has_value() && *prior.value_if() == *candidate.value_if();
 }
 } // namespace
 
@@ -123,7 +117,8 @@ void view_model_panel::open(assets::asset_ref reference)
     {
         if (drafts_.size() == 16)
         {
-            throw std::length_error("ViewModel document capacity reached");
+            status_ = "ViewModel document capacity reached";
+            return;
         }
 
         const auto rows = repository_.browse(model_type);
@@ -135,13 +130,24 @@ void view_model_panel::open(assets::asset_ref reference)
                                  });
         if (asset == rows.end())
         {
-            throw std::invalid_argument("ViewModel source is unavailable");
+            status_ = "ViewModel source is unavailable";
+            return;
         }
 
         const auto bytes =
             read_editor_source(repository_.locate(asset->record.source), jobs_, sinks_);
-        drafts_.push_back({view_model_document{mvvm_content::parse_xml(bytes), true},
-                           asset->record.source.path, reference, asset->record.revision});
+        auto parsed = mvvm_content::try_parse_xml(bytes);
+        auto opened = parsed.has_value()
+                          ? view_model_document::open(std::move(*parsed.value_if()), true)
+                          : std::nullopt;
+        if (!opened)
+        {
+            status_ = "Invalid ViewModel source";
+            return;
+        }
+
+        drafts_.push_back(
+            {std::move(*opened), asset->record.source.path, reference, asset->record.revision});
         active_ = drafts_.size() - 1;
     }
 
@@ -158,8 +164,17 @@ const mvvm::definition& view_model_panel::definition() const
 void view_model_panel::change(const std::function<void(mvvm::definition&)>& update)
 {
     auto next = definition();
+    status_.clear();
     update(next);
-    drafts_.at(active_).document.replace(std::move(next));
+    if (!status_.empty())
+    {
+        return;
+    }
+
+    if (!drafts_.at(active_).document.replace(std::move(next)))
+    {
+        status_ = "ViewModel edit was rejected";
+    }
 }
 
 /// @brief Resolve a revision-specific checkpoint in the schema root.
@@ -189,7 +204,8 @@ void view_model_panel::save(document_session& widget)
 
     if (!std::string_view{active.destination}.ends_with(".xml"))
     {
-        throw std::invalid_argument("Enter a project-relative .xml destination");
+        status_ = "Enter a project-relative .xml destination";
+        return;
     }
 
     if (active.reference)
@@ -199,36 +215,54 @@ void view_model_panel::save(document_session& widget)
             std::ranges::find(sources, *active.reference, &assets::asset_record::reference);
         if (previous == sources.end() || previous->revision != active.saved_revision)
         {
-            throw std::invalid_argument(
-                "The saved ViewModel revision changed while this draft was open");
+            status_ = "The saved ViewModel revision changed while this draft was open";
+            return;
         }
 
         if (widget_references_ || !repository_.dependents(*active.reference).empty())
         {
             const auto path = repository_.locate(previous->source);
-            const auto prior = mvvm_content::parse_xml(read_editor_source(path, jobs_, sinks_));
-            if (!preserves_field_contracts(prior, definition()))
+            const auto prior = mvvm_content::try_parse_xml(read_editor_source(path, jobs_, sinks_));
+            if (!prior.has_value() || !preserves_field_contracts(*prior.value_if(), definition()))
             {
-                throw std::invalid_argument(
-                    "Schema migration required. Review References. The draft remains unsaved.");
+                status_ =
+                    "Schema migration required. Review References. The draft remains unsaved.";
+                return;
             }
         }
     }
 
-    active.reference = save_view_model_asset(
-        repository_, active.destination, mvvm_content::write_xml(definition()), active.reference);
+    const auto xml = mvvm_content::try_write_xml(definition());
+    if (!xml.has_value())
+    {
+        status_ = "ViewModel serialization failed";
+        return;
+    }
+
+    const auto saved =
+        save_view_model_asset(repository_, active.destination, *xml.value_if(), active.reference);
+    if (!saved)
+    {
+        status_ = "ViewModel write failed";
+        return;
+    }
+
+    const auto info = repository_.snapshot().try_resolve(*saved);
+    if (!info.has_value())
+    {
+        status_ = "Saved ViewModel unavailable";
+        return;
+    }
+
+    active.reference = saved;
     active.document.mark_saved();
-    active.saved_revision = repository_.snapshot().resolve(*active.reference).revision;
+    active.saved_revision = info.value_if()->revision;
     status_ = "ViewModel saved";
     if (widget_references_)
     {
-        try
+        if (!widget.refresh_assets(mount_()))
         {
-            widget.refresh_assets(mount_());
-        }
-        catch (const std::exception& error)
-        {
-            status_ += std::string{" | Preview refresh failed: "} + error.what();
+            status_ += " | Preview refresh failed";
         }
     }
 }
@@ -236,18 +270,11 @@ void view_model_panel::save(document_session& widget)
 /// @brief Dispatch commands outside the input tree callbacks.
 void view_model_panel::execute(std::string_view name, std::uint64_t document_owner)
 {
-    try
+    status_.clear();
+    if (const auto found = commands_.find(name);
+        command_owner_ == document_owner && found != commands_.end())
     {
-        status_.clear();
-        if (const auto found = commands_.find(name);
-            command_owner_ == document_owner && found != commands_.end())
-        {
-            found->second();
-        }
-    }
-    catch (const std::exception& error)
-    {
-        status_ = error.what();
+        found->second();
     }
 }
 
@@ -294,15 +321,11 @@ bool view_model_panel::input(std::span<const input::event> events)
                     editing_.clear();
                     break;
                 case 13:
-                    try
+                    status_.clear();
+                    apply_(text_.value());
+                    if (status_.empty())
                     {
-                        apply_(text_.value());
                         editing_.clear();
-                        status_.clear();
-                    }
-                    catch (const std::exception& error)
-                    {
-                        status_ = error.what();
                     }
                     break;
                 default:
@@ -322,10 +345,18 @@ void view_model_panel::append_sources(panel_plan& plan, ui::layout_rect area)
             {
                 if (drafts_.size() == 16)
                 {
-                    throw std::length_error("ViewModel document capacity reached");
+                    status_ = "ViewModel document capacity reached";
+                    return;
                 }
 
-                drafts_.push_back({view_model_document{{"view_model"}}, "view_model.xml", {}});
+                auto opened = view_model_document::open({"view_model"});
+                if (!opened)
+                {
+                    status_ = "ViewModel draft could not be created";
+                    return;
+                }
+
+                drafts_.push_back({std::move(*opened), "view_model.xml", {}});
                 active_ = drafts_.size() - 1;
                 tab_ = tab::fields;
                 reset_selection();
@@ -428,7 +459,19 @@ void view_model_panel::append_recovery_commands(panel_plan& plan, ui::layout_rec
     command(plan, {area.x, area.y, half, 23}, "Checkpoint", "checkpoint",
             [this]
             {
-                write_editor_source(recovery_path(), mvvm_content::write_xml(definition()));
+                const auto xml = mvvm_content::try_write_xml(definition());
+                if (!xml.has_value())
+                {
+                    status_ = "ViewModel serialization failed";
+                    return;
+                }
+
+                if (!write_editor_source(recovery_path(), *xml.value_if()))
+                {
+                    status_ = "ViewModel recovery checkpoint failed";
+                    return;
+                }
+
                 status_ = "ViewModel recovery checkpoint saved";
             });
     command(plan, {area.x + half + 4.F, area.y, half, 23}, "Recover draft", "recover",
@@ -437,11 +480,19 @@ void view_model_panel::append_recovery_commands(panel_plan& plan, ui::layout_rec
                 const auto path = recovery_path();
                 if (!document_exists(path))
                 {
-                    throw std::invalid_argument("No recovery checkpoint for this source revision");
+                    status_ = "No recovery checkpoint for this source revision";
+                    return;
                 }
 
-                auto recovered = mvvm_content::parse_xml(read_editor_source(path, jobs_, sinks_));
-                drafts_.at(active_).document.replace(std::move(recovered));
+                auto recovered =
+                    mvvm_content::try_parse_xml(read_editor_source(path, jobs_, sinks_));
+                if (!recovered.has_value() ||
+                    !drafts_.at(active_).document.replace(std::move(*recovered.value_if())))
+                {
+                    status_ = "ViewModel recovery checkpoint rejected";
+                    return;
+                }
+
                 reset_selection();
                 status_ = "ViewModel recovery draft restored";
             });
@@ -498,7 +549,12 @@ ui::layout_rect view_model_panel::append_source_properties(panel_plan& plan, ui:
             [this, &widget, reference = *draft.reference]
             {
                 const auto& name = context_.empty() ? definition().name : context_;
-                (void)widget.attach_model({name, reference}, mount_());
+                if (!widget.attach_model({name, reference}, mount_()))
+                {
+                    status_ = "Could not attach ViewModel";
+                    return;
+                }
+
                 status_ = "ViewModel attached as " + name;
             },
             !draft.document.dirty());

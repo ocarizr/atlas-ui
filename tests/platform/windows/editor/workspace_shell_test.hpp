@@ -25,10 +25,11 @@ class workspace_shell_test : public testing::Test
                                      {
                                          if (reject_preferences)
                                          {
-                                             throw std::runtime_error("fixture write failure");
+                                             return false;
                                          }
 
                                          preferences = bytes;
+                                         return true;
                                      });
         view->bind_accessibility(channel);
         frame();
@@ -56,7 +57,8 @@ class workspace_shell_test : public testing::Test
         const auto found = std::ranges::find(snapshot->nodes(), label, &accessibility::node::name);
         if (found == snapshot->nodes().end())
         {
-            throw std::runtime_error("Missing workspace control: " + std::string{label});
+            ADD_FAILURE() << "Missing workspace control: " << label;
+            return {};
         }
 
         return *found;
@@ -136,10 +138,12 @@ class workspace_shell_test : public testing::Test
          [this](const auto& path, const auto& source)
          {
              sources.insert_or_assign(path, source);
+             return true;
          },
          [this](const auto& path)
          {
              sources.erase(path);
+             return true;
          }}};
     /// @brief Session-local assistive request ingress and snapshot.
     std::shared_ptr<accessibility::channel> channel = std::make_shared<accessibility::channel>();

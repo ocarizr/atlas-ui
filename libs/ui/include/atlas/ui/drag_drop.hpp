@@ -5,6 +5,7 @@
  */
 #pragma once
 #include <atlas/ui/layout_types.hpp>
+#include <atlas/ui/phase_results.hpp>
 #include <optional>
 #include <string>
 #include <vector>
@@ -40,6 +41,11 @@ class drag_payload
 {
   public:
     drag_payload() = default; ///< No offered data.
+    /// @brief Test a proposed drag type before admitting any script demands.
+    [[nodiscard]] static bool valid_text(
+        std::string_view text) noexcept; ///< Bound text and validate Unicode before copying bytes.
+    /// @brief Check the payload identifier before binding or decoding it.
+    [[nodiscard]] static bool valid_type(std::string_view type) noexcept;
     static drag_payload
     binary(std::string_view type, std::span<const std::byte> bytes,
            std::shared_ptr<std::pmr::memory_resource> memory = {}); ///< Bounded arbitrary bytes.
@@ -165,30 +171,36 @@ class drag_drop_session
     ~drag_drop_session(); ///< Release borrowed-frame guards and values; no implicit user callbacks.
     drag_drop_session(const drag_drop_session&) = delete;            ///< One native-window owner.
     drag_drop_session& operator=(const drag_drop_session&) = delete; ///< Do not alias a domain.
-    void configure(drag_actions actions = {}, bool keyboard = true); ///< Between domain frames.
+    frame_status configure(drag_actions actions = {},
+                           bool keyboard = true); ///< Between domain frames.
     /// @brief Lease matching open input phases in explicit back-to-front window order.
-    void begin_frame(std::uint64_t frame, std::span<input_session* const> views);
+    frame_status begin_frame(std::uint64_t frame, std::span<input_session* const> views);
     ///< All views must have opened and processed their initial input batch; back-to-front order.
     bool
     process(const input_event& event); ///< True consumes drag input; false permits normal routing.
     bool
     lift(input_session& owner, element_handle source,
          drag_operation preferred = drag_operation::none); ///< Explicit keyboard/semantic lift.
-    void next_target(bool previous = false); ///< Deterministic cross-panel target selection.
+    frame_status
+    next_target(bool previous = false); ///< Deterministic cross-panel target selection.
     std::optional<drop_request>
     pending_drop() const; ///< Owned request for the application transaction.
     bool
     can_commit(std::uint64_t transfer) const; ///< Check immediately before the owner transaction.
-    void resolve(std::uint64_t transfer,
-                 bool committed); ///< Confirm only after atomic domain commit.
-    void
+    frame_status resolve(std::uint64_t transfer,
+                         bool committed); ///< Confirm only after atomic domain commit.
+    frame_status
     cancel(drag_cancel_reason reason = drag_cancel_reason::explicit_cancel); ///< Open frame only.
-    void end_frame(); ///< End borrowed view access before any participant closes its input frame.
+    frame_status
+    end_frame(); ///< End borrowed view access before any participant closes its input frame.
+    [[nodiscard]] frame_status
+    status() const noexcept;              ///< Disambiguate ignored input from an operation refusal.
     drag_feedback feedback() const;       ///< Owner-only observational feedback.
     drag_payload offered_payload() const; ///< Retain the active offer for pre-release presentation.
     drag_completion completion() const;   ///< Last committed/cancelled outcome.
   private:
-    class impl;                  ///< Bounded view leases, gesture and replay state.
-    std::unique_ptr<impl> impl_; ///< Owner-affine storage.
+    frame_status initialization_{}; ///< Initial policy and storage admission result.
+    class impl;                     ///< Bounded view leases, gesture and replay state.
+    std::unique_ptr<impl> impl_;    ///< Owner-affine storage.
 };
 } // namespace atlas::ui

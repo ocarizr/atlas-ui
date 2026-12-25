@@ -34,7 +34,7 @@ void contribute(const measured_branch& measured, std::uint32_t parent, bool hori
         {
             if (stop.stop_requested())
             {
-                throw jobs::job_cancelled{};
+                return;
             }
 
             const auto& slot = source.grid_slots[source.nodes[child].slot];

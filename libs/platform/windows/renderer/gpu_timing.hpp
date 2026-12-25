@@ -1,7 +1,7 @@
 /** @file @brief Bounded per-frame calibrated timestamp/readback ownership. */
 #pragma once
 #include "gpu_clock.hpp"
-#include "native_renderer.hpp"
+#include "native_device.hpp"
 #include <atlas/renderer/recording.hpp>
 
 namespace atlas::renderer::detail

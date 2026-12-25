@@ -27,26 +27,48 @@ const realized_row& row_context::row() const noexcept
 }
 
 /// @brief Validate row-local interaction ownership before staged binding admission.
-void row_context::bind(element_handle target, std::shared_ptr<input_handler> handler,
-                       interaction_options options)
+void row_context::reject() noexcept
 {
-    state_.bind(target, std::move(handler), options);
+    if (state_.status)
+    {
+        state_.status = {frame_errc::callback_failed};
+    }
+}
+
+/// @brief The first refusal prevents the factory from publishing any partial binding.
+frame_status row_context::bind(element_handle target, std::shared_ptr<input_handler> handler,
+                               interaction_options options)
+{
+    if (state_.status)
+    {
+        state_.status = state_.bind(target, std::move(handler), options);
+    }
+
+    return state_.status;
 }
 
 /// @brief Bound and retain resource ownership through input lifecycle cleanup.
-void row_context::retain(std::shared_ptr<void> resource)
+frame_status row_context::retain(std::shared_ptr<void> resource)
 {
+    if (!state_.status)
+    {
+        return state_.status;
+    }
+
     if (!resource)
     {
-        throw std::invalid_argument("virtual row resource cannot be empty");
+        state_.status = {frame_errc::invalid_request};
+        return state_.status;
     }
 
     if (state_.lease->resources.size() >= state_.limits.max_nodes_per_row)
     {
-        throw std::overflow_error("virtual row retained resource admission exhausted");
+        state_.status = {frame_errc::capacity_exceeded};
+        return state_.status;
     }
 
     state_.lease->resources.push_back(std::move(resource));
+    return {};
 }
 } // namespace atlas::ui
 
@@ -62,19 +84,21 @@ row_builder::row_builder(tree_edit& edit, input_edit& bindings, realized_row row
 }
 
 /// @brief Invoke the factory once and supply a default focusable root when needed.
-void row_builder::build(const virtual_list::factory& create)
+frame_status row_builder::build(const virtual_list::factory& create)
 {
     row_context context{*this};
     create(context);
-    if (!root_bound)
+    if (status && !root_bound)
     {
-        bind(root, {}, {true, true, true});
+        return bind(root, {}, {true, true, true});
     }
+
+    return status;
 }
 
 /// @brief Validate row-local interaction ownership before staged binding admission.
-void row_builder::bind(element_handle target, std::shared_ptr<input_handler> handler,
-                       interaction_options options)
+frame_status row_builder::bind(element_handle target, std::shared_ptr<input_handler> handler,
+                               interaction_options options)
 {
     auto& tree = transaction.draft();
     auto ancestor = target;
@@ -85,12 +109,12 @@ void row_builder::bind(element_handle target, std::shared_ptr<input_handler> han
 
     if (ancestor != root)
     {
-        throw std::invalid_argument("binding is outside its virtual row");
+        return {frame_errc::invalid_request};
     }
 
     if (lease->bindings.size() >= limits.max_bindings_per_row)
     {
-        throw std::overflow_error("virtual row binding admission exhausted");
+        return {frame_errc::capacity_exceeded};
     }
 
     if (target == root)
@@ -101,7 +125,7 @@ void row_builder::bind(element_handle target, std::shared_ptr<input_handler> han
 
     const auto published = transaction.published(target);
     lease->bindings.push_back(published);
-    input.add(published, row_handler(std::move(handler), navigation, value.item.key, lease),
-              options);
+    return input.add(published, row_handler(std::move(handler), navigation, value.item.key, lease),
+                     options);
 }
 } // namespace atlas::ui::detail

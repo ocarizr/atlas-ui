@@ -2,12 +2,11 @@
  * @brief Logical read admission, persistent I/O ownership and draining lifecycle.
  */
 #include "streamer_state.hpp"
-#include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/jobs/execution.hpp>
 #include <atlas/streaming/asset_streamer.hpp>
-#include <stdexcept>
 #include <thread>
+#include <threads.h>
 
 namespace atlas::streaming
 {
@@ -16,15 +15,33 @@ struct asset_streamer::impl
 {
     /// @brief Validate state before creating the one persistent blocking-storage thread.
     impl(jobs::job_system& jobs, asset_catalog catalog, streamer_limits limits,
-         std::shared_ptr<std::pmr::memory_resource> buffers, diagnostics::services destinations)
+         buffer_provider buffers, diagnostics::services destinations)
         : state{std::make_shared<detail::streamer_state>(jobs, std::move(catalog), limits,
                                                          std::move(buffers), nullptr,
-                                                         std::move(destinations))},
-          io{[shared = state]
-             {
-                 shared->run_io();
-             }}
+                                                         std::move(destinations))}
     {
+        if (!state->accepting || !state->files)
+        {
+            return;
+        }
+
+        const auto run = [](void* value)
+        {
+            static_cast<detail::streamer_state*>(value)->run_io();
+            return 0;
+        };
+        started = thrd_create(&io, run, state.get()) == thrd_success;
+        running = started;
+    }
+
+    /// @brief Called only during shutdown or owner destruction.
+    void join() noexcept
+    {
+        if (running)
+        {
+            thrd_join(io, nullptr);
+            running = false;
+        }
     }
 
     /// @brief Shared execution state retained by accepted work.
@@ -32,20 +49,26 @@ struct asset_streamer::impl
     /// @brief Coordinator responsible for stopping external producers and draining.
     const std::thread::id coordinator{std::this_thread::get_id()};
     /// @brief Persistent disk-I/O owner; CPU workers never perform blocking file acquisition.
-    std::jthread io;
+    thrd_t io{};
+    bool started{}; ///< Thread creation succeeded.
+    bool running{}; ///< Join is still required.
 };
 
 /// @brief Construct with an application-owned pool and an optional reusable payload allocator.
 asset_streamer::asset_streamer(jobs::job_system& jobs, asset_catalog catalog,
-                               streamer_limits limits,
-                               std::shared_ptr<std::pmr::memory_resource> buffers,
+                               streamer_limits limits, buffer_provider buffers,
                                const diagnostics::services& destinations)
 {
-    jobs::require_coordinator_thread();
-    const diagnostics::operation_scope scope{destinations,
+    diagnostics::operation_measurement scope{destinations,
                                              {"streamer.initialize", "streaming.cpu"}};
     impl_ =
         std::make_unique<impl>(jobs, std::move(catalog), limits, std::move(buffers), destinations);
+    if (!valid())
+    {
+        scope.fail();
+        return;
+    }
+
     diagnostics::write(destinations, diagnostics::log_level::info, "streaming",
                        "Streamer initialized");
 }
@@ -53,130 +76,72 @@ asset_streamer::asset_streamer(jobs::job_system& jobs, asset_catalog catalog,
 /// @brief Drain on the creating coordinator; misuse cannot safely destroy live I/O state.
 asset_streamer::~asset_streamer()
 {
-    try
+    if (valid() && !shutdown())
     {
-        shutdown();
-    }
-    catch (...)
-    {
-        std::terminate();
+        // A misplaced owner must still wake the I/O thread before its join.
+        auto& state = *impl_->state;
+        {
+            const std::lock_guard lock{state.mutex};
+            state.accepting = false;
+        }
+        state.files->wake();
+        impl_->join();
     }
 }
 
-/// @brief Reserve request and payload budgets before making work visible to storage or CPU workers.
-read_ticket asset_streamer::read(read_request request, read_completion completion,
-                                 read_options options)
+/// @brief Report whether startup admitted the catalog, limits and storage backend.
+bool asset_streamer::valid() const noexcept
+{
+    return impl_->started;
+}
+
+/// @brief Check admission independently from subsequent read and delivery outcomes.
+read_admission asset_streamer::try_read(read_request request, read_completion completion,
+                                        read_options options)
 {
     return submit(std::move(request), std::move(completion), std::move(options), std::nullopt);
 }
 
-/// @brief Admit one exact logical result for a validated chunk window.
-read_ticket asset_streamer::read_bundle(read_request request,
-                                        std::span<const detail::bundle_chunk> chunks,
-                                        read_completion completion, read_options options)
+/// @brief Return a ticket for existing direct-returning consumers.
+read_ticket asset_streamer::read(read_request request, read_completion completion,
+                                 read_options options)
 {
-    return submit(std::move(request), std::move(completion), std::move(options), chunks);
+    return ticket_for(try_read(std::move(request), std::move(completion), std::move(options)));
 }
 
-/// @brief Use the same admission for raw and chunked requests, with independent temporary quotas.
-read_ticket asset_streamer::submit(read_request request, read_completion completion,
-                                   read_options options,
-                                   std::optional<std::span<const detail::bundle_chunk>> chunks)
+/// @brief Forward a raw or logical request to the shared admission owner.
+read_admission asset_streamer::submit(read_request request, read_completion completion,
+                                      read_options options,
+                                      std::optional<std::span<const detail::bundle_chunk>> chunks)
 {
-    const diagnostics::operation_scope scope{impl_->state->destinations,
-                                             {"read.admit", "streaming.cpu"}};
-    if (!completion)
+    if (!valid())
     {
-        throw std::invalid_argument{"An asset read needs a completion callback"};
+        return read_admission::failure(admission_errc::closed);
     }
 
-    if (request.size > impl_->state->limits.max_read_bytes)
+    return impl_->state->admit(std::move(request), std::move(completion), std::move(options),
+                               chunks);
+}
+
+/// @brief Preserve direct-ticket failure categories after all reservations are released.
+read_ticket asset_streamer::ticket_for(read_admission admitted)
+{
+    if (auto* ticket = admitted.value_if())
     {
-        throw std::length_error{"Asset read exceeds the configured byte limit"};
+        return std::move(*ticket);
     }
 
-    auto operation = std::make_shared<detail::read_operation>();
-#if ATLAS_PROFILING_ENABLED
-    if (impl_->state->destinations.profile)
-    {
-        operation->submitted = diagnostics::profiler::clock::now();
-        operation->submitting_thread = std::this_thread::get_id();
-    }
-#endif
-    operation->request = std::move(request);
-    operation->completion = std::move(completion);
-    operation->options = std::move(options);
-    auto finished = operation->ticket();
-    auto& state = *impl_->state;
-    bool file = false;
-    std::exception_ptr storage_failure;
-    {
-        const std::lock_guard lock{state.mutex};
-        if (!state.accepting)
-        {
-            throw std::logic_error{"The asset streamer is shutting down"};
-        }
-
-        if (state.pending == state.limits.max_pending_requests)
-        {
-            throw std::overflow_error{"The asset streamer request budget is exhausted"};
-        }
-
-        operation->reservation = detail::reserve_buffer(state.memory, operation->request.size,
-                                                        state.limits.max_resident_bytes);
-        const auto source = state.catalog.find(operation->request.asset_id);
-        if (chunks)
-        {
-            std::size_t temporary = 0;
-            for (const auto& chunk : *chunks)
-            {
-                temporary = std::max(temporary, chunk.temporary_size());
-            }
-
-            operation->bundle = std::make_unique<detail::bundle_read>(*chunks);
-            if (temporary)
-            {
-                operation->bundle->temporary = detail::reserve_buffer(
-                    state.bundle_memory, temporary, state.limits.max_bundle_temporary_bytes);
-            }
-        }
-
-        file = chunks ? !chunks->empty()
-                      : source != state.catalog.end() &&
-                            !std::holds_alternative<memory_asset>(source->second);
-        if (file)
-        {
-            storage_failure = state.storage_failure;
-            if (!storage_failure)
-            {
-                operation->cancellation_wakeup.emplace(operation->options.cancellation,
-                                                       detail::io_wakeup{impl_->state});
-                state.queue.push_back(chunks ? detail::bundle_transfer(operation) : operation);
-            }
-        }
-
-        state.bundle_pending += static_cast<std::size_t>(chunks.has_value());
-        ++state.pending;
-    }
-    if (storage_failure)
-    {
-        state.schedule(operation, storage_failure);
-    }
-    else if (file)
-    {
-        state.files->wake();
-    }
-    else
-    {
-        state.schedule(operation);
-    }
-
-    return finished;
+    return read_ticket{*admitted.error_if()};
 }
 
 /// @brief Read admission/terminal counters under their lock and byte/copy counters atomically.
 streamer_statistics asset_streamer::statistics() const
 {
+    if (!valid())
+    {
+        return {};
+    }
+
     auto& state = *impl_->state;
     const std::lock_guard lock{state.mutex};
     const auto io = state.files->statistics();
@@ -197,14 +162,15 @@ streamer_statistics asset_streamer::statistics() const
 }
 
 /// @brief Close admission, join storage and wait only on the coordinator for accepted deliveries.
-void asset_streamer::shutdown()
+bool asset_streamer::shutdown()
 {
-    jobs::require_coordinator_thread();
-    const diagnostics::operation_scope scope{impl_->state->destinations,
+    diagnostics::operation_measurement scope{impl_->state->destinations,
                                              {"streamer.shutdown", "streaming.cpu_wait"}};
-    if (std::this_thread::get_id() != impl_->coordinator)
+    if (!valid() || !jobs::is_coordinator_thread() ||
+        std::this_thread::get_id() != impl_->coordinator)
     {
-        throw std::logic_error{"Only the creating coordinator may shut down the streamer"};
+        scope.fail();
+        return false;
     }
 
     auto& state = *impl_->state;
@@ -213,10 +179,7 @@ void asset_streamer::shutdown()
         state.accepting = false;
     }
     state.files->wake();
-    if (impl_->io.joinable())
-    {
-        impl_->io.join();
-    }
+    impl_->join();
 
     std::unique_lock lock{state.mutex};
     state.idle.wait(lock,
@@ -227,5 +190,6 @@ void asset_streamer::shutdown()
     lock.unlock();
     diagnostics::write(state.destinations, diagnostics::log_level::info, "streaming",
                        "Streamer drained");
+    return true;
 }
 } // namespace atlas::streaming

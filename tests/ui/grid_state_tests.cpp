@@ -15,11 +15,12 @@ TEST_F(paint_fixture, grid_slot_validation_and_conversion_preserve_state_on_fail
     const grid_slot slot{grid_cell{3, 0}, 1, 1};
     tree.set_grid_slot(child, slot);
     const auto source = tree.snapshot();
-    EXPECT_THROW(tree.set_grid_slot(child, {{}, 0, 1}), std::invalid_argument);
+    EXPECT_EQ(tree.set_grid_slot(child, {{}, 0, 1}).code, frame_errc::invalid_request);
     EXPECT_EQ(tree.snapshot().revision(), source.revision());
     grid_definition fixed;
     fixed.rows = {{}};
-    EXPECT_THROW(tree.set_panel(root, grid_layout{std::move(fixed)}), std::invalid_argument);
+    EXPECT_EQ(tree.set_panel(root, grid_layout{std::move(fixed)}).code,
+              frame_errc::invalid_request);
     EXPECT_EQ(tree.grid_slot_for(child), slot);
     tree.set_panel(root, overlay_layout{});
     EXPECT_FALSE(tree.grid_slot_for(child));
@@ -80,10 +81,10 @@ TEST_F(paint_fixture, grid_collision_does_not_publish_partial_layout)
     const auto before = layout.calculate(tree.snapshot());
     tree.set_grid_slot(first, {grid_cell{0, 0}, 1, 1});
     tree.set_grid_slot(second, {grid_cell{0, 0}, 1, 1});
-    EXPECT_THROW((void)layout.calculate(tree.snapshot()), std::invalid_argument);
+    EXPECT_EQ(layout.calculate(tree.snapshot()).status().code, frame_errc::invalid_request);
     EXPECT_EQ(before.items().size(), 3);
     tree.reset_grid_slot(second);
-    EXPECT_NO_THROW((void)layout.calculate(tree.snapshot()));
+    EXPECT_TRUE(layout.calculate(tree.snapshot()).status());
 }
 
 /// @brief Virtual row transactions preserve sparse grid metadata on retained nested subtrees.

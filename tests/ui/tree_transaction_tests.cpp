@@ -19,7 +19,7 @@ TEST_F(tree_test, publication_updates_requested_state_and_affected_subtree)
     EXPECT_TRUE(tree.dirty(child).layout);
     EXPECT_FALSE(tree.dirty(other).layout);
     EXPECT_FALSE(tree.dirty(other).paint);
-    EXPECT_THROW(tree.apply(batch), std::invalid_argument);
+    EXPECT_EQ(tree.apply(batch).code, frame_errc::invalid_request);
 }
 
 /// @brief One stale target rejects every write and preserves the applied cursor for retry.
@@ -32,7 +32,7 @@ TEST_F(tree_test, a_stale_target_rejects_the_entire_batch)
     const auto batch = commands.seal();
     tree.remove(child);
     tree.acknowledge(root);
-    EXPECT_THROW(tree.apply(batch), std::invalid_argument);
+    EXPECT_EQ(tree.apply(batch).code, frame_errc::invalid_request);
     EXPECT_EQ(tree.requested(root).width, 0.f);
     EXPECT_FALSE(tree.dirty(root).layout);
     EXPECT_FALSE(tree.dirty(other).paint);
@@ -70,14 +70,14 @@ TEST_F(tree_test, foreign_and_unbound_batches_cannot_mutate_the_tree)
 {
     element_tree foreign;
     foreign.commands().begin_frame(1);
-    EXPECT_THROW(tree.apply(foreign.commands().seal()), std::invalid_argument);
+    EXPECT_EQ(tree.apply(foreign.commands().seal()).code, frame_errc::invalid_request);
     command_buffer unbound;
     unbound.begin_frame(1);
     unbound.set(root, property::width, 44.f, 1);
-    EXPECT_THROW(tree.apply(unbound.seal()), std::invalid_argument);
+    EXPECT_EQ(tree.apply(unbound.seal()).code, frame_errc::invalid_request);
     tree.commands().begin_frame(1);
-    EXPECT_THROW(tree.commands().set(foreign.create(), property::width, 1.f, 1),
-                 std::invalid_argument);
+    EXPECT_EQ(tree.commands().set(foreign.create(), property::width, 1.f, 1).code,
+              frame_errc::invalid_request);
     EXPECT_EQ(tree.commands().pending(), 0U);
     EXPECT_EQ(tree.requested(root).width, 0.f);
 }
@@ -91,7 +91,7 @@ TEST_F(tree_test, ordered_application_preserves_frame_wide_conflicts)
     const auto first = commands.seal();
     commands.set(child, property::opacity, .25f, 2);
     const auto second = commands.seal();
-    EXPECT_THROW(tree.apply(second), std::invalid_argument);
+    EXPECT_EQ(tree.apply(second).code, frame_errc::invalid_request);
     tree.apply(first);
     tree.apply(second);
     EXPECT_EQ(tree.requested(child).opacity, .25f);
@@ -102,7 +102,7 @@ TEST_F(tree_test, ordered_application_preserves_frame_wide_conflicts)
     EXPECT_EQ(second.conflicts()[0].writes_this_frame, 2U);
     commands.begin_frame(2);
     tree.apply(commands.seal());
-    EXPECT_THROW(tree.apply(first), std::invalid_argument);
+    EXPECT_EQ(tree.apply(first).code, frame_errc::invalid_request);
 }
 
 /// @brief Repeat assignments with the same committed value add no invalidation.

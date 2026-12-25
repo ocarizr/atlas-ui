@@ -106,20 +106,28 @@ TEST(consumer_range_policy, single_task_failure_stops_ranges_and_recovers_next_f
     frame_executor phases{pool.dispatcher(), limits};
     std::array<int, 8> input{};
     phases.begin_frame(1);
-    EXPECT_THROW(phases.run_phase<int>("fail", std::span<const int>{input},
-                                       [](const phase_range<int, int>& range)
-                                       {
-                                           EXPECT_EQ(range.first, 0U);
-                                           throw std::domain_error{"range failure"};
-                                       }),
-                 std::domain_error);
+    EXPECT_EQ(phases
+                  .run_phase<int>("fail", std::span<const int>{input},
+                                  [](const phase_range<int, int>& range)
+                                  {
+                                      EXPECT_EQ(range.first, 0U);
+                                      return jobs::job_result::failure(
+                                          jobs::job_failure{jobs::job_errc::callback_failed});
+                                  })
+                  .status()
+                  .code,
+              frame_errc::callback_failed);
     EXPECT_TRUE(phases.statistics().failed);
     EXPECT_EQ(phases.statistics().admitted_jobs, 1U);
     phases.begin_frame(2);
-    EXPECT_NO_THROW(phases.run_phase<int>("retry", std::span<const int>{input},
-                                          [](const phase_range<int, int>&)
-                                          {
-                                          }));
+    EXPECT_EQ(phases
+                  .run_phase<int>("retry", std::span<const int>{input},
+                                  [](const phase_range<int, int>&)
+                                  {
+                                  })
+                  .status()
+                  .code,
+              frame_errc::none);
     phases.end_frame();
 }
 
@@ -144,13 +152,16 @@ TEST(consumer_range_policy, single_task_cancellation_keeps_private_output_unpubl
     std::array<input_value, 8> input;
     input.fill({&stop});
     phases.begin_frame(1, {.cancellation = stop.get_token()});
-    EXPECT_THROW(phases.run_phase<int>("cancel", std::span<const input_value>{input},
-                                       [](const phase_range<input_value, int>& range)
-                                       {
-                                           EXPECT_EQ(range.first, 0U);
-                                           range.inputs.front().source->request_stop();
-                                       }),
-                 jobs::job_cancelled);
+    EXPECT_EQ(phases
+                  .run_phase<int>("cancel", std::span<const input_value>{input},
+                                  [](const phase_range<input_value, int>& range)
+                                  {
+                                      EXPECT_EQ(range.first, 0U);
+                                      range.inputs.front().source->request_stop();
+                                  })
+                  .status()
+                  .code,
+              frame_errc::cancelled);
     EXPECT_TRUE(phases.statistics().failed);
     pool.wait_idle();
     EXPECT_EQ(pool.statistics().submitted, pool.statistics().completed);

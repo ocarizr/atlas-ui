@@ -4,9 +4,9 @@
  */
 
 #include "../diagnostics/recorded_text.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
 #include <atlas/diagnostics/logging.hpp>
 #include <atlas/diagnostics/profiling.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs_diagnostics/observer.hpp>
 #include <gtest/gtest.h>

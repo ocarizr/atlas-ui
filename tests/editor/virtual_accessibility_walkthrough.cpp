@@ -19,6 +19,11 @@ class virtual_walkthrough
     /// @brief Admit a ten-thousand-row source while retaining only the visible range and overscan.
     virtual_walkthrough()
     {
+        if (!workers_.initialization().has_value())
+        {
+            return;
+        }
+
         viewport_ = tree_.create();
         tree_.set_panel(viewport_, atlas::ui::scroll_layout{});
         tree_.set_viewport({0, 0, 500, 80});
@@ -36,7 +41,7 @@ class virtual_walkthrough
     /// @brief Run manually; the native reader consumes the same immutable owner-frame bridge.
     int run(const atlas::diagnostics::services& sinks)
     {
-        if (!atlas::accessibility_host::available())
+        if (!list_ || !atlas::accessibility_host::available())
         {
             std::cerr << "A native accessibility backend is required.\n";
             return 2;
@@ -189,20 +194,7 @@ class virtual_walkthrough
 /// @brief Keep interactive reader acceptance outside unattended CTest execution.
 int main()
 {
-    try
-    {
-        atlas::diagnostics::services sinks;
-        sinks.log = std::make_shared<atlas::diagnostics::logger>();
-        return virtual_walkthrough{}.run(sinks);
-    }
-    catch (const std::exception& error)
-    {
-        std::fputs(error.what(), stderr);
-        std::fputc('\n', stderr);
-        return 1;
-    }
-    catch (...)
-    {
-        return 1;
-    }
+    atlas::diagnostics::services sinks;
+    sinks.log = std::make_shared<atlas::diagnostics::logger>();
+    return virtual_walkthrough{}.run(sinks);
 }

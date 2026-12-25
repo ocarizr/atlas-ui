@@ -60,16 +60,27 @@ class policy
                                                   : ui::paint_execution::sequential,
                                   config.assignment},
                  options.memory, options.diagnostics},
-          geometry_{layout_.update(view_->tree(), viewport)}, change_{change}
+          change_{change}
     {
-        start(*view_, change);
+        if (view_)
+        {
+            geometry_ = layout_.update(view_->tree(), viewport);
+            if (!geometry_.status() || !start(*view_, change))
+            {
+                view_.reset();
+            }
+        }
     }
 
     /// @brief Time frame dispatch, ordered writes, layout publication and paint packet replacement.
     frame_result frame(std::size_t index)
     {
         const auto begin = clock_type::now();
-        dispatch(*view_, geometry_, index + 2);
+        if (!view_ || !dispatch(*view_, geometry_, index + 2))
+        {
+            return frame_result::failure(std::string_view{"Frame setup or dispatch failed"});
+        }
+
         const auto dispatched = clock_type::now();
         auto bounds = viewport;
         if (change_ == update::resize && index % 2 == 0)
@@ -80,6 +91,11 @@ class policy
         auto& tree = view_->tree();
         const auto previous_revision = geometry_.revision();
         geometry_ = layout_.update(tree, bounds);
+        if (!geometry_.status())
+        {
+            return frame_result::failure(std::string_view{"Layout refused"});
+        }
+
         if ((change_ == update::material || change_ == update::drawer) &&
             geometry_.revision() != previous_revision)
         {
@@ -89,6 +105,11 @@ class policy
 
         const auto laid_out = clock_type::now();
         packet_ = paint_.calculate(tree.snapshot(), geometry_);
+        if (!packet_.status())
+        {
+            return frame_result::failure(std::string_view{"Paint refused"});
+        }
+
         const auto end = clock_type::now();
         const auto layout = layout_.statistics();
         return frame_result::success(
@@ -112,7 +133,13 @@ class policy
             quad.target.session = 0;
             return quad;
         };
-        const auto& model = view_->model("frame");
+        const auto* context = view_->try_model("frame");
+        if (!context)
+        {
+            return benchmark_status::failure(std::string{"Missing frame model"});
+        }
+
+        const auto& model = *context;
         if (model.integer(model.description().field("ticks")) !=
             static_cast<std::int64_t>(expected_ticks))
         {

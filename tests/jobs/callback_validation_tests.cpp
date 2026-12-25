@@ -9,6 +9,21 @@
 
 namespace atlas::jobs::tests
 {
+namespace
+{
+/// @brief Rejections remain stable on observation without ever entering a mailbox.
+void expect_rejected(const task_handle& task, job_errc code)
+{
+    const auto admission = task.admission();
+    ASSERT_NE(admission.error_if(), nullptr);
+    EXPECT_EQ(admission.error_if()->code, code);
+    const auto replay = task.outcome();
+    ASSERT_NE(replay.error_if(), nullptr);
+    EXPECT_EQ(replay.error_if()->code, code);
+    EXPECT_EQ(replay.error_if()->origin, 0U);
+}
+} // namespace
+
 /// @brief Verify invalid and foreign sources are rejected before admission.
 TEST(callback_validation_tests, invalid_and_foreign_sources_are_rejected_before_admission)
 {
@@ -22,10 +37,10 @@ TEST(callback_validation_tests, invalid_and_foreign_sources_are_rejected_before_
     {
         FAIL();
     };
-    EXPECT_THROW(runtime.dispatcher().callbacks().on_complete({}, "invalid", forbidden),
-                 std::invalid_argument);
-    EXPECT_THROW(runtime.dispatcher().callbacks().on_complete(source, "foreign", forbidden),
-                 std::invalid_argument);
+    expect_rejected(runtime.dispatcher().callbacks().on_complete({}, "invalid", forbidden),
+                    job_errc::invalid_handle);
+    expect_rejected(runtime.dispatcher().callbacks().on_complete(source, "foreign", forbidden),
+                    job_errc::invalid_handle);
     EXPECT_EQ(runtime.statistics().submitted, 0U);
 }
 
@@ -42,15 +57,15 @@ TEST(callback_validation_tests, registration_from_a_different_thread_is_rejected
         std::jthread other{
             [jobs, source]
             {
-                EXPECT_THROW(jobs.callbacks().on_complete(source, "wrong thread",
-                                                          [](job_context&, const task_handle&)
-                                                          {
-                                                              FAIL();
-                                                          }),
-                             std::logic_error);
+                expect_rejected(jobs.callbacks().on_complete(source, "wrong thread",
+                                                             [](job_context&, const task_handle&)
+                                                             {
+                                                                 FAIL();
+                                                             }),
+                                job_errc::wrong_thread);
             }};
     }
-    source.wait();
+    EXPECT_TRUE(source.wait_result().has_value());
     EXPECT_EQ(runtime.statistics().submitted, 1U);
 }
 
@@ -70,11 +85,11 @@ TEST(callback_validation_tests, null_callbacks_and_empty_labels_are_rejected)
     const auto null_result = null_task.outcome();
     ASSERT_NE(null_result.error_if(), nullptr);
     EXPECT_EQ(null_result.error_if()->code, job_errc::invalid_callback);
-    EXPECT_THROW(jobs.callbacks().on_complete(source, "",
-                                              [](job_context&, const task_handle&)
-                                              {
-                                              }),
-                 std::invalid_argument);
+    expect_rejected(jobs.callbacks().on_complete(source, "",
+                                                 [](job_context&, const task_handle&)
+                                                 {
+                                                 }),
+                    job_errc::invalid_name);
     EXPECT_EQ(runtime.statistics().submitted, 1U);
 }
 
@@ -91,11 +106,11 @@ TEST(callback_validation_tests, callback_facades_do_not_keep_destroyed_pools_ali
                                           });
         return runtime.dispatcher().callbacks();
     }();
-    EXPECT_THROW(callbacks.on_complete(source, "late",
-                                       [](job_context&, const task_handle&)
-                                       {
-                                       }),
-                 std::logic_error);
+    expect_rejected(callbacks.on_complete(source, "late",
+                                          [](job_context&, const task_handle&)
+                                          {
+                                          }),
+                    job_errc::stopped);
 }
 
 /// @brief Verify callbacks cannot reenter waits pumping or shutdown.
@@ -111,12 +126,20 @@ TEST(callback_validation_tests, callbacks_cannot_reenter_waits_pumping_or_shutdo
         source, "reentrancy", &runtime,
         [](job_context&, const task_handle& result, job_system*& pool)
         {
-            EXPECT_THROW(result.wait(), std::logic_error);
-            EXPECT_THROW(pool->wait_idle(), std::logic_error);
-            EXPECT_THROW(pool->shutdown(), std::logic_error);
-            EXPECT_THROW((void)pool->dispatch_callbacks(), std::logic_error);
+            const auto refused = result.wait_result();
+            ASSERT_NE(refused.error_if(), nullptr);
+            EXPECT_EQ(refused.error_if()->code, job_errc::wrong_thread);
+            const auto idle = pool->try_wait_idle();
+            const auto stop = pool->try_shutdown();
+            ASSERT_NE(idle.error_if(), nullptr);
+            ASSERT_NE(stop.error_if(), nullptr);
+            EXPECT_EQ(idle.error_if()->code, job_errc::wrong_thread);
+            EXPECT_EQ(stop.error_if()->code, job_errc::wrong_thread);
+            const auto dispatched = pool->try_dispatch_callbacks();
+            ASSERT_NE(dispatched.error_if(), nullptr);
+            EXPECT_EQ(dispatched.error_if()->code, job_errc::wrong_thread);
         });
-    notification.wait();
+    EXPECT_TRUE(notification.wait_result().has_value());
 }
 
 /// @brief Verify worker callbacks cannot resurrect an unrelated completed scope.
@@ -125,27 +148,28 @@ TEST(callback_validation_tests, worker_callbacks_cannot_resurrect_an_unrelated_c
     job_system runtime{1};
     task_handle child;
     auto jobs = runtime.dispatcher();
-    jobs.run("first parent", &child,
-             [](job_context& context, task_handle*& output)
-             {
-                 *output = context.spawn("child",
-                                         [](job_context&)
-                                         {
-                                         });
-             })
-        .wait();
+    EXPECT_TRUE(jobs.run("first parent", &child,
+                         [](job_context& context, task_handle*& output)
+                         {
+                             *output = context.spawn("child",
+                                                     [](job_context&)
+                                                     {
+                                                     });
+                         })
+                    .wait_result()
+                    .has_value());
     auto next = jobs.run(
         "other parent", child,
         [](job_context& context, task_handle& source)
         {
-            EXPECT_THROW(context.callbacks().on_complete(source, "late",
-                                                         [](job_context&, const task_handle&)
-                                                         {
-                                                             FAIL();
-                                                         }),
-                         std::logic_error);
+            expect_rejected(context.callbacks().on_complete(source, "late",
+                                                            [](job_context&, const task_handle&)
+                                                            {
+                                                                FAIL();
+                                                            }),
+                            job_errc::wrong_thread);
         });
-    next.wait();
+    EXPECT_TRUE(next.wait_result().has_value());
     EXPECT_EQ(runtime.statistics().submitted, 3U);
 }
 
@@ -169,11 +193,11 @@ TEST(callback_validation_tests, invalid_events_and_registration_after_shutdown_a
     ASSERT_NE(event_result.error_if(), nullptr);
     EXPECT_EQ(event_result.error_if()->code, job_errc::invalid_event);
     runtime.shutdown();
-    EXPECT_THROW(jobs.callbacks().on_complete(source, "late",
-                                              [](job_context&, const task_handle&)
-                                              {
-                                              }),
-                 std::logic_error);
+    expect_rejected(jobs.callbacks().on_complete(source, "late",
+                                                 [](job_context&, const task_handle&)
+                                                 {
+                                                 }),
+                    job_errc::stopped);
     EXPECT_EQ(runtime.statistics().submitted, 1U);
 }
 
@@ -216,8 +240,8 @@ TEST(callback_validation_tests, self_completion_observers_are_independent_contin
                     ++*value;
                 });
         });
-    self->wait();
-    next->wait();
+    EXPECT_TRUE(self->wait_result().has_value());
+    EXPECT_TRUE(next->wait_result().has_value());
     EXPECT_EQ(calls, 1);
     EXPECT_EQ(runtime.statistics().submitted, 3U);
 }

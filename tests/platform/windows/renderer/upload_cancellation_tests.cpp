@@ -1,4 +1,5 @@
 /** @file @brief Deterministic cancellation arriving during CPU batch preparation. */
+#include "checked_error.hpp"
 #include "resource_test_support.hpp"
 
 namespace atlas::renderer::tests
@@ -49,19 +50,38 @@ TEST(upload_cancellation_tests, cancellation_during_preparation_leaves_store_reu
     const auto memory = std::make_shared<cancelling_memory>();
     device graphics{{adapter_preference::software}, memory};
     resource_store store{graphics, {1, 1, 1, 65536, 16}};
-    const auto buffer = store.create_buffer({4});
+    const auto buffer_result = store.try_create_buffer({4});
+    ASSERT_TRUE(buffer_result.has_value());
+    const auto buffer = *buffer_result.value_if();
     const std::vector<std::byte> bytes(4, std::byte{0x59});
     const std::array requests{resource_upload{buffer, bytes}};
     memory->arm(cancellation);
-    EXPECT_THROW(store.upload(requests, cancellation.get_token()), std::runtime_error);
+    EXPECT_EQ(error_of(store.try_upload(requests, cancellation.get_token())),
+              resource_errc::cancelled);
     EXPECT_TRUE(cancellation.stop_requested());
-    EXPECT_EQ(store.statistics().upload_submissions, 0U);
-    EXPECT_EQ(store.statistics().staging_allocations, 0U);
-    EXPECT_EQ(store.statistics().pending_transfers, 0U);
-    EXPECT_FALSE(store.ready(buffer));
-    EXPECT_EQ(store.state(buffer), resource_state::copy_destination);
-    store.wait(store.upload(requests));
-    EXPECT_EQ(store.readback(buffer), bytes);
-    EXPECT_EQ(graphics.debug_error_count(), 0U);
+    const auto occupancy = store.try_statistics();
+    ASSERT_TRUE(occupancy.has_value());
+    EXPECT_EQ(occupancy.value_if()->upload_submissions, 0U);
+    const auto occupancy_2 = store.try_statistics();
+    ASSERT_TRUE(occupancy_2.has_value());
+    EXPECT_EQ(occupancy_2.value_if()->staging_allocations, 0U);
+    const auto occupancy_3 = store.try_statistics();
+    ASSERT_TRUE(occupancy_3.has_value());
+    EXPECT_EQ(occupancy_3.value_if()->pending_transfers, 0U);
+    const auto initialized = store.try_ready(buffer);
+    ASSERT_TRUE(initialized.has_value());
+    EXPECT_FALSE(*initialized.value_if());
+    const auto scheduled = store.try_state(buffer);
+    ASSERT_TRUE(scheduled.has_value());
+    EXPECT_EQ(*scheduled.value_if(), resource_state::copy_destination);
+    const auto queued = store.try_upload(requests);
+    ASSERT_TRUE(queued.has_value());
+    ASSERT_TRUE(store.try_wait(*queued.value_if()).has_value());
+    const auto readback = store.try_readback(buffer);
+    ASSERT_TRUE(readback.has_value());
+    EXPECT_EQ(*readback.value_if(), bytes);
+    const auto errors = graphics.try_debug_error_count();
+    ASSERT_TRUE(errors.has_value());
+    EXPECT_EQ(*errors.value_if(), 0U);
 }
 } // namespace atlas::renderer::tests

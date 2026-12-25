@@ -22,7 +22,7 @@ std::uint64_t session_identity()
     {
         if (value == std::numeric_limits<std::uint64_t>::max())
         {
-            throw std::overflow_error("Editor session identities exhausted");
+            return {};
         }
     } while (!next.compare_exchange_weak(value, value + 1));
 
@@ -122,7 +122,10 @@ document_session::document_session(ui_content::document source,
 {
     undo_.reserve(max_history);
     redo_.reserve(max_history);
-    replace(std::move(source), false);
+    if (identity_)
+    {
+        replace(std::move(source), false);
+    }
 }
 
 /// @brief Borrow immutable authoring values.
@@ -146,15 +149,7 @@ ui::element_tree& document_session::preview()
 /// @brief Resolve an authored selection to its current preview handle.
 ui::element_handle document_session::preview_element(std::string_view id) const
 {
-    try
-    {
-        return preview_->find(id);
-    }
-    catch (const std::out_of_range&)
-    {
-        // A missing dependency can temporarily replace the ordinary preview.
-        return {};
-    }
+    return preview_ ? preview_->find(id) : ui::element_handle{};
 }
 
 /// @brief Walk from a generated child to the nearest editable placement.
@@ -206,14 +201,15 @@ bool document_session::can_redo() const noexcept
 }
 
 /// @brief Resolve selection by stable ID without rebuilding or creating a history entry.
-void document_session::select(std::string_view id)
+bool document_session::select(std::string_view id)
 {
     if (find_element(document(), id) == document().elements.end())
     {
-        throw std::invalid_argument("Unknown authored element selection");
+        return false;
     }
 
     current_.selected = id;
+    return true;
 }
 
 /// @brief Give history and save state stable identities without retaining an extra snapshot.
@@ -221,22 +217,32 @@ std::uint64_t document_session::allocate_revision()
 {
     if (next_revision_ == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("Editor revision IDs exhausted");
+        return {};
     }
 
     return next_revision_++;
 }
 
 /// @brief Commit one edit and discard redo only after the candidate succeeds.
-void document_session::publish_edit(ui_content::document source, std::string selected,
+bool document_session::publish_edit(ui_content::document source, std::string selected,
                                     std::shared_ptr<streaming::catalog_streamer> mount,
-                                    const std::function<void()>& persist)
+                                    const std::function<bool()>& persist)
 {
     auto ready = make_preview(source, mount);
-    const auto id = allocate_revision();
-    if (persist)
+    if (!ready)
     {
-        persist();
+        return false;
+    }
+
+    const auto id = allocate_revision();
+    if (!id)
+    {
+        return false;
+    }
+
+    if (persist && !persist())
+    {
+        return false;
     }
 
     retain(undo_, std::move(current_));
@@ -248,6 +254,7 @@ void document_session::publish_edit(ui_content::document source, std::string sel
     }
 
     redo_.clear();
+    return true;
 }
 
 /// @brief Allocate a nonconflicting local element identity.
@@ -258,7 +265,7 @@ std::string document_session::allocate_element_id(const ui_content::document& so
     {
         if (next_id_ == std::numeric_limits<std::uint64_t>::max())
         {
-            throw std::overflow_error("Editor element IDs exhausted");
+            return {};
         }
 
         id = "element_" + std::to_string(next_id_++);
@@ -274,7 +281,12 @@ bool document_session::apply(edit_kind command)
     auto selected = current_.selected;
     const auto index =
         static_cast<std::size_t>(find_element(candidate, selected) - candidate.elements.begin());
-    auto& element = candidate.elements.at(index);
+    if (index == candidate.elements.size())
+    {
+        return false;
+    }
+
+    auto& element = candidate.elements[index];
     switch (command)
     {
         case edit_kind::add_child:
@@ -285,6 +297,10 @@ bool document_session::apply(edit_kind command)
             }
 
             selected = allocate_element_id(candidate);
+            if (selected.empty())
+            {
+                return false;
+            }
             candidate.elements.push_back(make_leaf(selected, element.id));
             break;
         case edit_kind::remove:
@@ -308,11 +324,10 @@ bool document_session::apply(edit_kind command)
             element.requested.visible = !element.requested.visible;
             break;
         default:
-            throw std::invalid_argument("Unknown editor command");
+            return false;
     }
 
-    publish_edit(std::move(candidate), std::move(selected));
-    return true;
+    return publish_edit(std::move(candidate), std::move(selected));
 }
 
 /// @brief Apply one authored property edit using the shared transaction.
@@ -374,6 +389,11 @@ bool document_session::undo()
     }
 
     auto ready = make_preview(undo_.back().source);
+    if (!ready)
+    {
+        return false;
+    }
+
     retain(redo_, std::move(current_));
     current_ = std::move(undo_.back());
     undo_.pop_back();
@@ -390,6 +410,11 @@ bool document_session::redo()
     }
 
     auto ready = make_preview(redo_.back().source);
+    if (!ready)
+    {
+        return false;
+    }
+
     retain(undo_, std::move(current_));
     current_ = std::move(redo_.back());
     redo_.pop_back();
@@ -398,28 +423,50 @@ bool document_session::redo()
 }
 
 /// @brief Reopening and new-document operations reset history after validated publication.
-void document_session::replace(ui_content::document source, bool saved)
+bool document_session::replace(ui_content::document source, bool saved)
 {
     auto ready = make_preview(source);
+    if (!ready)
+    {
+        return false;
+    }
+
     auto root = source.elements.front().id;
     const auto id = allocate_revision();
+    if (!id)
+    {
+        return false;
+    }
+
     current_ = {std::move(source), std::move(root), id};
     preview_ = std::move(ready);
     undo_.clear();
     redo_.clear();
     saved_ = saved ? id : 0;
+    return true;
 }
 
 /// @brief Restore a valid checkpoint without losing the current edits or saved identity.
-void document_session::restore(ui_content::document source)
+bool document_session::restore(ui_content::document source)
 {
     auto ready = make_preview(source);
+    if (!ready)
+    {
+        return false;
+    }
+
     auto root = source.elements.front().id;
     const auto id = allocate_revision();
+    if (!id)
+    {
+        return false;
+    }
+
     retain(undo_, std::move(current_));
     current_ = {std::move(source), std::move(root), id};
     preview_ = std::move(ready);
     redo_.clear();
+    return true;
 }
 
 /// @brief Mark only the last successfully saved revision.

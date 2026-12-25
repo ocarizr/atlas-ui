@@ -51,7 +51,7 @@ class localization_panel
     };
 
     using operation = std::function<void()>; ///< An action admitted by the composed frame.
-    using edit = std::function<void(std::string_view)>; ///< Validates and applies one field.
+    using edit = std::function<bool(std::string_view)>; ///< Validates and applies one field.
 
     /// @brief Unapplied authoring text and its submission rules.
     struct field
@@ -93,11 +93,12 @@ class localization_panel
     void context(panel_plan& plan, ui::layout_rect area, document_session& widget,
                  ui::layout_engine& layout); ///< Referenced element and read-only layout sample.
     void open(assets::asset_ref reference); ///< Open an exact source while preserving other drafts.
-    void create(std::string_view name); ///< Stage a named collection with a default source locale.
+    bool accept(const localization_change& change); ///< Display a rejected authoring command.
+    bool create(std::string_view name); ///< Stage a named collection with a default source locale.
     void save();   ///< Publish durable metadata before moving the saved checkpoint.
     void reload(); ///< Offer the accepted source without destroying working edits on failure.
     /// @brief Borrow accepted metadata until the next owner transaction.
-    const assets::asset_record& record(assets::asset_ref reference) const;
+    const assets::asset_record* record(assets::asset_ref reference);
     void reset_selection(); ///< Reset transient matrix controls on collection changes.
     /// @brief Keep the selected row and target locale reachable within the visible pages.
     void refresh_matrix(std::size_t capacity, std::size_t target_capacity);

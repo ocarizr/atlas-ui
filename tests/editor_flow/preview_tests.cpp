@@ -18,16 +18,18 @@ class preview_test : public testing::Test
         {
         }
 
-        std::unique_ptr<ui_content::instance> poll() override
+        ui_content::flow_load_result poll() override
         {
             if (failed_)
             {
-                throw std::runtime_error("controlled preview load failure");
+                return ui_content::flow_load_result::failure(
+                    std::string{"controlled preview load failure"});
             }
 
-            return ui_content::instance::build(
-                ui_content::parse_xml({R"(<ui version="2" kind="menu"><element id="root"/></ui>)"}),
-                {storage_});
+            return ui_content::flow_load_result::success(ui_content::instance::build(
+                accepted(ui_content::parse_xml(
+                    {R"(<ui version="2" kind="menu"><element id="root"/></ui>)"})),
+                {storage_}));
         } ///< Compose only after the owner polls readiness.
       private:
         streaming::catalog_streamer& storage_; ///< Fixture-owned empty mount.
@@ -56,7 +58,7 @@ TEST_F(preview_test, AppliesOnlyExplicitSnapshotsAndRetainsRunningPreviewAfterFa
 {
     session source{example()};
     preview runtime{jobs.dispatcher()};
-    runtime.apply(source.compile(), loader());
+    runtime.apply(accepted(source.compile()), loader());
     for (int i = 0; i < 4 && !runtime.running(); ++i)
     {
         (void)runtime.frame({0, 0, 100, 100});
@@ -72,7 +74,7 @@ TEST_F(preview_test, AppliesOnlyExplicitSnapshotsAndRetainsRunningPreviewAfterFa
     source.apply(edited);
     EXPECT_EQ(runtime.presentation().front().screen, "home");
     failed = true;
-    runtime.apply(source.compile(), loader());
+    runtime.apply(accepted(source.compile()), loader());
     (void)runtime.frame({0, 0, 100, 100});
     EXPECT_TRUE(runtime.running());
     EXPECT_EQ(runtime.presentation().front().screen, "home");
@@ -86,7 +88,7 @@ TEST_F(preview_test, CancelledApplyNeverReplacesPublishedState)
 {
     session source{example()};
     preview runtime{jobs.dispatcher()};
-    runtime.apply(source.compile(), loader());
+    runtime.apply(accepted(source.compile()), loader());
     runtime.cancel();
     (void)runtime.frame({0, 0, 100, 100});
     EXPECT_FALSE(runtime.running());
@@ -100,7 +102,7 @@ TEST_F(preview_test, SelectedEntryRestartsFromItsAppliedSnapshot)
     draft.graph.transitions.push_back({"open", "home", "settings"});
     session source{draft};
     preview runtime{jobs.dispatcher()};
-    runtime.apply(source.compile(), loader(), {}, "settings");
+    runtime.apply(accepted(source.compile()), loader(), {}, "settings");
     for (int i = 0; i < 6 && !runtime.running(); ++i)
     {
         (void)runtime.frame({0, 0, 100, 100});
@@ -127,10 +129,11 @@ TEST_F(preview_test, RejectsReentrantNavigationFromRegistrationCallbacks)
 {
     session source{example()};
     preview runtime{jobs.dispatcher()};
-    runtime.apply(source.compile(), loader(),
+    runtime.apply(accepted(source.compile()), loader(),
                   [&](auto&)
                   {
-                      EXPECT_THROW((void)runtime.request("open"), std::logic_error);
+                      EXPECT_FALSE(runtime.request("open"));
+                      return true;
                   });
     for (int i = 0; i < 4 && !runtime.running(); ++i)
     {

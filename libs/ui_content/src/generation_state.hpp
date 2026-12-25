@@ -24,13 +24,15 @@ class generation_observer final : public mvvm::observer
     {
     } ///< Borrow the source dirty flag weakly.
 
-    void on_notify(const mvvm::notification&, mvvm::view_model&) override
+    bool on_notify(const mvvm::notification&, mvvm::view_model&) override
     {
         if (const auto state = state_.lock())
         {
             state->value = true;
             state->source = true;
         }
+
+        return true;
     } ///< Never mutate UI or register subscriptions during model dispatch.
   private:
     std::weak_ptr<generation_dirty> state_; ///< Inert after source retirement.
@@ -58,8 +60,9 @@ struct entry_draft
     const mvvm::collection_view& source;     ///< Candidate immutable source version.
     std::shared_ptr<generation_entry> entry; ///< Lease retained through handler retirement.
     const generation_limits& limits;         ///< Shared per-cell admission limits.
-    bool creating; ///< Existing entry metadata is immutable during refresh.
-    void require_local(ui::element_handle target) const; ///< Reject cross-entry mutation.
+    bool creating;   ///< Existing entry metadata is immutable during refresh.
+    bool rejected{}; ///< Discard the draft when any callback or mutation fails.
+    bool require_local(ui::element_handle target) const; ///< Reject cross-entry mutation.
 };
 
 /// @brief One host retains one publication capture and at most one pending immutable replacement.
@@ -115,13 +118,12 @@ class generation_session::impl
     impl(ui::element_tree& tree, ui::input_session& input, generation_limits limits,
          std::shared_ptr<std::pmr::memory_resource> memory,
          diagnostics::services destinations); ///< Validate aggregate hard ceilings.
-    void check() const; ///< Affinity/reentry checks precede mutable owner observations.
-    detail::generation_host& host(std::size_t id) const; ///< Bounds-checked owner lookup.
+    bool check() const; ///< Affinity/reentry checks precede mutable owner observations.
     std::size_t add(ui::element_handle target, const mvvm::schema& schema,
                     mvvm::collection_handle collection, const mvvm::collection_view& source,
                     entry_factory factory, const generation_policy& policy,
                     bool widget = false);              ///< Stage source registration.
-    void publish(const std::stop_token& cancellation); ///< All dirty hosts share one commit.
+    bool publish(const std::stop_token& cancellation); ///< All dirty hosts share one commit.
     ui::element_tree& tree;                            ///< Borrowed live owner.
     ui::input_session& input;                          ///< Borrowed live routing owner.
     generation_limits limits;                          ///< Validated aggregate policy.
@@ -130,6 +132,7 @@ class generation_session::impl
     std::pmr::vector<std::unique_ptr<detail::generation_host>> hosts; ///< Bounded host count.
     ui::element_handle pending_focus{}; ///< Restore after the next input capture.
     bool restore = false;               ///< A removed logical focus requires fallback.
+    bool admitted{};                    ///< Constructor policy is valid.
     bool busy = false;                  ///< Reject factory/diagnostic reentry.
     std::uint64_t serial = 0; ///< Burned for every attempted binding, including failed staging.
     std::uint64_t publication = 0; ///< Monotonic successful owner publication identity.

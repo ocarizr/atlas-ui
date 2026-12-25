@@ -49,8 +49,13 @@ class priority_queue
 
     /// @brief Select the next ready queue using weighted service credits without starving a ready
     /// class.
-    void take(ready_queue& destination) noexcept
+    [[nodiscard]] bool try_take(ready_queue& destination) noexcept
     {
+        if (empty())
+        {
+            return false;
+        }
+
         for (int attempt = 0; attempt < 2; ++attempt)
         {
             for (std::size_t index = 0; index < queues_.size(); ++index)
@@ -62,14 +67,14 @@ class priority_queue
                     ++dispatched[index];
                     ++dispatch_count;
                     destination.take(source, source.begin());
-                    return;
+                    return true;
                 }
             }
 
             credits_ = weights;
         }
 
-        std::terminate(); // take() requires at least one ready entry.
+        return false;
     }
 
     /// @brief Weighted dispatch counters retained for diagnostics.

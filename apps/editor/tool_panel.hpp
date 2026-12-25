@@ -3,6 +3,7 @@
 #include "panel_scene.hpp"
 #include "tool_mailbox.hpp"
 #include "tool_registry.hpp"
+#include <optional>
 
 namespace atlas::editor
 {
@@ -21,6 +22,12 @@ class tool_panel
     /// @brief Install scoped editor capabilities before constructing Lua instances.
     tool_panel(const tool_entry& source, bool shell, const diagnostics::services& sinks,
                std::shared_ptr<ui::palette_context> palette = {});
+
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return view_ != nullptr;
+    } ///< Ready to receive input.
+
     ~tool_panel(); ///< Retire behavior and its mailbox together on the owner.
     [[nodiscard]] ui::layout_rect area(std::string_view id) const; ///< Arranged named shell slot.
     void append_labels(std::vector<control>& target) const; ///< Append authored text overlays.
@@ -30,11 +37,11 @@ class tool_panel
     /// @brief Route one serial input phase and publish its owned results.
     [[nodiscard]] tool_input_result dispatch(std::span<const input::event> events, float density);
 
-    [[nodiscard]] tool_command_phase
+    [[nodiscard]] std::optional<tool_command_phase>
     begin_input(bool accepting);      ///< Open the view for shared-window routing.
     tool_input_result finish_input(); ///< Commit after the window drag frame closes.
     ui::input_session& input();       ///< Borrow the serial input owner.
-    void region_visible(std::string_view id, bool visible); ///< Host-owned authored region policy.
+    bool region_visible(std::string_view id, bool visible); ///< Host-owned authored region policy.
 
   private:
     std::shared_ptr<tool_mailbox> mailbox_;        ///< Outlives the behavior instance.

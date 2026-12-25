@@ -2,6 +2,7 @@
 #include "bundle_fixture.hpp"
 #include "compressed_v1.hpp"
 #include <algorithm>
+#include <semaphore>
 #include <tuple>
 
 namespace atlas::streaming::tests
@@ -75,36 +76,70 @@ struct compressed_bundle : testing::Test
 };
 
 /// @brief Request cancellation when the decoder allocates its intermediate and output scratch.
-class cancel_on_decode final : public std::pmr::memory_resource
+class cancel_on_decode final
 {
   public:
     std::stop_source cancellation; ///< Signal retained throughout the read.
 
-  private:
+  public:
     /// @brief A 19-byte frame and 4096 logical bytes share one allocation in this fixture.
-    void* do_allocate(std::size_t size, std::size_t alignment) override
+    void* try_acquire(std::size_t size, std::size_t alignment) noexcept
     {
         if (size == 4115)
         {
             cancellation.request_stop();
         }
 
-        return std::pmr::new_delete_resource()->allocate(size, alignment);
+        return ::operator new(size, std::align_val_t{alignment}, std::nothrow);
     }
 
     /// @brief Forward the original allocation's size and alignment.
-    void do_deallocate(void* pointer, std::size_t size, std::size_t alignment) override
+    void release(void* pointer, std::size_t bytes, std::size_t alignment) noexcept
     {
-        std::pmr::new_delete_resource()->deallocate(pointer, size, alignment);
-    }
-
-    /// @brief This allocator has per-test cancellation state.
-    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
-    {
-        return this == &other;
+        ::operator delete(pointer, bytes, std::align_val_t{alignment});
     }
 };
 } // namespace
+
+/// @brief A refused temporary reservation returns the resident charge without publishing a
+/// callback.
+TEST_F(compressed_bundle, rejects_second_decode_until_the_first_releases_its_scratch)
+{
+    ASSERT_NO_FATAL_FAILURE(write_package(root, decode_fixture(compressed_v1)));
+    std::atomic<unsigned> callbacks{0};
+    catalog_streamer mounted{
+        pool, config, {.max_resident_bytes = 2, .max_bundle_temporary_bytes = 266291}};
+    const auto gate = std::make_shared<std::binary_semaphore>(0);
+    const auto blocked = pool.dispatcher().try_run(
+        "hold decoder", gate,
+        [](jobs::job_context&, const auto& permit)
+        {
+            EXPECT_TRUE(permit->try_acquire_for(std::chrono::seconds{10}));
+        });
+    ASSERT_TRUE(blocked.admission().has_value());
+    const auto observe = [&callbacks](read_stamp, const read_result& result) noexcept
+    {
+        EXPECT_TRUE(std::holds_alternative<std::shared_ptr<const asset_bytes>>(result));
+        ++callbacks;
+    };
+    auto first = mounted.try_read({source, 0, 1}, observe);
+    const auto held = mounted.statistics().bundle_temporary_bytes;
+    auto second = mounted.try_read({source, 4096, 1}, observe);
+    const auto during = mounted.statistics();
+    gate->release();
+    ASSERT_TRUE(blocked.wait_result().has_value());
+    ASSERT_TRUE(first.has_value());
+    EXPECT_TRUE(first.value_if()->wait().delivered());
+    ASSERT_NE(second.error_if(), nullptr);
+    EXPECT_EQ(*second.error_if(), admission_errc::temporary_limit);
+    EXPECT_EQ(during.resident_bytes, 1U);
+    EXPECT_GT(held, 0U);
+    EXPECT_EQ(during.bundle_temporary_bytes, held);
+    EXPECT_EQ(callbacks.load(), 1U);
+    EXPECT_EQ(mounted.statistics().resident_bytes, 0U);
+    EXPECT_EQ(mounted.statistics().bundle_temporary_bytes, 0U);
+    expect_range(mounted, 4096, "B");
+}
 
 /// @brief Full and partial reads include plain tails, EOF and empty assets.
 TEST_F(compressed_bundle, preserves_loose_bytes_and_logical_identity)
@@ -115,7 +150,9 @@ TEST_F(compressed_bundle, preserves_loose_bytes_and_logical_identity)
     const auto catalog = assets::catalog::compile(
         {source.id.space, 2, {{source, {"source", "menu.bin"}, 7, logical.size()}}});
     const std::array roots{source_root{"source", root}};
-    catalog_streamer loose{pool, catalog, prepare_loose_mount(catalog, roots)};
+    auto loose_sources = prepare_loose_mount(catalog, roots);
+    ASSERT_TRUE(loose_sources);
+    catalog_streamer loose{pool, catalog, std::move(*loose_sources)};
     catalog_streamer mounted{pool, config};
     for (auto* mount : {&loose, &mounted})
     {
@@ -164,8 +201,7 @@ TEST_F(compressed_bundle, cancels_during_decode_and_reuses_temporary_budget)
 TEST_F(compressed_bundle, charges_decoder_and_releases_temporary_bytes_before_retention)
 {
     ASSERT_NO_FATAL_FAILURE(write_package(root, decode_fixture(compressed_v1)));
-    EXPECT_THROW((catalog_streamer{pool, config, {.max_bundle_temporary_bytes = 4096}}),
-                 std::invalid_argument);
+    EXPECT_FALSE((catalog_streamer{pool, config, {.max_bundle_temporary_bytes = 4096}}).valid());
     std::shared_ptr<const asset_bytes> retained;
     catalog_streamer mounted{pool, config, {.max_resident_bytes = 1}};
     auto read =
@@ -193,7 +229,7 @@ TEST_F(compressed_bundle, rejects_unknown_codec_versions_and_unbounded_descripto
         package.front()[offset + 3] = 1;
         repair_checks(package.front(), package.back());
         ASSERT_NO_FATAL_FAILURE(write_package(root, package));
-        EXPECT_THROW((catalog_streamer{pool, config}), std::invalid_argument);
+        EXPECT_FALSE((catalog_streamer{pool, config}).valid());
     }
 }
 

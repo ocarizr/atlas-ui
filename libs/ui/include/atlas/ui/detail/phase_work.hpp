@@ -20,26 +20,39 @@ template <typename Input, typename Output> struct phase_range
     std::size_t first;             ///< Original stable offset for deterministic indexing.
     std::stop_token cancellation;  ///< Cooperative frame token; expensive kernels should poll it.
 
-    void throw_if_cancelled() const
+    [[nodiscard]] bool cancelled() const noexcept
     {
-        if (cancellation.stop_requested())
-        {
-            throw jobs::job_cancelled{};
-        }
-    } ///< Checkpoints do not roll back external side effects from arbitrary consumer code.
+        return cancellation.stop_requested();
+    } ///< Checkpoints never roll back external consumer side effects.
 };
 
 namespace detail
 {
-/// @brief Reject null callbacks without depending on scheduler implementation helpers.
-template <typename Function> void require_phase_function(const Function& function)
+/// @brief Check null function pointers before preflight or allocation.
+template <typename Function> bool valid_phase_function(const Function& function)
 {
     if constexpr (std::is_pointer_v<Function>)
     {
-        if (!function)
-        {
-            throw std::invalid_argument("UI phase callback cannot be null");
-        }
+        return function != nullptr;
+    }
+    else
+    {
+        return true;
+    }
+}
+
+/// @brief Both owner and worker paths accept the same explicit callback failures.
+template <typename Function, typename... Args>
+jobs::job_result invoke_phase(Function& function, Args&&... args)
+{
+    if constexpr (std::same_as<std::invoke_result_t<Function&, Args...>, void>)
+    {
+        std::invoke(function, std::forward<Args>(args)...);
+        return jobs::job_result::success();
+    }
+    else
+    {
+        return std::invoke(function, std::forward<Args>(args)...);
     }
 }
 
@@ -50,7 +63,7 @@ class phase_task
     virtual ~phase_task() = default; ///< Borrowed through execution; never escapes the joined call.
     virtual void prepare(std::shared_ptr<std::pmr::memory_resource> memory,
                          phase_identity identity) = 0; ///< Allocate before admitting workers.
-    virtual void
+    virtual jobs::job_result
     run(std::size_t first, std::size_t count, std::stop_token cancellation,
         jobs::job_context* context) = 0; ///< Null context selects owner-thread execution.
 };
@@ -72,28 +85,33 @@ class typed_phase_task final : public phase_task
             std::make_shared<phase_storage<Output>>(std::move(memory), identity, source_.size());
     } ///< No mutable output is visible before every accepted job joins.
 
-    void run(std::size_t first, std::size_t count, std::stop_token cancellation,
-             jobs::job_context* context) override
+    jobs::job_result run(std::size_t first, std::size_t count, std::stop_token cancellation,
+                         jobs::job_context* context) override
     {
         phase_range<Input, Output> range{source_.subspan(first, count),
                                          std::span<Output>{output->values}.subspan(first, count),
                                          first, cancellation};
-        range.throw_if_cancelled();
+        if (range.cancelled())
+        {
+            return jobs::job_result::failure(jobs::job_failure{jobs::job_errc::cancelled});
+        }
+
         if (context)
         {
             const jobs::memory_access read{static_cast<const void*>(range.inputs.data()),
                                            range.inputs.size_bytes(), jobs::access_mode::read};
             const jobs::memory_access write{static_cast<const void*>(range.outputs.data()),
                                             range.outputs.size_bytes(), jobs::access_mode::write};
-            auto access = context->access({read, write});
-            std::invoke(kernel_, std::as_const(range));
-        }
-        else
-        {
-            std::invoke(kernel_, std::as_const(range));
+            auto access = context->try_access({read, write});
+            if (const auto* error = access.error_if())
+            {
+                return jobs::job_result::failure(*error);
+            }
+
+            return invoke_phase(kernel_, std::as_const(range));
         }
 
-        range.throw_if_cancelled();
+        return invoke_phase(kernel_, std::as_const(range));
     } ///< Each worker holds declarations for the complete borrowed input/output slices.
 
     std::shared_ptr<phase_storage<Output>>

@@ -112,13 +112,9 @@ void editor_view::impl::project_prompt_command(std::string_view target)
             return;
         }
 
-        try
+        if (!projects.create(draft.destination))
         {
-            projects.create(draft.destination);
-        }
-        catch (const std::exception& error)
-        {
-            draft.message = error.what();
+            draft.message = "Creation failed";
             return;
         }
     }

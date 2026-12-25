@@ -29,7 +29,7 @@ struct study_case
 };
 
 /// @brief Submit empty-body work, validate every result and release retained handles after idle.
-void batch(job_system& runtime, const study_case& scenario)
+bool batch(job_system& runtime, const study_case& scenario)
 {
     constexpr std::size_t tasks_per_producer = 256;
     std::vector<task_handle> retained(tasks_per_producer * scenario.producers);
@@ -42,9 +42,10 @@ void batch(job_system& runtime, const study_case& scenario)
             const auto body = [](job_context&)
             {
             };
-            retained[offset + index] = scenario.chain && index != 0
-                                           ? jobs.after(retained[offset + index - 1], "chain", body)
-                                           : jobs.run("root", body);
+            retained[offset + index] =
+                scenario.chain && index != 0
+                    ? jobs.try_after(retained[offset + index - 1], "chain", body)
+                    : jobs.try_run("root", body);
         }
     };
     if (scenario.producers == 1)
@@ -61,23 +62,24 @@ void batch(job_system& runtime, const study_case& scenario)
         }
     }
 
+    bool valid = true;
     for (const auto& task : retained)
     {
-        task.wait();
-        if (task.status() != job_status::succeeded)
-        {
-            throw std::runtime_error{"Allocation study task failed"};
-        }
+        valid = task.wait_result().has_value() && valid;
     }
 
-    runtime.wait_idle();
+    return runtime.try_wait_idle().has_value() && valid;
 }
 } // namespace
 
 /// @brief Emit fixed short-task samples with counting disabled during duration measurements.
-void write_allocation_study(std::ostream& output)
+bool write_allocation_study(std::ostream& output)
 {
-    verify_allocation_counter();
+    if (!verify_allocation_counter())
+    {
+        return false;
+    }
+
     output << "<job_allocation_study schema_version=\"1\" compiler=\"" << ATLAS_BENCHMARK_COMPILER
            << "\" configuration=\"" << ATLAS_BENCHMARK_CONFIGURATION << "\" hardware_threads=\""
            << std::thread::hardware_concurrency() << "\" job_sanitizer=\"" << ATLAS_JOBS_SANITIZER
@@ -90,24 +92,27 @@ void write_allocation_study(std::ostream& output)
         for (const auto& scenario : cases)
         {
             job_system runtime{workers};
-            batch(runtime, scenario);
+            if (!batch(runtime, scenario))
+            {
+                return false;
+            }
+
             for (unsigned sample = 0; sample < 7; ++sample)
             {
                 const auto start = std::chrono::steady_clock::now();
-                batch(runtime, scenario);
+                if (!batch(runtime, scenario))
+                {
+                    return false;
+                }
+
                 const auto duration = std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - start);
                 begin_allocation_counting();
-                allocation_counts allocations{};
-                try
+                const bool valid = batch(runtime, scenario);
+                const auto allocations = end_allocation_counting();
+                if (!valid)
                 {
-                    batch(runtime, scenario);
-                    allocations = end_allocation_counting();
-                }
-                catch (...)
-                {
-                    (void)end_allocation_counting();
-                    throw;
+                    return false;
                 }
 
                 output << "<sample case=\"" << scenario.name << "\" workers=\"" << workers
@@ -120,5 +125,6 @@ void write_allocation_study(std::ostream& output)
     }
 
     output << "</job_allocation_study>\n";
+    return output.good();
 }
 } // namespace atlas::jobs::workloads

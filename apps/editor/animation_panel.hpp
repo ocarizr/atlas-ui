@@ -76,12 +76,19 @@ class animation_panel
     document_view& state(document_session& session); ///< Switch the transient interaction owner.
     void pose(document_session& session, document_view& owner,
               clip_view& view); ///< Sample silently.
+
+    /// @brief Retain the selected clip when its removal would invalidate references.
+    void erase_clip(document_session& session, document_view& owner);
     /// @brief Publish one validated edit of the selected clip.
-    void edit(document_session& session,
+    bool edit(document_session& session,
               const std::function<void(ui_content::authored_animation&)>& change);
     void edit_field(std::string_view field, document_session& session); ///< Stage a text draft.
-    void commit_field(document_session& session); ///< Apply a single field transaction.
+    bool commit_field(document_session& session); ///< Apply a single field transaction.
     void execute_key_action(std::string_view action, document_session& session); ///< Edit a row.
+
+    /// @brief Insert a validated animation track before changing timeline selection.
+    void add_channel(std::string_view action, document_session& session, clip_view& view,
+                     std::size_t next_track);
     /// @brief Handle clip list selection, creation and scrolling.
     bool execute_clip_list(std::string_view action, document_session& session,
                            document_view& owner);

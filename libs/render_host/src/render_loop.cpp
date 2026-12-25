@@ -1,7 +1,6 @@
 /** @file @brief Persistent application coordinator and bounded snapshot admission. */
 #include "loop_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::render_host::detail
 {
@@ -10,63 +9,88 @@ coordinator::coordinator(bool factory, loop_options options, diagnostics::servic
 {
     if (!factory || options.capacity == 0 || options.capacity > 64 || options.drain_timeout_ms == 0)
     {
-        throw std::invalid_argument("invalid render loop factory or limits");
+        startup_ = loop_errc::invalid_configuration;
+        return;
     }
 
-    impl_ = std::make_unique<impl>(options, std::move(destinations));
+    impl_.reset(new (std::nothrow) impl{options, std::move(destinations)});
+    if (!impl_)
+    {
+        startup_ = loop_errc::allocation_failed;
+    }
 }
 
-/// @brief Borrow the typed ring until joined shutdown.
-void coordinator::start(transport& frames)
+/// @brief Start with a checked native thread request, borrowing the typed ring until join.
+bool coordinator::start(transport& frames, bool allocated) noexcept
 {
-    impl_->thread = std::jthread{[state = impl_.get(), &frames]
-                                 {
-                                     state->run(frames);
-                                 }};
+    if (!allocated)
+    {
+        startup_ = loop_errc::allocation_failed;
+        return false;
+    }
+
+    impl_->source = &frames;
+    const auto run = [](void* pointer) noexcept
+    {
+        auto& state = *static_cast<impl*>(pointer);
+        state.run(*state.source);
+        return 0;
+    };
+    if (thrd_create(&impl_->thread, run, impl_.get()) != thrd_success)
+    {
+        startup_ = loop_errc::thread_failed;
+        return false;
+    }
+
+    impl_->started = true;
+    return true;
 }
 
-/// @brief Explicit message-pumping drain must precede destruction for native presentation users.
+/// @brief Native presentation users must pump before destruction. Always join before freeing slots.
 coordinator::~coordinator()
 {
-    if (impl_->owner != std::this_thread::get_id())
+    if (impl_ && impl_->started)
     {
-        std::terminate();
-    }
-
-    try
-    {
-        request_stop();
-        if (impl_->thread.joinable())
         {
-            impl_->thread.join();
+            const std::lock_guard lock{impl_->mutex};
+            impl_->stopping = true;
+            impl_->wake.notify_one();
         }
-    }
-    catch (...)
-    {
-        std::terminate();
+        thrd_join(impl_->thread, nullptr);
     }
 }
 
-/// @brief Never block the message owner or overwrite/drop an accepted snapshot on saturation.
-bool coordinator::try_submit(std::uint64_t id, const std::function<void(std::size_t)>& store)
+/// @brief Never block the message owner or overwrite an accepted snapshot on saturation.
+frame_admission coordinator::try_admit(std::uint64_t id,
+                                       const std::function<void(std::size_t)>& store) noexcept
 {
-    impl_->check_owner();
-    const diagnostics::operation_scope scope{impl_->destinations,
+    if (startup_ != loop_errc::not_ready)
+    {
+        return frame_admission::unavailable;
+    }
+
+    if (!impl_->owns_loop())
+    {
+        return frame_admission::wrong_owner;
+    }
+
+    diagnostics::operation_measurement scope{impl_->destinations,
                                              {"render_host.admit", "host.main"}};
     const std::lock_guard lock{impl_->mutex};
     if (impl_->stopping)
     {
-        return false;
+        return frame_admission::closed;
     }
 
     if (id == 0 || id <= impl_->last_id)
     {
-        throw std::invalid_argument("frame IDs must increase");
+        scope.fail();
+        return frame_admission::invalid_id;
     }
 
     if (impl_->counts.queued == impl_->options.capacity)
     {
-        return false;
+        return frame_admission::full;
     }
 
     impl_->last_id = id;
@@ -76,45 +100,69 @@ bool coordinator::try_submit(std::uint64_t id, const std::function<void(std::siz
     ++impl_->counts.queued;
     impl_->counts.peak_queued = std::max(impl_->counts.peak_queued, impl_->counts.queued);
     impl_->wake.notify_one();
-    return true;
+    return frame_admission::accepted;
 }
 
 /// @brief Close admission while preserving already accepted FIFO order.
-void coordinator::request_stop()
+bool coordinator::request_stop() noexcept
 {
-    impl_->check_owner();
+    if (startup_ != loop_errc::not_ready || !impl_->owns_loop())
+    {
+        return false;
+    }
+
     const std::lock_guard lock{impl_->mutex};
     impl_->stopping = true;
     impl_->wake.notify_one();
+    return true;
 }
 
 /// @brief Observing completion is safe without acquiring the handoff mutex.
 bool coordinator::finished() const noexcept
 {
-    return impl_->done.load(std::memory_order_acquire);
+    return startup_ != loop_errc::not_ready || impl_->done.load(std::memory_order_acquire);
 }
 
 /// @brief Acquire publication before reading the worker's immutable terminal data.
 loop_result coordinator::outcome() const noexcept
 {
+    if (startup_ != loop_errc::not_ready)
+    {
+        return loop_result::failure(loop_error{loop_phase::factory, startup_});
+    }
+
     if (!finished())
     {
         return loop_result::failure(loop_error{});
     }
 
-    return impl_->failure ? loop_result::failure(impl_->error) : loop_result::success();
-}
-
-/// @brief Pump outside all locks, then join only after graphics destruction has finished.
-loop_result coordinator::try_stop_and_join(const std::function<void()>& pump)
-{
-    impl_->check_owner();
-    if (!pump)
+    if (impl_->error.phase != loop_phase::pending)
     {
-        throw std::invalid_argument("render drain needs an event pump");
+        return loop_result::failure(impl_->error);
     }
 
-    const diagnostics::operation_scope scope{impl_->destinations,
+    return loop_result::success();
+}
+
+/// @brief Continue servicing native events even after reporting a late drain.
+loop_result coordinator::try_stop_and_join(const callback<void>& pump) noexcept
+{
+    if (startup_ != loop_errc::not_ready)
+    {
+        return outcome();
+    }
+
+    if (!impl_->owns_loop())
+    {
+        return loop_result::failure(loop_error{loop_phase::drain, loop_errc::wrong_owner});
+    }
+
+    if (!pump)
+    {
+        return loop_result::failure(loop_error{loop_phase::drain, loop_errc::missing_pump});
+    }
+
+    diagnostics::operation_measurement scope{impl_->destinations,
                                              {"render_host.drain", "host.main"}};
     request_stop();
     const auto deadline = std::chrono::steady_clock::now() +
@@ -122,36 +170,51 @@ loop_result coordinator::try_stop_and_join(const std::function<void()>& pump)
     while (!finished())
     {
         pump();
-        if (std::chrono::steady_clock::now() >= deadline)
+        if (!impl_->overdue && std::chrono::steady_clock::now() >= deadline)
         {
+            impl_->overdue = true;
             diagnostics::write(impl_->destinations, diagnostics::log_level::critical, "render_host",
                                "Render shutdown deadline exceeded");
-            std::terminate();
         }
 
         std::this_thread::yield();
     }
 
-    if (impl_->thread.joinable())
+    if (impl_->started)
     {
-        impl_->thread.join();
+        if (thrd_join(impl_->thread, nullptr) != thrd_success)
+        {
+            scope.fail();
+            return loop_result::failure(loop_error{loop_phase::drain, loop_errc::thread_failed});
+        }
+
+        impl_->started = false;
     }
 
-    return outcome();
-}
-
-/// @brief Retain the first exception for existing callers, including repeated joins.
-void coordinator::stop_and_join(const std::function<void()>& pump)
-{
-    if (!try_stop_and_join(pump).has_value())
+    auto result = outcome();
+    if (!result.has_value())
     {
-        std::rethrow_exception(impl_->failure);
+        scope.fail();
+        return result;
     }
+
+    if (impl_->overdue)
+    {
+        scope.fail();
+        return loop_result::failure(loop_error{loop_phase::drain, loop_errc::deadline_exceeded});
+    }
+
+    return result;
 }
 
 /// @brief Statistics are snapshots rather than synchronization guarantees for admission.
-loop_statistics coordinator::statistics() const
+loop_statistics coordinator::statistics() const noexcept
 {
+    if (!impl_)
+    {
+        return {};
+    }
+
     const std::lock_guard lock{impl_->mutex};
     return impl_->counts;
 }

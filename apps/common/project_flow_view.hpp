@@ -16,13 +16,23 @@ class project_flow_view
     /// @brief Construct the viewport and schedule the graph's initial presentation.
     project_flow_view(assets::asset_ref root, const ui_content::construction& context,
                       const jobs::job_dispatcher& dispatcher)
-        : flow_(ui_content::build_prepared_flow(ui_content::load_prepared_flow(root, context),
-                                                context)),
-          layout_(dispatcher, {}, context.memory, context.diagnostics),
-          paint_(dispatcher, {}, context.memory, context.diagnostics),
-          viewport_(*flow_, layout_, paint_, context.diagnostics), input_(context.memory.get())
+        : layout_(dispatcher, {}, context.memory, context.diagnostics),
+          paint_(dispatcher, {}, context.memory, context.diagnostics), input_(context.memory.get())
     {
-        flow_->start();
+        const auto prepared = ui_content::load_prepared_flow(root, context);
+        if (!prepared)
+        {
+            return;
+        }
+
+        flow_ = ui_content::build_prepared_flow(*prepared, context);
+        if (!flow_)
+        {
+            return;
+        }
+
+        viewport_.emplace(*flow_, layout_, paint_, context.diagnostics);
+        failed_ = !flow_->start();
     }
 
     /// @brief Suppress presentation until the Flow Manager publishes its initial screens.
@@ -30,15 +40,17 @@ class project_flow_view
                                                              std::span<const input::event> events,
                                                              ui::accessibility_frame* accessibility)
     {
-        const auto status = flow_->advance(++frame_);
-        if (status == ui_content::flow_status::failed && !ready_)
+        if (!valid() || !viewport_)
         {
-            std::rethrow_exception(flow_->failure());
+            return {};
         }
 
-        if (status == ui_content::flow_status::rejected && !ready_)
+        const auto status = flow_->advance(++frame_);
+        if (!ready_ && (status == ui_content::flow_status::failed ||
+                        status == ui_content::flow_status::rejected))
         {
-            throw std::runtime_error("Flow Manager rejected the initial presentation");
+            failed_ = true;
+            return {};
         }
 
         ready_ |= status == ui_content::flow_status::committed;
@@ -59,15 +71,26 @@ class project_flow_view
         tick_ = now;
         const ui::layout_rect bounds{0, 0, static_cast<float>(state.width) / density,
                                      static_cast<float>(state.height) / density};
-        return std::make_shared<const ui_images::frame_payload>(
-            bounds, viewport_.frame(frame_, bounds, input_.values(),
-                                    {.delta_seconds = seconds, .accessibility = accessibility}));
+        auto quads = viewport_->frame(frame_, bounds, input_.values(),
+                                      {.delta_seconds = seconds, .accessibility = accessibility});
+        if (!quads)
+        {
+            failed_ = true;
+            return {};
+        }
+
+        return std::make_shared<const ui_images::frame_payload>(bounds, std::move(*quads));
     }
 
-    void shutdown()
+    bool shutdown()
     {
-        flow_->shutdown(++frame_);
+        return !flow_ || flow_->shutdown(++frame_);
     } ///< Retire input before releasing the mount.
+
+    bool valid() const noexcept
+    {
+        return flow_ && !failed_;
+    } ///< Initial composition remains usable.
 
     /// @brief Distinguish rejected input from a pending presentation.
     [[nodiscard]] input::input_status input_failure() const noexcept
@@ -80,10 +103,12 @@ class project_flow_view
     std::unique_ptr<ui_content::flow_manager> flow_; ///< Own active and pending compositions.
     ui::layout_engine layout_;                       ///< Shared layout policy.
     ui::paint_engine paint_;                         ///< Shared paint policy.
-    ui_content::flow_viewport viewport_; ///< Route input and compose all visible regions.
-    ui_input_batch input_;               ///< Translate native input on the owner.
-    std::uint64_t frame_ = 1;            ///< Monotonic UI frame.
-    bool ready_ = false;                 ///< Initial composition committed.
+    bool failed_ = false; ///< Terminal rejection before first composition.
+    std::optional<ui_content::flow_viewport>
+        viewport_;            ///< Route input and compose all visible regions.
+    ui_input_batch input_;    ///< Translate native input on the owner.
+    std::uint64_t frame_ = 1; ///< Monotonic UI frame.
+    bool ready_ = false;      ///< Initial composition committed.
     std::chrono::steady_clock::time_point tick_ = std::chrono::steady_clock::now(); ///< Last frame.
 };
 } // namespace atlas::application

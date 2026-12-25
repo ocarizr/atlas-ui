@@ -102,10 +102,11 @@ class flow_manager::impl
     /// @brief Resolve origin-relative reload, return and new-menu operations.
     bool apply_origin(detail::flow_candidate& next, const flow_transition& edge,
                       std::size_t source);
-    void check() const; ///< Reject cross-thread access or reentrant calls at publication.
+    [[nodiscard]] bool
+    check() const noexcept; ///< Reject cross-thread access or reentrant calls at publication.
     [[nodiscard]] std::size_t region(std::string_view name) const; ///< Validated graph index.
     [[nodiscard]] std::size_t screen(std::string_view name) const; ///< Validated graph index.
-    [[nodiscard]] bool enabled(const flow_transition& edge) const; ///< Resolve the current guard.
+    [[nodiscard]] bool enabled(const flow_transition& edge);       ///< Resolve the current guard.
     [[nodiscard]] bool plan(const detail::flow_command& command);  ///< Build a private transaction.
     [[nodiscard]] bool apply_transition(detail::flow_candidate& next,
                                         const detail::flow_command& command); ///< Resolve route.
@@ -120,12 +121,12 @@ class flow_manager::impl
     /// @brief Resolve loaded popup defaults and screen-instance overrides.
     [[nodiscard]] std::optional<popup_policy> popup(const detail::flow_entry& entry) const;
     /// @brief Validate loaded presentation kinds and parent host elements before publication.
-    void validate_view(const detail::flow_pending& pending, instance& view) const;
+    bool validate_view(const detail::flow_pending& pending, instance& view) const;
     void load_view(detail::flow_candidate& next, detail::flow_position position); ///< Admit I/O.
     [[nodiscard]] bool poll();         ///< Complete all required loads without blocking on I/O.
     void publish(std::uint64_t frame); ///< Swap complete history, then retire outgoing views.
     void clear_candidate() noexcept;   ///< Drop all unpublished work and reopen admission.
-    void check_frame(std::uint64_t frame) const; ///< Verify the owner sync point.
+    bool check_frame(std::uint64_t frame) const; ///< Verify the owner sync point.
     /// @brief Compute deterministic painter and foreground order.
     [[nodiscard]] std::vector<detail::flow_position>
     visible(const detail::flow_stacks& state) const;
@@ -140,11 +141,11 @@ class flow_manager::impl
     detail::flow_stacks current;                       ///< Current screen and per-region history.
     std::vector<mvvm::value> parameters;               ///< Current typed guard values.
     std::optional<detail::flow_candidate> candidate;   ///< One transaction at a time.
-    std::exception_ptr failure; ///< Last load or post-publication lifecycle failure.
-    std::size_t root = 0;       ///< Viewport region index.
-    std::uint64_t frame = 0;    ///< Last accepted sync frame.
-    std::uint64_t sequence = 0; ///< Never reuse stale screen generations.
-    bool busy = false;          ///< Reject owner callbacks reentering publication.
-    bool closed = false;        ///< Terminal owner shutdown.
+    std::optional<std::string> failure; ///< Last load or post-publication lifecycle failure.
+    std::size_t root = 0;               ///< Viewport region index.
+    std::uint64_t frame = 0;            ///< Last accepted sync frame.
+    std::uint64_t sequence = 0;         ///< Never reuse stale screen generations.
+    bool busy = false;                  ///< Reject owner callbacks reentering publication.
+    bool closed = false;                ///< Terminal owner shutdown.
 };
 } // namespace atlas::ui_content

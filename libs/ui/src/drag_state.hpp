@@ -1,7 +1,7 @@
 /** @file @brief Private owner-affine gesture state and checked weak view leases. */
 #pragma once
 #include "input_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/input/key.hpp>
 
 namespace atlas::ui
@@ -18,8 +18,9 @@ class drag_drop_session::impl
     }; ///< No registry or transient element pointer is retained.
 
     impl(drag_limits policy, std::shared_ptr<std::pmr::memory_resource> resource,
-         diagnostics::services services);       ///< Validate before reserving bounded frame leases.
-    void check(bool require_open = true) const; ///< Owner, non-reentry and frame admission.
+         diagnostics::services services); ///< Validate before reserving bounded frame leases.
+    frame_status
+    check(bool require_open = true) const noexcept; ///< Owner, non-reentry and frame admission.
     input_session::impl* view(const endpoint& value) const; ///< Admitted live view only.
     endpoint capture(input_session& input,
                      element_handle target) const; ///< Freeze handler identity.
@@ -33,8 +34,8 @@ class drag_drop_session::impl
     void clear_capture();                   ///< Only release this gesture's source capture.
     void reset() noexcept;                  ///< Release retained gesture values, not user data.
     void cancel(drag_cancel_reason reason); ///< Best-effort terminal delivery with first failure.
-    void failure() noexcept; ///< Preserve original exception while cancelling uncommitted state.
-    void visit();            ///< Charge frame work before visiting a candidate.
+    void failure() noexcept; ///< Preserve original failure while cancelling uncommitted state.
+    bool visit();            ///< Charge frame work before visiting a candidate.
     bool start(endpoint value, drag_operation operation, bool keyboard); ///< Prepare/capture.
     drag_operation negotiate(const endpoint& candidate); ///< Static policy then pure user query.
     void select(endpoint candidate, drag_operation operation); ///< Ordered leave/enter/over.
@@ -48,22 +49,42 @@ class drag_drop_session::impl
     bool keyboard(input_event event);      ///< Portable keys and semantic actions.
     void release_views() noexcept;         ///< End leases even if an input owner was destroyed.
 
-    template <class Function> decltype(auto) run(Function&& body)
+    /// @brief Run one admitted operation, cancelling only a still-live failed transfer.
+    template <class Function> frame_status run(Function&& body)
     {
-        check();
-        const input_session::impl::guard lock{busy};
-        const diagnostics::operation_scope scope{sinks, {"ui.drag.dispatch", "ui.dispatch"}};
-        try
+        if (const auto status = check(false); !status)
         {
-            return body();
+            return status;
         }
-        catch (...)
-        {
-            failure();
-            throw;
-        }
-    } ///< Callback failures leave no stale capture, pending transfer or borrowed payload.
 
+        if (!open)
+        {
+            last = {frame_errc::invalid_state};
+            return last;
+        }
+
+        const input_session::impl::guard lock{busy};
+        diagnostics::operation_measurement scope{sinks, {"ui.drag.dispatch", "ui.dispatch"}};
+        last = {};
+        body();
+        if (!last)
+        {
+            scope.fail();
+            failure();
+        }
+
+        return last;
+    }
+
+    void reject(frame_errc code) noexcept
+    {
+        if (last)
+        {
+            last = {code};
+        }
+    } ///< Retain the earliest refusal through terminal cleanup.
+
+    frame_status last{};                                   ///< Most recent owner gesture result.
     drag_limits limits;                                    ///< Independent bounded work.
     std::shared_ptr<std::pmr::memory_resource> memory;     ///< Outlives PMR leases.
     diagnostics::services sinks;                           ///< Optional trace/log services.

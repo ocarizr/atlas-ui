@@ -64,17 +64,9 @@ std::optional<std::size_t> invalid_text_byte(std::string_view text) noexcept
 }
 
 /// @brief Validate borrowed content without copying it into a runtime value.
-void validate_text(std::string_view text, std::size_t max_bytes)
+bool validate_text(std::string_view text, std::size_t max_bytes) noexcept
 {
-    if (text.size() > max_bytes)
-    {
-        throw std::overflow_error("MVVM text byte limit exhausted");
-    }
-
-    if (invalid_text_byte(text))
-    {
-        detail::reject_value(schema_errc::invalid_text);
-    }
+    return text.size() <= max_bytes && !invalid_text_byte(text);
 }
 
 /// @brief Variant order is the public scalar type order.
@@ -82,75 +74,4 @@ value_type type_of(const value& data) noexcept
 {
     return static_cast<value_type>(data.index());
 }
-
-namespace detail
-{
-/// @brief Allocate a runtime instance identity.
-std::uint64_t next_identity()
-{
-    const auto id = try_next_identity();
-    if (!id)
-    {
-        reject_value(schema_errc::identity_limit);
-    }
-
-    return *id;
-}
-
-[[noreturn]] void reject_scalar(schema_errc code); ///< Runtime scalar diagnostics.
-
-/// @brief Report checked validation errors to legacy consumers.
-[[noreturn]] void reject_value(schema_errc code)
-{
-    if (code == schema_errc::identity_limit)
-    {
-        throw std::overflow_error("MVVM identities exhausted");
-    }
-
-    if (code == schema_errc::name_length)
-    {
-        throw std::invalid_argument("MVVM name requires 1..128 identifier bytes");
-    }
-
-    if (code == schema_errc::identifier)
-    {
-        throw std::invalid_argument("invalid MVVM identifier");
-    }
-
-    if (code == schema_errc::invalid_text)
-    {
-        throw std::invalid_argument("invalid MVVM UTF-8");
-    }
-
-    reject_scalar(code);
-}
-
-/// @brief Validate runtime command values at the existing public boundary.
-void validate_value(const value& data, std::size_t max_text)
-{
-    if (const auto error = check_value(data, max_text))
-    {
-        reject_value(error->code);
-    }
-}
-
-/// @brief Preserve runtime scalar failures.
-[[noreturn]] void reject_scalar(schema_errc code)
-{
-    if (code == schema_errc::invalid_value)
-    {
-        throw std::invalid_argument("invalid MVVM value");
-    }
-
-    if (code == schema_errc::nonfinite)
-    {
-        throw std::invalid_argument("MVVM numbers must be finite");
-    }
-    else
-    {
-        throw std::overflow_error("MVVM text limit exhausted");
-    }
-}
-
-} // namespace detail
 } // namespace atlas::mvvm

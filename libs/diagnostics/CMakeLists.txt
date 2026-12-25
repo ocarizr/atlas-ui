@@ -39,10 +39,6 @@ else()
     install(EXPORT atlas_diagnostics_exports FILE diagnostics.cmake NAMESPACE atlas:: DESTINATION share/atlas)
     install(DIRECTORY include/ DESTINATION include)
 endif()
-if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-    # The MSVC STL otherwise instantiates handlers for trace stream operations.
-    target_compile_definitions(atlas_diagnostics PRIVATE _HAS_EXCEPTIONS=0)
-endif()
 include(CMakePackageConfigHelpers)
 configure_package_config_file(cmake/atlas_diagnostics_config.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/atlas_diagnosticsConfig.cmake" INSTALL_DESTINATION share/atlas_diagnostics)

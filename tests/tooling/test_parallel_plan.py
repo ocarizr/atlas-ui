@@ -169,6 +169,7 @@ def test_result_selects_jobs_graphics_and_other_consumers(configuration):
         "accessibility",
         "accessibility-host",
         "window",
+        "asset-catalog",
         "asset-crypto",
         "localization",
         "memory",

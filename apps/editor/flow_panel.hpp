@@ -28,20 +28,20 @@ class flow_panel
                 bool show_history = true);                         ///< Render graph and Inspector.
     bool input(std::span<const input::event> events, float scale); ///< Owner input, no native SDK.
     bool execute(const control_action& command, document_session& ui); ///< Apply after callbacks.
-    void checkpoint();          ///< Preserve the graph independently from UI documents.
+    bool checkpoint();          ///< Preserve the graph independently from UI documents.
     void activate(bool active); ///< Cancel any canvas gesture when leaving Flow.
-    void require_preview_palette(const ui::palette& candidate)
+    bool require_preview_palette(const ui::palette& candidate)
         const; ///< Reject incompatible swaps while a preview is active.
-    void bind_preview_palette(std::shared_ptr<ui::palette_context>
+    bool bind_preview_palette(std::shared_ptr<ui::palette_context>
                                   colors); ///< Share the project context, never editor chrome.
     /// @brief Retain an immutable typed mount; explicit apply snapshots callable registrations.
-    void bind_preview(const jobs::job_dispatcher& jobs,
+    bool bind_preview(const jobs::job_dispatcher& jobs,
                       std::shared_ptr<streaming::catalog_streamer> storage,
                       std::shared_ptr<std::pmr::memory_resource> memory = {});
     bool pump_preview(std::span<const input::event> events, float density,
                       ui::accessibility_frame* accessibility = nullptr,
                       const ui::accessible_text& resolve = {}); ///< Advance even without input.
-    void
+    bool
     register_module(std::span<const scripting::source_asset> sources,
                     scripting::callable_module entry); ///< Isolated bounded metadata discovery.
     bool visible = false; ///< Explicit graph/normal-UI workspace switch.
@@ -99,8 +99,17 @@ class flow_panel
     void step_field(int direction);        ///< Adjust the active numeric draft.
     void edit_field(std::string_view key); ///< Start a deferred text edit.
     void commit_field(); ///< Parse/validate before mutation; errors keep the original document.
+
+    /// @brief Offer a root AND expression only for routes without conditions.
+    void add_condition_root(std::vector<control>& rows, const std::string& route);
     /// @brief Outgoing ordered AND groups and negation.
     void inspect_conditions(std::vector<control>& rows, const std::string& route);
+
+    /// @brief Validate each edited action argument before updating its binding.
+    void set_action_argument(std::size_t i, const std::string& value);
+
+    /// @brief Display the inherited popup policy with individually editable overrides.
+    void inspect_popup(std::vector<control>& rows, const ui_content::flow_screen& screen);
     /// @brief Bind supported control events to graph/registry-backed actions.
     void inspect_events(std::vector<control>& rows, const document_session& ui);
     bool command(std::string_view action, document_session& ui); ///< Graph vocabulary.
@@ -151,6 +160,14 @@ class flow_panel
     std::string editing_; ///< Active field key, empty outside text entry.
     input::text_entry text_ =
         input::text_entry::bounded<4096>(); ///< Uncommitted bounded Unicode draft.
+
+    void reject(std::string reason)
+    {
+        diagnostics_open_ = true;
+        status_ = std::move(reason);
+        diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow", status_);
+    } ///< Retain the invalid draft and report the cause.
+
     std::string status_;              ///< Visible validation/storage error or successful operation.
     std::string region_ = "viewport"; ///< Destination region for node creation.
     std::string asset_query_;         ///< Last committed typed asset filter for the selected node.

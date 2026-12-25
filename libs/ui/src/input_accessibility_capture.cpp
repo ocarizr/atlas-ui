@@ -1,6 +1,6 @@
 /** @file @brief Capture semantic values from the exact frozen input/paint presentation. */
 #include "input_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 
 namespace atlas::ui
@@ -18,11 +18,6 @@ accessibility::node make_accessible_node(const detail::presentation_region& regi
         if (key.empty())
         {
             return literal;
-        }
-
-        if (!resolve)
-        {
-            throw std::invalid_argument("accessible localization requires a resolver");
         }
 
         return resolve(key);
@@ -54,19 +49,24 @@ accessibility::node make_accessible_node(const detail::presentation_region& regi
 } // namespace
 
 /// @brief Read only on the UI owner; native queries later consume the resulting owned values.
-std::vector<accessibility::node>
-input_session::accessibility_nodes(accessibility_view view, const accessible_text& resolve) const
+std::optional<std::vector<accessibility::node>>
+input_session::try_accessibility_nodes(accessibility_view view,
+                                       const accessible_text& resolve) const
 {
-    impl_->open();
+    if (!impl_ || !impl_->open())
+    {
+        return std::nullopt;
+    }
+
     if (!std::isfinite(view.x) || !std::isfinite(view.y) || !std::isfinite(view.scale) ||
         view.scale <= 0 || (view.modal_root.generation && !impl_->tree.contains(view.modal_root)))
     {
-        throw std::invalid_argument("invalid accessibility screen transform or modal root");
+        return std::nullopt;
     }
 
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope trace{impl_->destinations,
-                                             {"ui.accessibility.capture", "ui.cpu"}};
+    const diagnostics::operation_measurement trace{impl_->destinations,
+                                                   {"ui.accessibility.capture", "ui.cpu"}};
     std::vector<accessibility::node> output;
     output.reserve(impl_->accessible.size());
     for (const auto& region : impl_->regions)
@@ -110,6 +110,11 @@ input_session::accessibility_nodes(accessibility_view view, const accessible_tex
         }
 
         const auto& metadata = *descriptor;
+        if (!resolve && (!metadata.name_key.empty() || !metadata.description_key.empty()))
+        {
+            return std::nullopt;
+        }
+
         auto node = make_accessible_node(region, inherited, metadata, view, resolve);
         node.enabled = impl_->eligible(region.target);
         const auto* binding = impl_->find(region.target);
@@ -122,8 +127,18 @@ input_session::accessibility_nodes(accessibility_view view, const accessible_tex
         output.push_back(std::move(node));
     }
 
-    require_accessibility(accessibility::validate(output, {.max_nodes = impl_->limits.max_nodes}));
+    if (!accessibility::validate(output, {.max_nodes = impl_->limits.max_nodes}).has_value())
+    {
+        return std::nullopt;
+    }
 
     return output;
+}
+
+/// @brief Consumers without a publication boundary can request an empty list on failure.
+std::vector<accessibility::node>
+input_session::accessibility_nodes(accessibility_view view, const accessible_text& resolve) const
+{
+    return try_accessibility_nodes(view, resolve).value_or(std::vector<accessibility::node>{});
 }
 } // namespace atlas::ui

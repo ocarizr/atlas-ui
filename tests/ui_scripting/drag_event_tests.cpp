@@ -49,7 +49,7 @@ TEST(ui_drag_script, InvalidOfferRollsBackModelDemands)
     ui::command_buffer commands;
     ui::routed_event event{};
     event.kind = ui::event_kind::drag_prepare;
-    EXPECT_THROW((void)handler.on_event(event, commands), std::invalid_argument);
+    EXPECT_TRUE(handler.on_event(event, commands).rejected);
     EXPECT_EQ(model->inspect().commands, 0);
 }
 } // namespace atlas::ui_scripting::tests

@@ -4,16 +4,46 @@
 #include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs_diagnostics/causal_trace.hpp>
 #include <barrier>
-#include <thread>
+#include <threads.h>
 
 namespace atlas::jobs_diagnostics::benchmarks
 {
+namespace
+{
+constexpr std::size_t grain = 32; ///< Stable trace chunk size.
+using jobs::workloads::range_detail::element;
+using jobs::workloads::range_detail::reference;
+
+/// @brief Stable storage until every started producer has joined.
+struct trace_input
+{
+    jobs::job_system* pool{};    ///< Shared scheduler.
+    std::barrier<>* start{};     ///< Release all admitted producers together.
+    std::span<element> elements; ///< Exclusive producer output.
+};
+
+/// @brief Return the checked range completion code to the joining coordinator.
+int submit(void* opaque) noexcept
+{
+    auto& input = *static_cast<trace_input*>(opaque);
+    input.start->arrive_and_wait();
+    const auto wave =
+        input.pool->dispatcher().try_parallel_for("traced ranges", input.elements, grain,
+                                                  [](jobs::job_context&, std::span<element>& batch)
+                                                  {
+                                                      for (auto& item : batch)
+                                                      {
+                                                          item.output = reference(item);
+                                                      }
+                                                  });
+    return wave.wait_result().has_value() ? 0 : 1;
+}
+} // namespace
+
 /// @brief Intrusive native capture is collected separately from uninstrumented performance runs.
 bool workload_trace(std::ostream& output)
 {
-    using jobs::workloads::range_detail::element;
-    using jobs::workloads::range_detail::reference;
-    constexpr std::size_t size = 8192, grain = 32, count = 4;
+    constexpr std::size_t size = 8192, count = 4;
     std::array<std::vector<element>, count> inputs;
     for (std::size_t producer = 0; producer < count; ++producer)
     {
@@ -28,59 +58,43 @@ bool workload_trace(std::ostream& output)
     options.worker_count = 4;
     options.trace_capacity = count * (1 + size / grain);
     jobs::job_system pool{options};
-    std::array<std::exception_ptr, count> errors{};
-    std::barrier start{static_cast<std::ptrdiff_t>(count + 1)};
-    std::vector<std::jthread> producers;
-    producers.reserve(count);
-    try
+    if (!pool.initialization().has_value())
     {
-        for (std::size_t index = 0; index < count; ++index)
+        return false;
+    }
+
+    std::barrier start{static_cast<std::ptrdiff_t>(count + 1)};
+    std::array<trace_input, count> state{};
+    std::array<thrd_t, count> producers{};
+    std::size_t started = 0;
+    for (; started < count; ++started)
+    {
+        state[started] = {&pool, &start, inputs[started]};
+        if (thrd_create(&producers[started], &submit, &state[started]) != thrd_success)
         {
-            producers.emplace_back(
-                [&, index]
-                {
-                    start.arrive_and_wait();
-                    try
-                    {
-                        pool.dispatcher()
-                            .parallel_for("traced ranges", std::span{inputs[index]}, grain,
-                                          [](jobs::job_context&, std::span<element>& batch)
-                                          {
-                                              for (auto& item : batch)
-                                              {
-                                                  item.output = reference(item);
-                                              }
-                                          })
-                            .wait();
-                    }
-                    catch (...)
-                    {
-                        errors[index] = std::current_exception();
-                    }
-                });
+            break;
         }
     }
-    catch (...)
-    {
-        for (auto missing = producers.size(); missing < count; ++missing)
-        {
-            start.arrive_and_drop();
-        }
 
-        start.arrive_and_wait();
-        producers.clear();
-        throw;
+    for (auto missing = started; missing < count; ++missing)
+    {
+        start.arrive_and_drop();
     }
 
     start.arrive_and_wait();
-    producers.clear();
-    pool.shutdown();
-    for (const auto& error : errors)
+    bool complete = started == count;
+    for (std::size_t index = 0; index < started; ++index)
     {
-        if (error)
+        int status = 1;
+        if (thrd_join(producers[index], &status) != thrd_success || status != 0)
         {
-            std::rethrow_exception(error);
+            complete = false;
         }
+    }
+
+    if (!pool.try_shutdown().has_value() || !complete)
+    {
+        return false;
     }
 
     for (const auto& producer : inputs)
@@ -89,7 +103,7 @@ bool workload_trace(std::ostream& output)
         {
             if (item.output != reference(item))
             {
-                throw std::runtime_error{"Workload trace changed seeded output"};
+                return false;
             }
         }
     }
@@ -97,7 +111,7 @@ bool workload_trace(std::ostream& output)
     const auto report = pool.trace_report();
     if (report.pending || report.dropped || report.tasks.size() != options.trace_capacity)
     {
-        throw std::runtime_error{"Workload trace is incomplete"};
+        return false;
     }
 
     const std::array captures{causal_capture{report, 1}};

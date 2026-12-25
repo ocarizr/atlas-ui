@@ -14,8 +14,13 @@ options.worker_count = 4;
 options.trace_capacity = 128;
 options.profile_scheduler = true;
 atlas::jobs::job_system pool{options};
-pool.dispatcher().run("update", [](atlas::jobs::job_context&) {}).wait();
-pool.shutdown();
+const auto update = pool.dispatcher().try_run("update", [](atlas::jobs::job_context&) {});
+const auto result = update.wait_result();
+const auto stopped = pool.try_shutdown();
+if (!result.has_value() || !stopped.has_value())
+{
+    return 1;
+}
 
 const auto costs = pool.profile_report();
 const auto tasks = pool.trace_report();
@@ -135,8 +140,7 @@ ownership/cleanup rules also remain unchanged.
 
 Owned `profile_scope` labels are copied only for an enabled capture. A disabled
 `profiler` returns before its recording mutex, and instant/counter/scope producers
-avoid optional clock reads. Borrowed `operation_scope` avoids clocks and unwind
-queries when neither destination needs them. Profile-only adapter requests return
+avoid optional clock reads. Borrowed `operation_measurement` avoids clock queries when neither destination needs them. Profile-only adapter requests return
 null for compiled-out or immutable runtime-disabled capture. A logger-only request
 also returns null when its immutable jobs filter rejects debug, warning and error,
 the severities emitted by this adapter. Filtering had already bypassed `write`,

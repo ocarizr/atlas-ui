@@ -1,34 +1,48 @@
 /** @file @brief Sparse grid placement lifetime and checked owner-thread edits. */
 #include "grid_validation.hpp"
 #include "tree_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui
 {
 /// @brief Reject invalid parent/span before publishing metadata or advancing revisions.
-void element_tree::set_grid_slot(element_handle target, const grid_slot& slot)
+frame_status element_tree::set_grid_slot(element_handle target, const grid_slot& slot)
 {
-    impl_->check();
+    if (const auto status = access(); !status)
+    {
+        return status;
+    }
+
+    if (!impl_->live(target))
+    {
+        return {frame_errc::invalid_request};
+    }
+
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations,
+    diagnostics::operation_measurement scope{impl_->destinations,
                                              {"ui.tree.set_grid_slot", "ui.cpu"}};
-    const auto index = impl_->require(target);
+    const auto index = target.index;
     const auto parent = impl_->at(index).parent;
     const auto* grid =
         parent != impl::none ? std::get_if<grid_layout>(&impl_->at(parent).panel) : nullptr;
-    if (!grid)
+    if (!grid || !validate_grid_slot(slot, *grid))
     {
-        throw std::invalid_argument("grid slot requires a grid parent");
+        scope.fail();
+        return {frame_errc::invalid_request};
     }
 
-    detail::validate_grid_slot(slot, grid->definition());
     const auto* current = impl_->registry.try_get<grid_slot>(impl_->slots[index].entity);
     if ((current ? *current : grid_slot{}) == slot)
     {
-        return;
+        return {};
     }
 
-    impl_->ensure_layout_revision();
+    if (!impl_->ensure_layout_revision())
+    {
+        scope.fail();
+        return {frame_errc::capacity_exceeded};
+    }
+
     if (slot == grid_slot{})
     {
         impl_->registry.remove<grid_slot>(impl_->slots[index].entity);
@@ -41,19 +55,29 @@ void element_tree::set_grid_slot(element_handle target, const grid_slot& slot)
     impl_->subtree(index, true);
     impl_->ancestors(parent);
     ++impl_->layout_revision;
+    return {};
 }
 
 /// @brief Default placement removes the sparse override through the same validation path.
-void element_tree::reset_grid_slot(element_handle target)
+frame_status element_tree::reset_grid_slot(element_handle target)
 {
-    set_grid_slot(target, {});
+    return set_grid_slot(target, {});
 }
 
 /// @brief Copy relationship metadata without exposing mutable registry state.
 std::optional<grid_slot> element_tree::grid_slot_for(element_handle target) const
 {
-    impl_->check();
-    const auto index = impl_->require(target);
+    if (!access())
+    {
+        return {};
+    }
+
+    if (!impl_->live(target))
+    {
+        return {};
+    }
+
+    const auto index = target.index;
     const auto parent = impl_->at(index).parent;
     if (parent == impl::none || !std::holds_alternative<grid_layout>(impl_->at(parent).panel))
     {

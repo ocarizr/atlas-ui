@@ -130,7 +130,8 @@ class ui_demo
             {
                 auto style = tree_.layout(target);
                 style.intrinsic =
-                    image ? ui_images::intrinsic_size(*image) : ui::layout_extent{32, 32};
+                    image ? ui_images::intrinsic_size(*image).value_or(ui::layout_extent{32, 32})
+                          : ui::layout_extent{32, 32};
                 tree_.set_layout(target, style);
                 auto appearance = tree_.paint(target);
                 if (appearance.image)
@@ -144,6 +145,10 @@ class ui_demo
             tree_.set_viewport(viewport);
             source_ = tree_.snapshot();
             geometry_ = layout_.calculate(source_);
+            if (!geometry_.status())
+            {
+                return reject_frame();
+            }
         }
 
         const auto now = std::chrono::steady_clock::now();
@@ -157,19 +162,20 @@ class ui_demo
             return {};
         }
 
-        input_.begin_frame(frame_, source_, geometry_, delta);
-        input_.process(routed_.values());
-        if (accessible)
+        if (!input_.begin_frame(frame_, source_, geometry_, delta) ||
+            !input_.process(routed_.values()) ||
+            (accessible && (!accessible->route(input_) || !accessible->capture(input_))) ||
+            !input_.tick() || !input_.late_tick() || !input_.end_frame())
         {
-            accessible->route(input_);
-            accessible->capture(input_);
+            return reject_frame();
         }
 
-        input_.tick();
-        input_.late_tick();
-        input_.end_frame();
         const bool appearance_changed = tree_.commands().pending() != 0;
-        tree_.apply(tree_.commands().seal());
+        if (!tree_.apply(tree_.commands().seal()))
+        {
+            return reject_frame();
+        }
+
         if (appearance_changed)
         {
             source_ = tree_.snapshot();
@@ -178,6 +184,11 @@ class ui_demo
         if (geometry_changed || appearance_changed)
         {
             auto result = paint_.calculate(source_, geometry_);
+            if (!result.status())
+            {
+                return reject_frame();
+            }
+
             last_ = std::make_shared<const ui_images::frame_payload>(std::move(result), images);
             viewport_ = viewport;
             last_status_ = status;
@@ -192,13 +203,19 @@ class ui_demo
         return input_status_;
     }
 
-    void shutdown()
+    bool shutdown()
     {
-        tree_.commands().discard_pending();
-        input_.shutdown(++frame_);
-        tree_.apply(tree_.commands().seal());
+        (void)tree_.commands().discard_pending();
+        return input_.shutdown(++frame_) && tree_.apply(tree_.commands().seal());
     } ///< Deliver ordered final lifecycle while the tree and its command producer remain alive.
   private:
+    /// @brief Prevent stale geometry or partially processed actions reaching the coordinator.
+    std::shared_ptr<const ui_images::frame_payload> reject_frame() noexcept
+    {
+        input_status_ = input::input_status::invalid_action;
+        return {};
+    }
+
     ui_images::image_cache& images_; ///< Main-thread nonblocking image state.
     std::uint64_t key_;              ///< One shared image identity used by all thumbnail widgets.
     std::vector<ui::element_handle> image_handles_; ///< Bound leaf elements, not resource owners.

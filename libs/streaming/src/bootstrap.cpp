@@ -62,23 +62,36 @@ result<std::string, storage_errc> read_bootstrap(const std::filesystem::path& pa
 }
 
 /// @brief Preflight before borrowing the mailbox, then join before reading it or leaving scope.
-std::shared_ptr<const asset_bytes> read_for_setup(asset_streamer& storage, read_request request)
+setup_read read_for_setup(asset_streamer& storage, read_request request)
 {
-    jobs::require_coordinator_thread();
-    read_result acquired;
-    storage
-        .read(std::move(request),
-              [&acquired](read_result result) noexcept
-              {
-                  acquired = std::move(result);
-              })
-        .get();
-    if (const auto* error = std::get_if<read_failure>(&acquired))
+    if (!jobs::is_coordinator_thread())
     {
-        error->rethrow();
+        return setup_read::failure(read_errc::wrong_thread);
     }
 
-    return std::get<std::shared_ptr<const asset_bytes>>(std::move(acquired));
+    read_result acquired;
+    auto ticket = storage.try_read(std::move(request),
+                                   [&acquired](read_result result) noexcept
+                                   {
+                                       acquired = std::move(result);
+                                   });
+    if (!ticket.has_value())
+    {
+        return setup_read::failure(read_errc::rejected);
+    }
+
+    const auto outcome = ticket.value_if()->wait();
+    if (!outcome.delivered())
+    {
+        return setup_read::failure(read_errc::internal_error);
+    }
+
+    if (const auto* error = std::get_if<read_failure>(&acquired))
+    {
+        return setup_read::failure(error->code);
+    }
+
+    return setup_read::success(std::get<std::shared_ptr<const asset_bytes>>(std::move(acquired)));
 }
 
 /// @brief Finish serialization before touching the selected destination.

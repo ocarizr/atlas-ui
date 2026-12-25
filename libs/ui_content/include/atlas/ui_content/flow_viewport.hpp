@@ -27,9 +27,9 @@ class flow_viewport
                   diagnostics::services sinks = {}); ///< Borrow application-owned services.
     ~flow_viewport();                                ///< Release immutable geometry on its owner.
     /// @brief Arrange nested hosts, route real/replayed input, close phases, then paint in order.
-    [[nodiscard]] std::vector<ui::paint_quad> frame(std::uint64_t frame, ui::layout_rect bounds,
-                                                    std::span<const ui::input_event> events = {},
-                                                    const flow_frame_options& options = {});
+    [[nodiscard]] std::optional<std::vector<ui::paint_quad>>
+    frame(std::uint64_t frame, ui::layout_rect bounds, std::span<const ui::input_event> events = {},
+          const flow_frame_options& options = {});
     flow_viewport(const flow_viewport&) = delete; ///< Input capture belongs to one coordinator.
     flow_viewport& operator=(const flow_viewport&) = delete; ///< Never share mutable routing state.
   private:

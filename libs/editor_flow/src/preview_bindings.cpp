@@ -1,7 +1,7 @@
 /** @file @brief Generation-bound event/condition bridges resolved privately before publication. */
 #include "preview_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::editor_flow
 {
@@ -12,47 +12,61 @@ class configured_load final : public ui_content::flow_load
 {
   public:
     configured_load(std::unique_ptr<ui_content::flow_load> source,
-                    std::function<void(ui_content::instance&)> prepare)
+                    std::function<std::string(ui_content::instance&)> prepare)
         : source_{std::move(source)}, prepare_{std::move(prepare)}
+    {
+
+    } ///< Retain no worker access to runtime or mutable UI state.
+
+    ui_content::flow_load_result poll() override
     {
         if (!source_)
         {
-            throw std::invalid_argument("Flow loader returned no request");
+            return ui_content::flow_load_result::failure(
+                std::string{"Flow loader returned no request"});
         }
-    } ///< Retain no worker access to runtime or mutable UI state.
 
-    std::unique_ptr<ui_content::instance> poll() override
-    {
-        auto view = source_->poll();
-        if (view)
+        auto loaded = source_->poll();
+        if (loaded.has_value() && *loaded.value_if())
         {
-            prepare_(*view);
+            auto error = prepare_(**loaded.value_if());
+            if (!error.empty())
+            {
+                return ui_content::flow_load_result::failure(std::move(error));
+            }
         }
 
-        return view;
+        return loaded;
     } ///< Setup completes before handing the view to Flow publication.
   private:
-    std::unique_ptr<ui_content::flow_load> source_;      ///< Cancelable streamer acquisition.
-    std::function<void(ui_content::instance&)> prepare_; ///< Owner callback, never a job closure.
+    std::unique_ptr<ui_content::flow_load> source_; ///< Cancelable streamer acquisition.
+    std::function<std::string(ui_content::instance&)>
+        prepare_; ///< Owner callback, never a job closure.
 };
 
 /// @brief Preflight the evaluator's executable subset without executing user predicates.
-void executable(const authored_condition& node, std::size_t& count)
+std::string executable(const authored_condition& node, std::size_t& count)
 {
     if (++count > 64)
     {
-        throw std::length_error("Preview condition evaluator supports 64 nodes");
+        return "Preview condition evaluator supports 64 nodes";
     }
 
     if (node.callable.empty() && node.children.empty())
     {
-        throw std::invalid_argument("Preview condition group must not be empty");
+        return "Preview condition group must not be empty";
     }
 
     for (const auto& child : node.children)
     {
-        executable(child, count);
+        auto error = executable(child, count);
+        if (!error.empty())
+        {
+            return error;
+        }
     }
+
+    return {};
 }
 
 /// @brief Scope route permission to the loaded screen or its explicitly named child region.
@@ -71,28 +85,30 @@ std::string binding_screen(const ui_content::event_action& action, std::string_v
     if (region == graph.regions.end() || region->owner != owner || region->host.empty() ||
         target == graph.screens.end() || target->region != region->id)
     {
-        throw std::invalid_argument("Event action escapes its active Flow instance/region");
+        return {};
     }
 
     return target->id;
 }
-} // namespace
 
-/// @brief Bind generation-checked schemas once in each actual screen's model/domain context.
-void preview::impl::runtime::prepare(const std::string& screen, ui_content::instance& view)
+/// @brief Check that authored focus targets and submenu hosts match the loaded view.
+std::string screen_error(const ui_content::flow_document& graph, const std::string& screen,
+                         ui_content::instance& view)
 {
-    const diagnostics::operation_scope scope{sinks, {"editor.flow.preview.bind", "editor.flow"}};
-    const auto& graph = candidate.graph();
     const auto definition = std::ranges::find(graph.screens, screen, &ui_content::flow_screen::id);
     if (definition == graph.screens.end())
     {
-        throw std::invalid_argument("Unknown preview screen");
+        return "Unknown preview screen";
     }
 
-    ui_content::validate_presentation(view.presentation(), definition->asset.type);
-    if (!definition->focus.empty())
+    if (!ui_content::validate_presentation(view.presentation(), definition->asset.type))
     {
-        (void)view.find(definition->focus);
+        return "Wrong Flow screen presentation";
+    }
+
+    if (!definition->focus.empty() && !view.find(definition->focus).generation)
+    {
+        return "Missing Flow focus target";
     }
 
     for (const auto& region : graph.regions)
@@ -103,9 +119,9 @@ void preview::impl::runtime::prepare(const std::string& screen, ui_content::inst
         }
 
         const auto host = view.find(region.host);
-        if (std::holds_alternative<ui::leaf_layout>(view.tree().panel(host)))
+        if (!host.generation || std::holds_alternative<ui::leaf_layout>(view.tree().panel(host)))
         {
-            throw std::invalid_argument("Flow submenu host must be a panel");
+            return "Flow submenu host must be a panel";
         }
 
         for (auto node = host; node.generation; node = view.tree().parent(node))
@@ -113,15 +129,31 @@ void preview::impl::runtime::prepare(const std::string& screen, ui_content::inst
             const auto style = view.tree().paint(node);
             if (style.scale != ui::layout_point{1, 1} || style.rotation != 0)
             {
-                throw std::invalid_argument(
-                    "Flow submenu host scale/rotation requires a transformed surface adapter");
+                return "Flow submenu host scale/rotation requires a transformed surface adapter";
             }
         }
     }
 
-    if (registration)
+    return {};
+}
+} // namespace
+
+/// @brief Bind generation-checked schemas once in each actual screen's model/domain context.
+std::string preview::impl::runtime::prepare(const std::string& screen, ui_content::instance& view)
+{
+    diagnostics::operation_measurement scope{sinks, {"editor.flow.preview.bind", "editor.flow"}};
+    const auto& graph = candidate.graph();
+    auto error = screen_error(graph, screen, view);
+    if (!error.empty())
     {
-        registration(view.scripts());
+        scope.fail();
+        return error;
+    }
+
+    if (registration && !registration(view.scripts()))
+    {
+        scope.fail();
+        return "Flow callable registration rejected";
     }
 
     document source;
@@ -131,6 +163,12 @@ void preview::impl::runtime::prepare(const std::string& screen, ui_content::inst
     {
         const auto edge = std::ranges::find(graph.transitions, predicate.transition,
                                             &ui_content::flow_transition::id);
+        if (edge == graph.transitions.end())
+        {
+            scope.fail();
+            return "Unknown Flow predicate route";
+        }
+
         if (edge->from != screen)
         {
             continue;
@@ -138,19 +176,38 @@ void preview::impl::runtime::prepare(const std::string& screen, ui_content::inst
 
         std::size_t count = 0;
         binding_route = edge->id;
-        executable(predicate.expression, count);
+        error = executable(predicate.expression, count);
+        if (!error.empty())
+        {
+            scope.fail();
+            return error;
+        }
+
         binding_route = {};
         source.conditions.push_back(predicate);
     }
 
     const auto bindings = resolve_conditions(source, view.scripts());
-    guards.insert_or_assign(&view,
-                            ui_content::make_flow_guard_evaluator(view.scripts(), graph, bindings));
-    prepare_actions(screen, view);
+    if (!bindings)
+    {
+        scope.fail();
+        return "Unresolved Flow predicate";
+    }
+
+    guards.insert_or_assign(
+        &view, ui_content::make_flow_guard_evaluator(view.scripts(), graph, *bindings));
+    error = prepare_actions(screen, view);
+    if (!error.empty())
+    {
+        scope.fail();
+    }
+
+    return error;
 }
 
 /// @brief Compile typed UI actions separately from outgoing predicate resolution.
-void preview::impl::runtime::prepare_actions(const std::string& screen, ui_content::instance& view)
+std::string preview::impl::runtime::prepare_actions(const std::string& screen,
+                                                    ui_content::instance& view)
 {
     const auto& graph = candidate.graph();
     const auto descriptors = view.scripts().callable_descriptors();
@@ -159,14 +216,18 @@ void preview::impl::runtime::prepare_actions(const std::string& screen, ui_conte
     for (const auto& action : view.event_bindings())
     {
         const auto origin = binding_screen(action, screen, graph);
+        if (origin.empty())
+        {
+            return "Event action escapes its active Flow instance/region";
+        }
+
         if (action.action == "atlas.navigate_to")
         {
             const auto edge = std::ranges::find(graph.transitions, action.route,
                                                 &ui_content::flow_transition::id);
             if (edge == graph.transitions.end() || edge->from != origin || !edge->enabled)
             {
-                throw std::invalid_argument(
-                    "Event navigation requires its exact graph-permitted route");
+                return "Event navigation requires its exact graph-permitted route";
             }
 
             if (!action.region.empty())
@@ -180,8 +241,7 @@ void preview::impl::runtime::prepare_actions(const std::string& screen, ui_conte
                     target->asset.type != assets::asset_type::submenu ||
                     edge->operation != ui_content::flow_operation::replace)
                 {
-                    throw std::invalid_argument(
-                        "Tab action requires a same-region submenu replace route");
+                    return "Tab action requires a same-region submenu replace route";
                 }
             }
         }
@@ -191,41 +251,52 @@ void preview::impl::runtime::prepare_actions(const std::string& screen, ui_conte
                 std::ranges::find(descriptors, action.action, &scripting::callable_descriptor::id);
             if (entry == descriptors.end() || entry->kind != scripting::callable_kind::action)
             {
-                throw std::invalid_argument("Missing preview action descriptor: " + action.action);
+                return "Missing preview action descriptor: " + action.action;
             }
 
-            validate_arguments(*entry, action.arguments);
-            resolved[{action.action, action.context}] =
-                view.scripts().bind_callable(action.action, action.context);
+            if (!validate_arguments(*entry, action.arguments))
+            {
+                return "Invalid Flow action arguments";
+            }
+
+            const auto binding = view.scripts().bind_callable(action.action, action.context);
+            if (!view.scripts().callable_current(binding))
+            {
+                return "Missing Flow action registration";
+            }
+
+            resolved[{action.action, action.context}] = binding;
             continue;
         }
 
         if (!action.arguments.empty())
         {
-            throw std::invalid_argument("Built-in navigation has no scalar arguments");
+            return "Built-in navigation has no scalar arguments";
         }
     }
+
+    return {};
 }
 
 /// @brief Execute callbacks only in the originating UI frame; built-ins stage navigation demands.
-void preview::impl::runtime::dispatch(const std::string& screen, ui_content::instance& view,
+bool preview::impl::runtime::dispatch(const std::string& screen, ui_content::instance& view,
                                       const ui_content::event_action& action)
 {
     if (!flow || suppress_actions)
     {
-        return;
+        return true;
     } // Private preflight never runs user input.
 
     const auto source_view = live.find(screen);
     if (source_view == live.end() || source_view->second != &view || !eligible.contains(screen))
     {
-        return;
+        return true;
     }
 
     const auto origin = binding_screen(action, screen, candidate.graph());
     if (!eligible.contains(origin))
     {
-        return;
+        return true;
     } // A tab declaration for an inactive submenu is not a live route origin.
 
     if (action.action == "atlas.navigate_to" || action.action == "atlas.exit_menu" ||
@@ -239,32 +310,54 @@ void preview::impl::runtime::dispatch(const std::string& screen, ui_content::ins
     }
     else
     {
-        view.scripts().invoke_action(actions.at(&view).at({action.action, action.context}),
-                                     action.arguments);
+        const auto registered = actions.find(&view);
+        if (registered == actions.end())
+        {
+            return false;
+        }
+
+        const auto binding = registered->second.find({action.action, action.context});
+        return binding != registered->second.end() &&
+               view.scripts().invoke_action(binding->second, action.arguments);
     }
+
+    return true;
 }
 
 /// @brief Revalidate outgoing conditions against the current source, including publication time.
-bool preview::impl::runtime::guard(const ui_content::flow_transition& edge)
+ui_content::flow_decision preview::impl::runtime::guard(const ui_content::flow_transition& edge)
 {
     if (!flow)
     {
-        throw std::logic_error("Guard requires a live preview manager");
+        return ui_content::flow_decision::failure(
+            std::string{"Guard requires a live preview manager"});
     }
 
     if (const auto item = live.find(edge.from); item != live.end())
     {
-        const bool result = guards.at(item->second)(edge);
+        const auto evaluator = guards.find(item->second);
+        if (evaluator == guards.end())
+        {
+            return ui_content::flow_decision::failure(std::string{"Missing Flow guard"});
+        }
+
+        auto result = evaluator->second(edge);
+        if (!result.has_value())
+        {
+            return result;
+        }
+
         if (evaluated.size() == 64)
         {
             evaluated.erase(evaluated.begin());
         }
 
-        evaluated.emplace_back(edge.id, result);
+        evaluated.emplace_back(edge.id, *result.value_if());
         return result;
     }
 
-    throw std::logic_error("Guard source is not actively presented");
+    return ui_content::flow_decision::failure(
+        std::string{"Guard source is not actively presented"});
 }
 
 /// @brief Each instance retains its own endpoint even when one asset appears in several nodes.
@@ -276,17 +369,22 @@ ui_content::flow_loader preview::impl::runtime::factory()
         auto screen = request.screen;
         request.dispatch_event = [this, screen, endpoint](const ui_content::event_action& action)
         {
-            if (*endpoint)
+            if (*endpoint && !event_failed && !dispatch(screen, **endpoint, action))
             {
-                dispatch(screen, **endpoint, action);
+                event_failed = true;
             }
         };
         return std::make_unique<configured_load>(
             loader(std::move(request)),
             [this, screen, endpoint](ui_content::instance& view)
             {
-                prepare(screen, view);
-                *endpoint = &view;
+                auto error = prepare(screen, view);
+                if (error.empty())
+                {
+                    *endpoint = &view;
+                }
+
+                return error;
             });
     };
 }

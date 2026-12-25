@@ -3,6 +3,7 @@
  * @brief Retained direct-task outcomes, timing and coordinator observation.
  */
 
+#include <atlas/jobs/execution.hpp>
 #include <atlas/jobs/task_handle.hpp>
 
 #include "execution_context.hpp"
@@ -11,90 +12,72 @@
 
 namespace atlas::jobs
 {
-namespace
-{
-/// @brief Observe the retained terminal result even if a pumped callback resets its public wrapper.
-void rethrow_task_failure(const std::shared_ptr<detail::task_state>& task)
-{
-    if (task->outcome)
-    {
-        const auto& source = task->failure_source ? task->failure_source : task;
-        throw job_error{source->name, task->outcome};
-    }
-}
-} // namespace
-
 /// @brief Create an empty handle or retain a direct task's execution result.
 task_handle::task_handle(std::shared_ptr<detail::task_state> state) : state_{std::move(state)}
 {
 }
 
 /// @brief Read this task's effective scheduling class; categories do not set priority.
-job_priority task_handle::priority() const
-{
-    validate();
-    return state_->options.priority;
-}
-
-/// @brief Reject an empty handle before reading task metadata or waiting.
-void task_handle::validate() const
+std::optional<job_priority> task_handle::priority() const noexcept
 {
     if (!state_)
     {
-        throw std::invalid_argument{"Invalid task handle"};
+        return std::nullopt;
     }
+
+    return state_->options.priority;
 }
 
 /// @brief Read the current execution status; terminal status publishes immutable results.
-job_status task_handle::status() const
+std::optional<job_status> task_handle::status() const noexcept
 {
-    validate();
+    if (!state_)
+    {
+        return std::nullopt;
+    }
+
     return state_->status.load(std::memory_order_acquire);
 }
 
 /// @brief Report whether the task has published a terminal outcome without waiting.
-bool task_handle::ready() const
+bool task_handle::ready() const noexcept
 {
-    return detail::terminal(status());
+    return state_ && detail::terminal(state_->status.load(std::memory_order_acquire));
 }
 
 /// @brief Borrow the task's diagnostic label for as long as its handle remains alive.
-std::string_view task_handle::name() const
+std::string_view task_handle::name() const noexcept
 {
-    validate();
-    return state_->name;
+    return state_ ? std::string_view{state_->name} : std::string_view{};
 }
 
-/// @brief Return the recorded original failure when available; observe completion before consuming
-/// results.
-std::exception_ptr task_handle::exception() const
+/// @brief Terminal publication freezes the ancestry and protects the borrowed diagnostic name.
+std::string_view task_handle::failure_name() const noexcept
 {
-    if (!ready())
+    if (!state_ || !detail::terminal(state_->status.load(std::memory_order_acquire)) ||
+        !state_->outcome)
     {
         return {};
     }
 
-    return state_->outcome.error;
-}
-
-/// @brief Wait only from a coordinator, publish task effects and rethrow the recorded failure.
-void task_handle::wait() const
-{
-    detail::require_coordinator();
-    validate();
-    rethrow_task_failure(wait_until_ready());
+    return (state_->failure_source ? state_->failure_source : state_)->name;
 }
 
 /// @brief Wait without translating task errors into exceptions.
 job_result task_handle::wait_result() const
 {
-    detail::require_coordinator();
+    if (!is_coordinator_thread())
+    {
+        return job_result::failure(job_failure{job_errc::wrong_thread});
+    }
+
     if (!state_)
     {
         return job_result::failure(job_failure{rejection_});
     }
 
-    return wait_until_ready()->outcome.result();
+    const auto joined = wait_until_ready();
+    return joined ? joined->outcome.result() : job_result::failure(job_failure{job_errc::stopped});
 }
 
 /// @brief Only a terminal acquire permits reading the immutable result.
@@ -125,50 +108,48 @@ std::shared_ptr<detail::task_state> task_handle::wait_until_ready() const
 
     // Pending waits pump arbitrary origin callbacks. Retain the actual task across
     // reentrancy rather than borrowing the wrapper's mutable shared_ptr member.
-    const auto task = state_;
+    auto task = state_;
     if (auto runtime = task->runtime.lock())
     {
         runtime->wait_for(task);
     }
     else if (!detail::terminal(task->status.load(std::memory_order_acquire)))
     {
-        throw std::logic_error{"Task runtime expired before terminal publication"};
+        return {};
     }
 
     return task;
 }
 
 /// @brief Return terminal dependency, queue, execution, join and total durations.
-task_timing task_handle::timing() const
+std::optional<task_timing> task_handle::timing() const noexcept
 {
     if (!ready())
     {
-        throw std::logic_error{"Task timing is available after completion"};
+        return std::nullopt;
     }
 
     return state_->timing;
 }
 
 /// @brief Return the runtime-local identity used to correlate direct-task diagnostics.
-std::uint64_t task_handle::id() const
+std::uint64_t task_handle::id() const noexcept
 {
-    validate();
-    return state_->id;
+    return state_ ? state_->id : 0;
 }
 
 /// @brief Borrow the diagnostic category associated with this task or create its logging backend.
-std::string_view task_handle::category() const
+std::string_view task_handle::category() const noexcept
 {
-    validate();
-    return state_->category;
+    return state_ ? std::string_view{state_->category} : std::string_view{};
 }
 
 /// @brief Read terminal scratch allocation statistics after scoped cleanup completes.
-scratch_statistics task_handle::scratch_usage() const
+std::optional<scratch_statistics> task_handle::scratch_usage() const noexcept
 {
     if (!ready())
     {
-        throw std::logic_error{"Scratch statistics require task completion"};
+        return std::nullopt;
     }
 
     return state_->scratch_usage;

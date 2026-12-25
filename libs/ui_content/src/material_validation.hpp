@@ -6,5 +6,5 @@ namespace atlas::ui_content::detail
 {
 /// @brief Bound input bytes for a template or override XML file.
 inline constexpr std::size_t max_material_bytes = std::size_t{64} * 1024;
-void validate_material_document(const material_document& source); ///< Check either authored form.
+bool validate_material_document(const material_document& source); ///< Check either authored form.
 } // namespace atlas::ui_content::detail

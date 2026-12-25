@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/ui/layout_engine.hpp>
+#include <optional>
 
 namespace atlas::ui
 {
@@ -48,6 +49,7 @@ struct paint_statistics
     std::size_t visited_nodes = 0; ///< Prepared hierarchy size.
     std::size_t quads = 0;         ///< Nonempty visible rectangle count.
     std::size_t admitted_jobs = 0; ///< Accepted tasks, including the attached root.
+    frame_status status{};         ///< Explicit reason for calculation refusal.
     bool failed = false;           ///< Calculation returned no partial packet.
 }; ///< Last owner-thread calculation observations.
 
@@ -59,12 +61,18 @@ class paint_data; ///< Allocator-retaining immutable packet storage.
 class paint_snapshot
 {
   public:
+    [[nodiscard]] frame_status status() const noexcept
+    {
+        return status_;
+    } ///< Refused work has no partially visible packet.
+
     paint_snapshot() = default;              ///< Empty packet with no source identity.
     std::uint64_t session() const noexcept;  ///< Source session or zero.
     std::uint64_t revision() const noexcept; ///< Geometry revision; not an appearance revision.
     layout_rect viewport() const noexcept;   ///< Logical viewport used for clipping and projection.
     std::span<const paint_quad> quads() const noexcept; ///< Stable immutable painter-order values.
   private:
+    frame_status status_;                            ///< Joined result or preflight refusal.
     friend class paint_engine;                       ///< Only completed joined execution publishes.
     std::shared_ptr<const detail::paint_data> data_; ///< Copies share immutable PMR storage.
 }; ///< Safe const reads after synchronized publication; no live tree or GPU ownership.
@@ -80,11 +88,20 @@ class paint_engine
     paint_engine& operator=(const paint_engine&) = delete; ///< No mutable aliasing.
     paint_snapshot calculate(const element_snapshot& input, const layout_snapshot& geometry,
                              const jobs::job_options& options = {}); ///< Join before publication.
+
+    [[nodiscard]] frame_status initialization() const noexcept
+    {
+        return initialization_;
+    } ///< Invalid construction admits no work.
+
     paint_statistics statistics() const; ///< Owner-only, non-reentrant observations.
   private:
-    class impl;                  ///< Affinity, policy and optional services; no private scheduler.
-    std::unique_ptr<impl> impl_; ///< Lifetime hidden from library consumers.
+    class impl; ///< Affinity, policy and optional services; no private scheduler.
+    frame_status initialization_{}; ///< Constructor result.
+    std::unique_ptr<impl> impl_;    ///< Lifetime hidden from library consumers.
 }; ///< Prepare stacking/clips serially; optionally tessellate resolved disjoint ranges in jobs.
 
+/// @brief Return null for invalid or unrepresentable rectangles, preserving valid empty clips.
+[[nodiscard]] std::optional<layout_rect> try_intersect_clip(layout_rect a, layout_rect b) noexcept;
 layout_rect intersect_clip(layout_rect a, layout_rect b); ///< Checked rectangular intersection.
 } // namespace atlas::ui

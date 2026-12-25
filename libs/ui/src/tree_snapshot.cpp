@@ -1,6 +1,6 @@
 /** @file @brief Failure-safe copied inputs without worker access to the live registry. */
 #include "tree_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui
 {
@@ -84,9 +84,19 @@ std::span<const scrollbar_record> element_snapshot::scrollbars() const noexcept
 /// @brief Capture is owner-only; failed allocation never acknowledges or mutates live state.
 element_snapshot element_tree::snapshot() const
 {
-    impl_->check();
+    if (!access())
+    {
+        return {};
+    }
+
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.tree.snapshot", "ui.cpu"}};
+    diagnostics::operation_measurement scope{impl_->destinations, {"ui.tree.snapshot", "ui.cpu"}};
+    if (!detail::preparation_limit::admit(impl_->memory.get()))
+    {
+        scope.fail();
+        return {};
+    }
+
     auto data = std::make_shared<detail::element_snapshot_data>(impl_->session, impl_->memory);
     data->revision = impl_->layout_revision;
     data->viewport = impl_->viewport;

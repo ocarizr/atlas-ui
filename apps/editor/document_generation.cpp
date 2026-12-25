@@ -40,9 +40,7 @@ bool document_session::set_generation(std::optional<ui_content::generation_defin
     }
 
     node->generation = std::move(definition);
-    restore(std::move(candidate));
-    select(selection);
-    return true;
+    return publish_edit(std::move(candidate), selection);
 }
 
 /// @brief Read collection routes from the preview models, including prepared models.
@@ -51,18 +49,15 @@ std::vector<std::pair<std::string, std::string>> document_session::generation_so
     std::vector<std::pair<std::string, std::string>> result;
     for (const auto& context : document().models)
     {
-        try
+        const auto* model = preview_->try_model(context.name);
+        if (!model)
         {
-            for (const auto& collection :
-                 preview_->model(context.name).description().describe().collections)
-            {
-                result.emplace_back(context.name, collection.name);
-            }
-        }
-        catch (const std::out_of_range&)
-        {
-            // A missing-asset placeholder has no models to offer.
             continue;
+        }
+
+        for (const auto& collection : model->description().describe().collections)
+        {
+            result.emplace_back(context.name, collection.name);
         }
     }
 
@@ -78,15 +73,15 @@ std::vector<ui_content::entry_ticket> document_session::generation_entries() con
         return {};
     }
 
-    try
-    {
-        const auto entries = preview_->generated().entries(preview_->generation_host(selected()));
-        return {entries.begin(), entries.end()};
-    }
-    catch (const std::out_of_range&)
+    const auto host = preview_->try_generation_host(selected());
+    auto* generation = preview_->try_generated();
+    if (!host || !generation)
     {
         return {};
     }
+
+    const auto entries = generation->entries(*host);
+    return {entries.begin(), entries.end()};
 }
 
 /// @brief Preview measurement changes no authored document revision or persistence state.
@@ -104,7 +99,14 @@ ui_content::generation_statistics document_session::generation_statistics() cons
         return {};
     }
 
-    return preview_->generated().statistics(preview_->generation_host(selected()));
+    const auto host = preview_->try_generation_host(selected());
+    auto* generation = preview_->try_generated();
+    if (!host || !generation)
+    {
+        return {};
+    }
+
+    return generation->statistics(*host);
 }
 
 /// @brief Typed height selection never offers text or boolean item fields.
@@ -112,22 +114,30 @@ std::vector<std::string>
 document_session::generation_height_fields(const ui_content::generation_definition& source) const
 {
     std::vector<std::string> result;
-    try
-    {
-        const auto& schema = preview_->model(source.model).description();
-        for (const auto& field :
-             schema.describe().collections.at(schema.collection(source.collection).index).fields)
-        {
-            if (mvvm::type_of(field.initial) == mvvm::value_type::integer ||
-                mvvm::type_of(field.initial) == mvvm::value_type::number)
-            {
-                result.push_back(field.name);
-            }
-        }
-    }
-    catch (const std::out_of_range&)
+    const auto* model = preview_->try_model(source.model);
+    if (!model)
     {
         return {};
+    }
+
+    const auto& collections = model->description().describe().collections;
+    const auto found = std::ranges::find_if(collections,
+                                            [&](const auto& collection)
+                                            {
+                                                return collection.name == source.collection;
+                                            });
+    if (found == collections.end())
+    {
+        return {};
+    }
+
+    for (const auto& field : found->fields)
+    {
+        if (mvvm::type_of(field.initial) == mvvm::value_type::integer ||
+            mvvm::type_of(field.initial) == mvvm::value_type::number)
+        {
+            result.push_back(field.name);
+        }
     }
 
     return result;

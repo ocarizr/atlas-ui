@@ -1,6 +1,5 @@
 /** @file @brief Direct scalar services preserve errors without exposing interpreter objects. */
 #include "session_state.hpp"
-#include <stdexcept>
 
 namespace atlas::scripting::detail
 {
@@ -23,28 +22,40 @@ int lua_vm::call_service()
         lua_gettop(state) > 33 || lua_type(state, 1) != LUA_TSTRING ||
         ++service_calls_ > limits.max_commands)
     {
-        throw std::invalid_argument("service needs a bounded admitted call and identity");
+        return reject("service needs a bounded admitted call and identity");
     }
 
-    const auto name = std::get<std::string>(read(1));
-    mvvm::validate_text(name, 128);
-    std::vector<mvvm::value> arguments;
-    arguments.reserve(static_cast<std::size_t>(lua_gettop(state) - 1));
-    for (int i = 2; i <= lua_gettop(state); ++i)
+    auto encoded_name = read(1);
+    if (!encoded_name)
     {
-        arguments.push_back(read(i));
+        return reject("invalid text argument");
     }
 
-    validate_values(arguments, limits.max_text_bytes);
+    const auto& name = std::get<std::string>(*encoded_name);
+    if (!mvvm::validate_text(name, 128))
+    {
+        return reject("invalid script text or arguments");
+    }
+
+    std::vector<mvvm::value> arguments;
+    if (!read_arguments(arguments))
+    {
+        return reject("invalid scalar argument");
+    }
+
     auto response = bindings->service(name, arguments);
     if (const auto* failure = response.error_if())
     {
-        fault = script_failure{script_error::service, *failure};
+        fault = *failure;
         return -1;
     }
 
     const auto& result = *response.value_if();
-    validate_values(result, limits.max_text_bytes);
+    if (!validate_values(result, limits.max_text_bytes))
+    {
+        return reject("invalid script text or arguments");
+    }
+
     if (!lua_checkstack(state, static_cast<int>(result.size())))
     {
         fault = script_failure{script_error::memory};
@@ -54,6 +65,10 @@ int lua_vm::call_service()
     for (const auto& value : result)
     {
         push(value);
+        if (fault)
+        {
+            return -1;
+        }
     }
 
     return static_cast<int>(result.size());

@@ -13,13 +13,13 @@ namespace atlas::jobs::workloads
 namespace
 {
 /// @brief Parse a positive representable workload size from command-line text.
-std::size_t number(std::string_view text)
+std::optional<std::size_t> number(std::string_view text)
 {
     std::size_t result = 0;
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
     if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
     {
-        throw std::invalid_argument{"Expected an unsigned decimal argument"};
+        return std::nullopt;
     }
 
     return result;
@@ -27,7 +27,7 @@ std::size_t number(std::string_view text)
 } // namespace
 
 /// @brief Parse and validate benchmark command-line sizes, seeds and execution policy.
-benchmark_options parse_options(int argc, char** argv)
+std::optional<benchmark_options> parse_options(int argc, char** argv)
 {
     benchmark_options result;
     for (int index = 1; index < argc; ++index)
@@ -41,7 +41,7 @@ benchmark_options parse_options(int argc, char** argv)
 
         if (index + 1 == argc)
         {
-            throw std::invalid_argument{"A benchmark option needs a value"};
+            return std::nullopt;
         }
 
         if (argument == "--machine")
@@ -50,7 +50,13 @@ benchmark_options parse_options(int argc, char** argv)
             continue;
         }
 
-        const auto value = number(argv[++index]);
+        const auto parsed = number(argv[++index]);
+        if (!parsed)
+        {
+            return std::nullopt;
+        }
+
+        const auto value = *parsed;
         if (argument == "--size")
         {
             result.workload.size = value;
@@ -77,7 +83,7 @@ benchmark_options parse_options(int argc, char** argv)
         }
         else
         {
-            throw std::invalid_argument{"Unknown benchmark option"};
+            return std::nullopt;
         }
     }
 
@@ -86,7 +92,7 @@ benchmark_options parse_options(int argc, char** argv)
         result.workload.size > 4194304 || !result.repetitions || result.repetitions > 100 ||
         result.workload.grain > 4194304)
     {
-        throw std::invalid_argument{"Benchmark arguments exceed their documented bounds"};
+        return std::nullopt;
     }
 
     return result;

@@ -1,87 +1,62 @@
 /** @file @brief Best-effort terminal lifecycle, preserving the first cleanup failure. */
 #include "input_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui
 {
 /// @brief Stop every retained handler even when a previous cleanup notification throws.
-void input_session::close_lifecycle(std::uint64_t frame, bool terminal)
+frame_status input_session::close_lifecycle(std::uint64_t frame, bool terminal)
 {
-    impl_->check();
+    if (const auto status = impl_ ? impl_->check() : initialization_; !status)
+    {
+        return status;
+    }
+
     if (impl_->terminal)
     {
-        return;
+        return {};
     }
 
     if (impl_->drag_frame || (!impl_->stats.closed && !impl_->stats.failed))
     {
-        throw std::logic_error("end the UI input frame before shutdown");
+        return {frame_errc::invalid_state};
     }
 
     if (!frame || frame <= impl_->stats.frame)
     {
-        throw std::invalid_argument("shutdown needs a newer frame");
+        return {frame_errc::invalid_request};
     }
 
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations,
+    diagnostics::operation_measurement scope{impl_->destinations,
                                              {"ui.input.shutdown", "ui.dispatch"}};
-    impl_->tree.commands().begin_frame(frame);
-    impl_->stats = {frame, 0, 0, false, false};
-    impl_->terminal = terminal;
-    impl_->focus_shift = false;
-    std::exception_ptr failure;
-    const auto attempt = [&](auto action)
+    if (const auto status = impl_->tree.commands().begin_frame(frame); !status)
     {
-        try
-        {
-            action();
-        }
-        catch (...)
-        {
-            if (!failure)
-            {
-                failure = std::current_exception();
-            }
-        }
-    };
-    attempt(
-        [&]
-        {
-            impl_->clear_capture();
-        });
-    attempt(
-        [&]
-        {
-            impl_->set_focus({});
-        });
-    attempt(
-        [&]
-        {
-            impl_->set_hover({});
-        });
+        scope.fail();
+        return status;
+    }
+
+    impl_->stats = {frame, 0, 0, false, false};
+    const impl::guard closing{impl_->closing};
+    impl_->terminal = terminal;
+    impl_->stage = 0;
+    impl_->focus_shift = false;
+    impl_->clear_capture();
+    impl_->set_focus({});
+    impl_->set_hover({});
     for (auto& binding : impl_->bindings)
     {
         if (binding.enabled)
         {
             binding.enabled = false;
-            attempt(
-                [&]
-                {
-                    (void)impl_->send(binding.target, event_kind::disable, route_phase::direct,
-                                      binding.target);
-                });
+            (void)impl_->send(binding.target, event_kind::disable, route_phase::direct,
+                              binding.target);
         }
 
         if (terminal && binding.started && !binding.ended)
         {
             binding.ended = true;
-            attempt(
-                [&]
-                {
-                    (void)impl_->send(binding.target, event_kind::end, route_phase::direct,
-                                      binding.target);
-                });
+            (void)impl_->send(binding.target, event_kind::end, route_phase::direct, binding.target);
         }
     }
 
@@ -91,23 +66,24 @@ void input_session::close_lifecycle(std::uint64_t frame, bool terminal)
     }
 
     impl_->stats.closed = true;
-    impl_->stage = 0;
-    if (failure)
+    const auto status = impl_->complete();
+    if (!status)
     {
-        impl_->fail();
-        std::rethrow_exception(failure);
+        scope.fail();
     }
+
+    return status;
 }
 
 /// @brief Release interaction and disable retained callbacks until the next begin-frame.
-void input_session::suspend(std::uint64_t frame)
+frame_status input_session::suspend(std::uint64_t frame)
 {
-    close_lifecycle(frame, false);
+    return close_lifecycle(frame, false);
 }
 
 /// @brief Finish the lifecycle and release every registration.
-void input_session::shutdown(std::uint64_t frame)
+frame_status input_session::shutdown(std::uint64_t frame)
 {
-    close_lifecycle(frame, true);
+    return close_lifecycle(frame, true);
 }
 } // namespace atlas::ui

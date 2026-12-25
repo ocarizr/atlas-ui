@@ -9,11 +9,12 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace atlas::jobs
 {
@@ -22,7 +23,7 @@ namespace detail
 /// @brief Retained immutable graph topology plus synchronized execution results and aggregate
 /// completion.
 struct graph_state;
-/// @brief Internal result retaining an optional legacy exception.
+/// @brief Internal result retaining an optional numeric cause.
 struct job_cause;
 } // namespace detail
 
@@ -34,6 +35,12 @@ class job_id
     /// add.
     job_id() = default;
 
+    /// @brief Describe builder rejection without allocating or publishing a graph node.
+    [[nodiscard]] job_result validation() const noexcept
+    {
+        return owner_ ? job_result::success() : job_result::failure(job_failure{rejection_});
+    }
+
     /// @brief One-based identity within the graph builder, or zero for an empty ID.
     [[nodiscard]] std::uint64_t id() const noexcept
     {
@@ -41,43 +48,17 @@ class job_id
     }
 
   private:
+    explicit job_id(job_errc rejection) noexcept : rejection_{rejection}
+    {
+    } ///< Rejected addition.
+
+    job_errc rejection_ = job_errc::invalid_handle; ///< Reason for an unassigned identity.
     friend class job_graph;
     friend class graph_handle;
     /// @brief Identity used to reject handles from a different runtime or graph builder.
     std::shared_ptr<const void> owner_;
     /// @brief Builder-local node index validated against the owning graph identity.
     std::size_t index_{0};
-};
-
-/// @brief Named execution failure retaining the original exception as its cause.
-class graph_error : public std::runtime_error
-{
-  public:
-    /// @brief Initialize named execution failure retaining the original exception as its cause.
-    ///
-    /// @param job_name Diagnostic name associated with the stable failure cause.
-    /// @param cause Original failure retained without replacing its exception identity.
-    graph_error(std::string job_name, const std::exception_ptr& cause);
-    /// @brief Translate a terminal cause for an exception-based coordinator.
-    graph_error(std::string job_name, const detail::job_cause& cause);
-
-    /// @brief The original typed failure, including its scheduler-assigned identity.
-    [[nodiscard]] const job_failure& failure() const noexcept
-    {
-        return failure_;
-    }
-
-    /// @brief Return the stable job name associated with this failure wrapper.
-    [[nodiscard]] const std::string& job_name() const noexcept;
-    /// @brief Return the original exception retained by the named failure wrapper.
-    [[nodiscard]] std::exception_ptr cause() const noexcept;
-
-  private:
-    /// @brief Owned diagnostic name of the failed job.
-    std::string job_name_;
-    /// @brief Original exception retained by the named failure wrapper.
-    std::exception_ptr cause_;
-    job_failure failure_{job_errc::legacy_exception}; ///< Preserved numeric cause.
 };
 
 /// @brief Retained sealed-graph execution state for per-node status and original failures.
@@ -88,23 +69,35 @@ class graph_handle
   public:
     /// @brief Create an empty handle or retain one accepted sealed-graph execution.
     graph_handle() = default;
-    /// @brief Read the current execution status; terminal status publishes immutable results.
+
+    /// @brief Distinguish a rejected snapshot from an accepted empty graph.
+    [[nodiscard]] job_result admission() const noexcept
+    {
+        return state_ ? job_result::success() : job_result::failure(rejection_);
+    }
+
+    /// @brief Empty for unknown or foreign nodes. Terminal status publishes immutable results.
     ///
     /// @param job Handle/ID belonging to this runtime or graph builder.
-    [[nodiscard]] job_status status(const job_id& job) const;
+    [[nodiscard]] std::optional<job_status> status(const job_id& job) const;
     /// @brief Read a terminal result or report an invalid or unfinished node without waiting.
     [[nodiscard]] job_result outcome(const job_id& job) const;
-    /// Only directly failed callbacks have an exception; skipped jobs have none.
-    [[nodiscard]] std::exception_ptr exception(const job_id& job) const;
+    /// @brief Borrow the selected failure name, including for skipped nodes.
+    /// Empty for unknown, unfinished or successful nodes. Retain the graph while using the name.
+    [[nodiscard]] std::string_view failure_name(const job_id& job) const;
 
   private:
     friend class job_system;
     /// @brief Create an empty handle or retain one accepted sealed-graph execution.
     explicit graph_handle(std::shared_ptr<detail::graph_state> state);
-    /// @brief Reject an empty execution handle or an ID from a different graph builder.
-    ///
-    /// @param job Handle/ID belonging to this runtime or graph builder.
-    void validate(const job_id& job) const;
+    friend class job_graph;
+
+    /// @brief Reject before publication without retaining callback captures or a lease.
+    explicit graph_handle(job_failure rejection) noexcept : rejection_{rejection}
+    {
+    }
+
+    job_failure rejection_{job_errc::invalid_handle}; ///< Cause available without a snapshot.
     /// @brief Retained execution result/state used by this handle or adapter.
     std::shared_ptr<detail::graph_state> state_;
 };
@@ -136,7 +129,7 @@ class job_graph
     /// worker-side waits.
     job_id add(std::string name, job_callback callback);
     /// Repeated edges are harmless. Foreign/default IDs are rejected immediately.
-    void precedes(const job_id& prerequisite, const job_id& dependent);
+    [[nodiscard]] job_result precedes(const job_id& prerequisite, const job_id& dependent);
 
   private:
     friend class job_system;
@@ -146,8 +139,8 @@ class job_graph
     /// contract.
     std::unique_ptr<impl> impl_;
     /// @brief Validate and copy graph callbacks/topology before any accepted node is published.
-    [[nodiscard]] std::shared_ptr<detail::graph_state> snapshot() const;
+    [[nodiscard]] graph_handle snapshot() const;
     /// @brief Count snapshot records; an empty graph still reserves one aggregate result.
-    [[nodiscard]] std::size_t admission_records() const;
+    [[nodiscard]] result<std::size_t, job_failure> admission_records() const noexcept;
 };
 } // namespace atlas::jobs

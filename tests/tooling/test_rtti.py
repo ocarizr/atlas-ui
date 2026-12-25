@@ -170,7 +170,7 @@ int main() {
 #else
     int result = 0;
     atlas::jobs::job_system workers{1};
-    workers.wait(workers.submit([&] { result = 42; }));
+    if (!workers.wait_result(workers.submit([&] { result = 42; })).has_value()) return 1;
     const auto task = workers.dispatcher().run("typed", [](atlas::jobs::job_context&) noexcept {
         return atlas::jobs::job_result::failure(
             atlas::jobs::job_failure{atlas::jobs::job_errc::callback_failed, 7});

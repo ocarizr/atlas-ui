@@ -26,11 +26,10 @@ class memory_output final : public diagnostics::log_output
 class failing_decoder final : public image_decoder
 {
   public:
-    std::shared_ptr<const image_data> decode(std::span<const std::uint8_t>, image_limits,
-                                             std::shared_ptr<std::pmr::memory_resource>,
-                                             std::stop_token) const override
+    decoded_image decode(std::span<const std::uint8_t>, const image_limits&,
+                         std::shared_ptr<std::pmr::memory_resource>, std::stop_token) const override
     {
-        throw std::invalid_argument("test codec failure");
+        return decoded_image::failure(decode_errc::codec);
     } ///< Never publishes partially decoded pixels.
 };
 
@@ -44,7 +43,9 @@ TEST(content_diagnostics, logs_decode_failure_with_injected_output)
     auto log = std::make_shared<diagnostics::logger>(diagnostics::logging_options{}, output);
     content_loader loader{streamer, std::make_shared<failing_decoder>(), {}, {log, {}}};
     auto request = loader.read_image({"image", 0, 1});
-    EXPECT_THROW(request.get(), std::invalid_argument);
+    const auto decode = request.get();
+    ASSERT_NE(decode.error_if(), nullptr);
+    EXPECT_EQ(decode.error_if()->code, content_errc::decode);
     log->flush();
     EXPECT_NE(output->content.view().find("content.image.decode"), std::string::npos);
     EXPECT_NE(output->content.view().find("Content loader initialized"), std::string::npos);

@@ -20,9 +20,10 @@ TEST_F(boundary_test, allocation_failures_preserve_cache_and_can_retry)
     {
         layout_engine probe{pool.dispatcher(), {65536, 1, 1}, counter};
         probe.calculate(original);
-        const auto before = counter->calls;
+        detail::preparation_limit observed;
         probe.calculate(changed);
-        allocations = counter->calls - before;
+        allocations = observed.count();
+        ASSERT_GT(allocations, 0U);
     }
 
     ASSERT_GT(allocations, 0U);
@@ -33,11 +34,11 @@ TEST_F(boundary_test, allocation_failures_preserve_cache_and_can_retry)
         layout_engine probe{pool.dispatcher(), {65536, 1, 1}, memory};
         probe.calculate(original);
         const auto baseline = memory->live_bytes;
-        memory->remaining = failure;
-        EXPECT_THROW(probe.calculate(changed), std::bad_alloc);
+        detail::preparation_limit limited{failure};
+        EXPECT_EQ(probe.calculate(changed).status().code, frame_errc::storage_exhausted);
         EXPECT_EQ(memory->live_bytes, baseline);
         EXPECT_EQ(require_geometry(probe.calculate(original).find(target)).bounds.y, 0.f);
-        memory->remaining = std::numeric_limits<std::size_t>::max();
+        limited.reset();
         EXPECT_EQ(require_geometry(probe.calculate(changed).find(target)).bounds.y, 20.f);
     }
 }
@@ -56,10 +57,10 @@ TEST(boundary_resources, failed_authoring_and_retained_snapshot_release_cleanly)
         const auto target = tree.create(root);
         const auto revision = tree.snapshot().revision();
         const layout_boundaries value{{}, boundary_relation{source}};
-        memory->remaining = 0;
-        EXPECT_THROW(tree.set_boundaries(target, value), std::bad_alloc);
+        detail::preparation_limit quota{0};
+        EXPECT_EQ(tree.set_boundaries(target, value).code, frame_errc::storage_exhausted);
         EXPECT_EQ(tree.boundaries(target), layout_boundaries{});
-        memory->remaining = std::numeric_limits<std::size_t>::max();
+        quota.reset();
         EXPECT_EQ(tree.snapshot().revision(), revision);
         tree.set_boundaries(target, value);
         retained = tree.snapshot();

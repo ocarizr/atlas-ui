@@ -4,27 +4,38 @@
 
 Rebuild dispatchers and observers together. Completion events expose
 `failure` with the scheduler code, detail and source identity. The observer
-does not receive a retained exception. Existing throwing callbacks remain
-observable from the coordinator through their original handles.
+does not receive a retained exception. Graph and direct handles now expose
+`failure_name` and typed results in place of `exception()`. Graph statuses
+are optional for unknown IDs. Check the result of each `precedes` operation
+and use `pool.wait_result(graph)` for graph completion.
 
 A null callback, an invalid completion filter or an invalid range policy
 returns a rejected handle before the scheduler reserves storage. Inspect
 `outcome()` immediately or use `wait_result()` on the coordinator. The
 corresponding codes are `invalid_callback`, `invalid_event` and `invalid_range`.
 These rejections have zero origin and no scheduled work. A default handle
-continues to report `invalid_handle`. Only use identity, timing, status and
-dependency operations on admitted handles.
+continues to report `invalid_handle`. Unadmitted direct handles have no
+status or priority. They report empty labels and a zero ID. Timing and scratch
+statistics are optional until a task is complete.
 
-The public dispatch templates can be included by an exception-disabled
-consumer. The scheduler implementation still relies on unwinding for
-capacity exhaustion, invalid contexts and legacy callbacks. The installed
-consumer test exercises the checked range rejection path in both modes.
+The scheduler and its tests compile with exceptions disabled. Return
+`job_result` from fallible callbacks and inspect `admission()` before relying
+on work being scheduled. Use `wait_result()` on a coordinator to observe
+completion, including errors reported by joined children.
 
 ## Execution
 
+Check `pool.initialization()` when worker count, scratch settings or sanitizer
+policy come from configuration. A zero worker count (`invalid_worker_count`),
+a zero or non-power-of-two cache line (`invalid_sanitizer`), or a missing
+scratch upstream or zero block size or budget (`invalid_scratch`) leaves the
+pool closed. No workers start and no job, graph or notification can reserve
+storage. Checked submission, drain and shutdown report the configuration
+failure. Statistics remain readable.
+
 Adapters that admit borrowed work and then wait for it can call
-`jobs::require_coordinator_thread()` from `<atlas/jobs/execution.hpp>` **before**
-admission. It rejects worker, executing-callback and terminal-observer contexts,
+`jobs::is_coordinator_thread()` from `<atlas/jobs/execution.hpp>` **before**
+admission. Reject a false result on workers, executing callbacks and terminal observers,
 preventing an invalid wait from leaving accepted work using released input storage.
 This is a generic preflight check; existing wait APIs retain their own validation.
 
@@ -32,8 +43,12 @@ A reusable C++20 CPU-job library with persistent workers, dependency handles,
 scoped children, parallel ranges and an optional declared-access sanitizer.
 Ranges accept an [explicit execution policy](../../docs/job_range_policy.md)
 for per-chunk jobs or serial bounded callbacks inside one scheduled scope.
-Composition roots may set `job_system_options::max_admission_records`; overload
-throws `job_capacity_exceeded` immediately, including inside worker callbacks.
+Composition roots may set `job_system_options::max_admission_records`.
+Check `handle.admission()` after `submit`, `submit_graph`, `try_run`, `try_after`,
+`try_fence`, `try_spawn` or `try_parallel_for` to observe `capacity_exceeded`
+or `stopped` before waiting. Return a refused child's admission result from
+the parent callback when its work depends on that child.
+Direct operations use the same handle contract.
 Completed handles retain capacity until their result/metadata storage is released.
 The [admission guide](../../docs/job_admission.md) defines units and partial fan-out.
 Windows x64 is currently validated. Public APIs and scheduling code are platform
@@ -82,19 +97,29 @@ views into consumers. A dispatcher does not create workers. Inside a callback:
 ```cpp
 jobs.run("discover", [](atlas::jobs::job_context& context)
 {
-    context.dispatcher().run("independent", [](atlas::jobs::job_context&) {});
+    if (const auto roots = context.dispatcher())
+    {
+        roots->run("independent", [](atlas::jobs::job_context&) {});
+    }
     context.spawn("child", [](atlas::jobs::job_context&) {});
     context.continue_with("after discover", [](atlas::jobs::job_context&) {});
 });
 ```
 
-- `dispatcher().run`: an independent root; the current job does not join it or
+- `dispatcher()->run`: an independent root; the current job does not join it or
   inherit its failures. Keep its own handle when its result matters.
 - `spawn`: an attached child, admitted from the executing parent's callback.
   The parent joins all descendants and retains its input until they finish.
 - `continue_with`: a separate root depending on completion of the current job,
   including descendants and input cleanup. It is not joined by that current job.
   If the current job fails, the continuation is skipped.
+
+Context validation compares the currently executing body with its original
+scope. Outside that body, `dispatcher()` and `priority()` are empty,
+`try_scratch()` returns null and `cancellation()` reports `wrong_thread`.
+Within it, `cancellation()` reports `cancelled` only when the task's token
+has received a stop request. Propagate that result at cooperative checkpoints.
+Use `try_dispatch_callbacks()` to validate coordinator affinity before pumping.
 
 Only attached children inherit the parent's input lifetime. Independent roots
 and continuations must own their data or share storage with sufficient lifetime.
@@ -130,19 +155,24 @@ contracts and have no injected context for declared memory scopes.
 
 ```cpp
 auto done = jobs.run("update", std::span<int>{values},
-    [](atlas::jobs::job_context& context, std::span<int>& data)
+    [](atlas::jobs::job_context& context, std::span<int>& data) noexcept
     {
-        auto access = context.access(atlas::jobs::write_access(data));
+        auto access = context.try_access(atlas::jobs::write_access(data));
+        if (const auto* error = access.error_if())
+        {
+            return atlas::jobs::job_result::failure(*error);
+        }
         for (auto& value : data) { ++value; }
+        return atlas::jobs::job_result::success();
     });
-done.wait();
+const auto outcome = done.wait_result();
 ```
 
 `read_access(span)` permits const or mutable spans. `write_access(span)` requires
-mutable elements. `context.access({read_access(a), write_access(b)})` registers a
+mutable elements. `context.try_access({read_access(a), write_access(b)})` registers a
 batch of scopes atomically with respect to other access registrations. Keep the
 move-only guard until the last access, and destroy it inside the callback. Guard
-moves transfer registration; exceptions release scoped guards through RAII.
+moves transfer registration and RAII releases scoped guards on return.
 An empty span is valid. A guard borrows memory; it does not own or pin storage.
 
 `parallel_for` automatically declares each chunk for the duration of its callback:
@@ -150,10 +180,13 @@ const element spans are reads, mutable element spans are conservatively writes.
 Use const spans for read-only ranges. Arbitrary payload pointers and globals need
 explicit declarations; their targets cannot be inferred from the C++ type.
 
-A detected conflict throws `job_sanitizer_error` before granting the second scope;
-normal task failure/skip propagation applies unless the callback catches it.
+Use `context.try_access(...)` before touching the declared regions. Return the
+reported failure when the request contains an invalid region (`invalid_access`)
+or conflicts with another active declaration (`conflicting_access`). Keep
+the successful result alive for the entire access period. Built-in range
+callbacks use this same check.
 An escaped guard is invalidated at callback return and fails an otherwise successful
-job. If the body already failed, preserve that original exception and still report
+job. If the body already failed, preserve that original failure and still report
 the misuse. The checker does not silently serialize conflicting jobs or add edges.
 
 `runtime.sanitizer_report()` returns enabled status and bounded diagnostics with
@@ -176,32 +209,33 @@ Do not use their absence as proof or insert padding without measurement.
 
 ## Scoped scratch memory
 
-`context.scratch()` returns a thread-safe `std::pmr::memory_resource` owned by the
-current task. It is created lazily. Containers can use it for temporary buffers:
+`context.try_scratch()` borrows a lazily created, thread-safe monotonic allocator
+for the duration of the task and its joined children. An expired context returns
+null. Invalid alignment, reservation overflow and budget exhaustion leave
+statistics unchanged and return null from `try_allocate`.
 
 ```cpp
-std::pmr::vector<int> temporary{&context.scratch()};
-temporary.resize(256);
+auto* scratch = context.try_scratch();
+auto* buffer = scratch ? scratch->try_allocate(256 * sizeof(int), alignof(int)) : nullptr;
+if (!buffer)
+{
+    return job_result::failure(job_failure{job_errc::storage_exhausted});
+}
+std::uninitialized_fill_n(static_cast<int*>(buffer), 256, 0);
 ```
 
-A task's scratch remains alive until its body, descendants and input cleanup
-finish. Children may borrow parent-owned buffers or the parent's resource. Keep shared
-containers in parent-owned input, not callback stack locals: backing storage
-survival does not extend the lifetime of a destroyed container or its elements. Their
-own `context.scratch()` provides a separate scope. Independent roots and
-continuations do not inherit this lifetime. Destroy nontrivial objects/containers
-normally: bulk memory release does not run their destructors. Individual
-deallocations do not reclaim capacity; blocks are freed together before completion
-is published, even if completed handles remain alive.
+Children may borrow parent-owned buffers and the parent allocator. Their own
+`context.try_scratch()` provides a separate scope. Independent roots and
+continuations do not inherit this lifetime. Explicitly destroy nontrivial
+objects before the join completes. All storage is reclaimed together before
+completion is published, even if a handle remains alive.
 
 `job_system_options.scratch` configures block size, per-task reserved-byte budget
 and upstream resource. Defaults are 4 KiB blocks and a 4 MiB budget per used task.
-Budget exhaustion throws `std::bad_alloc`, with normal task failure propagation.
-The upstream resource must outlive all work using it and support concurrent
-allocation/deallocation from different workers when shared by several scopes. The budget counts block
-storage, not allocator metadata or the sum of every task in the application.
-The application may supply [Atlas memory](../memory/README.md) as this upstream;
-jobs retain their standard PMR contract and do not link mimalloc themselves.
+The budget accounts for reserved block storage. The default path uses checked
+aligned allocation. A custom upstream resource must outlive all borrowing work
+and support concurrent requests across tasks. Its own storage must be provisioned
+for the configured block budgets.
 `handle.scratch_usage()` becomes available after completion and reports successful
 allocation calls, requested bytes, block count and the scope's reserved high-water
 mark. Memory is already released when these terminal statistics are read.
@@ -217,7 +251,7 @@ options.trace_capacity = 4096;
 atlas::jobs::job_system runtime{options};
 auto done = runtime.dispatcher().run(atlas::jobs::job_label{"transform", "processing"},
     [](atlas::jobs::job_context&) {});
-done.wait();
+const auto outcome = done.wait_result();
 auto report = runtime.trace_report();
 ```
 
@@ -236,8 +270,7 @@ Task records contain no callbacks, borrowed buffers or exception objects.
 
 Collection is opt-in and changes scheduling/allocation overhead. Take snapshots
 after a batch where practical; copying live reports holds the scheduler lock.
-The legacy independent-submit and sealed-graph APIs retain their existing contracts
-and are not included in this incremental-task recorder. The repository's benchmark
+This incremental-task recorder excludes independent jobs and sealed graphs. The repository's benchmark
 exports its own XML trace and reports callback occupancy, not OS CPU utilization.
 Scheduling order and timestamp values are observations, not deterministic outputs.
 Skipped records describe dispatch/cleanup intervals; their callbacks did not run.
@@ -284,12 +317,14 @@ if (const auto* failure = result.error_if())
 }
 ```
 
-Admission still validates and reserves records before publication and can throw.
+Checked admission validates dependencies and reserves records before publication.
 After admission, `task.outcome()` and `graph.outcome(node)` poll without waiting
 for completion. Empty or foreign handles report `invalid_handle`, and unfinished
 work reports `not_ready`. Use `ready()` or `status()` to check readiness separately.
 Use `task.wait_result()` or `pool.wait_result(handle)` for independent and graph
-handles on a coordinator. Worker and callback waits remain contract violations.
+handles on a coordinator. Checked waits on workers and callbacks return `wrong_thread` immediately.
+`try_wait_idle()` and `try_shutdown()` apply the same precondition before
+draining work or closing admission.
 
 A direct task progresses from pending to ready, then executes or suppresses its
 body and joins all accepted children. Payload and scratch cleanup precede
@@ -306,13 +341,13 @@ registration order. Graphs select the earliest declared failing source across
 all incoming paths, independent of worker order. Chunked ranges join the admitted
 prefix. Serial ranges stop at the first refusal. Neither rolls back prior writes.
 
-Legacy `wait()` remains available. For an explicit failure, inspect
-`job_error::failure()` or `graph_error::failure()`. Its exception cause may be
-empty. A thrown legacy callback retains the original exception and reports
-`legacy_exception` through the typed interface. Independent legacy waits still
-rethrow the original exception. New result callbacks must only call operations
-that cannot unwind. Submission, scratch allocation and ordinary logging may
-still allocate or throw.
+Direct `wait()` still reports `job_error` with a name and a bounded
+`failure()`. Use `wait_for_callback()` only when a legacy caller needs to
+propagate the original payload after joining. Use `pool.wait_result(job)` to
+join an independent callback and `job.outcome()` to poll. Both observe the
+same typed result after the callback input has been released. Explicit result callbacks must only
+invoke operations that cannot unwind. Preparing submissions and allocating
+scratch storage can still allocate.
 
 ## Build, install and reuse
 
@@ -364,15 +399,14 @@ Configure a client with `dispatcher.with_options(job_options)` to select
 `job_priority::high`, `normal` or `background` and an optional `std::stop_token`.
 One weighted 4/2/1 ready-queue policy serves the application-owned pool; default
 clients and legacy graphs retain normal priority. Children inherit their parent's
-policy. `context.dispatcher()` creates an independent default client; explicitly
+policy. `context.dispatcher()` returns a default client while active. Explicitly
 configure it to share a token or priority with other roots.
 
 A requested token suppresses callbacks selected afterward. Running callbacks use
-`context.stop_requested()`/`throw_if_cancelled()`; normal return still commits
+`context.stop_requested()` and return `context.cancellation()`. Normal return commits
 success. Cancelled children join before parent payload/scratch cleanup. Dependents
 are skipped with the original cause. Real failures outrank cancellation. Handles
-expose `job_status::cancelled`. Token suppression and legacy cancellation preserve
-the `job_cancelled` exception. Explicit cancellation reports `job_errc::cancelled`.
+expose `job_status::cancelled`. Suppression and explicit cancellation report `job_errc::cancelled`.
 Cancellation never rolls back writes or forcibly terminates
 threads. Request owned stop sources before shutdown when desired; shutdown drains.
 
@@ -388,6 +422,11 @@ Use `jobs.callbacks()` or `context.callbacks()` to register `on_complete`,
 including ranges and fences. Each registration returns a notification handle.
 Callbacks receive a scoped context, the immutable completed source handle, and
 optional explicit data; capture-free functions follow the same input policy as jobs.
+
+Use `admission()` to observe registration errors, including invalid sources,
+wrong-thread registration, saturated admission and shutdown. An owner that
+exits before delivery produces a terminal `delivery_failed` outcome. The
+notification name and origin remain observable without a synthetic exception.
 
 Register on the source's submitting thread and, for scoped children, inside their
 submitting job. Independent-root listeners remain independent, including listeners
@@ -410,7 +449,7 @@ auto delivered = jobs.callbacks().on_complete(
         // This observer explicitly forwards source errors through its own handle.
         return result.outcome();
     });
-delivered.wait(); // Coordinator only; pumps its mailbox until this notification joins.
+const auto outcome = delivered.wait_result(); // Coordinator only; pumps its mailbox until this notification joins.
 ```
 
 Keep borrowed coordinator data alive through delivery. Child listeners may borrow

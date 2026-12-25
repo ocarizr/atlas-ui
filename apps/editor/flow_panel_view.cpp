@@ -222,11 +222,19 @@ void flow_panel::append(panel_plan& plan, ui::layout_engine& layout, ui::paint_e
     editor_flow::canvas_colors colors;
     if (plan.palette)
     {
-        const auto swatch = [&](std::string_view key)
+        const auto swatch = [&](std::string_view key, ui::rgba& color)
         {
-            return plan.palette->color(plan.palette->find(key));
+            const auto slot = plan.palette->try_find(key);
+            const auto* value = slot ? plan.palette->try_color(*slot) : nullptr;
+            if (value)
+            {
+                color = *value;
+            }
         };
-        colors = {swatch("background"), swatch("control"), swatch("accent"), swatch("muted_text")};
+        swatch("background", colors.background);
+        swatch("control", colors.surface);
+        swatch("accent", colors.accent);
+        swatch("muted_text", colors.muted);
     }
 
     plan.tool = canvas_.arrange(graph_bounds_, layout, paint, colors);

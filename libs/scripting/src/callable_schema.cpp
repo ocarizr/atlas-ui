@@ -39,33 +39,41 @@ bool parameter_symbol(std::string_view name)
 }
 
 /// @brief Choices remain integers and reject duplicate labels/values before use.
-void choices(const callable_parameter& parameter)
+bool choices(const callable_parameter& parameter)
 {
+
     if (parameter.choices.size() > 64 ||
         (!parameter.choices.empty() && parameter.type != mvvm::value_type::integer))
     {
-        throw std::invalid_argument("Callable choices require at most 64 integer values");
+        return {};
     }
 
     std::set<std::int64_t> values;
     std::set<std::string> labels;
     for (const auto& item : parameter.choices)
     {
-        mvvm::validate_text(item.label, 128);
+        if (!mvvm::validate_text(item.label, 128))
+        {
+            return {};
+        }
+
         if (item.label.empty() || !values.insert(item.value).second ||
             !labels.insert(item.label).second)
         {
-            throw std::invalid_argument("Duplicate or empty callable choice");
+            return {};
         }
     }
+
+    return true;
 }
 
 /// @brief No numeric/string coercion is permitted at a registered call boundary.
-void argument(const callable_parameter& parameter, const mvvm::value& value)
+bool argument(const callable_parameter& parameter, const mvvm::value& value)
 {
+
     if (mvvm::type_of(value) != parameter.type)
     {
-        throw std::invalid_argument("Callable parameter type mismatch: " + parameter.name);
+        return {};
     }
 
     if (!parameter.choices.empty() && std::ranges::none_of(parameter.choices,
@@ -75,8 +83,10 @@ void argument(const callable_parameter& parameter, const mvvm::value& value)
                                                                       std::get<std::int64_t>(value);
                                                            }))
     {
-        throw std::invalid_argument("Callable argument is not a declared choice");
+        return {};
     }
+
+    return true;
 }
 } // namespace
 
@@ -103,14 +113,23 @@ std::size_t callable_metadata_bytes(const callable_descriptor& descriptor)
 }
 
 /// @brief Validate source-independent metadata before either registration or code generation.
-void validate_callable_descriptor(const callable_descriptor& descriptor)
+bool validate_callable_descriptor(const callable_descriptor& descriptor)
 {
-    mvvm::validate_text(descriptor.label, 128);
-    mvvm::validate_text(descriptor.category, 128);
+
+    if (!mvvm::validate_text(descriptor.label, 128))
+    {
+        return {};
+    }
+
+    if (!mvvm::validate_text(descriptor.category, 128))
+    {
+        return {};
+    }
+
     if (!identifier(descriptor.id) || descriptor.label.empty() || descriptor.category.empty() ||
         descriptor.kind > callable_kind::condition || descriptor.parameters.size() > 32)
     {
-        throw std::invalid_argument("Invalid callable descriptor");
+        return {};
     }
 
     std::set<std::string> names;
@@ -121,43 +140,64 @@ void validate_callable_descriptor(const callable_descriptor& descriptor)
         if (!parameter_symbol(item.name) || item.type > mvvm::value_type::text ||
             !names.insert(item.name).second || (optional && !item.default_value))
         {
-            throw std::invalid_argument("Invalid callable parameter order/name/type");
+            return {};
         }
 
         optional |= item.default_value.has_value();
-        choices(item);
+        if (!choices(item))
+        {
+            return {};
+        }
+
         if (item.default_value)
         {
-            validate_values(std::span{&*item.default_value, 1}, 65536);
-            argument(item, *item.default_value);
+            if (!validate_values(std::span{&*item.default_value, 1}, 65536))
+            {
+                return {};
+            }
+
+            if (!argument(item, *item.default_value))
+            {
+                return {};
+            }
+
             default_bytes += payload_bytes(std::span{&*item.default_value, 1});
             if (default_bytes > 65536)
             {
-                throw std::length_error("Callable default text budget exhausted");
+                return {};
             }
         }
     }
+
+    return true;
 }
 
 /// @brief An origin owns its prefix but cannot silently replace another registered ID.
-void validate_callable(const callable_origin& origin, const callable_descriptor& descriptor)
+bool validate_callable(const callable_origin& origin, const callable_descriptor& descriptor)
 {
-    validate_callable_descriptor(descriptor);
+
+    if (!validate_callable_descriptor(descriptor))
+    {
+        return {};
+    }
+
     if (!identifier(origin.name) || origin.kind > callable_origin_kind::add_on ||
         !descriptor.id.starts_with(origin.name + "."))
     {
-        throw std::invalid_argument("Callable ID is outside its contributor namespace");
+        return {};
     }
+
+    return true;
 }
 
 /// @brief Resolve trailing defaults once before entering native or Lua implementations.
-std::vector<mvvm::value> callable_arguments(const callable_descriptor& descriptor,
-                                            std::span<const mvvm::value> arguments,
-                                            std::size_t max_text)
+std::optional<std::vector<mvvm::value>> callable_arguments(const callable_descriptor& descriptor,
+                                                           std::span<const mvvm::value> arguments,
+                                                           std::size_t max_text)
 {
     if (arguments.size() > descriptor.parameters.size())
     {
-        throw std::invalid_argument("Too many callable arguments");
+        return {};
     }
 
     std::vector<mvvm::value> result;
@@ -175,13 +215,20 @@ std::vector<mvvm::value> callable_arguments(const callable_descriptor& descripto
         }
         else
         {
-            throw std::invalid_argument("Missing callable argument: " + parameter.name);
+            return {};
         }
 
-        argument(parameter, result.back());
+        if (!argument(parameter, result.back()))
+        {
+            return {};
+        }
     }
 
-    validate_values(result, max_text);
+    if (!validate_values(result, max_text))
+    {
+        return {};
+    }
+
     return result;
 }
 } // namespace atlas::scripting::detail

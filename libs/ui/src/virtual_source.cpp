@@ -1,4 +1,5 @@
 /** @file @brief Checked exact fixed and variable list geometry. */
+#include "preparation_limit.hpp"
 #include <algorithm>
 #include <atlas/ui/virtual_source.hpp>
 #include <cmath>
@@ -8,12 +9,12 @@ namespace atlas::ui
 namespace
 {
 /// @brief Never silently collapse adjacent logical positions in float layout coordinates.
-float checked_end(float start, float height)
+std::optional<float> checked_end(float start, float height)
 {
     const auto end = start + height;
     if (!std::isfinite(height) || height <= 0 || !std::isfinite(end) || end <= start)
     {
-        throw std::invalid_argument("virtual list heights must have distinct finite positive ends");
+        return std::nullopt;
     }
 
     return end;
@@ -23,34 +24,32 @@ float checked_end(float start, float height)
 /// @brief Reject nonrepresentable logical extents without allocating row metadata.
 fixed_item_source::fixed_item_source(fixed_item_options options) : options_(options)
 {
-    (void)checked_end(0, options.height);
-    if (options.count > 16777216 || !std::isfinite(extent()))
+    const auto extent = static_cast<float>(options.count) * options.height;
+    if (!checked_end(0, options.height) || options.count > 16777216 || !std::isfinite(extent))
     {
-        throw std::invalid_argument("fixed virtual list exceeds float coordinate precision");
+        return;
     }
 
-    if (options.count)
+    if (options.count &&
+        (!checked_end(static_cast<float>(options.count - 1) * options.height, options.height) ||
+         std::nextafter(extent, std::numeric_limits<float>::infinity()) - extent > options.height))
     {
-        (void)checked_end(static_cast<float>(options.count - 1) * options.height, options.height);
-        if (std::nextafter(extent(), std::numeric_limits<float>::infinity()) - extent() >
-            options.height)
-        {
-            throw std::invalid_argument(
-                "fixed virtual rows exceed distinct float endpoint precision");
-        }
+        return;
     }
+
+    valid_ = true;
 }
 
 /// @brief Return logical source size independently of physical realization.
 std::size_t fixed_item_source::count() const noexcept
 {
-    return options_.count;
+    return valid_ ? options_.count : 0;
 }
 
 /// @brief Read the validated total logical content height.
 float fixed_item_source::extent() const noexcept
 {
-    return static_cast<float>(options_.count) * options_.height;
+    return valid_ ? static_cast<float>(options_.count) * options_.height : 0;
 }
 
 /// @brief Resolve checked logical geometry without creating a widget.
@@ -58,7 +57,7 @@ logical_item fixed_item_source::item(std::size_t index) const
 {
     if (index >= count())
     {
-        throw std::out_of_range("virtual list item index");
+        return {};
     }
 
     const auto start = static_cast<float>(index) * options_.height;
@@ -76,9 +75,9 @@ std::optional<std::size_t> fixed_item_source::find(item_key key) const
 /// @brief Locate the half-open row intersection using immutable extent metadata.
 std::size_t fixed_item_source::locate(float position) const
 {
-    if (!std::isfinite(position))
+    if (!valid_ || !std::isfinite(position))
     {
-        throw std::invalid_argument("nonfinite virtual list offset");
+        return count();
     }
 
     if (position <= 0)
@@ -122,19 +121,24 @@ variable_item_source::variable_item_source(std::span<const item_description> ite
                                                                   }}),
       items_(0, memory_.get()), keys_(0, memory_.get())
 {
+    if (!detail::preparation_limit::admit(memory_.get()))
+    {
+        return;
+    }
+
     items_.reserve(items.size());
     keys_.reserve(items.size());
     for (const auto& entry : items)
     {
         const auto end = checked_end(extent_, entry.height);
-        if (!entry.key)
+        if (!entry.key || !end)
         {
-            throw std::invalid_argument("virtual item key cannot be zero");
+            return;
         }
 
         keys_.emplace_back(entry.key, items_.size());
-        items_.push_back({entry.key, extent_, end - extent_, entry.revision});
-        extent_ = end;
+        items_.push_back({entry.key, extent_, *end - extent_, entry.revision});
+        extent_ = *end;
     }
 
     std::sort(keys_.begin(), keys_.end());
@@ -144,31 +148,38 @@ variable_item_source::variable_item_source(std::span<const item_description> ite
                                return a.first == b.first;
                            }) != keys_.end())
     {
-        throw std::invalid_argument("duplicate virtual item key");
+        return;
     }
+
+    valid_ = true;
 }
 
 /// @brief Return logical source size independently of physical realization.
 std::size_t variable_item_source::count() const noexcept
 {
-    return items_.size();
+    return valid_ ? items_.size() : 0;
 }
 
 /// @brief Read the validated total logical content height.
 float variable_item_source::extent() const noexcept
 {
-    return extent_;
+    return valid_ ? extent_ : 0;
 }
 
 /// @brief Resolve checked logical geometry without creating a widget.
 logical_item variable_item_source::item(std::size_t index) const
 {
-    return items_.at(index);
+    return index < count() ? items_[index] : logical_item{};
 }
 
 /// @brief Resolve a stable key without depending on recycled physical identities.
 std::optional<std::size_t> variable_item_source::find(item_key key) const
 {
+    if (!valid_)
+    {
+        return std::nullopt;
+    }
+
     const auto found = std::lower_bound(keys_.begin(), keys_.end(), key,
                                         [](const auto& entry, item_key sought)
                                         {
@@ -181,9 +192,9 @@ std::optional<std::size_t> variable_item_source::find(item_key key) const
 /// @brief Locate the half-open row intersection using immutable extent metadata.
 std::size_t variable_item_source::locate(float position) const
 {
-    if (!std::isfinite(position))
+    if (!valid_ || !std::isfinite(position))
     {
-        throw std::invalid_argument("nonfinite virtual list offset");
+        return count();
     }
 
     const auto found = std::upper_bound(items_.begin(), items_.end(), position,

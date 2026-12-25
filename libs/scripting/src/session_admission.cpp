@@ -1,11 +1,10 @@
 /** @file @brief Atomic model/native/listener producer admission after successful Lua execution. */
 #include "session_state.hpp"
-#include <stdexcept>
 
 namespace atlas::scripting
 {
 /// @brief Reserve fallible host storage before admitting model demands or publishing native work.
-void session::impl::admit()
+bool session::impl::admit()
 {
     std::size_t bytes = 0;
     for (const auto& request : vm->requests)
@@ -18,10 +17,15 @@ void session::impl::admit()
         if (vm->requests.size() > limits.max_pending_work - mail->pending.size() ||
             bytes > mail->limit - mail->bytes)
         {
-            throw std::overflow_error("native work admission budget exhausted");
+            return false;
         }
 
         // Reserve before releasing the lock: workers can complete while MVVM checkpoints.
+        if (vm->listeners.size() > 1024 - listener_changes.size())
+        {
+            return false;
+        }
+
         if (!vm->requests.empty())
         {
             mail->pending.reserve(limits.max_pending_work);
@@ -29,13 +33,15 @@ void session::impl::admit()
 
         mail->bytes += bytes;
     }
-    if (vm->listeners.size() > 1024 - listener_changes.size())
-    {
-        throw std::overflow_error("pending script listener capacity exhausted");
-    }
 
     listener_changes.reserve(listener_changes.size() + vm->listeners.size());
-    model->submit(vm->commands);
+    if (!vm->commands.empty() && !model->submit(vm->commands))
+    {
+        const std::lock_guard lock{mail->mutex};
+        mail->bytes -= bytes;
+        return false;
+    }
+
     for (auto& listener : vm->listeners)
     {
         listener_changes.push_back(std::move(listener));
@@ -53,5 +59,6 @@ void session::impl::admit()
     }
     vm->commands.clear();
     vm->requests.clear();
+    return true;
 }
 } // namespace atlas::scripting

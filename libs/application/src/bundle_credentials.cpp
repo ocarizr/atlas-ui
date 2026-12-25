@@ -1,15 +1,15 @@
 /** @file @brief Decode externally provisioned bundle credentials without logging their bytes. */
 #include <atlas/application/bundle_settings.hpp>
-#include <stdexcept>
 
 namespace atlas::application
 {
 /// @brief Decode a fixed-length credential into its exclusively owned buffer.
-void decode_bundle_key(std::string_view hex, asset_crypto::secret& key)
+bool decode_bundle_key(std::string_view hex, asset_crypto::secret& key)
 {
-    if (hex.size() != 2 * key.bytes.size())
+    if (hex.size() != 2 * key.bytes.size() ||
+        hex.find_first_not_of("0123456789ABCDEFabcdef") != std::string_view::npos)
     {
-        throw std::invalid_argument("A bundle credential requires 64 hexadecimal digits");
+        return false;
     }
 
     const auto nibble = [](char character) -> unsigned
@@ -24,12 +24,7 @@ void decode_bundle_key(std::string_view hex, asset_crypto::secret& key)
             return static_cast<unsigned>(character - 'a' + 10);
         }
 
-        if (character >= 'A' && character <= 'F')
-        {
-            return static_cast<unsigned>(character - 'A' + 10);
-        }
-
-        throw std::invalid_argument("A bundle credential requires 64 hexadecimal digits");
+        return static_cast<unsigned>(character - 'A' + 10);
     };
 
     for (std::size_t index = 0; index < key.bytes.size(); ++index)
@@ -37,5 +32,7 @@ void decode_bundle_key(std::string_view hex, asset_crypto::secret& key)
         key.bytes[index] =
             static_cast<std::byte>((nibble(hex[2 * index]) << 4) | nibble(hex[2 * index + 1]));
     }
+
+    return true;
 }
 } // namespace atlas::application

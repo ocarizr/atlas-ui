@@ -4,6 +4,7 @@
 #include <atlas/diagnostics/profiling.hpp>
 #include <atlas/memory/reservation.hpp>
 #include <gtest/gtest.h>
+#include <new>
 #include <sstream>
 
 namespace atlas::memory::tests
@@ -52,10 +53,35 @@ struct refusing_output final : diagnostics::emergency_output
 };
 } // namespace
 
+/// @brief Account for requested sizes even when the runtime supplies padding or a minimum size.
+TEST(memory_failure_tests, counts_each_global_request_once_across_allocation_families)
+{
+    jobs::workloads::begin_allocation_counting();
+    auto* empty = ::operator new(0);
+    auto* array = ::operator new[](31);
+    auto* optional = ::operator new(9, std::nothrow);
+    constexpr auto alignment = std::align_val_t{128};
+    auto* wide = ::operator new[](128, alignment);
+    auto* aligned = ::operator new(128, alignment, std::nothrow);
+    const auto counts = jobs::workloads::end_allocation_counting();
+    EXPECT_NE(empty, nullptr);
+    EXPECT_NE(optional, nullptr);
+    EXPECT_NE(aligned, nullptr);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(wide) % 128, 0U);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(aligned) % 128, 0U);
+    ::operator delete(empty);
+    ::operator delete[](array);
+    ::operator delete(optional);
+    ::operator delete[](wide, alignment);
+    ::operator delete(aligned, alignment);
+    EXPECT_EQ(counts.calls, 5U);
+    EXPECT_EQ(counts.requested_bytes, 296U);
+}
+
 /// @brief Count only the operation and its diagnostic handling, outside GoogleTest assertions.
 TEST(memory_failure_tests, rolls_back_and_reports_without_allocating_or_replacing_the_cause)
 {
-    jobs::workloads::verify_allocation_counter();
+    ASSERT_TRUE(jobs::workloads::verify_allocation_counter());
     std::byte scratch_bytes[8]{};
     alignas(8) std::byte output_bytes[63]{};
     reservation_buffer scratch{scratch_bytes}, output{output_bytes};

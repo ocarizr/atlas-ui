@@ -18,7 +18,7 @@ TEST_F(input_fixture, CollectsOptionalScopesAndLogsFailedDispatch)
     {
         if (event.kind == event_kind::tick)
         {
-            throw std::runtime_error("diagnostic failure fixture");
+            return event_response{.rejected = true};
         }
 
         return event_response{};
@@ -26,7 +26,7 @@ TEST_F(input_fixture, CollectsOptionalScopesAndLogsFailedDispatch)
     const auto source = tree.snapshot();
     observed.begin_frame(1, source, layout.calculate(source));
     observed.process({});
-    EXPECT_THROW(observed.tick(), std::runtime_error);
+    EXPECT_EQ(observed.tick().code, frame_errc::callback_failed);
     EXPECT_GE(log->statistics().written, 1);
     std::ostringstream trace;
     EXPECT_TRUE(capture->write_chrome_trace(trace));

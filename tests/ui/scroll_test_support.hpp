@@ -25,11 +25,11 @@ class scroll_fixture : public input_fixture
         tree.set_layout(content, style);
     } ///< A natural content change does not rewrite requested coordinates.
 
-    void offset(layout_point value)
+    frame_status offset(layout_point value)
     {
         auto policy = std::get<scroll_layout>(tree.panel(viewport));
         policy.offset = value;
-        tree.set_panel(viewport, policy);
+        return tree.set_panel(viewport, policy);
     } ///< The frame owner commits programmatic offsets before capturing input.
 
     layout_snapshot calculate()
@@ -42,7 +42,8 @@ class scroll_fixture : public input_fixture
         const auto value = result.find_scroll(viewport);
         if (!value)
         {
-            throw std::logic_error("expected scroll metadata");
+            ADD_FAILURE() << "expected scroll metadata";
+            return {};
         }
 
         return *value;

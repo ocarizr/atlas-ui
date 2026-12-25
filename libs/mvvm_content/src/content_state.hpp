@@ -9,8 +9,6 @@ using rejection = std::optional<content_error>;              ///< No error on su
 [[nodiscard]] rejection check_limits(content_limits limits); ///< Validate processing budgets.
 [[nodiscard]] rejection check_definition(const mvvm::definition& source,
                                          content_limits limits); ///< Bound before copying metadata.
-[[noreturn]] void
-reject_definition(const content_error& error); ///< Map legacy schema and budget failures.
 [[nodiscard]] bool write_collections(pugi::xml_node root,
                                      const mvvm::definition& source); ///< Canonical collections.
 std::string_view type_name(mvvm::value_type type); ///< Validated XML/C++ scalar spelling.

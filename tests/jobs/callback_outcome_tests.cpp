@@ -30,17 +30,18 @@ task_handle completed_source(const job_dispatcher& jobs, job_status status)
             break;
         case job_status::cancelled:
             source = jobs.run("cancelled",
-                              [](job_context&)
+                              [](job_context&) noexcept
                               {
-                                  throw job_cancelled{};
+                                  return job_result::failure(job_failure{job_errc::cancelled});
                               });
             break;
         default:
-            source = jobs.run("failure",
-                              [](job_context&)
-                              {
-                                  throw 42;
-                              });
+            source =
+                jobs.run("failure",
+                         [](job_context&) noexcept
+                         {
+                             return job_result::failure(job_failure{job_errc::callback_failed, 42});
+                         });
             if (status == job_status::skipped)
             {
                 source = jobs.after(source, "skipped",
@@ -52,15 +53,9 @@ task_handle completed_source(const job_dispatcher& jobs, job_status status)
             break;
     }
 
-    if (status == job_status::succeeded)
-    {
-        source.wait();
-    }
-    else
-    {
-        EXPECT_THROW(source.wait(), job_error);
-    }
-
+    const auto completion = source.wait_result();
+    EXPECT_EQ(completion.has_value(), status == job_status::succeeded);
+    EXPECT_EQ(source.status(), status);
     return source;
 }
 } // namespace
@@ -104,7 +99,9 @@ TEST_P(callback_outcome_tests, complete_is_unconditional_and_specific_listeners_
                                     EXPECT_EQ(outcome.error_if()->code,
                                               data.expected == job_status::cancelled
                                                   ? job_errc::cancelled
-                                                  : job_errc::legacy_exception);
+                                                  : job_errc::callback_failed);
+                                    EXPECT_EQ(outcome.error_if()->detail,
+                                              data.expected == job_status::cancelled ? 0U : 42U);
                                     EXPECT_NE(outcome.error_if()->origin, 0U);
                                 }
 

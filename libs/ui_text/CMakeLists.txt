@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_ui_text STATIC src/text_layout.cpp src/glyph_atlas.cpp src/glyph_paint.cpp
     src/atlas_upload.cpp src/localized_label.cpp)
 add_library(atlas::ui_text ALIAS atlas_ui_text)

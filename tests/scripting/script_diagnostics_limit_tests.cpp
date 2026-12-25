@@ -24,18 +24,13 @@ TEST_P(authored_diagnostic_limits, RejectsInvalidObservation)
     auto metrics = std::make_shared<diagnostics::metrics>();
     session script{model, {}, {}, {}, {true, metrics}};
     const auto& test = GetParam();
-    script.load(std::string{"return {tick=function() "} + test.statement + " end}");
+    ASSERT_TRUE(script.load(std::string{"return {tick=function() "} + test.statement + " end}"));
     model->begin_frame(1);
-    script.begin_frame(1);
-    try
-    {
-        script.call("tick");
-        FAIL() << "expected protected diagnostic error";
-    }
-    catch (const std::exception& error)
-    {
-        EXPECT_NE(std::string_view{error.what()}.find(test.diagnostic), std::string_view::npos);
-    }
+    ASSERT_TRUE(script.begin_frame(1));
+    const auto failure = script.try_call("tick");
+    ASSERT_NE(failure.error_if(), nullptr);
+    EXPECT_NE(std::string_view{failure.error_if()->message()}.find(test.diagnostic),
+              std::string_view::npos);
 
     EXPECT_TRUE(script.inspect().failed);
     EXPECT_EQ(metrics->statistics().series, 0U);
@@ -71,14 +66,14 @@ TEST(authored_diagnostics, HonorsNativeKindAndCardinality)
     auto registry = std::make_shared<diagnostics::metrics>(limits);
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
     session script{model, {}, {}, {}, {true, registry}};
-    script.load(R"(return {tick=function()
+    ASSERT_TRUE(script.load(R"(return {tick=function()
         assert(diagnostic.increment('opens', 1))
         assert(not diagnostic.gauge('opens', 2))
         assert(not diagnostic.increment('opens', 2, {menu='other'}))
-    end})");
+    end})"));
     model->begin_frame(1);
-    script.begin_frame(1);
-    EXPECT_NO_THROW(script.call("tick"));
+    ASSERT_TRUE(script.begin_frame(1));
+    EXPECT_TRUE(script.try_call("tick").has_value());
     EXPECT_EQ(registry->statistics().accepted, 1U);
     EXPECT_EQ(registry->statistics().rejected, 1U);
     EXPECT_EQ(registry->statistics().dropped, 1U);
@@ -90,12 +85,16 @@ TEST(authored_diagnostics, CapsObservationsPerHandler)
     auto registry = std::make_shared<diagnostics::metrics>();
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
     session script{model, {}, {}, {}, {true, registry}};
-    script.load(R"(return {tick=function()
+    ASSERT_TRUE(script.load(R"(return {tick=function()
         for i=1,65 do diagnostic.increment('bursts',1) end
-    end})");
+    end})"));
     model->begin_frame(1);
-    script.begin_frame(1);
-    EXPECT_THROW(script.call("tick"), std::overflow_error);
+    ASSERT_TRUE(script.begin_frame(1));
+    {
+        const auto failure = script.try_call("tick");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::host);
+    }
     EXPECT_EQ(registry->statistics().accepted, 64U);
 }
 
@@ -105,7 +104,11 @@ TEST(authored_diagnostics, RejectsObservationOutsideHandler)
     auto registry = std::make_shared<diagnostics::metrics>();
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
     session script{model, {}, {}, {}, {true, registry}};
-    EXPECT_THROW(script.load("diagnostic.gauge('init', 1); return {}"), std::logic_error);
+    {
+        const auto failure = script.try_load("diagnostic.gauge('init', 1); return {}");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::host);
+    }
     EXPECT_EQ(registry->statistics().accepted, 0U);
 }
 } // namespace atlas::scripting::tests

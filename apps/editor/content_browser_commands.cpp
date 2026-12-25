@@ -8,9 +8,20 @@
 namespace atlas::editor
 {
 /// @brief Both project script roots share one catalog asset type.
-assets::asset_type content_root_type(std::string_view key)
+std::optional<assets::asset_type> content_root_type(std::string_view key)
 {
-    return key == "application_script" ? assets::asset_type::script : assets::parse_type(key);
+    if (key == "application_script")
+    {
+        return assets::asset_type::script;
+    }
+
+    const auto type = assets::try_parse_type(key);
+    if (!type.has_value())
+    {
+        return {};
+    }
+
+    return *type.value_if();
 }
 
 /// @brief Check which extensions the type root accepts.
@@ -41,31 +52,44 @@ bool supports_content_source(assets::asset_type type, const std::filesystem::pat
 }
 
 /// @brief Stage the destination and reject collisions before acquisition.
-asset_transfer plan_content_import(const asset_repository& repository, std::string_view folder,
-                                   const std::filesystem::path& source)
+std::optional<asset_transfer> plan_content_import(const asset_repository& repository,
+                                                  std::string_view folder,
+                                                  const std::filesystem::path& source)
 {
     if (folder.empty())
     {
-        throw std::invalid_argument("Open a type folder to choose an import destination");
+        return {};
     }
 
     const auto slash = folder.find('/');
     const auto root = folder.substr(0, slash);
     const auto type = content_root_type(root);
-    if (!supports_content_source(type, source))
+    if (!type || !supports_content_source(*type, source))
     {
-        throw std::invalid_argument("Unsupported source for the " + std::string{root} + " folder");
+        return {};
     }
 
     const auto filename = source.filename().generic_u8string();
     auto relative = slash == std::string_view::npos ? std::string{}
                                                     : std::string{folder.substr(slash + 1)} + "/";
     relative.append(filename.begin(), filename.end());
-    asset_transfer request{source, {std::string{root}, std::move(relative)}, type};
+    asset_transfer request{source, {std::string{root}, std::move(relative)}, *type};
     const auto target = repository.locate(request.target);
-    if (std::filesystem::exists(target))
+    std::error_code error;
+    if (target.empty())
     {
-        if (!std::filesystem::equivalent(source, target) ||
+        return {};
+    }
+
+    const bool exists = std::filesystem::exists(target, error);
+    if (error)
+    {
+        return {};
+    }
+
+    if (exists)
+    {
+        if (!std::filesystem::equivalent(source, target, error) || error ||
             std::ranges::any_of(repository.snapshot().document().records,
                                 [&](const auto& item)
                                 {
@@ -74,7 +98,7 @@ asset_transfer plan_content_import(const asset_repository& repository, std::stri
                                            item.source.root == request.target.root;
                                 }))
         {
-            throw std::invalid_argument("Asset destination is occupied: " + request.target.path);
+            return {};
         }
 
         request.copy = false;
@@ -96,15 +120,28 @@ void asset_panel::prepare_content_import()
     menu_ = content_menu::closed;
     if (folder_.empty())
     {
-        throw std::invalid_argument("Open a type folder to choose an import destination");
+        status_ = "Open a type folder to choose an import destination";
+        return;
     }
 
     const auto directory = locate_content_folder(root_, folder_, repository_.project_layout());
+    if (directory.empty())
+    {
+        status_ = "Unavailable import folder";
+        return;
+    }
+
     if (const auto source = choose_asset_file(directory, false))
     {
         auto request = plan_content_import(repository_, folder_, *source);
-        auto destination = repository_.locate(request.target);
-        import_.emplace(staged_import{std::move(request), std::move(destination)});
+        if (!request)
+        {
+            status_ = "Unsupported source or occupied destination";
+            return;
+        }
+
+        auto destination = repository_.locate(request->target);
+        import_.emplace(staged_import{std::move(*request), std::move(destination)});
     }
 }
 
@@ -117,7 +154,8 @@ void asset_panel::confirm_shader_creation(std::string_view draft_name)
     if (name.empty() || name.ends_with('.') ||
         name.find_first_not_of(valid_characters) != std::string::npos)
     {
-        throw std::invalid_argument("Enter a shader name using letters, digits, dots, _ or -");
+        status_ = "Enter a shader name using letters, digits, dots, _ or -";
+        return;
     }
 
     if (!fold_content_name(name).ends_with(".hlsl"))
@@ -128,7 +166,14 @@ void asset_panel::confirm_shader_creation(std::string_view draft_name)
     const auto separator = folder_.find('/');
     const auto path =
         separator == std::string::npos ? name : folder_.substr(separator + 1) + "/" + name;
-    selected_ = create_material_shader(repository_, {"shader", path});
+    const auto shader = create_material_shader(repository_, {"shader", path});
+    if (!shader)
+    {
+        status_ = "Could not create shader";
+        return;
+    }
+
+    selected_ = shader;
     shader_name_.reset();
     files_.reset();
     content_page_ = 0;
@@ -160,7 +205,8 @@ bool asset_panel::shader_creation_command(std::string_view command)
 
     if (repository_.busy() || import_ || (folder_ != "shader" && !folder_.starts_with("shader/")))
     {
-        throw std::invalid_argument("Open a shader folder before creating a shader");
+        status_ = "Open a shader folder before creating a shader";
+        return true;
     }
 
     menu_ = content_menu::closed;
@@ -211,28 +257,18 @@ void asset_panel::content_command(std::string_view command)
     }
     else if (command.starts_with("folder:"))
     {
-        const auto destination = command.substr(7);
-        if (!destination.empty() && destination != folder_ &&
-            !content_in_folder(folder_, destination) &&
-            (!files_ || !std::ranges::any_of(files_->entries,
-                                             [destination](const auto& entry)
-                                             {
-                                                 return entry.directory &&
-                                                        entry.path == destination;
-                                             })))
-        {
-            throw std::invalid_argument("Content Browser folder is unavailable");
-        }
-
-        folder_ = destination;
-        files_.reset();
-        selected_.reset();
-        content_page_ = 0;
-        status_.clear();
+        open_folder(command.substr(7));
     }
     else if (command.starts_with("type:"))
     {
-        const auto type = assets::parse_type(command.substr(5));
+        const auto parsed = assets::try_parse_type(command.substr(5));
+        if (!parsed.has_value())
+        {
+            status_ = "Unknown asset type";
+            return;
+        }
+
+        const auto type = *parsed.value_if();
         replace_content_query(content_query_.with_type_toggled(type));
     }
     else if (command == "pick-import")
@@ -244,7 +280,8 @@ void asset_panel::content_command(std::string_view command)
         if (repository_.busy() || import_ ||
             (folder_ != "material" && !folder_.starts_with("material/")))
         {
-            throw std::invalid_argument("Open a material folder before creating a material");
+            status_ = "Open a material folder before creating a material";
+            return;
         }
 
         menu_ = content_menu::closed;
@@ -255,7 +292,12 @@ void asset_panel::content_command(std::string_view command)
         auto request = std::move(import_->request);
         import_.reset();
         auto path = request.target.root + "/" + request.target.path;
-        repository_.begin(std::move(request));
+        if (!repository_.begin(std::move(request)))
+        {
+            status_ = "Cannot start import";
+            return;
+        }
+
         active_import_ = std::move(path);
         status_ = "Importing " + active_import_;
     }
@@ -271,8 +313,36 @@ void asset_panel::content_command(std::string_view command)
     }
     else if (command == "move")
     {
-        transfer(control_kind::assets_move);
+        if (!transfer(control_kind::assets_move))
+        {
+            status_ = "Move rejected";
+            return;
+        }
+
         status_.clear();
     }
+}
+
+/// @brief Verify that the requested content folder is reachable from the current selection.
+void asset_panel::open_folder(std::string_view destination)
+{
+
+    if (!destination.empty() && destination != folder_ &&
+        !content_in_folder(folder_, destination) &&
+        (!files_ || !std::ranges::any_of(files_->entries,
+                                         [destination](const auto& entry)
+                                         {
+                                             return entry.directory && entry.path == destination;
+                                         })))
+    {
+        status_ = "Content Browser folder is unavailable";
+        return;
+    }
+
+    folder_ = destination;
+    files_.reset();
+    selected_.reset();
+    content_page_ = 0;
+    status_.clear();
 }
 } // namespace atlas::editor

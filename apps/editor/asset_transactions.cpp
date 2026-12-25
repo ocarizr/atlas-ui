@@ -21,25 +21,30 @@ void retain(std::vector<assets::catalog>& history, const assets::catalog& snapsh
 } // namespace
 
 /// @brief Publication performs no allocation after the durable metadata replacement.
-void asset_repository::commit(assets::catalog_document draft)
+bool asset_repository::commit(assets::catalog_document draft)
 {
     if (generation_ == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("Asset publication generations exhausted");
+        return false;
     }
 
     draft.next_local = std::max(draft.next_local, watermark_);
-    auto candidate = assets::catalog::compile(std::move(draft), sinks_);
-    storage_->publish(candidate);
+    auto candidate = assets::try_compile(std::move(draft), sinks_);
+    if (!valid() || !candidate.has_value() || !storage_->publish(*candidate.value_if()))
+    {
+        return false;
+    }
+
     retain(undo_, current_);
-    current_ = std::move(candidate);
+    current_ = std::move(*candidate.value_if());
     watermark_ = current_.document().next_local;
     redo_.clear();
     ++generation_;
+    return true;
 }
 
 /// @brief Changed generations invalidate consumers once in deterministic catalog order.
-void asset_repository::invalidate(assets::catalog_document& draft, assets::asset_ref changed)
+bool asset_repository::invalidate(assets::catalog_document& draft, assets::asset_ref changed)
 {
     std::set<assets::asset_ref> affected{changed};
     bool added = true;
@@ -65,45 +70,56 @@ void asset_repository::invalidate(assets::catalog_document& draft, assets::asset
         {
             if (item.revision == std::numeric_limits<std::uint64_t>::max())
             {
-                throw std::overflow_error("Asset revisions exhausted");
+                return false;
             }
 
             ++item.revision;
             item.products.clear();
         }
     }
+
+    return true;
 }
 
 /// @brief Removing registration preserves source files for undo and requires no remaining users.
-void asset_repository::remove(assets::asset_ref asset)
+bool asset_repository::remove(assets::asset_ref asset)
 {
     if (!dependents(asset).empty())
     {
-        throw std::invalid_argument("Asset is still referenced");
+        return false;
     }
 
     auto draft = current_.document();
-    (void)record(draft, asset);
+    if (!record(draft, asset))
+    {
+        return false;
+    }
+
     std::erase_if(draft.records,
                   [&](const auto& item)
                   {
                       return item.reference == asset;
                   });
-    commit(std::move(draft));
+    return commit(std::move(draft));
 }
 
 /// @brief Importer settings advance the same generation contract as changed source bytes.
-void asset_repository::configure(assets::asset_ref asset, std::uint32_t settings_version)
+bool asset_repository::configure(assets::asset_ref asset, std::uint32_t settings_version)
 {
     if (settings_version == 0)
     {
-        throw std::invalid_argument("Importer settings version must be positive");
+        return false;
     }
 
     auto draft = current_.document();
-    record(draft, asset).settings_version = settings_version;
-    invalidate(draft, asset);
-    commit(std::move(draft));
+    auto* item = record(draft, asset);
+    if (!item || !invalidate(draft, asset))
+    {
+        return false;
+    }
+
+    item->settings_version = settings_version;
+    return commit(std::move(draft));
 }
 
 /// @brief Undo restores metadata with fresh revisions so old prepared consumers remain stale.
@@ -119,7 +135,7 @@ bool asset_repository::restore(bool forward,
 
     if (generation_ == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("Asset publication generations exhausted");
+        return false;
     }
 
     auto draft = from.back().document();
@@ -135,7 +151,7 @@ bool asset_repository::restore(bool forward,
 
         if (item.revision == std::numeric_limits<std::uint64_t>::max())
         {
-            throw std::overflow_error("Asset revisions exhausted");
+            return false;
         }
 
         ++item.revision;
@@ -150,15 +166,19 @@ bool asset_repository::restore(bool forward,
                                   &assets::asset_record::reference) == draft.records.end() &&
                 referenced(item.reference))
             {
-                throw std::invalid_argument("Catalog history would remove a referenced asset");
+                return false;
             }
         }
     }
 
-    auto candidate = assets::catalog::compile(std::move(draft), sinks_);
-    storage_->publish(candidate);
+    auto candidate = assets::try_compile(std::move(draft), sinks_);
+    if (!valid() || !candidate.has_value() || !storage_->publish(*candidate.value_if()))
+    {
+        return false;
+    }
+
     retain(to, current_);
-    current_ = std::move(candidate);
+    current_ = std::move(*candidate.value_if());
     from.pop_back();
     ++generation_;
     return true;

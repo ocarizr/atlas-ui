@@ -36,11 +36,11 @@ struct shader_input
     bool collect_constants = false; ///< Reflect scalar and vector declarations on request.
 };
 
-compiled_shader
+resource_result<compiled_shader>
 compile_pass_shader(shader_input input); ///< Compile memory only and validate resource ABI.
 /// @brief Apply the same family contract to reflection and pipeline creation.
-void validate_pixel_resources(const compiled_shader& shader, pixel_resource_policy policy);
-std::shared_ptr<gpu_pipeline> create_pass_pipeline(
+bool valid_pixel_resources(const compiled_shader& shader, pixel_resource_policy policy);
+pipeline_result create_pass_pipeline(
     native_device& context,
     const pipeline_description& description); ///< Build native state before publishing identity.
 
@@ -78,16 +78,25 @@ class native_passes final : public pass_backend
         resources->drain();
     } ///< Complete before command storage release.
 
-    std::shared_ptr<gpu_pipeline> create(const pipeline_description& description) override
+    pipeline_result create(const pipeline_description& description) override
     {
-        resources->context->ensure_healthy("create graphics pipeline");
+        if (resources->context->health().lost())
+        {
+            return pipeline_result::failure(resource_errc::device_lost);
+        }
+
         return create_pass_pipeline(*resources->context, description);
     } ///< Compile on the coordinator.
 
-    std::uint64_t
+    result<std::uint64_t, recording_errc>
     submit(std::span<const resolved_pass> passes, recording_executor* executor,
            recording_options options,
            const diagnostics::services& destinations) override; ///< Join before ordered execution.
+
+    bool frame_available() override
+    {
+        return pending.size() < limits.max_frames;
+    } ///< Never wait for the GPU just to admit another submission.
 
     recording_statistics last_recording() const override
     {
@@ -99,9 +108,11 @@ class native_passes final : public pass_backend
         return timings;
     } ///< Last completed measurements.
 
-    void collect() override;             ///< Reclaim only completed batches.
-    pass_frame begin(std::size_t count); ///< Reuse completed storage or admit exclusive contexts.
-    void record(pass_batch& batch, const resolved_pass& pass,
+    void collect(std::uint64_t completed) override; ///< Reclaim only completed batches.
+    recording_result
+    begin(pass_frame& frame,
+          std::size_t count); ///< Reuse completed storage or admit exclusive contexts.
+    bool record(pass_batch& batch, const resolved_pass& pass,
                 const recording_section& section); ///< Record one contiguous pass section.
     std::shared_ptr<native_resources> resources;   ///< Pins queue, PMR and SRV heap.
     pass_limits limits;                            ///< Fixed recording capacities.

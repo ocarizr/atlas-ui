@@ -3,6 +3,7 @@
  * @brief SDK-free shaping, logical measurement and monochrome glyph coverage.
  */
 #pragma once
+#include <atlas/result/result.hpp>
 #include <atlas/ui/layout_types.hpp>
 #include <string_view>
 #include <vector>
@@ -50,9 +51,35 @@ struct text_layout
     std::vector<glyph_placement> glyphs; ///< Native run order, with empty masks omitted.
 };
 
+/// @brief Stable reasons for rejecting a text request before publication.
+enum class text_errc : std::uint8_t
+{
+    request,      ///< Invalid text, dimensions or font options.
+    encoding,     ///< Invalid UTF-8 or failed conversion.
+    unavailable,  ///< Native shaping is unavailable.
+    backend,      ///< Native layout or rasterization failed.
+    glyph_limit,  ///< Orientation, count or coverage bound exceeded.
+    owner,        ///< Operation attempted from another thread.
+    localization, ///< Context rejected resolution or registration.
+    storage,      ///< Native capture allocation refused.
+    page_limit,   ///< Page or byte budget exhausted.
+    invalid_mask, ///< A bitmap or placement cannot be packed.
+    label_index   ///< Requested label lies outside the atlas.
+};
+
+/// @brief SDK-free diagnostics with the failed operation and native code when available.
+struct text_error
+{
+    text_errc code;          ///< Distinct portable reason for rejection.
+    const char* operation;   ///< Static operation name.
+    std::int32_t status = 0; ///< Native status or localization reason.
+};
+
+using shaped_text = result<text_layout, text_error>; ///< Only complete glyph layouts are published.
+
 /// @brief Report whether this build includes the native shaping backend.
 [[nodiscard]] bool available() noexcept;
 /// @brief Shape and rasterize one bounded label synchronously using the installed font collection.
-[[nodiscard]] text_layout shape(const text_request& request,
-                                const diagnostics::services& sinks = {});
+[[nodiscard]] shaped_text shape(const text_request& request,
+                                const diagnostics::services& sinks = {}) noexcept;
 } // namespace atlas::ui_text

@@ -75,16 +75,16 @@ TEST(graph_outcomes, preserves_real_failure_across_joins_and_replay)
                                 {
                                     ++forbidden;
                                 });
-    graph.precedes(second, blocked);
-    graph.precedes(first, blocked);
-    graph.precedes(cancelled, leaf);
-    graph.precedes(blocked, leaf);
+    EXPECT_TRUE(graph.precedes(second, blocked).has_value());
+    EXPECT_TRUE(graph.precedes(first, blocked).has_value());
+    EXPECT_TRUE(graph.precedes(cancelled, leaf).has_value());
+    EXPECT_TRUE(graph.precedes(blocked, leaf).has_value());
     const auto execution = pool.submit_graph(graph);
     pool.shutdown();
     EXPECT_EQ(execution.status(cancelled), job_status::cancelled);
     EXPECT_EQ(execution.status(first), job_status::failed);
     EXPECT_EQ(execution.status(leaf), job_status::skipped);
-    EXPECT_FALSE(execution.exception(first));
+    EXPECT_EQ(execution.failure_name(leaf), "first");
     EXPECT_EQ(forbidden.load(), 0);
     for (const auto& id : {first, blocked, leaf})
     {

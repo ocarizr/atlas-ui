@@ -125,8 +125,8 @@ TEST_F(command_diagnostics_test, rejects_diagnostic_reentrancy_without_partial_m
     output->observe = [&]
     {
         observed = true;
-        EXPECT_THROW(buffer.set({0, 1}, property::width, 3.f, 3), std::logic_error);
-        EXPECT_THROW(buffer.begin_frame(2), std::logic_error);
+        EXPECT_EQ(buffer.set({0, 1}, property::width, 3.f, 3).code, frame_errc::invalid_state);
+        EXPECT_EQ(buffer.begin_frame(2).code, frame_errc::invalid_state);
     };
     const auto batch = buffer.seal();
     output->observe = {};
@@ -149,10 +149,10 @@ TEST_F(command_diagnostics_test, tree_failure_logs_and_rejects_reentrant_mutatio
     output->observe = [&]
     {
         observed = true;
-        EXPECT_THROW(tree.create(), std::logic_error);
-        EXPECT_THROW(commands.set(root, property::width, 1.f, 1), std::logic_error);
+        EXPECT_EQ(tree.create(), element_handle{});
+        EXPECT_EQ(commands.set(root, property::width, 1.f, 1).code, frame_errc::invalid_state);
     };
-    EXPECT_THROW(tree.apply(batch), std::invalid_argument);
+    EXPECT_EQ(tree.apply(batch).code, frame_errc::invalid_request);
     output->observe = {};
     EXPECT_TRUE(observed);
     EXPECT_EQ(tree.size(), 1U);
@@ -179,23 +179,30 @@ TEST_F(command_diagnostics_test, frame_scopes_own_names_and_reject_logging_reent
     output->observe = [&]
     {
         observed = true;
-        EXPECT_THROW(executor.dispatch("reentrant",
-                                       []
-                                       {
-                                       }),
-                     std::logic_error);
-        EXPECT_THROW(executor.statistics(), std::logic_error);
+        EXPECT_EQ(executor
+                      .dispatch("reentrant",
+                                []
+                                {
+                                })
+                      .code,
+                  frame_errc::wrong_thread);
+        EXPECT_EQ(executor.statistics().status.code, frame_errc::wrong_thread);
     };
-    EXPECT_THROW(executor.dispatch("failed_dispatch",
-                                   []
-                                   {
-                                       throw std::domain_error("controlled");
-                                   }),
-                 std::domain_error);
+    EXPECT_EQ(executor
+                  .dispatch("failed_dispatch",
+                            []
+                            {
+                                return jobs::job_result::failure(
+                                    jobs::job_failure{jobs::job_errc::callback_failed});
+                            })
+                  .code,
+              frame_errc::callback_failed);
     output->observe = {};
     EXPECT_TRUE(observed);
     std::ostringstream trace;
     EXPECT_TRUE(capture->write_chrome_trace(trace));
+    EXPECT_EQ(trace.str().find("\"result\":\"failed\"") != std::string::npos,
+              diagnostics::instrumentation_enabled);
     EXPECT_EQ(trace.str().find("original_dispatch_name") != std::string::npos,
               diagnostics::instrumentation_enabled);
 }
@@ -212,13 +219,15 @@ TEST_F(command_diagnostics_test, layout_capture_and_failure_logging_keep_the_own
     output->observe = [&]
     {
         observed = true;
-        EXPECT_THROW(engine.statistics(), std::logic_error);
+        EXPECT_EQ(engine.statistics().status.code, frame_errc::wrong_thread);
     };
-    EXPECT_THROW(engine.calculate({}), std::invalid_argument);
+    EXPECT_EQ(engine.calculate({}).status().code, frame_errc::invalid_request);
     output->observe = {};
     EXPECT_TRUE(observed);
     std::ostringstream trace;
     EXPECT_TRUE(capture->write_chrome_trace(trace));
+    EXPECT_EQ(trace.str().find("\"result\":\"failed\"") != std::string::npos,
+              diagnostics::instrumentation_enabled);
     EXPECT_EQ(trace.str().find("ui.layout.measure") != std::string::npos,
               diagnostics::instrumentation_enabled);
     EXPECT_EQ(trace.str().find("ui.layout.arrange") != std::string::npos,
@@ -241,10 +250,10 @@ TEST_F(command_diagnostics_test, canvas_operations_trace_and_reject_diagnostic_r
     output->observe = [&]
     {
         observed = true;
-        EXPECT_THROW(tree.panel(root), std::logic_error);
+        EXPECT_FALSE(tree.try_panel(root));
     };
     slot.horizontal.pivot = -1;
-    EXPECT_THROW(tree.set_canvas_slot(child, slot), std::invalid_argument);
+    EXPECT_EQ(tree.set_canvas_slot(child, slot).code, frame_errc::invalid_request);
     output->observe = {};
     EXPECT_TRUE(observed);
     std::ostringstream trace;
@@ -269,9 +278,9 @@ TEST_F(command_diagnostics_test, stack_slot_scopes_and_failure_logging_remain_gu
     output->observe = [&]
     {
         observed = true;
-        EXPECT_THROW(tree.stack_slot_for(child), std::logic_error);
+        EXPECT_FALSE(tree.stack_slot_for(child));
     };
-    EXPECT_THROW(tree.set_stack_slot(child, {0, -1, 1}), std::invalid_argument);
+    EXPECT_EQ(tree.set_stack_slot(child, {0, -1, 1}).code, frame_errc::invalid_request);
     output->observe = {};
     EXPECT_TRUE(observed);
     std::ostringstream trace;
@@ -293,10 +302,10 @@ TEST_F(command_diagnostics_test, boundary_scopes_and_failure_logging_remain_guar
     output->observe = [&]
     {
         observed = true;
-        EXPECT_THROW(tree.boundaries(target), std::logic_error);
+        EXPECT_FALSE(tree.try_boundaries(target));
     };
-    EXPECT_THROW(tree.set_boundaries(source, {{}, boundary_relation{target}}),
-                 std::invalid_argument);
+    EXPECT_EQ(tree.set_boundaries(source, {{}, boundary_relation{target}}).code,
+              frame_errc::invalid_request);
     output->observe = {};
     EXPECT_TRUE(observed);
     std::ostringstream trace;
@@ -350,8 +359,11 @@ TEST_F(command_diagnostics_test, paint_profiles_order_clipping_tessellation_and_
     paint_engine paint{
         workers.dispatcher(), {4096, 1, 4, paint_execution::chunks}, {}, {log, capture}};
     EXPECT_EQ(paint.calculate(source, geometry).quads().size(), 8);
+    EXPECT_EQ(paint.calculate({}, geometry).status().code, frame_errc::invalid_request);
     std::ostringstream trace;
     EXPECT_TRUE(capture->write_chrome_trace(trace));
+    EXPECT_EQ(trace.str().find("\"result\":\"failed\"") != std::string::npos,
+              diagnostics::instrumentation_enabled);
     for (const auto* name : {"ui.paint.calculate", "ui.paint.order_clip", "ui.paint.tessellate",
                              "ui.paint.chunk", "ui.paint.join"})
     {

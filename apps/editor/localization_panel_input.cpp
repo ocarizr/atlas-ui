@@ -112,7 +112,7 @@ void localization_panel::begin_edit()
         "Translation text", value, 16384,
         [this, selection = selection_, form](std::string_view text)
         {
-            current()->document.edit({selection.locale, selection.key}, form, text);
+            return accept(current()->document.edit({selection.locale, selection.key}, form, text));
         },
         true);
 }
@@ -137,7 +137,11 @@ void localization_panel::apply_field()
 {
     if (field_)
     {
-        field_->apply(field_->text.value());
+        if (!field_->apply(field_->text.value()))
+        {
+            return;
+        }
+
         field_.reset();
         ensure_visible_ = true;
         focus_ = control_action{control_kind::localization, "edit"};

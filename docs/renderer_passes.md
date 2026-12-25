@@ -14,32 +14,53 @@ All renderer calls and final destruction belong to the device coordinator thread
 
 ```cpp
 using namespace atlas::renderer;
-resource_store resources{graphics};
-pass_renderer renderer{resources};
-const auto output = resources.create_texture({640, 360, texture_role::color_target});
+const auto storage = resource_store::try_create(graphics);
+if (!storage.has_value()) {
+    return false;
+}
+auto& resources = **storage.value_if();
+const auto coordinator = pass_renderer::try_create(resources);
+if (!coordinator.has_value()) {
+    return false;
+}
+auto& renderer = **coordinator.value_if();
+const auto output = resources.try_create_texture({640, 360, texture_role::color_target});
 const std::array<vertex, 3> triangle{{
     {{0, 0.7F, 0}, {1, 0, 0, 1}, {}},
     {{0.7F, -0.7F, 0}, {0, 1, 0, 1}, {}},
     {{-0.7F, -0.7F, 0}, {0, 0, 1, 1}, {}}}};
-const auto geometry = resources.create_buffer({sizeof(triangle)});
-resources.upload(geometry, std::as_bytes(std::span{triangle}));
+const auto geometry = resources.try_create_buffer({sizeof(triangle)});
+const auto pipeline = renderer.try_create_pipeline({});
+if (!output.has_value() || !geometry.has_value() || !pipeline.has_value()) {
+    return false;
+}
+const auto uploaded = resources.try_upload(*geometry.value_if(), std::as_bytes(std::span{triangle}));
+if (!uploaded.has_value()) {
+    return false;
+}
 
 draw_packet draw;
-draw.pipeline = renderer.create_pipeline({});
-draw.vertices = geometry;
+draw.pipeline = *pipeline.value_if();
+draw.vertices = *geometry.value_if();
 draw.vertex_count = 3;
 std::array<pass_description, 1> passes{};
 auto& pass = passes.front();
-pass.color.target = output;
+pass.color.target = *output.value_if();
 pass.draws.push_back(draw);
-const frame_plan frame{passes};
-const auto completion = renderer.submit(frame);
-surface.present(resources, output); // Surface extent must match the output.
+const auto frame = frame_plan::try_create(passes);
+if (!frame.has_value()) {
+    return false;
+}
+const auto completion = renderer.try_submit(*frame.value_if());
+if (!completion.has_value()) {
+    return false;
+}
+return surface.try_present(resources, *output.value_if()).has_value();
 ```
 
 Uploads and passes use the same ordered queue, so submission does not require a
-CPU wait between them. `completion` describes GPU execution, not job completion.
-Use `resources.wait(completion)` for an explicit diagnostic sync point. Normal
+CPU wait between them. Check the submission result before using the fence.
+Use `resources.try_wait(*completion.value_if())` for an explicit diagnostic sync point. Normal
 applications limit outstanding frames, collect completed work and wait only when
 reusing bounded frame slots. Editor and game use this same generic pass path.
 
@@ -113,7 +134,7 @@ Each level halves the previous dimensions, rounding down with a minimum of one.
 Pass the tightly packed bytes starting with mip zero, with no row padding or
 gaps between levels. One upload stages and publishes the entire chain through a
 single fence. The SRV exposes all levels. Attachments have one level.
-`resource_store::readback(texture, mip)` returns the tight stored bytes of one level.
+`resource_store::try_readback(texture, mip)` returns the tight stored bytes of one level.
 The renderer accepts caller-prepared mips. Content preparation owns downsampling,
 alpha-aware filtering and padding around atlas regions. Whole-chain replacement
 uses the same ordered upload API.
@@ -143,7 +164,7 @@ Glyph shaping, atlas packing and material asset authoring belong above this API.
 - Reuse an existing `frame_plan` for unchanged content; copying it shares immutable
   storage without allocating. Reconstruct it when descriptions change. The span
   returned by `passes()` is borrowed and requires a surviving owner of that snapshot.
-- Both `submit` overloads pin the snapshot and use the same complete validation
+- Both `try_submit` overloads pin the snapshot and use the same complete validation
   and borrowed-parameter resolution. Supplying an executor changes recording policy,
   not ownership or validation. There is no separate fast/legacy submission API.
 - Validation resolves the entire snapshot and simulates resource states and
@@ -166,7 +187,7 @@ draw, attachment and presentation copy. A pass renderer retains the store state
 even after its facade is destroyed, and drains before releasing native state.
 
 `pass_limits` bounds pipelines, passes and draws per frame, and outstanding command
-batches. Capacity includes retired objects. Admission failure throws without
+batches. Capacity includes retired objects. Admission returns a checked failure without
 blocking or submitting a partial frame. Each command allocator/list and its RTV/DSV
 heaps are exclusively owned and reused only after completion. Metadata capacity is
 reserved before execution, so retention does not allocate after queue submission.

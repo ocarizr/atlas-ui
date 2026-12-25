@@ -4,7 +4,9 @@
  */
 #pragma once
 #include <atlas/localization/catalog.hpp>
+#include <memory>
 #include <stop_token>
+#include <type_traits>
 
 namespace atlas::localization
 {
@@ -30,6 +32,13 @@ struct resolved_text
     std::uint64_t revision = 0; ///< Published context generation.
 };
 
+/// @brief Successful publication buffer requests, excluding returned strings and subscriber code.
+struct publication_statistics
+{
+    std::uint64_t calls = 0;           ///< Translation index and observer batch allocations.
+    std::uint64_t requested_bytes = 0; ///< Requested payload bytes before allocator overhead.
+};
+
 /// @brief Move-only cancellation token; destruction never invokes user code.
 class subscription
 {
@@ -48,30 +57,62 @@ class subscription
 };
 
 /// @brief One owner thread selects a language and publishes a validated replacement table.
-class context
+class context final
 {
   public:
-    explicit context(
-        definition source, plural_selector selector = select_plural,
-        diagnostics::services sinks = {}); ///< Validate before publishing revision one.
-    ~context();                            ///< Disable registrations without calling subscribers.
-    context(const context&) = delete;      ///< No process-global mutable locale state.
+    using created =
+        catalog_result<std::unique_ptr<context>>; ///< Own a complete initial publication.
+
+    /// @brief Admit only nonthrowing cardinal selectors before publishing revision one.
+    template <class Rule = decltype(&select_plural)>
+        requires std::is_nothrow_invocable_r_v<plural_result, Rule&, std::string_view, double>
+    static created create(definition source, Rule selector = select_plural,
+                          const diagnostics::services& sinks = {}) noexcept
+    {
+        return start(std::move(source), std::move(selector), sinks);
+    }
+
+    ~context();                       ///< Disable registrations without calling subscribers.
+    context(const context&) = delete; ///< No process-global mutable locale state.
     context& operator=(const context&) = delete; ///< Use separate editor and preview contexts.
-    [[nodiscard]] message_key
-    key(std::string_view name) const; ///< Resolve once; unknown keys fail.
-    [[nodiscard]] resolved_text
-    resolve(message_key key,
-            std::optional<double> count = {}) const; ///< Plurals require an explicit finite count.
-    [[nodiscard]] std::string
-    selected_language() const;                    ///< Requested tag, not fallback provenance.
-    [[nodiscard]] std::uint64_t revision() const; ///< No-op selection does not increment it.
-    void select(std::string_view language); ///< Publish on the owner at a caller's frame boundary.
-    void reload(definition source,
-                const std::stop_token& stop = {}); ///< Same key schema; atomic failure.
+    [[nodiscard]] catalog_result<message_key>
+    key(std::string_view name) const noexcept; ///< Resolve once; unknown keys fail.
+    [[nodiscard]] catalog_result<resolved_text> resolve(message_key key,
+                                                        std::optional<double> count = {})
+        const noexcept; ///< Plurals require an explicit finite count.
+    [[nodiscard]] catalog_result<std::string>
+    selected_language() const noexcept; ///< Requested tag, not fallback provenance.
+    [[nodiscard]] catalog_result<std::uint64_t>
+    revision() const noexcept; ///< No-op selection does not increment it.
+    /// @brief Sample the cumulative buffer census on the creating thread.
+    [[nodiscard]] catalog_result<publication_statistics> publication_stats() const noexcept;
+    validation_result select(
+        std::string_view language) noexcept; ///< Publish on the owner at a caller's frame boundary.
+    validation_result
+    reload(definition source,
+           const std::stop_token& stop = {}) noexcept; ///< Same key schema; atomic failure.
+
     /// @brief Subscribe to revisions; callbacks may resolve text but cannot mutate this context.
-    [[nodiscard]] subscription observe(std::function<void(std::uint64_t)> callback);
+    /// Return false to report a failed observer without rolling back the publication.
+    template <class Callback>
+        requires std::is_nothrow_invocable_r_v<bool, Callback&, std::uint64_t>
+    catalog_result<subscription> observe(Callback callback) noexcept
+    {
+        return subscribe(std::move(callback));
+    }
 
   private:
+    explicit context(std::shared_ptr<detail::context_state> state) noexcept
+        : state_(std::move(state))
+    {
+    } ///< Only constructed after admission.
+
+    static created start(definition source, plural_selector selector,
+                         const diagnostics::services&
+                             sinks) noexcept; ///< Erase selector after checking its signature.
+    catalog_result<subscription>
+    subscribe(std::function<bool(std::uint64_t)>
+                  callback) noexcept; ///< Bind a validated callback to its cancellation token.
     std::shared_ptr<detail::context_state> state_; ///< Private validated tables and owner guards.
 };
 } // namespace atlas::localization

@@ -1,5 +1,7 @@
+atlas_exception_free_directory()
+find_package(yaml CONFIG REQUIRED)
 add_library(atlas_application STATIC src/entry_point.cpp src/project_descriptor.cpp src/project_path.cpp
-    src/bundle_settings.cpp src/bundle_credentials.cpp src/runtime_literal.cpp)
+    src/settings_yaml.cpp src/package_launch.cpp src/bundle_settings.cpp src/bundle_credentials.cpp src/runtime_literal.cpp)
 add_library(atlas::application ALIAS atlas_application)
 target_include_directories(atlas_application PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
@@ -15,7 +17,7 @@ else()
     endif()
 endif()
 target_link_libraries(atlas_application PUBLIC atlas::asset_crypto atlas::asset_catalog
-    PRIVATE atlas::memory atlas::jobs_diagnostics atlas::protocol atlas::streaming yaml-cpp::yaml-cpp)
+    PRIVATE atlas::memory atlas::jobs_diagnostics atlas::protocol atlas::streaming yaml)
 atlas_configure_target(atlas_application)
 
 atlas_export_library(atlas_application application application)

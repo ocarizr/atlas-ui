@@ -25,14 +25,14 @@ class binding_fixture : public ::testing::Test
 TEST_F(binding_fixture, RejectsUnknownFieldsTypesDuplicatePropertiesAndDirections)
 {
     const auto target = tree.create();
-    EXPECT_THROW(bindings.bind(target, {"missing", ui::property::opacity}), std::invalid_argument);
-    EXPECT_THROW(bindings.bind(target, {"text", ui::property::width}), std::invalid_argument);
+    EXPECT_EQ(bindings.bind(target, {"missing", ui::property::opacity}).sequence, 0U);
+    EXPECT_EQ(bindings.bind(target, {"text", ui::property::width}).sequence, 0U);
     const auto token = bindings.bind(target, {"opacity", ui::property::opacity});
-    EXPECT_THROW(bindings.bind(target, {"opacity", ui::property::opacity}), std::invalid_argument);
-    EXPECT_THROW(bindings.write_back(token, 0.1F), std::invalid_argument);
+    EXPECT_EQ(bindings.bind(target, {"opacity", ui::property::opacity}).sequence, 0U);
+    EXPECT_FALSE(bindings.write_back(token, 0.1F));
     bindings.unbind(token);
-    EXPECT_NO_THROW(bindings.unbind(token));
-    EXPECT_THROW(bindings.write_back(token, 0.1F), std::invalid_argument);
+    EXPECT_TRUE(bindings.unbind(token));
+    EXPECT_FALSE(bindings.write_back(token, 0.1F));
 }
 
 /// @brief A later invalid source value cannot leave earlier dirty UI commands partially admitted.
@@ -46,7 +46,7 @@ TEST_F(binding_fixture, PreflightsAllDirtyValuesBeforePublishingAnyCommands)
     model->set(model->description().field("opacity"), 2.0);
     model->flush();
     tree.commands().begin_frame(1);
-    EXPECT_THROW(bindings.publish(), std::invalid_argument);
+    EXPECT_FALSE(bindings.publish());
     EXPECT_EQ(tree.commands().pending(), 0);
     model->set(model->description().field("opacity"), 0.25);
     model->flush();
@@ -108,8 +108,8 @@ TEST_F(binding_fixture, ReverseConversionsRejectLossAndPreserveTheSource)
     const auto target = tree.create();
     const auto token = bindings.bind(target, {"width", ui::property::width, binding_mode::two_way});
     model->begin_frame(1);
-    EXPECT_THROW(bindings.write_back(token, 1.5F), std::invalid_argument);
-    EXPECT_THROW(bindings.write_back(token, std::monostate{}), std::invalid_argument);
+    EXPECT_FALSE(bindings.write_back(token, 1.5F));
+    EXPECT_FALSE(bindings.write_back(token, std::monostate{}));
     EXPECT_EQ(model->inspect().commands, 0);
     EXPECT_EQ(model->integer(model->description().field("width")), 20);
 }
@@ -134,7 +134,7 @@ TEST_F(binding_fixture, RejectsWorkerPublication)
     auto task = std::async(std::launch::async,
                            [&]
                            {
-                               EXPECT_THROW(bindings.publish(), std::logic_error);
+                               EXPECT_FALSE(bindings.publish());
                            });
     task.get();
 }
@@ -147,6 +147,6 @@ TEST(ui_bindings, RejectsIntegerPrecisionLossAtBindingSetup)
     ui::element_tree tree;
     binding_session bindings{tree, model, 41};
     const auto target = tree.create();
-    EXPECT_THROW(bindings.bind(target, {"width", ui::property::width}), std::invalid_argument);
+    EXPECT_EQ(bindings.bind(target, {"width", ui::property::width}).sequence, 0U);
 }
 } // namespace atlas::ui_mvvm::tests

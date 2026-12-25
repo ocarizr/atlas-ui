@@ -19,15 +19,21 @@ struct file_version
 };
 
 /// @brief Copy the requested interval from the very bytes used to validate the generation.
-file_version scan(const std::filesystem::path& path, std::uint64_t offset,
-                  std::span<std::uint8_t> output, std::stop_token cancellation,
-                  read_errc* failure = nullptr)
+std::optional<file_version> scan(const std::filesystem::path& path, std::uint64_t offset,
+                                 std::span<std::uint8_t> output, std::stop_token cancellation,
+                                 read_errc* failure = nullptr)
 {
-    file_version version{std::filesystem::last_write_time(path)};
+    std::error_code error;
+    file_version version{std::filesystem::last_write_time(path, error)};
+    if (error)
+    {
+        return std::nullopt;
+    }
+
     std::ifstream file{path, std::ios::binary};
     if (!file)
     {
-        throw std::runtime_error("Cannot open versioned asset source");
+        return std::nullopt;
     }
 
     std::array<std::uint8_t, 16384> block;
@@ -35,7 +41,12 @@ file_version scan(const std::filesystem::path& path, std::uint64_t offset,
     {
         if (cancellation.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            if (failure)
+            {
+                *failure = read_errc::cancelled;
+            }
+
+            return std::nullopt;
         }
 
         file.read(reinterpret_cast<char*>(block.data()), block.size());
@@ -57,7 +68,7 @@ file_version scan(const std::filesystem::path& path, std::uint64_t offset,
         version.extent = end;
         if (file.bad() || (file.fail() && !file.eof()))
         {
-            throw std::runtime_error("Cannot read versioned asset source");
+            return std::nullopt;
         }
 
         if (file.eof())
@@ -66,14 +77,14 @@ file_version scan(const std::filesystem::path& path, std::uint64_t offset,
         }
     }
 
-    if (version.modified != std::filesystem::last_write_time(path))
+    if (version.modified != std::filesystem::last_write_time(path, error) || error)
     {
         if (failure)
         {
             *failure = read_errc::source_changed;
         }
 
-        throw source_changed{};
+        return std::nullopt;
     }
 
     return version;
@@ -90,24 +101,27 @@ struct file_snapshot::impl
 /// @brief Register the source before handing the prepared mount to consumers.
 file_snapshot::file_snapshot(const std::filesystem::path& path)
 {
-    const auto absolute = std::filesystem::absolute(path);
-    if (!std::filesystem::is_regular_file(absolute))
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(path, error);
+    if (error || !std::filesystem::is_regular_file(absolute, error))
     {
-        throw std::invalid_argument("Expected a regular file for an asset snapshot");
+        return;
     }
 
     const auto version = scan(absolute, 0, {}, {});
-    state_ = std::make_shared<const impl>(absolute, version);
-    size_ = version.extent;
+    if (!version)
+    {
+        return;
+    }
+
+    state_ = std::make_shared<const impl>(absolute, *version);
+    size_ = version->extent;
 }
 
 /// @brief Recheck the live input before installing a worker's prepared result.
-void file_snapshot::validate() const
+bool file_snapshot::validate() const
 {
-    if (scan(state_->path, 0, {}, {}) != state_->version)
-    {
-        throw source_changed{};
-    }
+    return valid() && scan(state_->path, 0, {}, {}) == state_->version;
 }
 
 /// @brief Release the private buffer if cancellation, I/O or version validation fails.
@@ -116,15 +130,32 @@ detail::snapshot_access::read(const file_snapshot& snapshot, const read_request&
                               const std::shared_ptr<buffer_reservation>& reservation,
                               std::stop_token cancellation, read_errc& code)
 {
-    validate_range(snapshot.size(), request, code);
-    code = read_errc::out_of_memory;
-    auto output = allocate_buffer(reservation, request.size);
-    code = read_errc::io_error;
-    if (scan(snapshot.state_->path, request.offset, *output, cancellation, &code) !=
-        snapshot.state_->version)
+    if (!snapshot.valid())
     {
-        code = read_errc::source_changed;
-        throw source_changed{};
+        return read_failure{read_errc::io_error};
+    }
+
+    if (!valid_range(snapshot.size(), request))
+    {
+        return read_failure{read_errc::out_of_range};
+    }
+
+    auto output = allocate_buffer(reservation, request.size);
+    if (!output)
+    {
+        return read_failure{read_errc::out_of_memory};
+    }
+
+    code = read_errc::io_error;
+    const auto version = scan(snapshot.state_->path, request.offset, *output, cancellation, &code);
+    if (!version)
+    {
+        return read_failure{code};
+    }
+
+    if (*version != snapshot.state_->version)
+    {
+        return read_failure{read_errc::source_changed};
     }
 
     return output;

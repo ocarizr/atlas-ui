@@ -8,8 +8,8 @@ namespace atlas::ui::tests
 TEST_F(tree_test, rejects_cycles_without_mutation)
 {
     EXPECT_EQ(tree.parent(child), root);
-    EXPECT_THROW(tree.reparent(root, child), std::invalid_argument);
-    EXPECT_THROW(tree.reparent(root, root), std::invalid_argument);
+    EXPECT_EQ(tree.reparent(root, child).code, frame_errc::invalid_request);
+    EXPECT_EQ(tree.reparent(root, root).code, frame_errc::invalid_request);
     EXPECT_EQ(tree.parent(root), element_handle{});
     EXPECT_EQ(tree.parent(child), root);
     EXPECT_FALSE(tree.dirty(root).layout);
@@ -47,9 +47,9 @@ TEST_F(tree_test, subtree_removal_never_resurrects_a_stale_handle)
     EXPECT_NE(replacement, child);
     EXPECT_FALSE(tree.contains(child));
     EXPECT_FALSE(tree.contains(leaf));
-    EXPECT_THROW(tree.remove(child), std::invalid_argument);
-    EXPECT_THROW(tree.create(child), std::invalid_argument);
-    EXPECT_THROW(tree.reparent(replacement, leaf), std::invalid_argument);
+    EXPECT_EQ(tree.remove(child).code, frame_errc::invalid_request);
+    EXPECT_EQ(tree.create(child), element_handle{});
+    EXPECT_EQ(tree.reparent(replacement, leaf).code, frame_errc::invalid_request);
 }
 
 /// @brief Session identity distinguishes equal local slot/generation values.
@@ -61,8 +61,8 @@ TEST_F(tree_test, foreign_handles_are_rejected_before_topology_changes)
     EXPECT_EQ(target.generation, root.generation);
     EXPECT_NE(target.session, root.session);
     EXPECT_FALSE(tree.contains(target));
-    EXPECT_THROW(tree.create(target), std::invalid_argument);
-    EXPECT_THROW(tree.reparent(child, target), std::invalid_argument);
+    EXPECT_EQ(tree.create(target), element_handle{});
+    EXPECT_EQ(tree.reparent(child, target).code, frame_errc::invalid_request);
     EXPECT_EQ(tree.parent(child), root);
 }
 
@@ -72,13 +72,13 @@ TEST(element_tree_limits, capacity_is_explicit_and_reusable)
     element_tree tree{{2}};
     const auto first = tree.create();
     const auto second = tree.create(first);
-    EXPECT_THROW(tree.create(), std::overflow_error);
+    EXPECT_EQ(tree.create(), element_handle{});
     EXPECT_EQ(tree.size(), 2U);
     tree.remove(first);
     EXPECT_EQ(tree.size(), 0U);
     EXPECT_FALSE(tree.contains(second));
     EXPECT_TRUE(tree.contains(tree.create()));
-    EXPECT_THROW((element_tree{{0}}), std::invalid_argument);
+    EXPECT_EQ((element_tree{{0}}).initialization().code, frame_errc::invalid_request);
 }
 
 /// @brief Insertion and removal preserve both ends of sibling lists and allow detaching roots.
@@ -123,10 +123,10 @@ TEST_F(tree_test, foreign_access_is_rejected_without_state_changes)
     auto result = std::async(std::launch::async,
                              [this]
                              {
-                                 EXPECT_THROW(tree.create(), std::logic_error);
-                                 EXPECT_THROW(tree.contains(root), std::logic_error);
-                                 EXPECT_THROW(tree.requested(root), std::logic_error);
-                                 EXPECT_THROW(tree.commands(), std::logic_error);
+                                 EXPECT_EQ(tree.create(), element_handle{});
+                                 EXPECT_FALSE(tree.contains(root));
+                                 EXPECT_FALSE(tree.try_requested(root));
+                                 EXPECT_FALSE(tree.try_commands());
                              });
     result.get();
     EXPECT_EQ(tree.size(), 3U);
@@ -136,12 +136,12 @@ TEST_F(tree_test, foreign_access_is_rejected_without_state_changes)
 /// @brief Invalid reads and acknowledgment cannot silently accept an empty identity.
 TEST_F(tree_test, invalid_observations_fail_explicitly)
 {
-    EXPECT_THROW(tree.parent({}), std::invalid_argument);
-    EXPECT_THROW(tree.first_child({}), std::invalid_argument);
-    EXPECT_THROW(tree.next_sibling({}), std::invalid_argument);
-    EXPECT_THROW(tree.requested({}), std::invalid_argument);
-    EXPECT_THROW(tree.dirty({}), std::invalid_argument);
-    EXPECT_THROW(tree.acknowledge({}), std::invalid_argument);
-    EXPECT_THROW((element_tree{{65537}}), std::invalid_argument);
+    EXPECT_EQ(tree.parent({}), element_handle{});
+    EXPECT_EQ(tree.first_child({}), element_handle{});
+    EXPECT_EQ(tree.next_sibling({}), element_handle{});
+    EXPECT_FALSE(tree.try_requested({}));
+    EXPECT_FALSE(tree.try_dirty({}));
+    EXPECT_EQ(tree.acknowledge({}).code, frame_errc::invalid_request);
+    EXPECT_EQ((element_tree{{65537}}).initialization().code, frame_errc::invalid_request);
 }
 } // namespace atlas::ui::tests

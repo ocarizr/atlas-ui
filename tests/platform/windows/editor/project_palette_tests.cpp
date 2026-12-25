@@ -27,15 +27,20 @@ TEST_F(native_project_palette_test, SavesEditsReopensAndRestoresTheSelectedProje
     auto services = make_project_palette_services(*repository, root, workers, {},
                                                   [&](auto value, const auto& persist)
                                                   {
-                                                      persist();
+                                                      if (!persist())
+                                                      {
+                                                          return false;
+                                                      }
+
                                                       selected = std::move(value);
+                                                      return true;
                                                   });
     palette_authoring editor{services};
     editor.create();
     auto value = editor.definition();
     value.contract = "game.palette";
     value.colors.push_back({"primary", {1, 0, 0, 1}});
-    editor.replace(value);
+    ASSERT_TRUE(editor.replace(value));
     editor.save("custom");
     const auto ref = editor.reference();
     if (!ref)
@@ -47,11 +52,15 @@ TEST_F(native_project_palette_test, SavesEditsReopensAndRestoresTheSelectedProje
     EXPECT_FALSE(selected);
     EXPECT_FALSE(document_exists(root / "editor-preview.yaml"));
     editor.use();
-    ASSERT_TRUE(selected);
+    if (!selected)
+    {
+        FAIL() << "Expected selected";
+    }
+
     EXPECT_EQ(selected->definition().contract, "game.palette");
     const auto first = repository->snapshot().document().records.front().source;
     value.colors.back().value = {0, 1, 0, 1};
-    editor.replace(value);
+    ASSERT_TRUE(editor.replace(value));
     editor.save("custom");
     EXPECT_EQ(editor.reference(), ref);
     EXPECT_TRUE(document_exists(root / first.root / first.path));
@@ -60,7 +69,7 @@ TEST_F(native_project_palette_test, SavesEditsReopensAndRestoresTheSelectedProje
     auto reopened = open_asset_repository(root, workers, {});
     const auto restored = restore_project_palette(*reopened, root, workers, {});
     EXPECT_EQ(restored->definition().contract, "game.palette");
-    EXPECT_EQ(restored->color(restored->find("primary")), (ui::rgba{0, 1, 0, 1}));
+    EXPECT_EQ(*restored->try_color(*restored->try_find("primary")), (ui::rgba{0, 1, 0, 1}));
     EXPECT_EQ(reopened->snapshot().document().records.front().reference, *ref);
 }
 
@@ -73,12 +82,12 @@ TEST_F(native_project_palette_test, FailedActivationDoesNotPersistSelection)
     auto services = make_project_palette_services(*repository, root, workers, {},
                                                   [](const auto&, const auto&)
                                                   {
-                                                      throw std::runtime_error("preview rejected");
+                                                      return false;
                                                   });
     palette_authoring editor{std::move(services)};
     editor.create();
     editor.save("custom");
-    EXPECT_THROW(editor.use(), std::runtime_error);
+    EXPECT_FALSE(editor.use());
     EXPECT_FALSE(document_exists(root / "editor-preview.yaml"));
     EXPECT_EQ(chrome.context()->snapshot(), colors);
     write_editor_source(root / "editor-preview.yaml", "version: 1\nversion: 1\n");
@@ -114,7 +123,7 @@ TEST_F(native_project_palette_test,
                                                 });
         if (found == snapshot->nodes().end())
         {
-            throw std::runtime_error("Missing palette inspector command: " + std::string{label});
+            FAIL() << "Missing palette inspector command: " << label;
         }
 
         EXPECT_TRUE(channel->request({found->id, accessibility::action::invoke}));

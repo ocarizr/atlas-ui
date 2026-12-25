@@ -11,5 +11,5 @@ namespace atlas::jobs::workloads
 /// separately from timing. A separate bounded runtime checks admission-record release.
 /// @param output XML destination; stream failures follow its configured exception policy.
 /// @param smoke Select 12 cases with two samples per strategy instead of 68 cases with 100 samples.
-void write_range_study(std::ostream& output, bool smoke);
+[[nodiscard]] bool write_range_study(std::ostream& output, bool smoke);
 } // namespace atlas::jobs::workloads

@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <threads.h>
 
 namespace atlas::render_host::detail
 {
@@ -18,17 +19,16 @@ class coordinator::impl
     {
     }
 
-    void check_owner() const
+    bool owns_loop() const noexcept
     {
-        if (owner != std::this_thread::get_id())
-        {
-            throw std::logic_error("render loop requires its main owner");
-        }
+        return owner == std::this_thread::get_id();
     } ///< Reject lifecycle/admission from render workers.
 
     void
     run(transport& frames) noexcept; ///< Contain failures and publish completion after cleanup.
-    bool invoke(transport& frames, loop_phase phase); ///< Isolate each worker phase.
+    /// @brief Never replace a published failure with a later teardown issue.
+    void fail(loop_phase phase, loop_errc code, std::uint64_t id = 0) noexcept;
+    void consume(transport& frames) noexcept; ///< Isolate each worker phase.
     loop_options options;               ///< Validated immutable capacities and diagnostic deadline.
     diagnostics::services destinations; ///< Retained thread-safe optional diagnostics endpoints.
     const std::thread::id owner =
@@ -42,8 +42,10 @@ class coordinator::impl
     loop_statistics counts;        ///< Protected observational counters.
     bool stopping = false;         ///< Admission closed, accepted frames still drain.
     loop_error error;              ///< Worker writes before publishing done.
-    std::exception_ptr failure;    ///< Original exception retained for the legacy join.
+    transport* source = nullptr;   ///< Borrowed until joined teardown.
+    bool started = false;          ///< Only the owner joins the worker.
+    bool overdue = false;          ///< Owner-observed diagnostic deadline.
     std::atomic<bool> done{false}; ///< Release publication after handler destruction.
-    std::jthread thread;           ///< Destroyed/joined before shared execution state.
+    thrd_t thread{};               ///< Destroyed/joined before shared execution state.
 };
 } // namespace atlas::render_host::detail

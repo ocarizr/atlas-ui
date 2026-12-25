@@ -46,7 +46,7 @@ TEST_P(range_task_tests, disjoint_chunks_visit_each_element_once_and_use_a_small
                                                         ++value;
                                                     }
                                                 });
-    job.wait();
+    EXPECT_TRUE(job.wait_result().has_value());
     EXPECT_EQ(values, std::vector<int>(parameters.size, 1));
     const auto chunks =
         parameters.size <= parameters.grain ? 0U : 1 + (parameters.size - 1) / parameters.grain;
@@ -78,28 +78,26 @@ TEST_F(job_system_fixture, range_failures_drain_sibling_chunks_and_name_the_fail
 {
     std::vector<int> values(64);
     std::iota(values.begin(), values.end(), 0);
-    auto job = system.dispatcher().parallel_for("map", std::span{values}, 8,
-                                                [](job_context&, std::span<int> chunk)
-                                                {
-                                                    if (chunk.front() == 0)
-                                                    {
-                                                        throw std::runtime_error{"chunk failure"};
-                                                    }
+    auto job = system.dispatcher().parallel_for(
+        "map", std::span{values}, 8,
+        [](job_context&, std::span<int> chunk) noexcept
+        {
+            if (chunk.front() == 0)
+            {
+                return job_result::failure(job_failure{job_errc::callback_failed, 1});
+            }
 
-                                                    for (auto& value : chunk)
-                                                    {
-                                                        ++value;
-                                                    }
-                                                });
-    try
-    {
-        job.wait();
-        FAIL();
-    }
-    catch (const job_error& error)
-    {
-        EXPECT_EQ(error.job_name(), "map [0]");
-    }
+            for (auto& value : chunk)
+            {
+                ++value;
+            }
+
+            return job_result::success();
+        });
+    const auto failure = job.wait_result();
+    ASSERT_NE(failure.error_if(), nullptr);
+    EXPECT_EQ(failure.error_if()->code, job_errc::callback_failed);
+    EXPECT_EQ(job.failure_name(), "map [0]");
 
     for (std::size_t index = 0; index < values.size(); ++index)
     {
@@ -124,46 +122,39 @@ TEST_P(range_owner_tests, child_ranges_keep_the_parent_owned_buffer_alive_until_
         std::vector<int> values;
         /// @brief Scenario-owned result used to observe behavior and cleanup without sharing
         /// mutable state between tests.
-        std::shared_ptr<std::promise<std::vector<int>>> result;
+        std::shared_ptr<std::vector<int>> result;
         /// @brief Explicit assignment selected independently for each ownership scenario.
         range_execution execution;
 
         /// @brief Release owned values resources and complete its scoped cleanup.
         ~owned_values()
         {
-            try
-            {
-                result->set_value(std::move(values));
-            }
-            catch (...)
-            {
-                std::terminate();
-            }
+            result->swap(values);
         }
     };
 
-    auto result = std::make_shared<std::promise<std::vector<int>>>();
-    auto observed = result->get_future();
+    auto result = std::make_shared<std::vector<int>>();
     auto data = std::make_unique<owned_values>();
     data->values.resize(257);
     data->result = result;
     data->execution = GetParam();
-    system.dispatcher()
-        .run("owner", std::move(data),
-             [](job_context& context, auto& owned)
-             {
-                 context.parallel_for("children", std::span{owned->values},
-                                      range_policy{16, owned->execution},
-                                      [](job_context&, std::span<int> chunk)
-                                      {
-                                          for (auto& value : chunk)
-                                          {
-                                              ++value;
-                                          }
-                                      });
-             })
-        .wait();
-    EXPECT_EQ(observed.get(), std::vector<int>(257, 1));
+    EXPECT_TRUE(system.dispatcher()
+                    .run("owner", std::move(data),
+                         [](job_context& context, auto& owned)
+                         {
+                             context.parallel_for("children", std::span{owned->values},
+                                                  range_policy{16, owned->execution},
+                                                  [](job_context&, std::span<int> chunk)
+                                                  {
+                                                      for (auto& value : chunk)
+                                                      {
+                                                          ++value;
+                                                      }
+                                                  });
+                         })
+                    .wait_result()
+                    .has_value());
+    EXPECT_EQ(*result, std::vector<int>(257, 1));
 }
 
 INSTANTIATE_TEST_SUITE_P(assignments, range_owner_tests,

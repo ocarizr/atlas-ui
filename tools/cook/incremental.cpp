@@ -2,9 +2,7 @@
 #include "incremental.hpp"
 #include <algorithm>
 #include <array>
-#include <new>
 #include <openssl/evp.h>
-#include <stdexcept>
 
 namespace atlas::content_tools
 {
@@ -26,7 +24,7 @@ std::string sha256(std::span<const std::byte> bytes)
                      &length) != 1 ||
         length != digest.size())
     {
-        throw std::runtime_error("Cannot hash incremental cook data");
+        return {};
     }
 
     std::string result;
@@ -52,15 +50,37 @@ std::string input_key(const assets::asset_record& record, const streaming::stora
                       const std::vector<assets::asset_record>& records,
                       const std::vector<std::string>& keys)
 {
-    const auto id = assets::format_id(record.reference.id);
-    const auto& memory = std::get<streaming::memory_asset>(captured.sources.at(id));
+    const auto id = assets::try_format_id(record.reference.id);
+    const auto type = assets::try_format_type(record.reference.type);
+    if (!id.has_value() || !type.has_value())
+    {
+        return {};
+    }
+
+    const auto source = captured.sources.find(*id.value_if());
+    if (source == captured.sources.end())
+    {
+        return {};
+    }
+
+    const auto* memory = std::get_if<streaming::memory_asset>(&source->second);
+    if (!memory || !memory->bytes)
+    {
+        return {};
+    }
+
+    const auto digest = sha256(std::as_bytes(std::span{*memory->bytes}));
+    if (digest.empty())
+    {
+        return {};
+    }
+
     std::string fields = ATLAS_COOK_BUILD_KEY "\n";
-    fields += id + "\n";
-    fields.append(assets::format_type(record.reference.type));
+    fields += *id.value_if() + "\n";
+    fields.append(*type.value_if());
     fields += "\n" + std::to_string(record.revision) + "\n" + record.importer + "\n" +
               std::to_string(record.importer_version) + "\n" +
-              std::to_string(record.settings_version) + "\n" +
-              sha256(std::as_bytes(std::span{*memory.bytes})) + "\n";
+              std::to_string(record.settings_version) + "\n" + digest + "\n";
     for (const auto& dependency : record.dependencies)
     {
         fields += "dependency " + keys[index_of(records, dependency)] + "\n";
@@ -68,8 +88,15 @@ std::string input_key(const assets::asset_record& record, const streaming::stora
 
     for (const auto& product : record.products)
     {
-        fields += "product " + product.role + " " + assets::format_id(product.target.id) + " ";
-        fields.append(assets::format_type(product.target.type));
+        const auto product_id = assets::try_format_id(product.target.id);
+        const auto product_type = assets::try_format_type(product.target.type);
+        if (!product_id.has_value() || !product_type.has_value())
+        {
+            return {};
+        }
+
+        fields += "product " + product.role + " " + *product_id.value_if() + " ";
+        fields.append(*product_type.value_if());
         fields += '\n';
     }
 
@@ -105,6 +132,11 @@ std::vector<std::string> input_keys(const std::vector<assets::asset_record>& rec
     {
         const auto index = ready[cursor];
         keys[index] = input_key(records[index], captured, records, keys);
+        if (keys[index].empty())
+        {
+            return {};
+        }
+
         for (const auto dependent : dependents[index])
         {
             if (--pending[dependent] == 0)
@@ -117,23 +149,6 @@ std::vector<std::string> input_keys(const std::vector<assets::asset_record>& rec
     return keys;
 }
 
-/// @brief Read an optional cache file. Missing, oversized or inaccessible entries are misses.
-std::optional<asset_bundles::buffer> read_hint(const std::filesystem::path& directory,
-                                               const std::filesystem::path& name, std::size_t limit)
-{
-    try
-    {
-        return read_file(directory, name, limit);
-    }
-    catch (const std::bad_alloc&)
-    {
-        throw;
-    }
-    catch (const std::exception&)
-    {
-        return std::nullopt;
-    }
-}
 } // namespace
 
 /// @brief Load a prior index without making it a prerequisite for a successful cook.
@@ -143,7 +158,7 @@ incremental_cook::incremental_cook(const assets::catalog& catalog,
     : records_{catalog.document().records}, inputs_{input_keys(records_, captured)},
       written_{header}
 {
-    if (previous.empty())
+    if (!valid() || previous.empty())
     {
         return;
     }
@@ -155,7 +170,7 @@ incremental_cook::incremental_cook(const assets::catalog& catalog,
         return;
     }
 
-    const auto index = read_hint(previous_, cook_index_name, index_budget);
+    const auto index = read_file(previous_, cook_index_name, index_budget);
     if (!index || !as_text(*index).starts_with(header))
     {
         return;
@@ -185,40 +200,62 @@ incremental_cook::incremental_cook(const assets::catalog& catalog,
 std::optional<asset_bundles::buffer> incremental_cook::reuse(assets::asset_ref ref,
                                                              std::size_t limit)
 {
-    const auto found = previous_index_.find(assets::format_id(ref.id));
+    const auto id = assets::try_format_id(ref.id);
+    if (!valid() || !id.has_value())
+    {
+        return std::nullopt;
+    }
+
+    const auto found = previous_index_.find(*id.value_if());
     if (found == previous_index_.end())
     {
         return std::nullopt;
     }
 
     const auto index = index_of(records_, ref);
-    if (found->second.input != inputs_[index])
+    if (index >= inputs_.size() || found->second.input != inputs_[index])
     {
         return std::nullopt;
     }
 
-    auto bytes = read_hint(previous_, payload_name(ref.id), limit);
+    auto bytes = read_file(previous_, payload_name(ref.id), limit);
     if (!bytes || sha256(*bytes) != found->second.payload)
     {
         return std::nullopt;
     }
 
-    append(index, found->second.payload);
+    if (!append(index, found->second.payload))
+    {
+        return std::nullopt;
+    }
+
     ++hits_;
     return bytes;
 }
 
 /// @brief Index the exact output from fresh preparation.
-void incremental_cook::remember(assets::asset_ref ref, std::span<const std::byte> bytes)
+bool incremental_cook::remember(assets::asset_ref ref, std::span<const std::byte> bytes)
 {
-    append(index_of(records_, ref), sha256(bytes));
+    return append(index_of(records_, ref), sha256(bytes));
 }
 
 /// @brief Record both digests with the persistent typed identity implied by the input key.
-void incremental_cook::append(std::size_t index, std::string_view payload)
+bool incremental_cook::append(std::size_t index, std::string_view payload)
 {
-    written_ += assets::format_id(records_[index].reference.id) + " " + inputs_[index] + " ";
+    if (!valid() || index >= records_.size() || payload.size() != hash_length)
+    {
+        return false;
+    }
+
+    const auto id = assets::try_format_id(records_[index].reference.id);
+    if (!id.has_value())
+    {
+        return false;
+    }
+
+    written_ += *id.value_if() + " " + inputs_[index] + " ";
     written_.append(payload);
     written_ += '\n';
+    return true;
 }
 } // namespace atlas::content_tools

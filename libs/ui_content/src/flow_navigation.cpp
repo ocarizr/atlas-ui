@@ -68,10 +68,6 @@ flow_manager::impl::visible(const detail::flow_stacks& state) const
 std::size_t flow_manager::impl::region(std::string_view name) const
 {
     const auto found = std::ranges::find(graph.regions, name, &flow_region::id);
-    if (found == graph.regions.end())
-    {
-        throw std::invalid_argument("Unknown flow region");
-    }
 
     return static_cast<std::size_t>(found - graph.regions.begin());
 }
@@ -80,16 +76,12 @@ std::size_t flow_manager::impl::region(std::string_view name) const
 std::size_t flow_manager::impl::screen(std::string_view name) const
 {
     const auto found = std::ranges::find(graph.screens, name, &flow_screen::id);
-    if (found == graph.screens.end())
-    {
-        throw std::invalid_argument("Unknown flow screen");
-    }
 
     return static_cast<std::size_t>(found - graph.screens.begin());
 }
 
 /// @brief Use exact typed guard equality at admission and publication.
-bool flow_manager::impl::enabled(const flow_transition& edge) const
+bool flow_manager::impl::enabled(const flow_transition& edge)
 {
     if (!edge.enabled)
     {
@@ -107,7 +99,19 @@ bool flow_manager::impl::enabled(const flow_transition& edge) const
         }
     }
 
-    return !guards || guards(edge);
+    if (!guards)
+    {
+        return true;
+    }
+
+    auto result = guards(edge);
+    if (auto* error = result.error_if())
+    {
+        failure = std::move(*error);
+        return false;
+    }
+
+    return *result.value_if();
 }
 
 namespace
@@ -272,7 +276,8 @@ void flow_manager::impl::load_view(detail::flow_candidate& next, detail::flow_po
     const auto& entry = next.stacks.at(position.region).at(position.index);
     if (sequence == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("Flow view generations exhausted");
+        failure = "Flow view generations exhausted";
+        return;
     }
 
     const auto generation = ++sequence;
@@ -303,7 +308,8 @@ void flow_manager::impl::load_view(detail::flow_candidate& next, detail::flow_po
     auto load = loader(std::move(request));
     if (!load)
     {
-        throw std::runtime_error("Flow loader returned no request");
+        failure = "Flow loader returned no request";
+        return;
     }
 
     next.pending.push_back({position, generation, std::move(load)});
@@ -368,6 +374,10 @@ bool flow_manager::impl::plan(const detail::flow_command& command)
         if (!next.stacks.at(position.region).at(position.index).session)
         {
             load_view(next, position);
+            if (failure)
+            {
+                return false;
+            }
         }
     }
 

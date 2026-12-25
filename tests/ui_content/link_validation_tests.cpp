@@ -1,4 +1,6 @@
 /** @file @brief Link failures retain the authored identity and field across transports. */
+#include "prepared_support.hpp"
+#include "xml_support.hpp"
 #include <algorithm>
 #include <atlas/ui_content/link_validation.hpp>
 #include <atlas/ui_content/prepared.hpp>
@@ -12,7 +14,7 @@ namespace
 /// @brief Sibling declaration order does not constrain dependency order.
 document linked_view()
 {
-    return parse_xml({R"(<ui version="1">
+    return parsed_document({R"(<ui version="1">
        <element id="root" panel="canvas"/>
        <element id="a" parent="root"><horizontal-boundary source="b"/></element>
        <element id="b" parent="root"/>
@@ -39,8 +41,8 @@ TEST(document_links, RejectsCycleBeforeBuildingAnyRuntimeHandles)
         assets::parse_id("018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001"),
         assets::asset_type::ui};
     const prepared_view prepared{asset, native, {{asset, 1}}, {}, {}};
-    const auto bytes = encode_prepared(prepared);
-    for (auto candidate : {native, parse_xml({xml}), decode_prepared(bytes).view})
+    const auto bytes = encoded_bytes(prepared);
+    for (auto candidate : {native, parsed_document({xml}), decoded_view(bytes).view})
     {
         EXPECT_TRUE(check_document_links(candidate).has_value());
         candidate.elements[2].vertical = sibling_boundary{"a"};
@@ -50,7 +52,7 @@ TEST(document_links, RejectsCycleBeforeBuildingAnyRuntimeHandles)
     }
 
     EXPECT_EQ(write_xml(native), xml);
-    EXPECT_EQ(encode_prepared(prepared), bytes);
+    EXPECT_EQ(encoded_bytes(prepared), bytes);
 }
 
 /// @brief A shared predecessor can supply both axes and many dependent siblings.

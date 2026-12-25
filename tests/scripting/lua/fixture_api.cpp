@@ -2,7 +2,6 @@
 #include "fixture.hpp"
 #include <lauxlib.h>
 #include <lua.h>
-#include <stdexcept>
 #include <type_traits>
 
 namespace atlas::scripting::tests
@@ -18,68 +17,80 @@ fixture*& active_fixture(lua_State* state)
     return *static_cast<fixture**>(lua_getextraspace(main));
 }
 
-/// @brief Reject fixture operations outside the callback that owns their native state.
-fixture& current(lua_State* state)
+/// @brief Return a bounded owned reason before returning control to the Lua stack.
+bool reject(fixture& test, std::string_view reason)
 {
-    auto* active = active_fixture(state);
-    if (!active)
-    {
-        throw std::logic_error("test fixture is outside with_fixture");
-    }
-
-    return *active;
+    test.failure.describe(reason);
+    return false;
 }
 
-/// @brief Borrow exact string bytes, preserving embedded NUL for production validation.
+/// @brief Preserve VM diagnostics even when a candidate failed before publication.
+template <class T> bool accepted(fixture& test, const script_result<T>& result)
+{
+    if (const auto* error = result.error_if())
+    {
+        test.failure = *error;
+        return false;
+    }
+
+    return true;
+}
+
+/// @brief Borrow exact bytes without coercion or calling a stack-unwinding checker.
 std::string_view string_arg(lua_State* state, int index)
 {
-    luaL_checktype(state, index, LUA_TSTRING);
+    if (lua_type(state, index) != LUA_TSTRING)
+    {
+        return {};
+    }
+
     std::size_t size = 0;
     const auto* text = lua_tolstring(state, index, &size);
     return {text, size};
 }
 
-/// @brief Frame, revision, sequence and test handle IDs are positive integers.
+/// @brief Zero denotes an invalid frame, revision, sequence or test handle.
 std::uint64_t identity(lua_State* state, int index)
 {
-    const auto id = luaL_checkinteger(state, index);
-    if (id <= 0)
-    {
-        throw std::invalid_argument("test fixture identity must be positive");
-    }
-
-    return static_cast<std::uint64_t>(id);
+    const auto id = lua_isinteger(state, index) ? lua_tointeger(state, index) : 0;
+    return id > 0 ? static_cast<std::uint64_t>(id) : 0;
 }
 
-/// @brief Resolve fixture domain selection explicitly before entering the production API.
-fixture_domain& side(lua_State* state)
+/// @brief Resolve fixture domain selection before entering the production API.
+fixture_domain* side(fixture& test, lua_State* state)
 {
-    auto& test = current(state);
     const auto name = string_arg(state, 1);
     if (name == "ui")
     {
-        return test.ui;
+        return &test.ui;
     }
 
     if (name == "application")
     {
-        return test.application;
+        return &test.application;
     }
 
-    throw std::invalid_argument("test fixture domain must be ui or application");
+    reject(test, "test fixture domain must be ui or application");
+    return nullptr;
 }
 
 /// @brief Preserve all original generation components on lookup.
-fixture_instance instance(lua_State* state)
+fixture_instance* instance(fixture& test, lua_State* state)
 {
-    return current(state).instances.at(static_cast<std::size_t>(identity(state, 1) - 1));
+    const auto id = identity(state, 1);
+    if (!id || id > test.instances.size())
+    {
+        reject(test, "unknown instance");
+        return nullptr;
+    }
+
+    return &test.instances[id - 1];
 }
 
-/// @brief Use the public scalar protocol, without sharing a Lua object across interpreters.
-std::vector<mvvm::value> values(lua_State* state, int first)
+/// @brief Reject unsupported Lua values before starting a native operation.
+bool values(fixture& test, lua_State* state, int first, std::vector<mvvm::value>& result)
 {
     const auto last = lua_gettop(state);
-    std::vector<mvvm::value> result;
     for (int i = first; i <= last; ++i)
     {
         switch (lua_type(state, i))
@@ -101,11 +112,11 @@ std::vector<mvvm::value> values(lua_State* state, int first)
                 result.emplace_back(std::string{string_arg(state, i)});
                 break;
             default:
-                throw std::invalid_argument("test fixture protocol requires scalar values");
+                return reject(test, "test fixture protocol requires scalar values");
         }
     }
 
-    return result;
+    return true;
 }
 
 /// @brief Return copied scalars to LuaUnit for assertions in the trusted harness.
@@ -135,19 +146,37 @@ void push_value(lua_State* state, const mvvm::value& data)
         data);
 }
 
-/// @brief Convert standard native errors while leaving Lua's internal C++ unwind intact.
-template <int (*Operation)(lua_State*)> int protect(lua_State* state)
+/// @brief Transfer errors or grow the Lua stack only after native producer temporaries retire.
+template <bool (*Operation)(fixture&, lua_State*)> int invoke(lua_State* state)
 {
-    try
+    auto* test = active_fixture(state);
+    if (!test)
     {
-        return Operation(state);
-    }
-    catch (const std::exception& error)
-    {
-        lua_pushstring(state, error.what());
+        return luaL_error(state, "test fixture is outside with_fixture");
     }
 
-    return lua_error(state);
+    test->reply.clear();
+    test->failure = {};
+    if (!Operation(*test, state))
+    {
+        const auto message = test->failure.message();
+        if (message.empty())
+        {
+            return luaL_error(state, "test fixture operation rejected");
+        }
+
+        lua_pushlstring(state, message.data(), message.size());
+        return lua_error(state);
+    }
+
+    const auto count = static_cast<int>(test->reply.size());
+    luaL_checkstack(state, count, "test result stack exhausted");
+    for (const auto& value : test->reply)
+    {
+        push_value(state, value);
+    }
+
+    return count;
 }
 
 /// @brief Release the entire native case before forwarding an assertion or Lua error to LuaUnit.
@@ -157,9 +186,10 @@ int with_fixture(lua_State* state)
     auto& active = active_fixture(state);
     if (active)
     {
-        throw std::logic_error("nested test fixtures are not supported");
+        return luaL_error(state, "nested test fixtures are not supported");
     }
 
+    lua_pushvalue(state, 1);
     int status = LUA_OK;
     {
         fixture test;
@@ -175,132 +205,223 @@ int with_fixture(lua_State* state)
             } ///< Release the borrow even on a Lua C++ unwind.
         } scope{active};
 
-        active = &test;
-        lua_pushvalue(state, 1);
-        status = lua_pcall(state, 0, 0, 0);
+        if (!test.ui.ready || !test.application.ready)
+        {
+            lua_pop(state, 1);
+            lua_pushliteral(state, "failed to initialize fixture model");
+            status = LUA_ERRRUN;
+        }
+        else
+        {
+            active = &test;
+            status = lua_pcall(state, 0, 0, 0);
+        }
     }
 
     return status == LUA_OK ? 0 : lua_error(state);
 }
 
 /// @brief Publish an owned revision without allowing a behavior to open its source file.
-int publish(lua_State* state)
+bool publish(fixture& test, lua_State* state)
 {
-    auto& target = side(state);
+    auto* target = side(test, state);
     const std::string name{string_arg(state, 2)};
-    target.scripts.register_source({name, identity(state, 3), "@lua_behavior/" + name + ".lua",
-                                    std::string{string_arg(state, 4)}});
-    return 0;
+    return target && accepted(test, target->scripts.try_register_source(
+                                        {name, identity(state, 3), "@lua_behavior/" + name + ".lua",
+                                         std::string{string_arg(state, 4)}}));
 }
 
-/// @brief Return a test-local ID while retaining the native instance identity in the fixture.
-int retain(lua_State* state, fixture_domain& owner, instance_handle handle)
+/// @brief Issue a local ID only for an admitted generation.
+bool retain(fixture& test, fixture_domain& owner, const script_result<instance_handle>& handle)
 {
-    auto& items = current(state).instances;
-    items.push_back({&owner, handle});
-    lua_pushinteger(state, static_cast<lua_Integer>(items.size()));
-    return 1;
+    if (!accepted(test, handle))
+    {
+        return false;
+    }
+
+    test.instances.push_back({&owner, *handle.value_if()});
+    test.reply.emplace_back(static_cast<std::int64_t>(test.instances.size()));
+    return true;
 }
 
 /// @brief Create a behavior from the selected domain's catalog and fixture ViewModel.
-int create(lua_State* state)
+bool create(fixture& test, lua_State* state)
 {
-    auto& target = side(state);
-    return retain(state, target,
-                  target.scripts.create({std::string{string_arg(state, 2)}, "state"}));
+    auto* target = side(test, state);
+    return target &&
+           retain(test, *target,
+                  target->scripts.try_create({std::string{string_arg(state, 2)}, "state"}));
 }
 
 /// @brief Retain the replacement without altering the previous generation's test ID.
-int reload(lua_State* state)
+bool reload(fixture& test, lua_State* state)
 {
-    const auto target = instance(state);
-    return retain(state, *target.owner, target.owner->scripts.reload(target.handle));
+    auto* target = instance(test, state);
+    return target &&
+           retain(test, *target->owner, target->owner->scripts.try_reload(target->handle));
 }
 
-/// @brief Advance logical test time explicitly, admitting each model before its domain.
-int begin_frame(lua_State* state)
+/// @brief Advance explicit logical time, admitting each model before its domain.
+bool begin_frame(fixture& test, lua_State* state)
 {
     const auto frame = identity(state, 1);
-    auto& test = current(state);
     for (auto* target : {&test.ui, &test.application})
     {
-        target->model->begin_frame(frame);
-        target->scripts.begin_frame(frame);
+        if (!target->model->try_begin_frame(frame).has_value() ||
+            !target->scripts.try_begin_frame(frame).has_value())
+        {
+            return reject(test, "test fixture frame rejected");
+        }
     }
 
-    return 0;
+    return true;
 }
 
-/// @brief Route to the exact instance and copy the handler's scalar results.
-int call(lua_State* state)
+/// @brief Route to the exact instance and own the handler's scalar results.
+bool call(fixture& test, lua_State* state)
 {
-    const auto target = instance(state);
-    const auto result =
-        target.owner->scripts.call(target.handle, string_arg(state, 2), values(state, 3));
-    luaL_checkstack(state, static_cast<int>(result.size()), "test result stack exhausted");
-    for (const auto& data : result)
+    auto* target = instance(test, state);
+    std::vector<mvvm::value> args;
+    if (!target || !values(test, state, 3, args))
     {
-        push_value(state, data);
+        return false;
     }
 
-    return static_cast<int>(result.size());
+    auto result = target->owner->scripts.try_call(target->handle, string_arg(state, 2), args);
+    if (!accepted(test, result))
+    {
+        return false;
+    }
+
+    test.reply = std::move(*result.value_if());
+    return true;
 }
 
 /// @brief Dispatch a named handler in the domain's registration order.
-int dispatch(lua_State* state)
+bool dispatch(fixture& test, lua_State* state)
 {
-    side(state).scripts.dispatch(string_arg(state, 2), values(state, 3));
-    return 0;
+    auto* target = side(test, state);
+    std::vector<mvvm::value> args;
+    return target && values(test, state, 3, args) &&
+           accepted(test, target->scripts.try_dispatch(string_arg(state, 2), args));
 }
 
 /// @brief Inspect a committed model value outside behavior execution.
-int read(lua_State* state)
+bool read(fixture& test, lua_State* state)
 {
-    auto& model = *side(state).model;
-    push_value(state, model.read(model.description().field(string_arg(state, 2))));
-    return 1;
+    auto* target = side(test, state);
+    if (!target)
+    {
+        return false;
+    }
+
+    auto result = target->model->try_read(string_arg(state, 2));
+    if (!result)
+    {
+        return reject(test, "unknown field");
+    }
+
+    test.reply.push_back(std::move(*result));
+    return true;
 }
 
 /// @brief Flush the model explicitly, independent of listener synchronization.
-int flush(lua_State* state)
+bool flush(fixture& test, lua_State* state)
 {
-    side(state).model->flush();
-    return 0;
+    auto* target = side(test, state);
+    return target &&
+           (target->model->try_flush().has_value() || reject(test, "model dispatch failed"));
 }
 
-/// @brief Expose a native domain phase as an explicit coordinator operation.
-template <void (domain::*Operation)()> int domain_phase(lua_State* state)
+/// @brief Expose a checked domain phase as an explicit coordinator operation.
+template <script_result<void> (domain::*Operation)() noexcept>
+bool domain_phase(fixture& test, lua_State* state)
 {
-    (side(state).scripts.*Operation)();
-    return 0;
+    auto* target = side(test, state);
+    return target && accepted(test, (target->scripts.*Operation)());
 }
 
-/// @brief Save one batch of requests so the test chooses the completion schedule.
-int take_requests(lua_State* state)
+/// @brief Preserve the previous batch if the owning domain rejects the transfer.
+bool take_requests(fixture& test, lua_State* state)
 {
-    auto& requests = current(state).requests;
-    requests = side(state).scripts.take_requests();
-    lua_pushinteger(state, static_cast<lua_Integer>(requests.size()));
-    return 1;
+    auto* target = side(test, state);
+    if (!target)
+    {
+        return false;
+    }
+
+    auto result = target->scripts.try_take_requests();
+    if (!accepted(test, result))
+    {
+        return false;
+    }
+
+    test.requests = std::move(*result.value_if());
+    test.reply.emplace_back(static_cast<std::int64_t>(test.requests.size()));
+    return true;
 }
 
-/// @brief Exercise the real worker completion transport synchronously and deterministically.
-int complete(lua_State* state)
+/// @brief Exercise the real worker completion transport deterministically.
+bool complete(fixture& test, lua_State* state)
 {
-    const auto& request =
-        current(state).requests.at(static_cast<std::size_t>(identity(state, 1) - 1));
-    luaL_checktype(state, 2, LUA_TBOOLEAN);
-    lua_pushboolean(state, request.work.complete(values(state, 3), lua_toboolean(state, 2) != 0));
-    return 1;
+    const auto id = identity(state, 1);
+    if (!id || id > test.requests.size())
+    {
+        return reject(test, "unknown request");
+    }
+
+    if (lua_type(state, 2) != LUA_TBOOLEAN)
+    {
+        return reject(test, "completion success must be boolean");
+    }
+
+    std::vector<mvvm::value> args;
+    if (!values(test, state, 3, args))
+    {
+        return false;
+    }
+
+    const auto result = test.requests[id - 1].work.try_complete(args, lua_toboolean(state, 2) != 0);
+    if (!result.has_value())
+    {
+        return reject(test, "completion payload rejected");
+    }
+
+    test.reply.emplace_back(*result.value_if());
+    return true;
 }
 
-/// @brief Submit owned scalar ingress under the production sequence/frame/generation checks.
-int post(lua_State* state)
+/// @brief Submit owned scalar ingress using production sequence and frame diagnostics.
+bool post(fixture& test, lua_State* state)
 {
-    const auto target = instance(state);
-    target.owner->scripts.enqueue({target.handle, identity(state, 2), identity(state, 3),
-                                   std::string{string_arg(state, 4)}, values(state, 5)});
-    return 0;
+    auto* target = instance(test, state);
+    std::vector<mvvm::value> args;
+    if (!target || !values(test, state, 5, args))
+    {
+        return false;
+    }
+
+    const auto admitted =
+        target->owner->scripts.enqueue({target->handle, identity(state, 2), identity(state, 3),
+                                        std::string{string_arg(state, 4)}, std::move(args)});
+    if (const auto* error = admitted.error_if())
+    {
+        switch (*error)
+        {
+            case message_error::destination:
+                return reject(test, "stale or disabled destination");
+            case message_error::frame:
+                return reject(test, "message frame mismatch");
+            case message_error::sequence:
+                return reject(test, "message sequence replay");
+            case message_error::capacity:
+                return reject(test, "message capacity exhausted");
+            case message_error::payload:
+                return reject(test, "invalid message payload");
+        }
+    }
+
+    return true;
 }
 } // namespace
 
@@ -309,21 +430,21 @@ void push_fixture_api(lua_State* state)
 {
     active_fixture(state) = nullptr;
     const luaL_Reg methods[] = {
-        {"with_fixture", protect<with_fixture>},
-        {"publish", protect<publish>},
-        {"create", protect<create>},
-        {"reload", protect<reload>},
-        {"begin_frame", protect<begin_frame>},
-        {"call", protect<call>},
-        {"dispatch", protect<dispatch>},
-        {"read", protect<read>},
-        {"flush", protect<flush>},
-        {"synchronize", protect<domain_phase<&domain::synchronize>>},
-        {"take_requests", protect<take_requests>},
-        {"complete", protect<complete>},
-        {"deliver_results", protect<domain_phase<&domain::deliver_results>>},
-        {"post", protect<post>},
-        {"deliver_messages", protect<domain_phase<&domain::deliver_messages>>},
+        {"with_fixture", with_fixture},
+        {"publish", invoke<publish>},
+        {"create", invoke<create>},
+        {"reload", invoke<reload>},
+        {"begin_frame", invoke<begin_frame>},
+        {"call", invoke<call>},
+        {"dispatch", invoke<dispatch>},
+        {"read", invoke<read>},
+        {"flush", invoke<flush>},
+        {"synchronize", invoke<domain_phase<&domain::try_synchronize>>},
+        {"take_requests", invoke<take_requests>},
+        {"complete", invoke<complete>},
+        {"deliver_results", invoke<domain_phase<&domain::try_deliver_results>>},
+        {"post", invoke<post>},
+        {"deliver_messages", invoke<domain_phase<&domain::try_deliver_messages>>},
         {nullptr, nullptr}};
     luaL_newlib(state, methods);
 }

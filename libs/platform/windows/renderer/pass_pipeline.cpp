@@ -75,34 +75,61 @@ com_ptr<ID3D12RootSignature> root_signature(native_device& context,
         pipeline.pixel_parameters ? 3u : 2u, parameters, 1, &sampler,
         D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     com_ptr<ID3DBlob> bytes, errors;
-    check(D3D12SerializeRootSignature(&description, D3D_ROOT_SIGNATURE_VERSION_1, &bytes, &errors),
-          "serialize pass root signature");
+    if (FAILED(D3D12SerializeRootSignature(&description, D3D_ROOT_SIGNATURE_VERSION_1, &bytes,
+                                           &errors)))
+    {
+        return {};
+    }
+
     com_ptr<ID3D12RootSignature> root;
-    check(context.gpu->CreateRootSignature(0, bytes->GetBufferPointer(), bytes->GetBufferSize(),
-                                           IID_PPV_ARGS(&root)),
-          "create pass root signature");
+    if (FAILED(context.gpu->CreateRootSignature(0, bytes->GetBufferPointer(),
+                                                bytes->GetBufferSize(), IID_PPV_ARGS(&root))))
+    {
+        return {};
+    }
+
     return root;
 }
 } // namespace
 
 /// @brief Compile and create a complete PSO before admitting it to the public registry.
-std::shared_ptr<gpu_pipeline> create_pass_pipeline(native_device& context,
-                                                   const pipeline_description& description)
+pipeline_result create_pass_pipeline(native_device& context,
+                                     const pipeline_description& description)
 {
     const bool custom = description.program == shader_program::custom;
     const std::string_view source = custom ? std::string_view{description.source} : builtin_shader;
     const bool custom_vertex = custom && !description.builtin_vertex;
-    const auto vertex_shader =
+    const auto vertex_code =
         compile_pass_shader({custom_vertex ? source : builtin_shader,
                              custom_vertex ? description.vertex_entry : "vertex_main", false});
-    const auto pixel_shader =
+    if (const auto* error = vertex_code.error_if())
+    {
+        return pipeline_result::failure(*error);
+    }
+
+    const auto pixel_code =
         compile_pass_shader({source, pixel_entry(description), true, description.pixel_parameters});
-    validate_pixel_resources(pixel_shader, description.pixel_resources);
+    if (const auto* error = pixel_code.error_if())
+    {
+        return pipeline_result::failure(*error);
+    }
+
+    const auto& vertex_shader = *vertex_code.value_if();
+    const auto& pixel_shader = *pixel_code.value_if();
+    if (!valid_pixel_resources(pixel_shader, description.pixel_resources))
+    {
+        return pipeline_result::failure(resource_errc::invalid_shader_interface);
+    }
 
     auto output = std::make_shared<native_pipeline>();
     output->textured = pixel_shader.textured;
     output->pixel_parameters = description.pixel_parameters;
     output->root = root_signature(context, description);
+    if (!output->root)
+    {
+        return pipeline_result::failure(resource_errc::backend_failed);
+    }
+
     static_assert(std::is_standard_layout_v<vertex> && sizeof(vertex) == 36);
     const D3D12_INPUT_ELEMENT_DESC elements[]{
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,
@@ -143,8 +170,11 @@ std::shared_ptr<gpu_pipeline> create_pass_pipeline(native_device& context,
     pipeline.NumRenderTargets = 1;
     pipeline.RTVFormats[0] = native_format(description.color_format);
     pipeline.SampleDesc.Count = 1;
-    check(context.gpu->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output->state)),
-          "create pass graphics pipeline");
-    return output;
+    if (FAILED(context.gpu->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&output->state))))
+    {
+        return pipeline_result::failure(resource_errc::backend_failed);
+    }
+
+    return pipeline_result::success(std::shared_ptr<gpu_pipeline>{std::move(output)});
 }
 } // namespace atlas::renderer::detail

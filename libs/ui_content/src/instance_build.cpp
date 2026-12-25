@@ -1,5 +1,5 @@
 #include "drag_content.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 /** @file @brief Prepare a complete tree, model graph and shared-domain candidate. */
 #include "accessibility_content.hpp"
 #include "document_validation.hpp"
@@ -37,7 +37,7 @@ std::size_t element_capacity(const document& source, const construction& options
         limits.max_nodes_per_cell > 4096 || source.elements.size() + overhead > 65536 ||
         limits.max_cells > (65536 - source.elements.size() - overhead) / limits.max_nodes_per_cell)
     {
-        throw std::invalid_argument("generated tree capacity exceeds bounded UI admission");
+        return {};
     }
 
     return source.elements.size() + overhead + limits.max_cells * limits.max_nodes_per_cell;
@@ -71,9 +71,10 @@ auto binding_counts(const document& source)
 } // namespace
 
 /// @brief Install subscriptions and handlers only inside the private candidate.
-instance::impl::impl(const document& source, const construction& options)
+instance::impl::impl(const document& source, const construction& options,
+                     detail::model_map admitted)
     : tree{tree_limits(source, options), options.memory, options.diagnostics},
-      elements{detail::build_tree(tree, source)}, models{detail::make_models(source, options)},
+      elements{detail::build_tree(tree, source)}, models{std::move(admitted)},
       domain{std::make_shared<scripting::domain>(scripting::session_limits{}, options.memory,
                                                  options.diagnostics, options.script_diagnostics)},
       events{options.memory ? options.memory.get() : std::pmr::get_default_resource()},
@@ -86,7 +87,10 @@ instance::impl::impl(const document& source, const construction& options)
 {
     for (const auto& service : options.services)
     {
-        domain->register_service(service);
+        if (!domain->register_service(service))
+        {
+            return;
+        }
     }
 
     const auto counts = binding_counts(source);
@@ -95,7 +99,11 @@ instance::impl::impl(const document& source, const construction& options)
     {
         model_order.push_back(context.name);
         const auto& model = models.at(context.name);
-        domain->bind_context(context.name, model);
+        if (!domain->bind_context(context.name, model))
+        {
+            return;
+        }
+
         if (const auto count = counts.find(context.name); count != counts.end())
         {
             bindings.emplace(context.name,
@@ -105,8 +113,17 @@ instance::impl::impl(const document& source, const construction& options)
         }
     }
 
-    bind_elements(source, options);
-    bind_palette(source, options.palette);
+    if (elements.size() != source.elements.size() || !bind_elements(source, options))
+    {
+        return;
+    }
+
+    admitted_ = bind_palette(source, options.palette);
+    if (!admitted_)
+    {
+        return;
+    }
+
     if (std::ranges::any_of(source.elements,
                             [](const auto& node)
                             {
@@ -124,46 +141,109 @@ instance::impl::impl(const document& source, const construction& options)
 }
 
 /// @brief Resolve binding targets once, retaining their runtime reverse-write handles privately.
-void instance::impl::bind_properties(const element& node, ui::element_handle target)
+bool instance::impl::bind_properties(const element& node, ui::element_handle target)
 {
     for (const auto& property : node.properties)
     {
         auto& binding = *bindings.at(property.model);
         const auto token = binding.bind(target, property.binding);
+        if (!token.session)
+        {
+            return false;
+        }
+
         properties.emplace(std::pair{target.index, property.binding.target},
                            bound_property{&binding, token});
     }
+
+    return true;
+}
+
+/// @brief Register a standalone widget script before wiring its child routes.
+bool instance::impl::bind_widget(const document& source, const construction& options,
+                                 std::set<assets::asset_id>& registered)
+{
+    if (!options.activate_widget_behavior || !source.script)
+    {
+        return true;
+    }
+
+    if (!detail::register_behavior_source(source.script->script.source, *domain, registered,
+                                          options))
+    {
+        return false;
+    }
+
+    widget_behavior = detail::make_widget_behavior(
+        *source.script, *domain,
+        [](auto name)
+        {
+            return std::string{name};
+        },
+        source.animations);
+    return static_cast<bool>(widget_behavior);
+}
+
+/// @brief Resolve and validate authored material and texture dependencies before binding input.
+bool instance::impl::bind_material(const element& node, ui::element_handle target,
+                                   detail::material_sources& materials, const construction& options)
+{
+    auto texture = node.texture;
+    if (node.material)
+    {
+        const auto* material = materials.resolve(*node.material);
+        if (!material)
+        {
+            return false;
+        }
+
+        if (!tree.set_material(target, material->style))
+        {
+            return false;
+        }
+
+        texture = material->texture;
+    }
+
+    if (texture)
+    {
+        if (!options.storage.try_describe(*texture).has_value())
+        {
+            return false;
+        }
+
+        textures.emplace(node.id, *texture);
+    }
+
+    return true;
 }
 
 /// @brief Resolve texture references, input policies, model routes, and isolated Lua behaviors.
-void instance::impl::bind_elements(const document& source, const construction& options)
+bool instance::impl::bind_elements(const document& source, const construction& options)
 {
     std::set<std::string_view> navigation;
     for (const auto& route : options.navigation)
     {
         if (!options.navigate || !elements.contains(route.element))
         {
-            throw std::invalid_argument("Flow control does not resolve in its source screen");
+            return false;
         }
 
         navigation.insert(route.element);
     }
 
     std::set<assets::asset_id> registered;
-    if (options.activate_widget_behavior && source.script)
+    if (!bind_widget(source, options, registered))
     {
-        detail::register_behavior_source(source.script->script.source, *domain, registered,
-                                         options);
-        widget_behavior = detail::make_widget_behavior(
-            *source.script, *domain,
-            [](auto name)
-            {
-                return std::string{name};
-            },
-            source.animations);
+        return false;
     }
 
     detail::material_sources materials{options};
+    if (!materials.valid())
+    {
+        return false;
+    }
+
     std::size_t event_count = 0;
     for (const auto& node : source.elements)
     {
@@ -173,72 +253,97 @@ void instance::impl::bind_elements(const document& source, const construction& o
     events.reserve(event_count);
     for (const auto& node : source.elements)
     {
-        try
+        events.insert(events.end(), node.events.begin(), node.events.end());
+        const auto target = elements.at(node.id);
+        if (!bind_properties(node, target))
         {
-            events.insert(events.end(), node.events.begin(), node.events.end());
-            const auto target = elements.at(node.id);
-            bind_properties(node, target);
-            auto texture = node.texture;
-            if (node.material)
-            {
-                const auto& material = materials.resolve(*node.material);
-                tree.set_material(target, material.style);
-                texture = material.texture;
-            }
-
-            if (texture)
-            {
-                (void)options.storage.describe(*texture);
-                textures.emplace(node.id, *texture);
-            }
-
-            if (!(node.generation && node.generation->policy.virtualization) &&
-                (node.drag_source || node.drop_target || node.accessible || node.focus ||
-                 node.interaction || !node.actions.empty() || !node.events.empty() || node.script ||
-                 navigation.contains(node.id)))
-            {
-                const auto event_bindings =
-                    std::span<const event_action>{events}.last(node.events.size());
-                input.bind(
-                    target,
-                    detail::make_handler(node, models, domain, registered, options, event_bindings),
-                    node.interaction.value_or(ui::interaction_options{}));
-            }
-
-            detail::configure_accessibility(input, target, node);
-            detail::configure_drag(input, target, node);
+            return false;
         }
-        catch (const std::logic_error& error)
+
+        if (!bind_material(node, target, materials, options))
         {
-            throw std::invalid_argument("UI element " + node.id + ": " + error.what());
+            return false;
+        }
+
+        if (!(node.generation && node.generation->policy.virtualization) &&
+            (node.drag_source || node.drop_target || node.accessible || node.focus ||
+             node.interaction || !node.actions.empty() || !node.events.empty() || node.script ||
+             navigation.contains(node.id)))
+        {
+            const auto event_bindings =
+                std::span<const event_action>{events}.last(node.events.size());
+            auto handler =
+                detail::make_handler(node, models, domain, registered, options, event_bindings);
+            if (!handler)
+            {
+                return false;
+            }
+
+            if (!input.bind(target, std::move(handler),
+                            node.interaction.value_or(ui::interaction_options{})))
+            {
+                return false;
+            }
+        }
+
+        if (!detail::configure_accessibility(input, target, node) ||
+            !detail::configure_drag(input, target, node))
+        {
+            return false;
         }
     }
 
-    detail::configure_navigation(input, elements, source);
+    if (!detail::configure_navigation(input, elements, source))
+    {
+        return false;
+    }
+
     material_dependencies = std::move(materials.dependencies);
     material_shaders = std::move(materials.shaders);
+    return true;
 }
 
 /// @brief Validate all inputs before the candidate can become the active UI.
 std::unique_ptr<instance> instance::build(const document& source, const construction& options)
 {
-    const diagnostics::operation_scope scope{options.diagnostics,
+    diagnostics::operation_measurement scope{options.diagnostics,
                                              {"ui.content.build", "ui.content"}};
-    detail::validate(source);
+    if (!detail::validate(source) || !element_capacity(source, options))
+    {
+        scope.fail();
+        return {};
+    }
+
     if (source.item_context)
     {
-        throw std::invalid_argument("widget item context requires generated entry construction");
+        scope.fail();
+        return {};
     }
 
     if (options.reads.cancellation.stop_requested())
     {
-        throw jobs::job_cancelled{};
+        scope.fail();
+        return {};
     }
 
-    auto state = std::make_unique<impl>(source, options);
+    auto models = detail::make_models(source, options);
+    if (!models)
+    {
+        scope.fail();
+        return {};
+    }
+
+    auto state = std::make_unique<impl>(source, options, std::move(*models));
+    if (!state->admitted_ || (state->generated && !state->generated->ready()))
+    {
+        scope.fail();
+        return {};
+    }
+
     if (options.reads.cancellation.stop_requested())
     {
-        throw jobs::job_cancelled{};
+        scope.fail();
+        return {};
     }
 
     state->dispatch_animation_event = options.dispatch_animation_event;
@@ -255,19 +360,31 @@ std::unique_ptr<instance> instance::build(const document& source, const construc
             continue;
         }
 
-        result->register_animation(animation.id, animation.clip);
+        if (!result->register_animation(animation.id, animation.clip))
+        {
+            scope.fail();
+            return {};
+        }
+
         if (!animation.trigger_model.empty())
         {
             if (options.activate_widget_behavior)
             {
-                result->bind_animation_action({animation.trigger_model, animation.trigger_action},
-                                              animation.clip);
+                if (!result->bind_animation_action(
+                        {animation.trigger_model, animation.trigger_action}, animation.clip))
+                {
+                    scope.fail();
+                    return {};
+                }
             }
             else
             {
-                (void)result->model(animation.trigger_model)
-                    .description()
-                    .action(animation.trigger_action);
+                const auto* context = result->try_model(animation.trigger_model);
+                if (!context || !context->description().action(animation.trigger_action).schema)
+                {
+                    scope.fail();
+                    return {};
+                }
             }
         }
     }

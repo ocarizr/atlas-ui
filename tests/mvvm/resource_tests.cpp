@@ -12,7 +12,13 @@ TEST(mvvm_resources, NumericDispatchDoesNotAllocatePmrAfterSetupAndReleasesAllSt
     auto memory = std::make_shared<benchmarks::counting_resource>();
     const auto schema = compile({"model", {{"count", std::int64_t{0}}, {"enabled", false}}});
     {
-        view_model model{schema, {}, memory};
+        view_model model{schema,
+                         {.admit_storage =
+                              [memory](std::size_t bytes)
+                          {
+                              return memory->admit(bytes);
+                          }},
+                         memory};
         const auto allocations = memory->allocations;
         memory->reject = true;
         for (std::uint64_t frame = 1; frame <= 8; ++frame)
@@ -35,7 +41,14 @@ TEST(mvvm_resources, FailedConstructionDoesNotLeak)
     auto memory = std::make_shared<benchmarks::counting_resource>();
     memory->reject = true;
     const auto schema = compile({"model", {{"x", false}}});
-    EXPECT_THROW((view_model{schema, {}, memory}), std::bad_alloc);
+    EXPECT_FALSE((view_model{schema,
+                             {.admit_storage =
+                                  [memory](std::size_t bytes)
+                              {
+                                  return memory->admit(bytes);
+                              }},
+                             memory})
+                     .valid());
     EXPECT_EQ(memory->live_bytes, 0);
 }
 
@@ -45,13 +58,13 @@ TEST(mvvm_resources, QueueAndPayloadBoundsFailExplicitly)
     const auto schema = compile({"model", {{"a", false}, {"b", false}, {"text", std::string{}}}});
     view_model model{schema, {.max_commands = 1, .max_arguments = 1, .max_payload_bytes = 2}};
     model.begin_frame(1);
-    EXPECT_THROW(model.set(schema.field("text"), std::string{"long"}), std::overflow_error);
+    EXPECT_FALSE(model.set(schema.field("text"), std::string{"long"}));
     EXPECT_EQ(model.inspect().commands, 0);
     model.set(schema.field("a"), true);
-    EXPECT_THROW(model.set(schema.field("b"), true), std::overflow_error);
+    EXPECT_FALSE(model.set(schema.field("b"), true));
     model.flush();
-    EXPECT_TRUE(model.boolean(schema.field("a")));
-    EXPECT_FALSE(model.boolean(schema.field("b")));
+    EXPECT_EQ(model.boolean(schema.field("a")), true);
+    EXPECT_EQ(model.boolean(schema.field("b")), false);
 }
 
 /// @brief A failing variable-length commit cannot corrupt the previous string or leak its resource.
@@ -60,12 +73,18 @@ TEST(mvvm_resources, TextAllocationFailurePreservesCommittedStateAndSupportsReco
     auto memory = std::make_shared<benchmarks::counting_resource>();
     const auto schema = compile({"model", {{"title", std::string{"old"}}}});
     {
-        view_model model{schema, {}, memory};
+        view_model model{schema,
+                         {.admit_storage =
+                              [memory](std::size_t bytes)
+                          {
+                              return memory->admit(bytes);
+                          }},
+                         memory};
         const auto title = schema.field("title");
         model.begin_frame(1);
         model.set(title, std::string(512, 'x'));
         memory->reject = true;
-        EXPECT_THROW(model.flush(), std::bad_alloc);
+        EXPECT_FALSE(model.flush());
         EXPECT_EQ(model.text(title), "old");
         EXPECT_TRUE(model.inspect().failed);
         memory->reject = false;

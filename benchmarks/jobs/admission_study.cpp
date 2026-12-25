@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <barrier>
 #include <chrono>
 #include <optional>
@@ -27,7 +28,7 @@ using clock = std::chrono::steady_clock;
 constexpr std::size_t attempts = 1024;
 
 /// @brief Measure simultaneous producers retaining every accepted empty task result.
-void sample(std::ostream& output, std::size_t capacity, std::size_t producer_count)
+bool sample(std::ostream& output, std::size_t capacity, std::size_t producer_count)
 {
     job_system_options options;
     options.worker_count = 4;
@@ -39,6 +40,7 @@ void sample(std::ostream& output, std::size_t capacity, std::size_t producer_cou
     std::vector<long long> latencies(attempts);
     std::barrier start{static_cast<std::ptrdiff_t>(producer_count + 1)};
     std::barrier finish{static_cast<std::ptrdiff_t>(producer_count + 1)};
+    std::atomic<bool> unexpected{false};
     std::vector<std::jthread> producers;
     producers.reserve(producer_count);
     for (std::size_t producer = 0; producer < producer_count; ++producer)
@@ -52,13 +54,20 @@ void sample(std::ostream& output, std::size_t capacity, std::size_t producer_cou
                     for (std::size_t index = producer; index < attempts; index += producer_count)
                     {
                         const auto begin = clock::now();
-                        try
+                        auto handle = runtime.dispatcher().try_fence("root", {});
+                        const auto admission = handle.admission();
+                        if (const auto* error = admission.error_if())
                         {
-                            retained[index] = runtime.dispatcher().fence("root", {});
-                        }
-                        catch (const job_capacity_exceeded&)
-                        {
+                            if (error->code != job_errc::capacity_exceeded)
+                            {
+                                unexpected.store(true);
+                            }
+
                             retained[index].reset();
+                        }
+                        else
+                        {
+                            retained[index] = std::move(handle);
                         }
 
                         latencies[index] = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -79,7 +88,7 @@ void sample(std::ostream& output, std::size_t capacity, std::size_t producer_cou
         start.arrive_and_wait();
         finish.arrive_and_wait();
         const auto elapsed = std::chrono::duration<double>(clock::now() - begin).count();
-        runtime.wait_idle();
+        valid = runtime.try_wait_idle().has_value() && valid;
         const auto accepted =
             std::count_if(retained.begin(), retained.end(),
                           [](const auto& task)
@@ -112,40 +121,43 @@ void sample(std::ostream& output, std::size_t capacity, std::size_t producer_cou
     }
 
     producers.clear();
-    if (!valid)
-    {
-        throw std::runtime_error{"Admission study lost work or retained records after recovery"};
-    }
+    return valid && !unexpected.load();
 }
 
 /// @brief Bound fixed-size empty-task requested bytes and prove rejection prepares no records.
-void census(std::ostream& output, std::size_t capacity)
+bool census(std::ostream& output, std::size_t capacity)
 {
     job_system_options options;
     options.max_admission_records = capacity;
     job_system runtime{options};
-    runtime.dispatcher().fence("warmup", {}).wait();
-    runtime.wait_idle();
+    if (!runtime.dispatcher().try_fence("warmup", {}).wait_result().has_value() ||
+        !runtime.try_wait_idle().has_value())
+    {
+        return false;
+    }
+
     /// @brief Preallocated result storage excluded from the allocation census.
     std::vector<task_handle> retained(capacity);
     begin_allocation_counting();
     for (auto& task : retained)
     {
-        task = runtime.dispatcher().fence("root", {});
+        task = runtime.dispatcher().try_fence("root", {});
     }
 
-    runtime.wait_idle();
+    const auto idle = runtime.try_wait_idle();
     const auto fill = end_allocation_counting();
+    if (!idle.has_value())
+    {
+        return false;
+    }
+
     std::size_t rejections = 0;
     begin_allocation_counting();
     for (std::size_t index = 0; index < attempts; ++index)
     {
-        try
-        {
-            runtime.dispatcher().fence("rejected", {});
-            throw std::runtime_error{"Admission study exceeded capacity"};
-        }
-        catch (const job_capacity_exceeded&)
+        const auto result = runtime.dispatcher().try_fence("rejected", {}).admission();
+        if (const auto* error = result.error_if();
+            error && error->code == job_errc::capacity_exceeded)
         {
             ++rejections;
         }
@@ -160,15 +172,21 @@ void census(std::ostream& output, std::size_t capacity)
     if (stats.admission_peak != capacity || stats.admission_records != capacity ||
         stats.submitted != capacity + 1 || rejections != attempts)
     {
-        throw std::runtime_error{"Admission rejection changed retained scheduler storage"};
+        return false;
     }
+
+    return true;
 }
 } // namespace
 
 /// @brief Emit raw samples; allocation instrumentation is disabled during latency measurements.
-void write_admission_study(std::ostream& output, bool smoke)
+bool write_admission_study(std::ostream& output, bool smoke)
 {
-    verify_allocation_counter();
+    if (!verify_allocation_counter())
+    {
+        return false;
+    }
+
     output << "<job_admission_study compiler=\"" << ATLAS_BENCHMARK_COMPILER
            << "\" configuration=\"" << ATLAS_BENCHMARK_CONFIGURATION << "\" hardware_threads=\""
            << std::thread::hardware_concurrency() << "\" attempts=\"" << attempts << "\">\n";
@@ -185,13 +203,20 @@ void write_admission_study(std::ostream& output, bool smoke)
 
             for (const auto capacity : capacities)
             {
-                sample(output, capacity, producers);
+                if (!sample(output, capacity, producers))
+                {
+                    return false;
+                }
             }
         }
     }
 
-    census(output, 64);
-    census(output, 1024);
+    if (!census(output, 64) || !census(output, 1024))
+    {
+        return false;
+    }
+
     output << "</job_admission_study>\n";
+    return output.good();
 }
 } // namespace atlas::jobs::workloads

@@ -20,15 +20,19 @@ mvvm::value initial(mvvm::value_type type)
             return std::string{};
     }
 
-    throw std::invalid_argument("invalid item field type");
+    return {};
 }
 
 /// @brief Field contracts declare required names/types without providing per-instance data.
-void context_fields(pugi::xml_node node, item_context_definition& context, bool reading)
+bool context_fields(pugi::xml_node node, item_context_definition& context, bool reading)
 {
     fields header{node, reading};
     header.value("name", context.name, true);
-    header.finish();
+    if (!header.finish())
+    {
+        return false;
+    }
+
     if (reading)
     {
         for (auto child : node.children())
@@ -41,7 +45,7 @@ void context_fields(pugi::xml_node node, item_context_definition& context, bool 
             if (child.type() != pugi::node_element || std::string_view{child.name()} != "field" ||
                 context.fields.size() >= 4096)
             {
-                throw std::invalid_argument("unexpected item contract field or limit exceeded");
+                return false;
             }
 
             mvvm::parameter_definition field{};
@@ -49,12 +53,20 @@ void context_fields(pugi::xml_node node, item_context_definition& context, bool 
             xml.value("name", field.name, true);
             if (!child.attribute("type"))
             {
-                throw std::invalid_argument("missing item contract type");
+                return false;
             }
 
             xml.choice("type", field.type, std::array{"boolean", "integer", "number", "text"});
-            xml.finish();
-            expect_empty(child);
+            if (!xml.finish())
+            {
+                return false;
+            }
+
+            if (!expect_empty(child))
+            {
+                return false;
+            }
+
             context.fields.push_back(std::move(field));
         }
     }
@@ -65,8 +77,14 @@ void context_fields(pugi::xml_node node, item_context_definition& context, bool 
             fields xml{node.append_child("field"), false};
             xml.value("name", field.name);
             xml.choice("type", field.type, std::array{"boolean", "integer", "number", "text"});
+            if (!xml.finish())
+            {
+                return false;
+            }
         }
     }
+
+    return true;
 }
 } // namespace
 
@@ -82,7 +100,7 @@ bool has_generation(const document& source)
 }
 
 /// @brief Read contracts before elements so declaration order cannot change absent-value typing.
-void read_generation_document(pugi::xml_node root, document& source)
+bool read_generation_document(pugi::xml_node root, document& source)
 {
     for (auto node : root.children())
     {
@@ -95,33 +113,45 @@ void read_generation_document(pugi::xml_node root, document& source)
 
         if (std::string_view{root.attribute("version").value()} < "3")
         {
-            throw std::invalid_argument("generation declarations require UI XML version 3");
+            return false;
         }
 
         if (name == "item-context")
         {
             if (source.item_context)
             {
-                throw std::invalid_argument("duplicate widget item context");
+                return false;
             }
 
-            context_fields(node, source.item_context.emplace(), true);
+            if (!context_fields(node, source.item_context.emplace(), true))
+            {
+                return false;
+            }
         }
         else
         {
             if (source.entry_templates.size() == 64)
             {
-                throw std::invalid_argument("entry template limit exceeded");
+                return false;
             }
 
             auto& alias = source.entry_templates.emplace_back();
             fields xml{node, true};
             xml.value("name", alias.name, true);
             xml.reference("asset", alias.source, assets::asset_type::widget);
-            xml.finish();
-            expect_empty(node);
+            if (!xml.finish())
+            {
+                return false;
+            }
+
+            if (!expect_empty(node))
+            {
+                return false;
+            }
         }
     }
+
+    return true;
 }
 
 /// @brief Only virtual policies change canonical generation and prepared wire versions.
@@ -136,12 +166,15 @@ bool has_virtual_generation(const document& source)
 }
 
 /// @brief Canonical declarations retain their independent namespaces.
-void write_generation_document(pugi::xml_node root, const document& source)
+bool write_generation_document(pugi::xml_node root, const document& source)
 {
     if (source.item_context)
     {
         auto context = *source.item_context;
-        context_fields(root.append_child("item-context"), context, false);
+        if (!context_fields(root.append_child("item-context"), context, false))
+        {
+            return false;
+        }
     }
 
     for (auto alias : source.entry_templates)
@@ -149,7 +182,13 @@ void write_generation_document(pugi::xml_node root, const document& source)
         fields xml{root.append_child("entry-template"), false};
         xml.value("name", alias.name);
         xml.reference("asset", alias.source, assets::asset_type::widget);
+        if (!xml.finish())
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 
 /// @brief Fixed count and empty policy are explicit; dynamic count cannot carry stale fixed state.
@@ -160,7 +199,8 @@ void generation_fields(fields& xml, generation_definition& source)
     xml.value("collection", source.collection, true);
     if (xml.reading() && (!xml.node().attribute("capacity") || !xml.node().attribute("empty")))
     {
-        throw std::invalid_argument("generation requires capacity and empty policy");
+        xml.reject();
+        return;
     }
 
     xml.choice("capacity", source.policy.capacity, std::array{"dynamic", "fixed"});
@@ -177,7 +217,8 @@ void generation_fields(fields& xml, generation_definition& source)
         xml.value("virtual", mode, true);
         if (mode != "vertical")
         {
-            throw std::invalid_argument("only vertical generation virtualization is supported");
+            xml.reject();
+            return;
         }
 
         if (xml.reading())
@@ -187,7 +228,8 @@ void generation_fields(fields& xml, generation_definition& source)
 
         if (!source.policy.virtualization)
         {
-            throw std::logic_error("missing virtual extent descriptor");
+            xml.reject();
+            return;
         }
 
         auto& options = *source.policy.virtualization;
@@ -209,7 +251,7 @@ bool read_item_binding(pugi::xml_node node, element& target, const item_context_
 
     if (!context || target.item_properties.size() == 4)
     {
-        throw std::invalid_argument("item binding needs a bounded widget context");
+        return false;
     }
 
     auto& binding = target.item_properties.emplace_back();
@@ -218,7 +260,7 @@ bool read_item_binding(pugi::xml_node node, element& target, const item_context_
     xml.value("context", binding.context, true);
     if (!node.attribute("property"))
     {
-        throw std::invalid_argument("missing item binding property");
+        return false;
     }
 
     xml.choice("property", binding.binding.target,
@@ -231,7 +273,7 @@ bool read_item_binding(pugi::xml_node node, element& target, const item_context_
                                              &mvvm::parameter_definition::name);
         if (found == context->fields.end())
         {
-            throw std::invalid_argument("unknown widget item field");
+            return false;
         }
 
         binding.absent = initial(found->type);
@@ -243,13 +285,21 @@ bool read_item_binding(pugi::xml_node node, element& target, const item_context_
             binding.absent);
     }
 
-    xml.finish();
-    expect_empty(node);
+    if (!xml.finish())
+    {
+        return false;
+    }
+
+    if (!expect_empty(node))
+    {
+        return false;
+    }
+
     return true;
 }
 
 /// @brief Preserve exact native absent variants when persisting the widget contract.
-void write_item_bindings(pugi::xml_node node, const element& source)
+bool write_item_bindings(pugi::xml_node node, const element& source)
 {
     for (auto binding : source.item_properties)
     {
@@ -268,6 +318,13 @@ void write_item_bindings(pugi::xml_node node, const element& source)
                 },
                 binding.absent);
         }
+
+        if (!xml.finish())
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 } // namespace atlas::ui_content::detail

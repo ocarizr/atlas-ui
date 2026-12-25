@@ -1,6 +1,7 @@
 /** @file @brief Typed controlled sources for shared viewport routing and history tests. */
 #pragma once
 #include "flow_runtime_fixture.hpp"
+#include "xml_support.hpp"
 #include <atlas/ui_content/flow_viewport.hpp>
 #include <map>
 
@@ -20,11 +21,11 @@ class flow_viewport_test : public flow_runtime_test
         {
         }
 
-        std::unique_ptr<instance> poll() override
+        flow_load_result poll() override
         {
             options_.navigate = request_.dispatch;
             options_.navigation = request_.controls;
-            return instance::build(source_, options_);
+            return flow_load_result::success(instance::build(source_, options_));
         } ///< Mirror the production loader's route installation.
       private:
         construction options_;      ///< Borrow fixture storage.
@@ -40,7 +41,7 @@ class flow_viewport_test : public flow_runtime_test
         {
             auto source = documents.contains(request.source.id.local)
                               ? documents.at(request.source.id.local)
-                              : parse_xml({screen_xml});
+                              : parsed_document({screen_xml});
             source.presentation.type = request.source.type;
             return std::make_unique<typed_load>(construction{storage}, std::move(request),
                                                 std::move(source));

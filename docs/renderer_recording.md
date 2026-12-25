@@ -18,14 +18,17 @@ first section performs attachment loads and only the last performs stores.
 atlas::jobs::job_system workers{4}; // One pool owned by the application.
 atlas::renderer_jobs::executor recording{workers.dispatcher()};
 atlas::renderer::pass_renderer renderer{resources};
-const auto done = renderer.submit(frame, recording,
+const auto done = renderer.try_submit(frame, recording,
     {.min_draws_per_batch = 4096, .max_batches = 4});
+if (!done.has_value()) {
+    return false;
+}
 ```
 
 Create the pool once and share its dispatcher with other consumers. Game and
 editor inject an adapter backed by their application pool into their UI rendering
 paths. Frames below the grain threshold stay on the coordinator. Core users
-can link only `atlas::renderer` and call `submit(frame)` without linking jobs.
+can link only `atlas::renderer` and call `try_submit(frame)` without linking jobs.
 
 The default grain is conservative and configurable, not an online timing model.
 At runtime the planner uses total draw count and the supplied grain/batch cap;
@@ -84,19 +87,19 @@ already retained resource/pipeline pointers instead of updating shared reference
 counts per draw. This does not guarantee absence of false sharing in caller data
 or vendor implementations.
 
-The executor interface is a synchronous lifetime boundary. On success it must run
-each task exactly once; on every return/exception it must have joined all work it
-accepted. Borrowed task pointers must not escape that scope. Completion verification
-rejects omitted/failed work before GPU execution, but cannot make an executor that
-returns with outstanding threads safe. The jobs adapter uses capture-free scoped
-ranges and joined completion, including failure/cancellation. Dispatcher priority
-and stop token are preserved. Cancellation is checked before/after each batch;
-it does not interrupt a native recording body or cancel submitted GPU work.
+The executor interface is synchronous. `execute()` returns a `recording_result`
+and joins every accepted task before returning. Borrowed task pointers must
+remain in that scope. Success requires each task to run once through
+`try_run()`. Before GPU execution the coordinator rejects omitted or failed
+tasks. `try_submit()` also rejects a failed executor result before publishing
+a fence or prospective state. An executor must still join all of its threads.
 
-`jobs::require_coordinator_thread()` validates the wait context before admitting
-borrowed work. Worker, executing-callback and terminal-observer callers are rejected
-before scheduler admission. Workers perform no storage access, presentation, queue
-submission or GPU waits.
+The jobs adapter checks `jobs::is_coordinator_thread()` before admission,
+preserves dispatcher priority and stop tokens, and joins accepted ranges
+on every outcome. Workers, executing callbacks and terminal observers cannot
+admit borrowed work. Cancellation checks surround recording batches. An active
+native recording body finishes and submitted GPU work retains its lifetime.
+Workers perform no storage access, presentation, queue submission or GPU waits.
 
 Coordinator waits may pump origin-thread callbacks. A store transaction guard
 rejects reentrant store/pipeline operations while resolved work is recording.

@@ -46,7 +46,7 @@ inside the engine's synchronous coordinator join. Below-threshold work retains
 its coordinator path; selecting this assignment does not force admission.
 An eligible single-task phase reports one admitted job and attributes callback
 failure to its root. It checks cancellation between intervals, stops on a
-throwing callback and publishes no partial output. Root scratch is shared
+failed callback and publishes no partial output. Root scratch is shared
 across its callbacks. Running work does not yield to urgent jobs automatically.
 See [consumer goals and measurements](job_consumer_acceptance.md).
 
@@ -84,7 +84,9 @@ Failure after admission latches the frame: later phases/end-frame are forbidden.
 A newer frame explicitly resets a failed scope. An open successful frame must end first.
 
 Failed allocation/admission, child errors and cancellation return no partial result.
-Parallel errors preserve their original exception type after joining accepted work.
+Inspect the returned status before reading values. Kernel callbacks can return
+`jobs::job_result`. The frame preserves a failed scheduler result in
+`frame_status::cause` after all accepted work joins.
 Earlier successful results remain valid: publication is per phase, not whole-frame
 rollback. Arbitrary callback side effects are not undone. Failed serial producers
 may need `discard_pending()` before another command dispatch.
@@ -92,7 +94,7 @@ may need `discard_pending()` before another command dispatch.
 `begin_frame(id, job_options)` explicitly selects priority/token for both paths,
 overriding options previously attached to the injected dispatcher. Stop is checked
 before preparation, around kernels and before successful return. Long kernels should
-call `range.throw_if_cancelled()`; consumer code cannot be forcibly preempted.
+poll `range.cancelled()` and stop cooperatively.
 
 Worker, foreign-thread and reentrant calls fail before admission. Output construction,
 joins and diagnostic delivery remain guarded. Phase names are copied before callbacks
@@ -116,7 +118,7 @@ does not infer accesses through pointers inside inputs.
 Injected profiling records serial scopes in `ui.dispatch`, coordinator work/join in
 `ui.phase`, and worker ranges in `ui.cpu`. Coordinator intervals include waiting;
 they are not CPU utilization. The jobs observer can supply task/parent timings.
-Lifecycle logs use debug severity and failures retain their original exceptions.
+Lifecycle logs use debug severity and failures retain their checked status.
 Profiling follows `ATLAS_PROFILING=auto|on|off`; no file/transport is created.
 
 ## Measurement tool

@@ -22,6 +22,8 @@ namespace atlas::jobs::detail
 /// delivery.
 struct scheduler : std::enable_shared_from_this<scheduler>
 {
+    /// @brief A rejected configuration starts no workers and permanently refuses admission.
+    const std::optional<job_errc> initialization_error;
     /// @brief Shared record budget retained by accepted work and its results.
     const std::shared_ptr<admission_budget> admission;
     /// @brief Fixed diagnostic storage allocated only for explicitly profiled runtimes.
@@ -64,7 +66,7 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     bool is_idle() const;
     /// @brief Select weighted ready work, preserving affine notifications and fixed-worker
     /// ownership.
-    void take_work(ready_queue& work, std::size_t worker_index);
+    [[nodiscard]] bool take_work(ready_queue& work, std::size_t worker_index);
     /// @brief Link prepared work and signal affine delivery; the caller signals shared-ready work.
     /// @pre The calling thread owns mutex.
     void enqueue_task(const std::shared_ptr<task_state>& task);
@@ -73,9 +75,11 @@ struct scheduler : std::enable_shared_from_this<scheduler>
     void run(const std::stop_token& stop, ready_queue& work, std::size_t worker_index);
     /// @brief Publish legacy callback completion and retire user-owned error state outside
     /// scheduler locks.
-    void finish_legacy(ready_queue& retired, const job_cause& outcome);
+    void finish_legacy(ready_queue& retired, const std::optional<job_failure>& outcome);
     /// @brief Serialize shutdown, drain accepted work and signal/join persistent workers.
     void drain_and_stop();
+    /// @brief Distinguish saturation from permanent closure after a failed reservation.
+    job_errc capacity_refusal(bool attached);
     /// @brief Prepare a direct task and publish its prerequisite links as one admission operation.
     task_handle submit_task(job_label label, task_body body,
                             std::span<const task_handle> prerequisites,
@@ -83,15 +87,18 @@ struct scheduler : std::enable_shared_from_this<scheduler>
                             std::shared_ptr<callback_mailbox> target = {});
     /// @brief Publish bounded groups of ready children, committing a prepared prefix before
     /// failure.
-    void submit_ready_batch(std::size_t size, const std::function<ready_task()>& next,
-                            const std::shared_ptr<task_state>& parent);
+    [[nodiscard]] job_result submit_ready_batch(std::size_t size,
+                                                const std::function<ready_task()>& next,
+                                                const std::shared_ptr<task_state>& parent);
     /// @brief Mark and enqueue eligible work; the caller groups shared-ready notification counts.
     /// @pre The calling thread owns mutex.
     void queue_task(const std::shared_ptr<task_state>& task);
     /// @brief Validate direct-task inputs and allocate publication storage before taking the commit
     /// lock.
-    void prepare_task(task_submission& prepared, job_label label, task_body body,
-                      std::span<const task_handle> prerequisites, job_options options);
+    [[nodiscard]] job_result prepare_task(task_submission& prepared, job_label label,
+                                          task_body body,
+                                          std::span<const task_handle> prerequisites,
+                                          job_options options, admission_lease reservation);
     /// @brief Commit a prepared task and its dependencies while preserving parent join accounting.
     void publish_task(task_submission& prepared, const std::shared_ptr<task_state>& parent);
     /// @brief Reserve bounded task-trace metadata when incremental capture is enabled.

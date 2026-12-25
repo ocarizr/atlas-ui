@@ -186,18 +186,20 @@ class scheduler_mutex
     /// @brief Release/reacquire the already owned native mutex without an auxiliary heap lock.
     void wait_unprofiled(std::condition_variable& condition)
     {
-        std::unique_lock native{mutex_, std::adopt_lock};
-        try
+        /// @brief The caller retains ownership even if the native wait fails.
+        struct borrowed_lock
         {
-            condition.wait(native);
-        }
-        catch (...)
-        {
-            native.release();
-            throw;
-        }
+            std::unique_lock<std::mutex> lock; ///< Native adapter for the caller's mutex.
 
-        native.release();
+            /// @brief Return ownership of the mutex to the scheduler without unlocking it.
+            ~borrowed_lock()
+            {
+                lock.release();
+            }
+        };
+
+        borrowed_lock native{std::unique_lock{mutex_, std::adopt_lock}};
+        condition.wait(native.lock);
     }
 
     scheduler_profile* profile_; ///< Immutable borrowed profile state; null in ordinary operation.

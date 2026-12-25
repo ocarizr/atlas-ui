@@ -5,15 +5,19 @@
 namespace atlas::mvvm
 {
 /// @brief Queue publication follows complete type/payload/capacity validation.
-void view_model::impl::enqueue(notification_kind kind, std::uint32_t index,
+bool view_model::impl::enqueue(notification_kind kind, std::uint32_t index,
                                std::span<const value> args, value* owned_field,
                                mutation_kind mutation)
 {
-    writable();
+    if (!writable())
+    {
+        return false;
+    }
+
     const detail::flag_guard guard{admitting};
     if (stats.commands == limits.max_commands)
     {
-        throw std::overflow_error("MVVM command/cycle budget exhausted");
+        return false;
     }
 
     std::size_t bytes = 0;
@@ -27,7 +31,7 @@ void view_model::impl::enqueue(notification_kind kind, std::uint32_t index,
 
     if (bytes > limits.max_payload_bytes - payload_bytes)
     {
-        throw std::overflow_error("MVVM payload budget exhausted");
+        return false;
     }
 
     if (kind == notification_kind::changed && mutation == mutation_kind::assign)
@@ -60,13 +64,13 @@ void view_model::impl::enqueue(notification_kind kind, std::uint32_t index,
                 }
             }
 
-            return;
+            return true;
         }
     }
 
     if (args.size() > limits.max_arguments - admitted_arguments)
     {
-        throw std::overflow_error("MVVM argument budget exhausted");
+        return false;
     }
 
     const auto start = arguments.size();
@@ -76,16 +80,7 @@ void view_model::impl::enqueue(notification_kind kind, std::uint32_t index,
     }
     else
     {
-        try
-        {
-            staged.assign(args.begin(), args.end());
-        }
-        catch (...)
-        {
-            staged.clear();
-            throw;
-        }
-
+        staged.assign(args.begin(), args.end());
         arguments.insert(arguments.end(), std::make_move_iterator(staged.begin()),
                          std::make_move_iterator(staged.end()));
         staged.clear();
@@ -104,34 +99,59 @@ void view_model::impl::enqueue(notification_kind kind, std::uint32_t index,
     ++stats.commands;
     admitted_arguments += args.size();
     payload_bytes += bytes;
+    return true;
 }
 
 /// @brief Scalar type checks happen before the pending queue is changed.
-void view_model::set(field_handle slot, value data)
+bool view_model::set(field_handle slot, value data)
 {
-    impl_->writable();
-    if (impl_->description.type(slot) != type_of(data))
+    if (!impl_->writable())
     {
-        throw std::invalid_argument("MVVM write type mismatch");
+        return false;
     }
 
-    detail::validate_value(data, impl_->layout->limits.max_text_bytes);
-    impl_->enqueue(notification_kind::changed, slot.index, std::span{&data, 1}, &data);
+    if (impl_->description.type(slot) != type_of(data))
+    {
+        return false;
+    }
+
+    if (detail::check_value(data, impl_->layout->limits.max_text_bytes))
+    {
+        return false;
+    }
+
+    return impl_->enqueue(notification_kind::changed, slot.index, std::span{&data, 1}, &data);
 }
 
 /// @brief Each invocation remains an ordered event, even when its payload repeats.
-void view_model::invoke(action_handle slot, std::span<const value> args)
+bool view_model::invoke(action_handle slot, std::span<const value> args)
 {
-    impl_->writable();
-    impl_->description.validate(slot, args);
-    impl_->enqueue(notification_kind::action, slot.index, args);
+    if (!impl_->writable())
+    {
+        return false;
+    }
+
+    if (!impl_->description.accepts(slot, args))
+    {
+        return false;
+    }
+
+    return impl_->enqueue(notification_kind::action, slot.index, args);
 }
 
 /// @brief Explicit events use the same bounded queue but a separate subscription namespace.
-void view_model::emit(event_handle slot, std::span<const value> args)
+bool view_model::emit(event_handle slot, std::span<const value> args)
 {
-    impl_->writable();
-    impl_->description.validate(slot, args);
-    impl_->enqueue(notification_kind::event, slot.index, args);
+    if (!impl_->writable())
+    {
+        return false;
+    }
+
+    if (!impl_->description.accepts(slot, args))
+    {
+        return false;
+    }
+
+    return impl_->enqueue(notification_kind::event, slot.index, args);
 }
 } // namespace atlas::mvvm

@@ -73,8 +73,13 @@ TEST_F(workspace_shell_test, PersistsAndResetsDocksAcrossDisplayChanges)
     frame(std::span{&press, 1});
     frame(std::span{&release, 1});
     EXPECT_LT(node("Inspector").bounds.x, initial.x);
-    EXPECT_GT(parse_workspace_preferences(preferences).docks[0].fractions[1],
-              dock_preferences{}.fractions[1]);
+    const auto parsed_preferences = parse_workspace_preferences(preferences);
+    if (!parsed_preferences)
+    {
+        FAIL() << "Expected parsed preferences";
+    }
+
+    EXPECT_GT(parsed_preferences->docks[0].fractions[1], dock_preferences{}.fractions[1]);
     invoke("Restore default layout");
 
     const auto before = preferences;
@@ -84,7 +89,13 @@ TEST_F(workspace_shell_test, PersistsAndResetsDocksAcrossDisplayChanges)
     EXPECT_EQ(preferences, before);
     reject_preferences = false;
     invoke("Hide Inspector");
-    const auto hidden = parse_workspace_preferences(preferences);
+    const auto restored = parse_workspace_preferences(preferences);
+    if (!restored)
+    {
+        FAIL() << "Expected restored";
+    }
+
+    const auto& hidden = *restored;
     EXPECT_TRUE(hidden.docks[0].collapsed(workspace_dock::inspector));
     EXPECT_FALSE(hidden.docks[4].collapsed(workspace_dock::inspector));
     EXPECT_EQ(node("Show Inspector").name, "Show Inspector");
@@ -97,13 +108,20 @@ TEST_F(workspace_shell_test, PersistsAndResetsDocksAcrossDisplayChanges)
                                  [&](std::string_view bytes)
                                  {
                                      preferences = bytes;
+                                     return true;
                                  });
     state = {1920, 1350, 1.5F};
     frame();
     EXPECT_TRUE(node("View").selected);
     EXPECT_TRUE(node("Show Inspector").enabled);
     invoke("Restore default layout");
-    EXPECT_EQ(parse_workspace_preferences(preferences).docks[0], dock_preferences{});
+    const auto parsed_preferences_after_2 = parse_workspace_preferences(preferences);
+    if (!parsed_preferences_after_2)
+    {
+        FAIL() << "Expected parsed preferences after 2";
+    }
+
+    EXPECT_EQ(parsed_preferences_after_2->docks[0], dock_preferences{});
     EXPECT_NEAR(node("Inspector").bounds.x, initial.x * 1.5, 1.0);
 
     invoke("Resize docks");
@@ -115,8 +133,13 @@ TEST_F(workspace_shell_test, PersistsAndResetsDocksAcrossDisplayChanges)
     ASSERT_TRUE(channel->request({grow->id, accessibility::action::focus}));
     frame();
     key(input::key::enter);
-    EXPECT_GT(parse_workspace_preferences(preferences).docks[0].fractions[1],
-              dock_preferences{}.fractions[1]);
+    const auto parsed_preferences_after_3 = parse_workspace_preferences(preferences);
+    if (!parsed_preferences_after_3)
+    {
+        FAIL() << "Expected parsed preferences after 3";
+    }
+
+    EXPECT_GT(parsed_preferences_after_3->docks[0].fractions[1], dock_preferences{}.fractions[1]);
     EXPECT_EQ(documents.active_id(), second);
     EXPECT_FALSE(documents.active().dirty());
 }

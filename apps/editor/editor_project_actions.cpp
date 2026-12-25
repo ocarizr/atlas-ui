@@ -13,9 +13,15 @@ namespace
 project_settings_actions make_project_settings_actions(const project_action_context& context)
 {
     project_settings_actions settings_actions;
-    settings_actions.load = [context]
+    settings_actions.load = [context]() -> std::optional<project_settings_data>
     {
-        project_settings_data settings{load_project_package_settings(*context.project), {}};
+        auto loaded = load_project_package_settings(*context.project);
+        if (!loaded)
+        {
+            return {};
+        }
+
+        project_settings_data settings{std::move(*loaded), {}};
         if (context.flow)
         {
             settings.flows.emplace_back(assets::asset_id{}, "Current Flow Manager graph");
@@ -39,12 +45,12 @@ project_settings_actions make_project_settings_actions(const project_action_cont
     };
     settings_actions.save = [context](const auto& settings)
     {
-        save_project_package_settings(*context.project, settings);
+        return save_project_package_settings(*context.project, settings);
     };
     settings_actions.encryption = [context]
     {
-        edit_project_bundle_settings(*context.project,
-                                     context.repository->snapshot().document().space);
+        return edit_project_bundle_settings(*context.project,
+                                            context.repository->snapshot().document().space);
     };
     return settings_actions;
 }
@@ -54,12 +60,23 @@ void bind_project_build_tools(project_actions& projects, const project_action_co
 {
     const auto build = [context, load = projects.settings.load](auto operation)
     {
-        auto settings = load().values;
+        auto loaded = load();
+        if (!loaded)
+        {
+            return std::future<std::filesystem::path>{};
+        }
+
+        auto settings = std::move(loaded->values);
         auto sources = capture_project_build(context, settings.launch.flow);
+        if (!sources)
+        {
+            return std::future<std::filesystem::path>{};
+        }
+
         return std::async(
             std::launch::async,
             [project = std::make_shared<const application::project_descriptor>(*context.project),
-             settings = std::move(settings), sources = std::move(sources), operation]
+             settings = std::move(settings), sources = std::move(*sources), operation]
             {
                 return operation(*project, settings, sources);
             });
@@ -90,19 +107,29 @@ project_actions make_project_actions(const project_action_context& context)
     project_actions projects;
     projects.create = [context](const std::filesystem::path& folder)
     {
-        open_project_window(create_editor_project(folder, context.workers, context.sinks),
-                            context.warp);
+        const auto descriptor = create_editor_project(folder, context.workers, context.sinks);
+        return descriptor && open_project_window(*descriptor, context.warp);
     };
     projects.open = [context]
     {
         if (const auto descriptor = choose_project_descriptor())
         {
-            if (!context.project ||
-                !std::filesystem::equivalent(context.project->root(), descriptor->parent_path()))
+            if (descriptor->empty())
             {
-                open_project_window(*descriptor, context.warp);
+                return false;
             }
+
+            std::error_code ec;
+            if (context.project &&
+                std::filesystem::equivalent(context.project->root(), descriptor->parent_path(), ec))
+            {
+                return true;
+            }
+
+            return !ec && open_project_window(*descriptor, context.warp);
         }
+
+        return true;
     };
     if (context.project)
     {

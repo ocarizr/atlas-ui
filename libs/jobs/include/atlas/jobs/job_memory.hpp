@@ -10,6 +10,16 @@
 
 namespace atlas::jobs
 {
+/// @brief A borrowed allocation scope shared by joined children. All blocks retire together.
+class scratch_allocator
+{
+  public:
+    virtual ~scratch_allocator() = default; ///< Owned and retired by the task.
+    /// @brief Null on invalid alignment, accounting overflow or insufficient block budget.
+    [[nodiscard]] virtual void* try_allocate(std::size_t bytes,
+                                             std::size_t alignment = alignof(std::max_align_t)) = 0;
+};
+
 /// @brief Per-task monotonic block/budget policy with a caller-owned concurrent upstream allocator.
 struct scratch_options
 {

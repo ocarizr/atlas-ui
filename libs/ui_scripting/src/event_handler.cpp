@@ -1,37 +1,24 @@
 /** @file @brief UI event dispatch produces model demands without entering Lua from worker jobs. */
 #include "drag_protocol.hpp"
 #include <array>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/ui_scripting/event_handler.hpp>
-#include <stdexcept>
 
 namespace atlas::ui_scripting
 {
-/// @brief Retain a nonnull behavior session created on the same owner thread.
+/// @brief Retain the behavior handle and validate ownership at each dispatch.
 event_handler::event_handler(std::shared_ptr<scripting::session> behavior,
                              diagnostics::services destinations)
     : behavior_(std::move(behavior)), destinations_(std::move(destinations))
 {
-    if (!behavior_)
-    {
-        throw std::invalid_argument("UI scripting needs a behavior session");
-    }
-
-    (void)behavior_->inspect();
 }
 
-/// @brief Release the retained behavior outside active UI dispatch.
+/// @brief Defer generation checks to the domain dispatch boundary.
 event_handler::event_handler(std::shared_ptr<scripting::domain> runtime,
                              scripting::instance_handle instance,
                              diagnostics::services destinations)
     : domain_(std::move(runtime)), instance_(instance), destinations_(std::move(destinations))
 {
-    if (!domain_)
-    {
-        throw std::invalid_argument("UI behavior needs a domain");
-    }
-
-    (void)domain_->inspect(instance_);
 }
 
 /// @brief Release the retained behavior outside active UI dispatch.
@@ -46,9 +33,9 @@ event_handler::~event_handler()
 /// @brief Forward scalar lifecycle/input metadata without producing direct tree writes.
 ui::event_response event_handler::on_event(const ui::routed_event& event, ui::command_buffer&)
 {
-    if (owner_ != std::this_thread::get_id())
+    if (owner_ != std::this_thread::get_id() || (!domain_ && !behavior_))
     {
-        throw std::logic_error("UI behavior requires its owner thread");
+        return {.stop = true, .rejected = true};
     }
 
     static constexpr std::array names{
@@ -62,10 +49,10 @@ ui::event_response event_handler::on_event(const ui::routed_event& event, ui::co
     const auto kind = static_cast<std::size_t>(event.kind);
     if (kind >= names.size())
     {
-        throw std::invalid_argument("invalid scripted UI event kind");
+        return {.stop = true, .rejected = true};
     }
 
-    const diagnostics::operation_scope scope{destinations_, {"ui.script.event", "ui.dispatch"}};
+    diagnostics::operation_measurement scope{destinations_, {"ui.script.event", "ui.dispatch"}};
     const auto args = detail::arguments(event);
     const bool drag = event.kind >= ui::event_kind::drag_prepare;
     const auto arguments = std::span<const mvvm::value>{args}.first(drag ? 18 : 10);
@@ -73,21 +60,22 @@ ui::event_response event_handler::on_event(const ui::routed_event& event, ui::co
         mvvm::value_type::boolean, mvvm::value_type::boolean, mvvm::value_type::boolean,
         mvvm::value_type::boolean, mvvm::value_type::boolean, mvvm::value_type::text,
         mvvm::value_type::text,    mvvm::value_type::integer, mvvm::value_type::integer};
-    ui::event_response response;
+    std::optional<ui::event_response> response;
     const auto results = std::span<const mvvm::value_type>{types}.first(drag ? 9 : 5);
     const scripting::result_validator validate = [&](std::span<const mvvm::value> values)
     {
         response = detail::response(values, event.kind);
+        return response.has_value();
     };
-    if (domain_)
+    const auto dispatched =
+        domain_ ? domain_->try_call(instance_, names[kind], arguments, results, validate)
+                : behavior_->try_call(names[kind], arguments, results, validate);
+    if (!dispatched.has_value() || !response)
     {
-        (void)domain_->call(instance_, names[kind], arguments, results, validate);
-    }
-    else
-    {
-        (void)behavior_->call(names[kind], arguments, results, validate);
+        scope.fail();
+        return {.stop = true, .rejected = true};
     }
 
-    return response;
+    return std::move(*response);
 }
 } // namespace atlas::ui_scripting

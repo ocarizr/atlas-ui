@@ -2,7 +2,9 @@
 #pragma once
 
 #include "allocation_counter.hpp"
+#include "producer_threads.hpp"
 #include <atlas/jobs/job_system.hpp>
+#include <optional>
 
 #include <algorithm>
 #include <barrier>
@@ -52,10 +54,16 @@ inline std::uint64_t reference(input data)
 }
 
 /// @brief Declare the same disjoint writes in every case when checking is enabled.
-inline void execute(job_context& context, input& data)
+inline job_result execute(job_context& context, input& data) noexcept
 {
-    auto guard = context.access(write_access(std::span{data.output, 1}));
+    auto guard = context.try_access(write_access(std::span{data.output, 1}));
+    if (const auto* error = guard.error_if())
+    {
+        return job_result::failure(*error);
+    }
+
     *data.output = reference(data);
+    return job_result::success();
 }
 
 /// @brief Timing fields refer only to uncounted waves; allocation fields only to census waves.
@@ -77,52 +85,18 @@ class producers
           start_{static_cast<std::ptrdiff_t>(config.producers + 1)},
           finish_{static_cast<std::ptrdiff_t>(config.producers + 1)},
           values_(tasks * config.producers), handles_(values_.size()), callbacks_(values_.size()),
-          calls_(config.producers), latencies_(config.producers), errors_(config.producers)
+          calls_(config.producers), latencies_(config.producers), errors_(config.producers),
+          threads_{start_, stop_, config.producers}
     {
-        threads_.reserve(config.producers);
-        try
-        {
-            for (std::size_t index = 0; index < config.producers; ++index)
+        threads_.launch(
+            [this](std::size_t index)
             {
-                threads_.emplace_back(
-                    [&, index]
-                    {
-                        run(index);
-                    });
-            }
-        }
-        catch (...)
-        {
-            stop_ = true;
-            for (auto missing = threads_.size(); missing < config.producers; ++missing)
-            {
-                start_.arrive_and_drop();
-            }
-
-            start_.arrive_and_wait();
-            threads_.clear();
-            throw;
-        }
-    }
-
-    /// @brief Stop origins, drain workers and join before releasing borrowed output vectors.
-    ~producers()
-    {
-        stop_ = true;
-        start_.arrive_and_wait();
-        threads_.clear();
-        try
-        {
-            pool_.shutdown();
-        }
-        catch (...)
-        {
-            std::terminate();
-        }
+                run(index);
+            });
     }
 
     /// @brief Run one wave, then check output and callback delivery outside the measured interval.
-    sample wave(bool census = false)
+    std::optional<sample> wave(bool census = false)
     {
         std::fill(values_.begin(), values_.end(), 0);
         std::fill(calls_.begin(), calls_.end(), 0);
@@ -135,17 +109,22 @@ class producers
         const auto begin = clock::now();
         start_.arrive_and_wait();
         finish_.arrive_and_wait();
-        pool_.wait_idle();
+        const auto idle = pool_.try_wait_idle();
         std::fill(handles_.begin(), handles_.end(), task_handle{});
         std::fill(callbacks_.begin(), callbacks_.end(), task_handle{});
         const auto elapsed =
             std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - begin).count();
         const auto allocations = census ? end_allocation_counting() : allocation_counts{};
+        if (!idle.has_value())
+        {
+            return std::nullopt;
+        }
+
         for (const auto& error : errors_)
         {
             if (error)
             {
-                std::rethrow_exception(error);
+                return std::nullopt;
             }
         }
 
@@ -153,7 +132,7 @@ class producers
         {
             if (values_[index] != reference({nullptr, index + 42, config_.rounds}))
             {
-                throw std::runtime_error{"Task storage study output mismatch"};
+                return std::nullopt;
             }
         }
 
@@ -162,16 +141,17 @@ class producers
         {
             if (count != (notifications ? tasks : 0))
             {
-                throw std::runtime_error{"Task storage study lost callback delivery"};
+                return std::nullopt;
             }
         }
 
         if (pool_.statistics().submitted - submitted != values_.size() * (notifications ? 2U : 1U))
         {
-            throw std::runtime_error{"Task storage study task count mismatch"};
+            return std::nullopt;
         }
 
-        return {elapsed, *std::max_element(latencies_.begin(), latencies_.end()), allocations};
+        return sample{elapsed, *std::max_element(latencies_.begin(), latencies_.end()),
+                      allocations};
     }
 
   private:
@@ -192,28 +172,30 @@ class producers
 
             errors_[producer] = {};
             const auto begin = clock::now();
-            try
             {
                 const auto offset = producer * tasks;
                 for (std::size_t local = 0; local < tasks; ++local)
                 {
                     const auto index = offset + local;
                     input data{&values_[index], index + 42, config_.rounds};
-                    handles_[index] = config_.shape == topology::chain && local
-                                          ? jobs.after(handles_[index - 1], "task", data, &execute)
-                                          : jobs.run("task", data, &execute);
+                    handles_[index] =
+                        config_.shape == topology::chain && local
+                            ? jobs.try_after(handles_[index - 1], "task", data, &execute)
+                            : jobs.try_run("task", data, &execute);
                     if (config_.shape == topology::callbacks)
                     {
                         callbacks_[index] = jobs.callbacks().on_complete(
                             handles_[index], "notice", &calls_[producer],
-                            [](job_context&, const task_handle& source, std::size_t*& calls)
+                            [](job_context&, const task_handle& source,
+                               std::size_t*& calls) noexcept
                             {
                                 if (source.status() != job_status::succeeded)
                                 {
-                                    throw std::runtime_error{"Task storage source failed"};
+                                    return source.outcome();
                                 }
 
                                 ++*calls;
+                                return job_result::success();
                             });
                     }
                 }
@@ -224,34 +206,18 @@ class producers
                 for (std::size_t local = 0; local < tasks; ++local)
                 {
                     const auto index = offset + local;
-                    (config_.shape == topology::callbacks ? callbacks_[index] : handles_[index])
-                        .wait();
-                }
-            }
-            catch (...)
-            {
-                errors_[producer] = std::current_exception();
-                // Finish accepted sources before pumping their registrations. Empty result slots
-                // occur if preparation failed partway through the batch; they are not waitable.
-                for (std::size_t local = 0; local < tasks; ++local)
-                {
-                    try
+                    const auto& target = config_.shape == topology::callbacks &&
+                                                 callbacks_[index].admission().has_value()
+                                             ? callbacks_[index]
+                                             : handles_[index];
+                    if (!target.wait_result().has_value() ||
+                        (config_.shape == topology::callbacks &&
+                         !callbacks_[index].admission().has_value()))
                     {
-                        handles_[producer * tasks + local].wait();
-                    }
-                    catch (const std::logic_error&)
-                    { /* Unsubmitted slot. */
-                        continue;
-                    }
-                    catch (const job_error&)
-                    { /* Preserve the original producer error. */
-                        continue;
+                        errors_[producer] = 1;
                     }
                 }
-
-                (void)pool_.dispatch_callbacks();
             }
-
             finish_.arrive_and_wait();
         }
     }
@@ -261,10 +227,10 @@ class producers
     std::barrier<> start_, finish_;     ///< Publish configuration, output and stop state.
     std::vector<std::uint64_t> values_; ///< Disjoint logical outputs, retained through cleanup.
     std::vector<task_handle> handles_, callbacks_; ///< Retained source and notification results.
-    std::vector<std::size_t> calls_;   ///< Only the owning producer executes its notifications.
-    std::vector<long long> latencies_; ///< Per-producer batch submission intervals.
-    std::vector<std::exception_ptr> errors_; ///< Producer failures rethrown by the coordinator.
-    bool stop_{false};                       ///< Published by the start barrier.
-    std::vector<std::jthread> threads_;      ///< Joined before pool and payload destruction.
+    std::vector<std::size_t> calls_;    ///< Only the owning producer executes its notifications.
+    std::vector<long long> latencies_;  ///< Per-producer batch submission intervals.
+    std::vector<unsigned char> errors_; ///< Producer failures observed by the coordinator.
+    bool stop_{false};                  ///< Published by the start barrier.
+    producer_threads threads_;          ///< Joined before pool and payload destruction.
 };
 } // namespace atlas::jobs::workloads::storage_detail

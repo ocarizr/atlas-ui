@@ -182,6 +182,8 @@ host-provided catalog snapshot. Capture a retained immutable catalog/mount in th
 callback when its lifetime belongs to the candidate. This library acquires no
 asset bytes during compilation.
 
+A rejected compile returns an empty optional, and edits report false on failure.
+Callers check the result before handing a candidate to publication or preview.
 The resulting `runtime_candidate` owns only runtime graph data and its dependency
 capability. Its XML uses the existing versioned runtime Flow format and excludes
 editor labels, positions and selection. `import_runtime` explicitly converts
@@ -244,6 +246,11 @@ Its SDK-free implementation reports unavailable native storage explicitly.
 SDK-free project, document and asset pickers return an empty optional, matching
 the folder and icon pickers. No path is selected or authorized for a write.
 
+Check the persistence owner's validity before editing. A rejected operation
+returns false. An adapter must propagate a refused prerequisite before replacing
+any bytes, including requests made through a retained session reference while
+a write is active.
+
 Opening a source never restores or overwrites an existing checkpoint implicitly.
 `recovery_pending()` reports that an explicit choice is required. A malformed
 checkpoint remains pending until restore or discard is requested. The recovery
@@ -286,6 +293,6 @@ existing CMake platform integration flag. Reads may wait on the coordinator duri
 an explicit file operation; no CPU job worker waits for these reads.
 
 Optional diagnostics profile editing, compilation, publication, open/save,
-checkpoint and recovery. Compilation and dependency-check exceptions report warnings
+checkpoint and recovery. Compilation and dependency checks report failures
 while preserving the published snapshot. Cheap graph edits and Lua dispatch do not
 create jobs merely for parallelism.

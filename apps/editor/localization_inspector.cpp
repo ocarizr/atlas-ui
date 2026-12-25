@@ -66,6 +66,27 @@ std::string field_caption(const input::text_entry& text)
 
     return caption.substr(start, end - start);
 }
+
+/// @brief Measure the same locale, direction, and width used by the preview.
+std::string translation_fit(const localization::resolved_text& resolved, ui::layout_rect bounds,
+                            const diagnostics::services& sinks)
+{
+    const auto shape = ui_text::shape(
+        {.text = resolved.text,
+         .locale = resolved.locale,
+         .size = 14.F,
+         .width = bounds.width,
+         .right_to_left = resolved.direction == localization::text_direction::right_to_left},
+        sinks);
+    if (const auto* shaped = shape.value_if())
+    {
+        return shaped->size.width <= bounds.width && shaped->size.height <= bounds.height
+                   ? "Fits in element"
+                   : "Exceeds element bounds";
+    }
+
+    return "Unable to measure the translation";
+}
 } // namespace
 
 /// @brief Take one row from the Inspector's remaining content area.
@@ -156,8 +177,9 @@ void localization_panel::inspector_field(panel_plan& plan, ui::layout_rect area)
     if (field.multiline)
     {
         field_control.locale = selection_.locale;
-        field_control.right_to_left = current()->document.language(selection_.locale).direction ==
-                                      localization::text_direction::right_to_left;
+        const auto* language = current()->document.language(selection_.locale);
+        field_control.right_to_left =
+            language && language->direction == localization::text_direction::right_to_left;
     }
 
     if (field.locale_tag)
@@ -218,12 +240,17 @@ void localization_panel::inspector_entry(panel_plan& plan, ui::layout_rect area)
         begin_field("New source key", {}, 128,
                     [this, multiple](std::string_view key)
                     {
-                        current()->document.add_key(key, multiple);
+                        if (!accept(current()->document.add_key(key, multiple)))
+                        {
+                            return false;
+                        }
+
                         search_.clear();
                         missing_only_ = false;
                         selection_ = {std::string{key}, current()->document.source().fallback};
                         reference_.clear();
                         category_ = localization::plural_category::other;
+                        return true;
                     });
     };
     command(plan, literal, "Add key", "add-key",
@@ -286,7 +313,7 @@ void localization_panel::inspector_entry(panel_plan& plan, ui::layout_rect area)
         command(plan, clear, "Mark missing", "clear",
                 [this]
                 {
-                    current()->document.clear({selection_.locale, selection_.key});
+                    (void)accept(current()->document.clear({selection_.locale, selection_.key}));
                 });
     }
 
@@ -296,7 +323,8 @@ void localization_panel::inspector_entry(panel_plan& plan, ui::layout_rect area)
         command(plan, take_row(area), "Remove form", "clear-form",
                 [this, form]
                 {
-                    current()->document.clear({selection_.locale, selection_.key}, form);
+                    (void)accept(
+                        current()->document.clear({selection_.locale, selection_.key}, form));
                 });
     }
 
@@ -307,7 +335,15 @@ void localization_panel::inspector_entry(panel_plan& plan, ui::layout_rect area)
 void localization_panel::inspector_provenance(panel_plan& plan, ui::layout_rect area)
 {
     auto& document = current()->document;
-    const auto& locale = document.language(selection_.locale);
+    const auto* table = document.language(selection_.locale);
+    const auto* fallback = document.language(document.source().fallback);
+    if (!table || !fallback)
+    {
+        inspector_label(plan, area, "Unable to locate translation table");
+        return;
+    }
+
+    const auto& locale = *table;
     std::optional<std::string> value;
     if (const auto* raw = selected_message())
     {
@@ -326,7 +362,7 @@ void localization_panel::inspector_provenance(panel_plan& plan, ui::layout_rect 
                        locale.direction);
     }
 
-    const auto& source = document.language(document.source().fallback);
+    const auto& source = *fallback;
     if (locale.tag != source.tag && area.height >= 150.F)
     {
         const auto* authored = document.authored({source.tag, selection_.key});
@@ -341,7 +377,14 @@ void localization_panel::inspector_provenance(panel_plan& plan, ui::layout_rect 
 
     if (area.height >= 52.F)
     {
-        const auto resolved = document.resolve({locale.tag, selection_.key}, category_);
+        const auto preview = document.resolve({locale.tag, selection_.key}, category_);
+        if (!preview.has_value())
+        {
+            inspector_label(plan, area, "Unable to resolve localization preview");
+            return;
+        }
+
+        const auto& resolved = *preview.value_if();
         inspector_label(
             plan, area,
             "Resolved · " + resolved.locale + (resolved.locale != locale.tag ? " fallback" : "") +
@@ -418,7 +461,14 @@ void localization_panel::context(panel_plan& plan, ui::layout_rect area, documen
     }
 
     auto& document = current()->document;
-    const auto resolved = document.resolve({selection_.locale, selection_.key}, category_);
+    const auto preview = document.resolve({selection_.locale, selection_.key}, category_);
+    if (!preview.has_value())
+    {
+        inspector_label(plan, area, "Unable to resolve localization preview");
+        return;
+    }
+
+    const auto& resolved = *preview.value_if();
     const auto& root = elements.front().requested;
     const ui::layout_extent canvas{root.width_fixed && root.width > 0.F ? root.width : 420.F,
                                    root.height_fixed && root.height > 0.F ? root.height : 280.F};
@@ -428,17 +478,7 @@ void localization_panel::context(panel_plan& plan, ui::layout_rect area, documen
     std::string fit = "Element has no preview bounds";
     if (measured && measured->bounds.width > 0.F && measured->bounds.height > 0.F)
     {
-        const auto shape = ui_text::shape(
-            {.text = resolved.text,
-             .locale = resolved.locale,
-             .size = 14.F,
-             .width = measured->bounds.width,
-             .right_to_left = resolved.direction == localization::text_direction::right_to_left},
-            sinks_);
-        fit = shape.size.width <= measured->bounds.width &&
-                      shape.size.height <= measured->bounds.height
-                  ? "Fits in element"
-                  : "Exceeds element bounds";
+        fit = translation_fit(resolved, measured->bounds, sinks_);
     }
 
     plan.controls.push_back({.bounds = {x, y + 26.F, width, 22.F},

@@ -4,28 +4,9 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
-#include <stdexcept>
 
 namespace atlas::mvvm_content::detail
 {
-/// @brief Input limits prevent parser/codegen allocation from following unbounded content.
-[[noreturn]] void reject_definition(const content_error& error)
-{
-    if (error.code == content_errc::limits)
-    {
-        throw std::invalid_argument("invalid MVVM content byte limit");
-    }
-
-    if (error.semantic)
-    {
-        error.semantic->raise();
-    }
-    else
-    {
-        throw std::overflow_error("MVVM content byte limit exhausted");
-    }
-}
-
 /// @brief Stable XML type vocabulary is versioned independently of C++ variant layout.
 std::string_view type_name(mvvm::value_type type)
 {

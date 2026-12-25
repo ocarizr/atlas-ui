@@ -93,7 +93,7 @@ callback_body bind_callback(completion_event event, task_handle source, Function
     return [event, source = std::move(source),
             function = std::move(function)](job_context& context) mutable
     {
-        if (matches(event, source.status()))
+        if (const auto status = source.status(); status && matches(event, *status))
         {
             return invoke_job(function, context, std::as_const(source));
         }
@@ -127,7 +127,7 @@ callback_body bind_callback(completion_event event, task_handle source, Data dat
         return [event, source = std::move(source), data = std::move(data),
                 function = std::move(function)](job_context& context) mutable
         {
-            if (matches(event, source.status()))
+            if (const auto status = source.status(); status && matches(event, *status))
             {
                 return invoke_job(function, context, std::as_const(source), data);
             }
@@ -150,7 +150,7 @@ callback_body bind_callback(completion_event event, task_handle source, Data dat
         auto owned = std::make_shared<payload>(payload{std::move(data), std::move(function)});
         return [event, source = std::move(source), owned = std::move(owned)](job_context& context)
         {
-            if (matches(event, source.status()))
+            if (const auto status = source.status(); status && matches(event, *status))
             {
                 return invoke_job(owned->function, context, source, owned->data);
             }
@@ -163,7 +163,7 @@ callback_body bind_callback(completion_event event, task_handle source, Data dat
 
 /// @brief Origin-thread notification registrar; source results and notification outcomes remain
 /// independent.
-/// Registration shares the pool's record budget and can throw job_capacity_exceeded even for
+/// Registration shares the pool's record budget and can report capacity_exceeded even for
 /// terminal sources or nonmatching filters. Rejection releases listener input without changing
 /// source outcomes or existing listeners; registration never invokes the listener inline.
 class completion_callbacks

@@ -15,7 +15,7 @@ namespace atlas::jobs::detail
 {
 /// @brief Task-owned synchronized monotonic resource with bounded reserved storage and bulk
 /// reclamation.
-class scratch_resource final : public std::pmr::memory_resource
+class scratch_resource final : public scratch_allocator
 {
   public:
     /// @brief Initialize task-owned synchronized monotonic resource with bounded reserved storage
@@ -23,6 +23,8 @@ class scratch_resource final : public std::pmr::memory_resource
     explicit scratch_resource(scratch_options options);
     /// @brief Return an observational snapshot of this instance's counters without resetting them.
     scratch_statistics statistics() const;
+    /// @brief Allocate temporary storage or leave the arena unchanged on invalid requests.
+    [[nodiscard]] void* try_allocate(std::size_t bytes, std::size_t alignment) override;
 
   private:
     /// @brief Upstream-aware deleter preserving the block's byte size and alignment at release.
@@ -35,8 +37,7 @@ class scratch_resource final : public std::pmr::memory_resource
         std::size_t size;
         /// @brief Alignment retained for correct upstream allocation/release.
         std::size_t alignment;
-        /// @brief Return the block to its original upstream with the recorded size/alignment;
-        /// terminate if the upstream violates no-throw cleanup.
+        /// @brief Return the block through its matching allocator and alignment family.
         void operator()(std::byte* pointer) const noexcept;
     };
 
@@ -52,22 +53,8 @@ class scratch_resource final : public std::pmr::memory_resource
         std::size_t used{0};
     };
 
-    /// @brief Allocate aligned temporary storage from this task's synchronized monotonic blocks.
-    void* do_allocate(std::size_t bytes, std::size_t alignment) override;
-
-    /// @brief Leave individual monotonic allocations for bulk scope reclamation.
-    void do_deallocate(void*, std::size_t, std::size_t) override
-    {
-    }
-
-    /// @brief Compare memory-resource identity; distinct resources are not interchangeable.
-    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
-    {
-        return this == &other;
-    }
-
     /// @brief Reserve an aligned scratch block within the configured per-task byte budget.
-    void add_block(std::size_t bytes, std::align_val_t alignment);
+    [[nodiscard]] bool add_block(std::size_t bytes, std::align_val_t alignment);
     /// @brief Immutable policy/configuration retained by this object.
     scratch_options options_;
     /// @brief Synchronization for this object's shared mutable storage.

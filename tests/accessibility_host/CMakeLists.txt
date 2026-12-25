@@ -11,8 +11,5 @@ atlas_configure_test(atlas_accessibility_host_tests)
 
 add_executable(atlas_accessibility_walkthrough walkthrough.cpp)
 target_link_libraries(atlas_accessibility_walkthrough PRIVATE atlas::accessibility_host)
-if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-    target_compile_definitions(atlas_accessibility_walkthrough PRIVATE _HAS_EXCEPTIONS=0)
-endif()
 atlas_configure_target(atlas_accessibility_walkthrough)
 gtest_discover_tests(atlas_accessibility_host_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30 PROPERTIES LABELS accessibility-host TIMEOUT 30)

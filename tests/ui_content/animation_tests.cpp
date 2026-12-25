@@ -1,6 +1,8 @@
 /** @file @brief Exercise the animation clock and property composition through the authored runtime.
  */
 #include "composition_fixture.hpp"
+#include "prepared_support.hpp"
+#include "xml_support.hpp"
 #include <algorithm>
 #include <atlas/ui/layout_engine.hpp>
 #include <atlas/ui_content/prepared.hpp>
@@ -40,7 +42,7 @@ ui::command_batch publish(instance& view, jobs::job_system& jobs, std::uint64_t 
 /// @brief Preserve clip timing, keys and typed markers through both persistence paths.
 TEST_F(composition_fixture, AuthoredAnimationSurvivesSourceAndPreparedRoundTrips)
 {
-    const auto source = parse_xml({R"(<ui version="8" kind="ui">
+    const auto source = parsed_document({R"(<ui version="8" kind="ui">
         <element id="root"/>
         <animation id="enter" duration-ns="100000000">
             <track element="root" property="opacity">
@@ -53,8 +55,8 @@ TEST_F(composition_fixture, AuthoredAnimationSurvivesSourceAndPreparedRoundTrips
         </animation>
     </ui>)"});
     const auto xml = write_xml(source);
-    ASSERT_EQ(write_xml(parse_xml({xml})), xml);
-    const auto prepared = decode_prepared(encode_prepared(prepared_view{
+    ASSERT_EQ(write_xml(parsed_document({xml})), xml);
+    const auto prepared = decoded_view(encoded_bytes(prepared_view{
         ui_asset, source, {{ui_asset, storage->describe(ui_asset).revision}}, {}, {}}));
     EXPECT_EQ(write_xml(prepared.view), xml);
 
@@ -86,7 +88,7 @@ TEST_F(composition_fixture, AuthoredAnimationSurvivesSourceAndPreparedRoundTrips
 /// @brief Keep paint color independent of GPU material tint and restore the base.
 TEST_F(composition_fixture, AuthoredPaintColorChangesIndependentlyFromMaterialTint)
 {
-    const auto source = parse_xml({R"(<ui version="8" kind="ui">
+    const auto source = parsed_document({R"(<ui version="8" kind="ui">
         <element id="root"><paint fill="true"/></element>
         <animation id="tint" duration-ns="100000000">
             <track element="root" property="paint-red">
@@ -112,10 +114,10 @@ TEST_F(composition_fixture, AuthoredPaintColorChangesIndependentlyFromMaterialTi
 TEST_F(composition_fixture, EventOnlyClipCanPlayWhileEmptyDraftCannot)
 {
     using namespace std::chrono_literals;
-    auto source = load(ui_asset, {*storage});
+    auto source = loaded_document(ui_asset, {*storage});
     source.animations = {{"draft", "", {1s, {}}}, {"event", "", {1s, {}, {{250ms, 1, "cue"}}}}};
     auto runtime = instance::build(source, {*storage});
-    EXPECT_THROW((void)runtime->start_named_animation("draft"), std::out_of_range);
+    EXPECT_EQ(runtime->start_named_animation("draft").value, 0U);
     (void)runtime->start_named_animation("event");
     runtime->advance_animation(250ms);
     const auto events = runtime->take_animation_events();
@@ -126,7 +128,7 @@ TEST_F(composition_fixture, EventOnlyClipCanPlayWhileEmptyDraftCannot)
 /// @brief Passive advancement produces no writes and completion is observed exactly once.
 TEST_F(composition_fixture, AnimationAdvancesPassivelyAndPublishesTheTerminalSample)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     const auto target = view->find("sibling");
     view->play_animation(fade());
     view->advance_animation(25ms);
@@ -150,7 +152,7 @@ TEST_F(composition_fixture, AnimationAdvancesPassivelyAndPublishesTheTerminalSam
 /// @brief Exact seeks, loop boundaries and large deltas use the same integer clock.
 TEST_F(composition_fixture, AnimationSeeksAndLoopsWithoutCompletionOrOverflow)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     const auto target = view->find("sibling");
     auto clip = fade();
     clip.tracks.front().keys.front().curve = animation_curve::smoothstep;
@@ -170,7 +172,7 @@ TEST_F(composition_fixture, AnimationSeeksAndLoopsWithoutCompletionOrOverflow)
 /// @brief Invalid replacements leave playback intact and bindings retain exclusive ownership.
 TEST_F(composition_fixture, AnimationRejectsBoundPropertiesAndInvalidTracks)
 {
-    auto document = load(ui_asset, {*storage});
+    auto document = loaded_document(ui_asset, {*storage});
     auto& target = document.elements.back();
     target.properties.push_back({"hud", {"health", ui::property::opacity}});
     auto view = instance::build(document, {*storage});
@@ -178,14 +180,14 @@ TEST_F(composition_fixture, AnimationRejectsBoundPropertiesAndInvalidTracks)
     valid.tracks.front().property = ui::property::width;
     view->play_animation(valid);
     view->advance_animation(25ms);
-    EXPECT_THROW(view->play_animation(fade()), std::invalid_argument);
+    EXPECT_FALSE(view->play_animation(fade()));
     auto invalid = valid;
     invalid.tracks.front().keys.back().value = std::numeric_limits<float>::infinity();
-    EXPECT_THROW(view->play_animation(invalid), std::invalid_argument);
+    EXPECT_FALSE(view->play_animation(invalid));
     invalid = valid;
     invalid.tracks.front().keys.back().time = 0ms;
-    EXPECT_THROW(view->play_animation(invalid), std::invalid_argument);
-    EXPECT_THROW(view->advance_animation(-1ms), std::invalid_argument);
+    EXPECT_FALSE(view->play_animation(invalid));
+    EXPECT_FALSE(view->advance_animation(-1ms));
     EXPECT_EQ(view->animation_position(), 25ms);
     (void)publish(*view, jobs, 2);
     const auto properties = view->tree().requested(view->find(target.id));
@@ -196,7 +198,7 @@ TEST_F(composition_fixture, AnimationRejectsBoundPropertiesAndInvalidTracks)
 /// @brief Step interpolation holds to the next key; seek alone never emits completion.
 TEST_F(composition_fixture, AnimationStepAndExactSeekShareTheSameClock)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     auto clip = fade();
     clip.tracks.front().keys = {{20ms, 0.25f, animation_curve::step}, {80ms, 0.75f}};
     const auto target = view->find("sibling");
@@ -217,7 +219,7 @@ TEST_F(composition_fixture, AnimationStepAndExactSeekShareTheSameClock)
 /// @brief Capacity failure admits neither part of the sample and allows a later retry.
 TEST_F(composition_fixture, AnimationPreflightsAllWritesBeforePublishing)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     auto clip = fade();
     clip.tracks.push_back({"sibling", ui::property::height, {{0ms, 16.f}}});
     view->play_animation(std::move(clip));
@@ -230,7 +232,7 @@ TEST_F(composition_fixture, AnimationPreflightsAllWritesBeforePublishing)
     }
 
     const auto pending = commands.pending();
-    EXPECT_THROW(view->publish_animation(), std::overflow_error);
+    EXPECT_FALSE(view->publish_animation());
     EXPECT_EQ(commands.pending(), pending);
     commands.discard_pending();
     view->publish_animation();
@@ -240,7 +242,7 @@ TEST_F(composition_fixture, AnimationPreflightsAllWritesBeforePublishing)
 /// @brief Commands from other producers retain normal diagnostics and stale targets are skipped.
 TEST_F(composition_fixture, AnimationComposesAfterOtherCommandsAndSkipsRemovedTargets)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     const auto target = view->find("sibling");
     view->play_animation(fade());
     view->advance_animation(25ms);

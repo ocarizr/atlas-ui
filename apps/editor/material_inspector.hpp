@@ -61,7 +61,8 @@ class material_inspector
         /// @brief Resolve the effective sample without creating an assignment.
         [[nodiscard]] std::optional<assets::asset_ref> texture() const;
         ///< Resolve the effective sample without creating an assignment.
-        [[nodiscard]] ui::material_style resolved() const; ///< Resolve inherited scalar defaults.
+        [[nodiscard]] std::optional<ui::material_style>
+        resolved() const; ///< Resolve inherited scalar defaults.
     };
 
     /// @brief Keep local edits scoped to one persistent catalog identity.
@@ -90,30 +91,35 @@ class material_inspector
     }; ///< Inspector picker or staged replacement review.
 
     /// @brief Resolve a typed asset to its current source locator.
-    [[nodiscard]] const assets::asset_record& record(assets::asset_ref asset) const;
+    [[nodiscard]] const assets::asset_record* record(assets::asset_ref asset) const;
     /// @brief Reflect a shader against the accepted material ABI.
-    [[nodiscard]] shader_state compile(assets::asset_ref shader, jobs::job_system& jobs,
-                                       const diagnostics::services& sinks) const;
+    [[nodiscard]] std::optional<shader_state> compile(assets::asset_ref shader,
+                                                      jobs::job_system& jobs,
+                                                      const diagnostics::services& sinks) const;
     /// @brief Load the saved values and validated shader for one asset.
-    [[nodiscard]] edit_state read(const assets::asset_record& source, jobs::job_system& jobs,
-                                  const diagnostics::services& sinks) const;
+    [[nodiscard]] std::optional<edit_state> read(const assets::asset_record& source,
+                                                 jobs::job_system& jobs,
+                                                 const diagnostics::services& sinks) const;
     /// @brief Filter registered shader or texture assets by name.
     [[nodiscard]] std::vector<asset_row> choices(assets::asset_type type) const;
     /// @brief Look up the selected editable asset.
     [[nodiscard]] const asset_state* current() const noexcept;
     /// @brief Require a selected template or override.
-    [[nodiscard]] asset_state& writable();
+    [[nodiscard]] asset_state* writable();
     void apply(edit_state next); ///< Stage one undoable change.
+    /// @brief Resolve a material input and verify its current scalar before editing.
+    void open_scalar(std::string_view command, const asset_state& state);
     /// @brief Stage one Inspector command.
     void edit(std::string_view command, jobs::job_system& jobs, const diagnostics::services& sinks);
     /// @brief Prepare replacement and migration before confirmation.
     void stage_shader(assets::asset_ref shader, jobs::job_system& jobs,
                       const diagnostics::services& sinks);
     /// @brief Persist the active asset and its dependent document updates.
-    [[nodiscard]] assets::asset_ref save(const asset_repository::authored_publication& publish);
+    [[nodiscard]] std::optional<assets::asset_ref>
+    save(const asset_repository::authored_publication& publish);
     /// @brief Persist a newly named shared material.
-    [[nodiscard]] assets::asset_ref create(jobs::job_system& jobs,
-                                           const diagnostics::services& sinks);
+    [[nodiscard]] std::optional<assets::asset_ref> create(jobs::job_system& jobs,
+                                                          const diagnostics::services& sinks);
     /// @brief Compose a filtered material input asset picker.
     void append_picker(panel_plan& plan, ui::layout_rect bounds, float top,
                        assets::asset_type type) const;

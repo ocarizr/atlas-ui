@@ -198,48 +198,38 @@ must pass the same compile checks. The supported Clang presets use clang-cl.
 
 ### Exception handling
 
-The configured inventory reports the policy on every target. Compiler
-enforcement covers the checked memory core, diagnostics, job diagnostics,
-input, windows, accessibility and the earlier result, catalog and asset
-crypto work. It also covers the converted tests, checked memory and MVVM
-benchmarks, accessibility walkthrough and shared XML fixture generator.
+Every owned C++ target receives the private exception policy through
+`atlas_configure_target` or `atlas_configure_test`. No extra switch is needed.
+`ATLAS_REQUIRE_NO_EXCEPTIONS` cannot disable this check. Generated
+`atlas_protocol` sources, dependencies and installed consumers retain their
+own compiler defaults.
 
-The [memory adapter](../libs/memory/README.md) preserves the standard PMR
-contract for callers with exception handling. The scheduler and upstream
-parsers still have legacy failure paths. Generated protocol sources keep
-their upstream compiler settings.
-
-In a leaf directory containing only converted Atlas targets, call
-`atlas_exception_free_directory()` before configuring the targets. This
-removes CMake's inherited `/EHsc` locally. In a mixed directory, call
-`atlas_mixed_exception_directory()` before declaring targets and pass
-`NO_EXCEPTIONS` to `atlas_configure_target` or `atlas_configure_test` for
-converted targets. The helper restores an inherited `/EHsc` only for
-targets that still need it. The private C++ option is `/EHs-c-` on MSVC and clang-cl or
+For directories with only Atlas targets, `atlas_exception_free_directory()`
+removes CMake's inherited MSVC exception flag locally. In mixed directories
+`atlas_mixed_exception_directory()` restores the flag on external targets.
+The private C++ option is `/EHs-c-` on MSVC and clang-cl or
 `-fno-exceptions` with a GNU-style driver. A forced header rejects
 `_CPPUNWIND`, `__EXCEPTIONS`, `__cpp_exceptions` and Clang's
 `cxx_exceptions` feature after all options have been applied.
 
 MSVC can still compile a bare throw. Run the configured source inventory
 before the build, as CI does. It rejects exception syntax, transport and
-throw assertions in converted targets and their reachable owned headers.
-The report records `exceptions` as `disabled`, `pending` or `generated`.
+throw assertions in owned targets and their reachable owned headers.
+A complete build reports zero pending targets.
 The inventory follows literal includes. It cannot prove that a vendor call
 or an allocation will never unwind.
 
-Use a separate build directory for strict validation. The following
-example requires every configured owned target to have the policy.
-Applying the option to the full project will reject pending targets.
+Verify a complete Windows configuration in a separate build directory.
 
 ```powershell
-cmake --preset windows-msvc -B build/strict -DATLAS_REQUIRE_NO_EXCEPTIONS=ON '-DATLAS_COMPONENTS=result;windows;asset-crypto'
+cmake --preset windows-msvc -B build/strict
 python -m scripts.ci.cpp_inventory build/strict Debug
 cmake --build build/strict --config Debug
 ctest --test-dir build/strict -C Debug --no-tests=error --output-on-failure
 ```
 
 MSVC's GoogleTest message formatting and chrono headers instantiate
-handlers that trigger C4530 without unwinding. Affected targets set
+handlers that trigger C4530 without unwinding. All owned targets built with MSVC set
 `_HAS_EXCEPTIONS=0` privately. Generated IPC, vendor packages and installed consumers retain
 their own STL settings. Check [dependency compatibility](dependency_compatibility.md)
 before extending this policy.
@@ -265,15 +255,21 @@ when absent from the CI entry points. Review `outside_configuration` for other
 profiles, templates and missing registrations. The source check covers these
 files independently. Embedded projects retain their own build policy.
 
-| Target or owner | Why existing sites remain | Removal step |
-| --- | --- | --- |
-| Asset catalog, diagnostics and memory | Validation, PMR and vendor adapters still throw | Use typed errors, [bounded reservations](../libs/memory/README.md#recoverable-reservations) and [emergency reporting](../libs/diagnostics/README.md#emergency-memory-reports) before publishing state |
-| Jobs and jobs diagnostics | Workers transport failure to waiters | Preserve completion, ordering and cleanup with explicit results |
-| Streaming and bundles | Partial reads and rejected content require rollback | Propagate typed cipher, read and validation failures through consumers |
-| Window, render host and renderer family | Native calls can fail during frame or device transitions | Prove resource release and frame recovery on each failure |
-| MVVM, scripting, input, accessibility, localization and UI | Callbacks and updates can reject state | Convert boundaries before composition, content and editor flows |
-| Application, editor, game, tools and benchmarks | Clients report upstream failures | Convert after their dependencies and verify exit behavior |
-| Tests and compatibility hosts | Assertions and fixtures exercise throwing contracts | Replace alongside each contract with cause, state and cleanup assertions |
+### Failure contracts
+
+Use a typed result for recoverable failures that callers must distinguish.
+Return a status or an optional value when the caller only needs to know
+whether the operation succeeded. Validate inputs and capacity before
+publishing state. A rejected operation must leave the previous snapshot
+usable and release every reservation it acquired. Tests should check the
+cause, remaining state and cleanup, including failures delivered by jobs.
+
+Disabling compiler support for exceptions does not turn standard library
+allocation into a recoverable operation. Use [checked storage and bounded
+reservations](../libs/memory/README.md#recoverable-reservations) where
+exhaustion is an expected input. Use [emergency reporting](../libs/diagnostics/README.md#emergency-memory-reports)
+when normal logging may need more memory. Mark a function `noexcept` only
+when its entire contract, including callback and allocation behavior, allows it.
 
 ### Compatibility checks
 

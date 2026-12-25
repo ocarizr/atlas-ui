@@ -146,7 +146,7 @@ TEST_F(stack_state_test, order_changes_reject_old_publication_and_reuse_unaffect
     tree.acknowledge(other);
     tree.set_stack_slot(last, {-1, 1, 1});
     EXPECT_FALSE(tree.computed(first));
-    EXPECT_THROW(tree.publish_layout(previous), std::invalid_argument);
+    EXPECT_EQ(tree.publish_layout(previous).code, frame_errc::invalid_request);
     const auto result = engine.update(tree, {0, 0, 100, 100});
     EXPECT_EQ(require_geometry(result.find(first)).bounds.y, 20.f);
     EXPECT_EQ(engine.statistics().cached_roots, 1U);

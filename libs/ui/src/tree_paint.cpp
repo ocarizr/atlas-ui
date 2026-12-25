@@ -1,21 +1,34 @@
 /** @file @brief Sparse paint state changes invalidate descendants without changing geometry. */
 #include "tree_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 
 namespace atlas::ui
 {
 /// @brief Invalid input and component allocation failure leave existing appearance untouched.
-void element_tree::set_paint(element_handle target, const paint_style& style)
+frame_status element_tree::set_paint(element_handle target, const paint_style& style)
 {
-    impl_->check();
+    if (const auto status = access(); !status)
+    {
+        return status;
+    }
+
+    if (!impl_->live(target))
+    {
+        return {frame_errc::invalid_request};
+    }
+
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.tree.set_paint", "ui.cpu"}};
-    const auto index = impl_->require(target);
+    diagnostics::operation_measurement scope{impl_->destinations, {"ui.tree.set_paint", "ui.cpu"}};
+    const auto index = target.index;
     if (style.image)
     {
-        (void)fit_image({}, *style.image, style.uv);
+        if (!try_fit_image({}, *style.image, style.uv))
+        {
+            scope.fail();
+            return {frame_errc::invalid_request};
+        }
     }
 
     const auto valid = [](float value)
@@ -30,7 +43,8 @@ void element_tree::set_paint(element_handle target, const paint_style& style)
         !valid_scalar(property::scale_y, style.scale.y) ||
         !valid_scalar(property::rotate, style.rotation))
     {
-        throw std::invalid_argument("invalid UI paint style");
+        scope.fail();
+        return {frame_errc::invalid_request};
     }
 
     const auto entity = impl_->slots[index].entity;
@@ -38,7 +52,11 @@ void element_tree::set_paint(element_handle target, const paint_style& style)
     auto appearance = style;
     if (appearance.material)
     {
-        validate_material(*appearance.material);
+        if (!valid_material(*appearance.material))
+        {
+            scope.fail();
+            return {frame_errc::invalid_request};
+        }
     }
 
     appearance.translation = {};
@@ -49,7 +67,7 @@ void element_tree::set_paint(element_handle target, const paint_style& style)
     if (!changed_appearance && node.translation == style.translation && node.scale == style.scale &&
         node.rotation == style.rotation)
     {
-        return;
+        return {};
     }
 
     if (changed_appearance)
@@ -68,13 +86,23 @@ void element_tree::set_paint(element_handle target, const paint_style& style)
     node.scale = style.scale;
     node.rotation = style.rotation;
     impl_->subtree(index, false);
+    return {};
 }
 
 /// @brief Registry storage never escapes to callers or worker jobs.
 paint_style element_tree::paint(element_handle target) const
 {
-    impl_->check();
-    const auto index = impl_->require(target);
+    if (!access())
+    {
+        return {};
+    }
+
+    if (!impl_->live(target))
+    {
+        return {};
+    }
+
+    const auto index = target.index;
     const auto* value = impl_->registry.try_get<paint_style>(impl_->slots[index].entity);
     auto style = value ? *value : paint_style{};
     const auto& node = impl_->at(index);
@@ -85,11 +113,11 @@ paint_style element_tree::paint(element_handle target) const
 }
 
 /// @brief Resolve a material value into the existing sparse paint component.
-void element_tree::set_material(element_handle target, const material_style& value)
+frame_status element_tree::set_material(element_handle target, const material_style& value)
 {
     auto style = paint(target);
     style.material = value;
-    set_paint(target, style);
+    return set_paint(target, style);
 }
 
 /// @brief Copy the material without exposing storage to animation or renderer callers.

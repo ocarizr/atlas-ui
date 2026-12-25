@@ -21,16 +21,27 @@ layout_probe::layout_probe(jobs::job_dispatcher dispatcher, layout_case scenario
             root = tree.create(root);
         }
 
-        tree.set_panel(root, canvas_layout{});
+        if (!tree.set_panel(root, canvas_layout{}))
+        {
+            return;
+        }
+
         element_handle previous;
         for (std::uint32_t column = 0; column < scenario.panels; ++column)
         {
             const auto panel = tree.create(root);
-            tree.set_panel(panel, vertical_layout{2, stack_distribution::space_evenly});
+            if (!tree.set_panel(panel, vertical_layout{2, stack_distribution::space_evenly}))
+            {
+                return;
+            }
+
             if (scenario.related && previous != element_handle{})
             {
-                tree.set_boundaries(panel,
-                                    {{}, boundary_relation{previous, boundary_side::after, 3}});
+                if (!tree.set_boundaries(
+                        panel, {{}, boundary_relation{previous, boundary_side::after, 3}}))
+                {
+                    return;
+                }
             }
 
             previous = panel;
@@ -40,7 +51,11 @@ layout_probe::layout_probe(jobs::job_dispatcher dispatcher, layout_case scenario
                 layout_style style;
                 style.intrinsic = {static_cast<float>(1 + index % 13),
                                    static_cast<float>(1 + column % 7)};
-                tree.set_layout(child, style);
+                if (!tree.set_layout(child, style))
+                {
+                    return;
+                }
+
                 changed = child;
             }
         }
@@ -48,6 +63,6 @@ layout_probe::layout_probe(jobs::job_dispatcher dispatcher, layout_case scenario
         changes.push_back(changed);
     }
 
-    tree.set_viewport({0, 0, 1280, 720});
+    ready = static_cast<bool>(tree.set_viewport({0, 0, 1280, 720}));
 }
 } // namespace atlas::ui::benchmarks

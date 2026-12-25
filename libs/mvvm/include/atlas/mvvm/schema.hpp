@@ -26,8 +26,9 @@ enum class value_type : std::uint8_t
 using value = std::variant<bool, std::int64_t, double, std::string>; ///< Owned boundary value.
 /// @brief Locate the first malformed UTF-8 or XML-forbidden byte without allocating.
 [[nodiscard]] std::optional<std::size_t> invalid_text_byte(std::string_view text) noexcept;
-void validate_text(std::string_view text, std::size_t max_bytes); ///< Checked UTF-8/XML text.
-value_type type_of(const value& data) noexcept; ///< Stable variant-to-schema type mapping.
+bool validate_text(std::string_view text,
+                   std::size_t max_bytes) noexcept; ///< Checked UTF-8/XML text.
+value_type type_of(const value& data) noexcept;     ///< Stable variant-to-schema type mapping.
 
 /// @brief Editor-owned field description; changes require compiling a new schema.
 struct field_definition
@@ -136,28 +137,39 @@ struct schema_builder;
 class schema
 {
   public:
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return identity() != 0;
+    } ///< Only compiled definitions have an identity.
+
     schema(const schema&) = default; ///< Share immutable metadata, including rvalue arguments.
     schema& operator=(const schema&) = default; ///< Retain validated identity through value copies.
     collection_handle collection(std::string_view name) const; ///< Resolve collection once.
     item_field_handle item_field(collection_handle slot,
                                  std::string_view name) const;           ///< Resolve item field.
-    const collection_definition& describe(collection_handle slot) const; ///< Validate collection.
-    value_type item_type(item_field_handle slot) const; ///< Validate item field identity and type.
-    field_handle field(std::string_view name) const;    ///< Checked named field resolution.
-    action_handle action(std::string_view name) const;  ///< Checked named action resolution.
-    event_handle event(std::string_view name) const;    ///< Checked named event resolution.
-    void
-    validate(action_handle slot,
-             std::span<const value> arguments) const; ///< Validate an immutable action protocol.
-    void
-    validate(event_handle slot,
-             std::span<const value> arguments) const; ///< Validate an immutable event protocol.
-    value_type type(field_handle slot) const;         ///< Reject foreign/stale/forged handles.
-    const definition& describe() const noexcept;      ///< Borrow immutable authoring metadata.
-    std::uint64_t identity() const noexcept;          ///< Process-local schema generation.
+    const collection_definition* describe(collection_handle slot) const; ///< Validate collection.
+    std::optional<value_type>
+    item_type(item_field_handle slot) const; ///< Validate item field identity and type.
+    /// @brief Resolve an optional scalar field without requiring the name to exist.
+    std::optional<field_handle> find_field(std::string_view name) const noexcept;
+    field_handle field(std::string_view name) const;   ///< Checked named field resolution.
+    action_handle action(std::string_view name) const; ///< Checked named action resolution.
+    event_handle event(std::string_view name) const;   ///< Checked named event resolution.
+    /// @brief Validate an action payload before the producer stages a command.
+    bool accepts(action_handle slot, std::span<const value> arguments) const noexcept;
+    /// @brief Event and action namespaces have independent signatures.
+    bool accepts(event_handle slot, std::span<const value> arguments) const noexcept;
+    std::optional<value_type>
+    type(field_handle slot) const;               ///< Reject foreign/stale/forged handles.
+    const definition& describe() const noexcept; ///< Borrow immutable authoring metadata.
+    std::uint64_t identity() const noexcept;     ///< Process-local schema generation.
   private:
     friend struct detail::schema_builder; ///< Validated schema publication only.
-    friend class view_model;              ///< Instances share validated typed offsets.
+    friend
+        /// @brief Reject invalid definitions with identity zero.
+        schema
+        compile(const definition&, schema_limits, const diagnostics::services&);
+    friend class view_model; ///< Instances share validated typed offsets.
     explicit schema(std::shared_ptr<const detail::schema_data> data); ///< Publish validated data.
     std::shared_ptr<const detail::schema_data> data_; ///< Immutable schema lifetime.
 };
@@ -189,9 +201,8 @@ enum class schema_errc : std::uint8_t
 /// @brief A checked semantic failure with stable static diagnostic text.
 struct schema_error
 {
-    schema_errc code;                ///< Domain cause.
-    const char* message;             ///< ASCII diagnostic with static storage.
-    [[noreturn]] void raise() const; ///< Preserve the legacy validation contract.
+    schema_errc code;    ///< Domain cause.
+    const char* message; ///< ASCII diagnostic with static storage.
 };
 
 using compilation = result<schema, schema_error>; ///< Only complete metadata can be published.

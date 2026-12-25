@@ -36,7 +36,7 @@ TEST(scrollbar_geometry_test, ZeroRangesHideOrDisableWithoutDivision)
     EXPECT_FALSE(result.enabled);
     EXPECT_EQ(resolve_scrollbar({}, {}, style).thumb, layout_rect{});
     style.minimum_thumb = std::numeric_limits<float>::quiet_NaN();
-    EXPECT_THROW(resolve_scrollbar({}, {}, style), std::invalid_argument);
+    EXPECT_FALSE(try_resolve_scrollbar({}, {}, style));
 }
 
 /// @brief Chrome contributes a track and thumb primitive, sharing the existing painter context.

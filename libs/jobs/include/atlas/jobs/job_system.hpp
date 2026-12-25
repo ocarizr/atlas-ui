@@ -13,12 +13,16 @@
 #include <array>
 #include <cstddef>
 #include <functional>
-#include <future>
 #include <limits>
 #include <memory>
 
 namespace atlas::jobs
 {
+namespace detail
+{
+struct independent_state; ///< Shared immutable outcome after publication.
+}
+
 /// @brief Composition-root worker, scratch, admission, access-checking and observation policy.
 struct job_system_options
 {
@@ -54,14 +58,14 @@ struct job_system_options
 /// children.
 class job_system;
 
-/// @brief Legacy independent-job completion with weak runtime identity for foreign-handle
+/// @brief Independent-job completion with weak runtime identity for foreign-handle
 /// rejection.
 /// Copies share result storage and its admission reservation. Waiting does not release capacity;
 /// dropping the last result owner and finishing scheduler cleanup does.
 class job_handle
 {
   public:
-    /// @brief Create an empty legacy handle or retain its shared completion and weak runtime
+    /// @brief Create an empty handle or retain its shared completion and weak runtime
     /// identity.
     job_handle() = default;
     /// @brief Share the retained completion and its admission reservation.
@@ -71,20 +75,24 @@ class job_handle
     /// @brief Replace a handle while keeping old result cleanup charged until destruction.
     job_handle& operator=(job_handle other) noexcept;
 
+    /// @brief Report refusal synchronously before observing an independent result.
+    [[nodiscard]] job_result admission() const noexcept
+    {
+        return completion_ ? job_result::success() : job_result::failure(job_failure{rejection_});
+    }
+
+    /// @brief Poll without blocking. Pending callbacks and their cleanup report not_ready.
+    [[nodiscard]] job_result outcome() const noexcept;
+
   private:
     friend class job_system;
-    /// @brief Keep retained legacy completion storage charged after execution.
-    std::shared_ptr<void> admission_;
-    /// @brief Create an empty legacy handle or retain its shared completion and weak runtime
-    /// identity.
-    ///
-    /// @param completion Shared terminal completion state.
-    /// @param owner Weak runtime identity used to validate ownership.
-    job_handle(std::shared_future<void> completion, std::weak_ptr<const void> owner);
 
-    /// @brief Retained legacy completion state, independently observable by coordinator waits.
-    std::shared_future<void> completion_;
-    std::shared_ptr<detail::job_cause> cause_; ///< Published before signaling completion.
+    explicit job_handle(job_errc rejection) noexcept : rejection_{rejection}
+    {
+    } ///< Rejected job.
+
+    job_errc rejection_ = job_errc::invalid_handle;         ///< Empty or rejected initiation.
+    std::shared_ptr<detail::independent_state> completion_; ///< Holds the admission charge.
     /// @brief Identity used to reject handles from a different runtime or graph builder.
     std::weak_ptr<const void> owner_;
 };
@@ -163,27 +171,22 @@ class job_system
     /// @brief Disable move construction/assignment to preserve unique lifecycle ownership.
     job_system& operator=(job_system&&) = delete;
 
+    /// @brief Configuration result retained across shutdown. Invalid pools start no workers.
+    [[nodiscard]] job_result initialization() const noexcept;
+
     /// @brief Admit a legacy independent callback and retain its completion result for coordinator
     /// observation.
     ///
     /// @param job Nonempty callback; legacy callbacks may own captures and have no job context.
-    /// @throws job_capacity_exceeded One result/task record does not fit; no callback is published.
+    /// @return Check admission() before relying on callback execution.
     job_handle submit(job_callback job);
     /// @brief Return a non-owning client of the existing pool without creating worker threads.
     [[nodiscard]] job_dispatcher dispatcher() const;
     /// @brief Reserve, validate and snapshot the entire graph before publishing any work.
     /// @param graph Coordinator-built topology; builder storage is outside the admission budget.
-    /// @throws job_capacity_exceeded The complete snapshot reservation does not fit.
+    /// @return Check admission() for shutdown, capacity, moved builder or cycle rejection.
     graph_handle submit_graph(const job_graph& graph);
-    /// @brief Wait only from a coordinator, publish task effects and rethrow the recorded failure.
-    ///
-    /// @param job Handle/ID belonging to this runtime or graph builder.
-    void wait(const job_handle& job) const;
-    /// @brief Wait only from a coordinator, publish task effects and rethrow the recorded failure.
-    ///
-    /// @param graph Coordinator-built topology snapshotted before work publication.
-    void wait(const graph_handle& graph) const;
-    /// @brief Wait from a coordinator without rethrowing the independent callback failure.
+    /// @brief Join an independent callback including cleanup and observe its bounded result.
     [[nodiscard]] job_result wait_result(const job_handle& job) const;
     /// @brief Wait for every node and return the stable graph cause without rethrowing it.
     [[nodiscard]] job_result wait_result(const graph_handle& graph) const;
@@ -192,15 +195,23 @@ class job_system
     /// Bounded mode also drains dispatch storage cleanup. Retained result/marker owners can
     /// still hold admission records; idle does not guarantee capacity for another submission.
     void wait_idle() const;
+    /// @brief Drain accepted work or report wrong_thread without blocking the caller.
+    [[nodiscard]] job_result try_wait_idle() const;
     /// @brief Deliver up to the requested number of this coordinator's queued notifications.
     ///
     /// @param limit Maximum caller notifications to execute in this pump operation.
     std::size_t dispatch_callbacks(std::size_t limit = std::numeric_limits<std::size_t>::max());
+    /// @brief Return a delivery count or refuse invalid configuration and callback reentry.
+    [[nodiscard]] atlas::result<std::size_t, job_failure>
+    try_dispatch_callbacks(std::size_t limit = std::numeric_limits<std::size_t>::max());
+
     /// @brief Stop accepting new roots, drain accepted work and join owned workers; never call from
     /// a job.
     /// Accepted contexts can still submit children subject to the shared admission limit.
     /// Retained handles remain valid and can keep their reservations after shutdown returns.
     void shutdown();
+    /// @brief Stop and join from a coordinator, or report wrong_thread before closing admission.
+    [[nodiscard]] job_result try_shutdown();
     /// @brief Return an observational snapshot of this instance's counters without resetting them.
     [[nodiscard]] job_statistics statistics() const;
     /// @brief Copy bounded declared-access diagnostics, including dropped-report counts.

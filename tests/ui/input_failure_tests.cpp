@@ -9,20 +9,20 @@ TEST_F(input_fixture, RejectedBatchCanBeCorrectedInTheSameFrame)
 {
     input.bind(tree.create(), handler);
     begin();
-    EXPECT_THROW(input.tick(), std::logic_error);
+    EXPECT_EQ(input.tick().code, frame_errc::invalid_state);
     const std::array invalid{
         input_event{input_kind::pointer_down, {1, 1}},
         input_event{input_kind::pointer_move, {std::numeric_limits<float>::quiet_NaN(), 0}}};
-    EXPECT_THROW(input.process(invalid), std::invalid_argument);
+    EXPECT_EQ(input.process(invalid).code, frame_errc::invalid_request);
     EXPECT_EQ(count(event_kind::process_input), 0);
     EXPECT_EQ(count(event_kind::pointer_down), 0);
     EXPECT_FALSE(input.statistics().failed);
     input.process({});
     finish();
-    EXPECT_THROW(input.process({}), std::logic_error);
+    EXPECT_EQ(input.process({}).code, frame_errc::invalid_state);
 }
 
-/// @brief Failure preserves the original exception, discards unsealed writes and latches the frame.
+/// @brief Failure preserves the original failure, discards unsealed writes and latches the frame.
 TEST_F(input_fixture, CallbackFailureDiscardsPendingWritesAndAllowsExplicitRecovery)
 {
     const auto target = tree.create();
@@ -32,18 +32,18 @@ TEST_F(input_fixture, CallbackFailureDiscardsPendingWritesAndAllowsExplicitRecov
         if (event.kind == event_kind::tick)
         {
             commands.set(target, property::opacity, 0.25f, 1);
-            throw std::runtime_error("intentional input failure");
+            return event_response{.rejected = true};
         }
 
         return event_response{};
     };
     begin();
     input.process({});
-    EXPECT_THROW(input.tick(), std::runtime_error);
+    EXPECT_EQ(input.tick().code, frame_errc::callback_failed);
     EXPECT_TRUE(input.statistics().failed);
     EXPECT_EQ(tree.commands().pending(), 0);
     EXPECT_EQ(tree.requested(target).opacity, 1);
-    EXPECT_THROW(input.late_tick(), std::logic_error);
+    EXPECT_EQ(input.late_tick().code, frame_errc::invalid_state);
     handler->action = {};
     begin(2);
     input.process({});
@@ -59,19 +59,20 @@ TEST_F(input_fixture, CallbacksCannotReenterAndWorkersCannotDispatch)
     input.bind(target, handler);
     handler->action = [&](const routed_event&, command_buffer&)
     {
-        EXPECT_THROW(input.focused(), std::logic_error);
-        EXPECT_THROW(input.unbind(target), std::logic_error);
+        EXPECT_FALSE(input.try_focused());
+        EXPECT_EQ(input.unbind(target).code, frame_errc::invalid_state);
         return event_response{};
     };
     begin();
     input.process({});
     finish();
-    auto work = workers.dispatcher().run({"input.misuse"}, &input,
-                                         [](jobs::job_context&, input_session*& session)
-                                         {
-                                             EXPECT_THROW(session->tick(), std::logic_error);
-                                         });
-    work.wait();
+    auto work =
+        workers.dispatcher().run({"input.misuse"}, &input,
+                                 [](jobs::job_context&, input_session*& session)
+                                 {
+                                     EXPECT_EQ(session->tick().code, frame_errc::wrong_thread);
+                                 });
+    EXPECT_TRUE(work.wait_result().has_value());
     EXPECT_FALSE(input.statistics().failed);
 }
 
@@ -84,7 +85,7 @@ TEST_F(input_fixture, ShutdownAttemptsEveryLifecycleCleanupAndPreservesTheFirstF
     {
         if (event.kind == event_kind::disable)
         {
-            throw std::runtime_error("cleanup failure");
+            return event_response{.rejected = true};
         }
 
         return event_response{};
@@ -92,7 +93,7 @@ TEST_F(input_fixture, ShutdownAttemptsEveryLifecycleCleanupAndPreservesTheFirstF
     begin();
     input.process({});
     finish();
-    EXPECT_THROW(input.shutdown(2), std::runtime_error);
+    EXPECT_EQ(input.shutdown(2).code, frame_errc::callback_failed);
     EXPECT_EQ(count(event_kind::disable), 2);
     EXPECT_EQ(count(event_kind::end), 2);
     EXPECT_EQ(input.captured(), element_handle{});
@@ -115,7 +116,7 @@ TEST_F(input_fixture, CapturedCoordinateOverflowNeverReachesAHandler)
     input.begin_frame(1, source, layout.calculate(source));
     const std::array packets{input_event{input_kind::pointer_down, {-maximum, 1}},
                              input_event{input_kind::pointer_move, {maximum, 1}}};
-    EXPECT_THROW(input.process(packets), std::overflow_error);
+    EXPECT_EQ(input.process(packets).code, frame_errc::arithmetic_overflow);
     EXPECT_TRUE(input.statistics().failed);
     EXPECT_EQ(input.captured(), element_handle{});
 }
@@ -129,15 +130,15 @@ TEST_F(input_fixture, FailedFrameAllowsRetiringTheFaultyHandlerBeforeRecovery)
     {
         if (event.kind == event_kind::tick)
         {
-            throw std::runtime_error("faulty handler");
+            return event_response{.rejected = true};
         }
 
         return event_response{};
     };
     begin();
     input.process({});
-    EXPECT_THROW(input.tick(), std::runtime_error);
-    EXPECT_NO_THROW(input.unbind(target));
+    EXPECT_EQ(input.tick().code, frame_errc::callback_failed);
+    EXPECT_TRUE(input.unbind(target));
     handler->action = {};
     begin(2);
     input.process({});

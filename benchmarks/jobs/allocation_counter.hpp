@@ -26,5 +26,5 @@ void begin_allocation_counting() noexcept;
 /// Call after the measured work drains; deallocation, live bytes and OS allocation are not counted.
 allocation_counts end_allocation_counting() noexcept;
 /// @brief Check replacement allocation entry points before using the benchmark's census results.
-void verify_allocation_counter();
+[[nodiscard]] bool verify_allocation_counter() noexcept;
 } // namespace atlas::jobs::workloads

@@ -28,19 +28,27 @@ class collection_view
   public:
     collection_view(const collection_view&) = default;            ///< Retain immutable storage.
     collection_view& operator=(const collection_view&) = default; ///< Retain immutable storage.
-    std::size_t size() const noexcept;                            ///< Ordered item count.
+
+    bool valid() const noexcept
+    {
+        return static_cast<bool>(data_);
+    } ///< An invalid capture has no collection identity.
+
+    std::size_t size() const noexcept; ///< Ordered item count.
     collection_handle
     collection() const noexcept; ///< Exact layout identity, including empty captures.
     item_handle item(std::size_t position) const; ///< Checked ordered identity.
     item_handle find(std::uint64_t key) const;    ///< Checked key lookup, no string wiring.
-    const value& read(item_handle item,
-                      item_field_handle field) const;              ///< Borrow while view lives.
-    bool boolean(item_handle item, item_field_handle field) const; ///< Checked logical read.
-    std::int64_t integer(item_handle item,
-                         item_field_handle field) const;            ///< Checked integer read.
-    double number(item_handle item, item_field_handle field) const; ///< Checked finite number.
-    std::string_view text(item_handle item,
-                          item_field_handle field) const; ///< Immutable text borrow.
+    const value* read(item_handle item,
+                      item_field_handle field) const; ///< Borrow while view lives.
+    std::optional<bool> boolean(item_handle item,
+                                item_field_handle field) const; ///< Checked logical read.
+    std::optional<std::int64_t> integer(item_handle item,
+                                        item_field_handle field) const; ///< Checked integer read.
+    std::optional<double> number(item_handle item,
+                                 item_field_handle field) const; ///< Checked finite number.
+    std::optional<std::string_view> text(item_handle item,
+                                         item_field_handle field) const; ///< Immutable text borrow.
   private:
     friend class view_model; ///< Captures are published only by the owning model.
     /// @brief Only a model may publish validated immutable collection storage.
@@ -92,8 +100,7 @@ struct collection_notification
     collection_view before; ///< Immutable state before the transaction.
     collection_view after;  ///< Complete committed state visible before the first callback.
 
-    /// @brief Construct allocator storage in place using a throwing size constructor for debug
-    /// proxies.
+    /// @brief Bind change storage to the supplied allocator and retain both snapshots.
     collection_notification(const collection_view& previous, std::pmr::memory_resource* memory,
                             const collection_view& current)
         : before(previous), after(current), changes(0, memory)

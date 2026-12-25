@@ -39,12 +39,18 @@ struct resolved_pass
     std::vector<resolved_draw> draws;    ///< Fully resolved before native recording.
 };
 
+/// @brief Compiled and reflected pipeline allocation.
+using pipeline_result = resource_result<std::shared_ptr<gpu_pipeline>>;
+/// @brief Reflect the checked custom shader description using the selected compiler.
+resource_result<std::vector<pixel_constant>>
+reflect_pixel_constants(const pipeline_description& description);
+
 /// @brief Coordinator-only adapter with bounded in-flight command ownership.
 class pass_backend
 {
   public:
     virtual ~pass_backend() = default; ///< Drain before native release.
-    virtual std::shared_ptr<gpu_pipeline>
+    virtual pipeline_result
     create(const pipeline_description& description) = 0; ///< Compile and reflect.
     /**
      * @brief Consume borrowed parameters and join every accepted task before return or exception.
@@ -52,9 +58,11 @@ class pass_backend
      * pass/packet references or task pointers afterward. GPU command storage and allocations follow
      * their separate fence lifetimes; recording and validation failures execute no command lists.
      */
-    virtual std::uint64_t submit(std::span<const resolved_pass> passes,
-                                 recording_executor* executor, recording_options options,
-                                 const diagnostics::services& destinations) = 0;
+    virtual result<std::uint64_t, recording_errc>
+    submit(std::span<const resolved_pass> passes, recording_executor* executor,
+           recording_options options, const diagnostics::services& destinations) = 0;
+    /// @brief Checked submission may reclaim completed storage before checking the frame limit.
+    virtual bool frame_available() = 0;
     virtual recording_statistics last_recording() const = 0; ///< Last successful native recording.
 
     virtual gpu_timing_statistics gpu_timing() const
@@ -62,7 +70,7 @@ class pass_backend
         return {};
     } ///< Completed native GPU samples.
 
-    virtual void collect() = 0; ///< Reuse only completed command objects.
+    virtual void collect(std::uint64_t completed) = 0; ///< Reuse only completed command objects.
 };
 
 std::unique_ptr<pass_backend>

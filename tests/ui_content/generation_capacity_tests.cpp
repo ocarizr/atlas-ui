@@ -103,14 +103,14 @@ TEST(generation_capacity, AdmissionAndCancellationPermitRetry)
     const std::array insert{mvvm::collection_edit::insert(1, {2, {std::int64_t{0}}})};
     model->submit(collection, insert);
     model->flush();
-    EXPECT_THROW(session.synchronize(), std::overflow_error);
+    EXPECT_FALSE(session.synchronize());
     EXPECT_EQ(session.entries(host)[0], retained);
     const std::array remove{mvvm::collection_edit::remove(model->capture(collection).item(1))};
     model->submit(collection, remove);
     model->flush();
     std::stop_source stop;
     stop.request_stop();
-    EXPECT_THROW(session.synchronize(stop.get_token()), jobs::job_cancelled);
+    EXPECT_FALSE(session.synchronize(stop.get_token()));
     session.synchronize();
     EXPECT_EQ(session.entries(host)[0], retained);
 }
@@ -155,8 +155,8 @@ TEST(generation_capacity, RejectsForeignEmptyCapture)
     tree.set_panel(root, ui::vertical_layout{});
     ui::input_session input{tree};
     generation_session session{tree, input};
-    EXPECT_THROW((void)session.add(root, schema, schema.collection("records"), capture),
-                 std::invalid_argument);
+    EXPECT_EQ(session.add(root, schema, schema.collection("records"), capture),
+              generation_session::invalid_host);
     EXPECT_EQ(tree.size(), 1);
 }
 
@@ -182,7 +182,7 @@ TEST(generation_capacity, PublicationRevisionExcludesNoOpsAndCancelledAttempts)
     model->flush();
     std::stop_source stop;
     stop.request_stop();
-    EXPECT_THROW(session.synchronize(stop.get_token()), jobs::job_cancelled);
+    EXPECT_FALSE(session.synchronize(stop.get_token()));
     EXPECT_EQ(session.revision(), 1);
     session.synchronize();
     EXPECT_EQ(session.revision(), 2);

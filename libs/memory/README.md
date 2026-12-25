@@ -72,8 +72,13 @@ error.
 
 Rebuild C++ consumers with the matching headers and library. The adapter layout
 and allocation implementation changed. Clients without unwinding must switch
-to the checked header and `checked_resource`. PMR containers and shared owner
-creation still need an exception-enabled boundary.
+to `checked_resource` or `make_runtime_resource` from `runtime_resource.hpp`.
+The runtime adapter accounts for ordinary PMR container storage through
+`new_delete_resource`. Checked requests, including streamer payloads, use the
+selected backend. The combined totals no longer measure mimalloc alone.
+Standard container and shared-owner metadata allocation still depends on the
+runtime's allocation contract. Use explicit limits and checked allocation
+when refusal must be recoverable.
 
 ```cpp
 auto allocations = atlas::memory::make_resource();
@@ -194,8 +199,8 @@ loading. Reproduce on representative workloads before tuning policy.
 The `memory` CI component imports `atlas::result` and needs only the memory/testing vendor products.
 `memory-integration` separately tests job scratch, loose-file buffers, cancellation,
 callback failures and allocator lifetime with imported consumer prerequisites.
-These targets still use exception handling for their PMR consumers and the
-benchmark allocation counter. The installed-kit test in
+The benchmark allocation counter delegates standard allocation to a separate
+shared runtime so that global replacements preserve the system allocation contract. The installed-kit test in
 `tests/tooling/test_memory_consumer.py` checks both client modes, including
 PMR failure, cleanup, and rejection of PMR use without unwinding.
 Native Windows tests assert that no process-wide redirector is loaded. Shared

@@ -2,6 +2,7 @@
  * @brief Runtime grain selection and cooperative read cancellation.
  */
 #include <atlas/streaming/asset_streamer.hpp>
+#include <future>
 #include <gtest/gtest.h>
 #include <numeric>
 
@@ -14,7 +15,7 @@ TEST(streaming_scheduling_tests, saturated_jobs_release_read_reservations_and_re
     options.max_admission_records = 1;
     jobs::job_system jobs{options};
     auto retained = jobs.dispatcher().fence("full", {});
-    retained.wait();
+    ASSERT_TRUE(retained.wait_result().has_value());
     auto input = std::make_shared<const asset_bytes>(256, std::uint8_t{9});
     asset_streamer streamer{jobs, {{"data", memory_asset{input}}}};
     std::atomic<int> forbidden{0};
@@ -24,7 +25,13 @@ TEST(streaming_scheduling_tests, saturated_jobs_release_read_reservations_and_re
                                       ++forbidden;
                                   });
     EXPECT_EQ(rejected.wait().delivery, delivery_status::dispatch_rejected);
-    EXPECT_THROW(rejected.get(), jobs::job_capacity_exceeded);
+    const auto outcome = rejected.get();
+    if (!outcome.delivery_error)
+    {
+        FAIL() << "Rejected delivery must carry a job failure";
+    }
+
+    EXPECT_EQ(outcome.delivery_error->code, jobs::job_errc::capacity_exceeded);
     EXPECT_EQ(forbidden.load(), 0);
     EXPECT_EQ(streamer.statistics().resident_bytes, 0U);
     jobs.wait_idle();

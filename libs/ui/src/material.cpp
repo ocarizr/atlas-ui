@@ -16,6 +16,11 @@ const char* material_slot_name(property field)
         "material-u-offset",  "material-v-offset",  "material-u-scale",   "material-v-scale",
         "material-union",
     };
+    if (!material_slot(field))
+    {
+        return "unknown";
+    }
+
     return material_names.at(static_cast<unsigned>(field) -
                              static_cast<unsigned>(property::material_red));
 }
@@ -49,63 +54,63 @@ bool valid_material_slot(material_kind kind, property field, float value) noexce
 }
 
 /// @brief Resolve the typed command to an instance value without allocating storage.
-float& material_value(material_style& value, property field)
+float* try_material_value(material_style& value, property field)
 {
     switch (field)
     {
         case property::material_red:
-            return value.tint[0];
+            return &value.tint[0];
         case property::material_green:
-            return value.tint[1];
+            return &value.tint[1];
         case property::material_blue:
-            return value.tint[2];
+            return &value.tint[2];
         case property::material_alpha:
-            return value.tint[3];
+            return &value.tint[3];
         case property::material_radius_tl:
-            return value.radius[0];
+            return &value.radius[0];
         case property::material_radius_tr:
-            return value.radius[1];
+            return &value.radius[1];
         case property::material_radius_bl:
-            return value.radius[2];
+            return &value.radius[2];
         case property::material_radius_br:
-            return value.radius[3];
+            return &value.radius[3];
         case property::material_bevel:
-            return value.bevel;
+            return &value.bevel;
         case property::material_scale:
-            return value.scale;
+            return &value.scale;
         case property::material_morph:
-            return value.morph;
+            return &value.morph;
         case property::material_outline:
-            return value.outline;
+            return &value.outline;
         case property::material_glow:
-            return value.glow;
+            return &value.glow;
         case property::material_reveal:
-            return value.reveal;
+            return &value.reveal;
         case property::material_gradient:
-            return value.gradient;
+            return &value.gradient;
         case property::material_phase:
-            return value.phase;
+            return &value.phase;
         case property::material_u_offset:
-            return value.uv_offset[0];
+            return &value.uv_offset[0];
         case property::material_v_offset:
-            return value.uv_offset[1];
+            return &value.uv_offset[1];
         case property::material_u_scale:
-            return value.uv_scale[0];
+            return &value.uv_scale[0];
         case property::material_v_scale:
-            return value.uv_scale[1];
+            return &value.uv_scale[1];
         case property::material_union:
-            return value.unite;
+            return &value.unite;
         default:
-            throw std::invalid_argument("Unknown UI material slot");
+            return nullptr;
     }
 }
 
 /// @brief Validate the active program and require default values for its unused slots.
-void validate_material(const material_style& value)
+bool valid_material(const material_style& value)
 {
     if (value.kind > material_kind::shape || (value.shader_source && !value.shader))
     {
-        throw std::invalid_argument("Unknown UI material kind");
+        return false;
     }
 
     auto candidate = value;
@@ -114,20 +119,32 @@ void validate_material(const material_style& value)
          index <= static_cast<unsigned>(property::material_union); ++index)
     {
         const auto slot = static_cast<property>(index);
-        const auto sample = material_value(candidate, slot);
+        const auto sample = *try_material_value(candidate, slot);
         if (!valid_material_slot(value.kind, slot, sample) &&
-            sample != material_value(defaults, slot))
+            sample != *try_material_value(defaults, slot))
         {
-            throw std::invalid_argument("Invalid UI material value or incompatible slot");
+            return false;
         }
     }
+
+    return true;
+}
+
+/// @brief Preserve the checked material rules for existing authoring callers.
+bool validate_material(const material_style& value)
+{
+    return valid_material(value);
 }
 
 /// @brief A failed override list cannot change template defaults or publish partial values.
-material_style resolve_material(const material_style& defaults,
-                                std::span<const material_override> overrides)
+std::optional<material_style> try_resolve_material(const material_style& defaults,
+                                                   std::span<const material_override> overrides)
 {
-    validate_material(defaults);
+    if (!valid_material(defaults))
+    {
+        return std::nullopt;
+    }
+
     auto result = defaults;
     std::bitset<256> written;
     for (const auto& item : overrides)
@@ -135,11 +152,11 @@ material_style resolve_material(const material_style& defaults,
         const auto index = static_cast<unsigned>(item.slot);
         if (!valid_material_slot(defaults.kind, item.slot, item.value) || written.test(index))
         {
-            throw std::invalid_argument("Invalid or duplicate UI material override");
+            return std::nullopt;
         }
 
         written.set(index);
-        material_value(result, item.slot) = item.value;
+        *try_material_value(result, item.slot) = item.value;
     }
 
     return result;

@@ -39,7 +39,7 @@ struct job_graph::impl
 namespace
 {
 /// @brief Reject cycles in the coordinator-built graph before publishing any nodes.
-void validate_acyclic(const std::vector<detail::graph_node>& nodes)
+job_result validate_acyclic(const std::vector<detail::graph_node>& nodes)
 {
     std::vector<std::size_t> remaining;
     std::vector<std::size_t> ready;
@@ -73,8 +73,10 @@ void validate_acyclic(const std::vector<detail::graph_node>& nodes)
                                               return count != 0;
                                           });
         const auto index = static_cast<std::size_t>(blocked - remaining.begin());
-        throw std::invalid_argument{"Dependency cycle blocks job '" + nodes[index].name + "'"};
+        return job_result::failure(job_failure{job_errc::dependency_cycle, 0, index + 1});
     }
+
+    return job_result::success();
 }
 } // namespace
 
@@ -96,12 +98,12 @@ job_id job_graph::add(std::string name, job_callback callback)
 {
     if (!impl_)
     {
-        throw std::logic_error{"Cannot use a moved-from job graph"};
+        return job_id{job_errc::invalid_builder};
     }
 
     if (name.empty() || !callback)
     {
-        throw std::invalid_argument{"A graph job needs a nonempty name and callback"};
+        return job_id{name.empty() ? job_errc::invalid_name : job_errc::invalid_callback};
     }
 
     const auto index = impl_->nodes.size();
@@ -113,17 +115,17 @@ job_id job_graph::add(std::string name, job_callback callback)
 }
 
 /// @brief Add a prerequisite edge; reject foreign IDs and leave repeated edges harmless.
-void job_graph::precedes(const job_id& prerequisite, const job_id& dependent)
+job_result job_graph::precedes(const job_id& prerequisite, const job_id& dependent)
 {
     if (!impl_)
     {
-        throw std::logic_error{"Cannot use a moved-from job graph"};
+        return job_result::failure(job_failure{job_errc::invalid_builder});
     }
 
     if (prerequisite.owner_ != impl_->identity || dependent.owner_ != impl_->identity ||
         prerequisite.index_ >= impl_->nodes.size() || dependent.index_ >= impl_->nodes.size())
     {
-        throw std::invalid_argument{"Dependency IDs must belong to this job graph"};
+        return job_result::failure(job_failure{job_errc::invalid_handle});
     }
 
     auto& successors = impl_->nodes[prerequisite.index_].successors;
@@ -131,14 +133,18 @@ void job_graph::precedes(const job_id& prerequisite, const job_id& dependent)
     {
         successors.push_back(dependent.index_);
     }
+
+    return job_result::success();
 }
 
 /// @brief Count snapshot nodes and edges without allocating scheduler storage.
-std::size_t job_graph::admission_records() const
+result<std::size_t, job_failure> job_graph::admission_records() const noexcept
 {
+    /// @brief Retain the first failed edge registration instead of a partial count.
+    using counted = result<std::size_t, job_failure>;
     if (!impl_)
     {
-        throw std::logic_error{"Cannot submit a moved-from job graph"};
+        return counted::failure(job_failure{job_errc::invalid_builder});
     }
 
     // An empty execution still retains its aggregate completion state.
@@ -147,21 +153,21 @@ std::size_t job_graph::admission_records() const
     {
         if (node.successors.size() > std::numeric_limits<std::size_t>::max() - count)
         {
-            throw std::overflow_error{"Graph admission size overflow"};
+            return counted::failure(job_failure{job_errc::record_overflow});
         }
 
         count += node.successors.size();
     }
 
-    return count;
+    return counted::success(count);
 }
 
 /// @brief Validate and copy graph callbacks/topology before publication.
-std::shared_ptr<detail::graph_state> job_graph::snapshot() const
+graph_handle job_graph::snapshot() const
 {
     if (!impl_)
     {
-        throw std::logic_error{"Cannot submit a moved-from job graph"};
+        return graph_handle{job_failure{job_errc::invalid_builder}};
     }
 
     auto state = std::make_shared<detail::graph_state>();
@@ -179,43 +185,23 @@ std::shared_ptr<detail::graph_state> job_graph::snapshot() const
             ++state->nodes[successor].remaining;
         }
 
-        state->pending.emplace_back();
+        if (!state->pending.emplace_back())
+        {
+            return graph_handle{job_failure{job_errc::storage_exhausted}};
+        }
+
         node.entry = state->pending.last();
         node.entry->callback = source.callback;
         node.entry->index = index;
     }
 
-    validate_acyclic(state->nodes);
-    return state;
-}
-
-/// @brief Initialize named execution failure retaining the original exception as its cause.
-graph_error::graph_error(std::string job_name, const std::exception_ptr& cause)
-    : std::runtime_error{"Job '" + job_name + "' failed"}, job_name_{std::move(job_name)},
-      cause_{cause}
-{
-}
-
-/// @brief Preserve the selected failure when a coordinator uses the throwing interface.
-graph_error::graph_error(std::string job_name, const detail::job_cause& cause)
-    : graph_error{std::move(job_name), cause.error}
-{
-    if (cause.failure)
+    const auto validation = validate_acyclic(state->nodes);
+    if (const auto* rejected = validation.error_if())
     {
-        failure_ = *cause.failure;
+        return graph_handle{*rejected};
     }
-}
 
-/// @brief Return the stable job name associated with this failure wrapper.
-const std::string& graph_error::job_name() const noexcept
-{
-    return job_name_;
-}
-
-/// @brief Return the original exception retained by the named failure wrapper.
-std::exception_ptr graph_error::cause() const noexcept
-{
-    return cause_;
+    return graph_handle{std::move(state)};
 }
 
 /// @brief Create an empty handle or retain one accepted sealed-graph execution.
@@ -223,30 +209,28 @@ graph_handle::graph_handle(std::shared_ptr<detail::graph_state> state) : state_{
 {
 }
 
-/// @brief Reject an empty execution handle or an ID from a different graph builder.
-void graph_handle::validate(const job_id& job) const
+/// @brief Reject invalid IDs before reading the synchronized snapshot.
+std::optional<job_status> graph_handle::status(const job_id& job) const
 {
     if (!state_ || job.owner_ != state_->identity || job.index_ >= state_->nodes.size())
     {
-        throw std::invalid_argument{"Job ID does not belong to this graph execution"};
+        return std::nullopt;
     }
-}
 
-/// @brief Read the current execution status; terminal status publishes immutable results.
-job_status graph_handle::status(const job_id& job) const
-{
-    validate(job);
     const std::lock_guard lock{state_->mutex};
     return state_->nodes[job.index_].status;
 }
 
-/// @brief Return the recorded original failure when available; observe completion before consuming
-/// results.
-std::exception_ptr graph_handle::exception(const job_id& job) const
+/// @brief Graph topology and names stay immutable after snapshot publication.
+std::string_view graph_handle::failure_name(const job_id& job) const
 {
-    validate(job);
-    const std::lock_guard lock{state_->mutex};
-    return state_->nodes[job.index_].error.error;
+    const auto result = outcome(job);
+    if (const auto* cause = result.error_if(); cause && cause->origin)
+    {
+        return state_->nodes[cause->origin - 1].name;
+    }
+
+    return {};
 }
 
 /// @brief A skipped node reports its blocking cause after all prerequisites join.
@@ -265,6 +249,6 @@ job_result graph_handle::outcome(const job_id& job) const
         return job_result::failure(job_failure{job_errc::not_ready});
     }
 
-    return node.error.result();
+    return node.error ? job_result::failure(*node.error) : job_result::success();
 }
 } // namespace atlas::jobs

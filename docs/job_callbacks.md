@@ -23,37 +23,38 @@ observe the same source. Registration also works after source completion, subjec
 to the origin-thread/scope rules below; it never invokes the function inline.
 
 No creation-time opt-in is required. Sources retain scalar origin and creator
-identities; per-task mailbox ownership, delivery-error and affinity metadata is
+identities. Per-task mailbox ownership and affinity metadata is
 allocated only for the separate notification task. Registration can still update
 the source's subscriber links. See [task storage and lifetime](job_task_storage.md)
 for shared mailbox lifetime and rejected-registration behavior.
 
 Observers differ from `after`: failed prerequisites do not suppress delivery.
-The immutable source result is passed to the listener, including its original
-exception, timings and identity. Notification success does not change or recover
+The listener receives a handle to the immutable source result, including its
+failure code, detail, source ID and timings. Notification success does not change or recover
 the source result. For a nonmatching filter, the notification completes successfully
 without invoking the function: its handle represents completion of the delivery
 decision, not success of the source.
 
-Listener exceptions are captured in the notification handle. They do not rewrite
-the source or prevent other listeners from executing. Keep and inspect/wait the
-notification handle to observe these errors. `wait_idle()` and `shutdown()` drain
-work without aggregating/rethrowing job failures. For child notifications, the
+Listener failures appear in the notification handle. They leave the source
+unchanged and allow other listeners to execute. Inspect `outcome()` or call
+`wait_result()` on the coordinator to observe delivery errors. `wait_idle()` and `shutdown()` drain
+work without aggregating job failures. For child notifications, the
 parent joins their outcomes using the normal deterministic failure policy.
 
 Notification delivery does not inherit the source's cancellation token. Otherwise
 an `on_cancelled` or unconditional cleanup listener could itself be suppressed by
-the request it needs to observe. A listener may explicitly throw `job_cancelled`;
-this cancels the notification, not the observed source. The source's skipped status
+the request it needs to observe. Returning `job_errc::cancelled` as a failure
+cancels only the notification. The source's skipped status
 matches `on_skipped`, even if its stored cause originated in another failed job.
 
 ## Admission and retained capacity
 
 Registration shares the runtime's optional `max_admission_records` budget with
 ordinary jobs. A root notification needs two records (task and source edge); a
-child notification also needs its parent join marker. Registration can throw
-`job_capacity_exceeded`, even for an already completed source or a filter that
-will not match. A rejected listener is never invoked and its owned input is released;
+child notification also needs its parent join marker. Check `admission()` for
+`capacity_exceeded` even after source completion or when a filter will not
+match. Invalid sources report `invalid_handle`, affinity violations report
+`wrong_thread` and a stopped or expired runtime reports `stopped`. A rejected listener is never invoked and its owned input is released;
 the source outcome and previously accepted listeners are unchanged.
 
 Keep the returned handle to observe delivery failures. Completed source and
@@ -70,8 +71,8 @@ another or expired job scope are rejected. Independent roots can be observed lat
 on their original thread, without retaining the creating job's scope.
 Thread identity is not inferred solely from an OS identifier that could be reused.
 Worker-origin callbacks must belong to the same pool; cross-pool worker-origin
-registration is rejected. Legacy `submit` and sealed graph handles retain their
-existing API; listeners attach to direct task handles, ranges and fences. Legacy
+registration is rejected. Listeners attach to direct task handles, ranges
+and fences. Independent and graph handles do not support listeners. Legacy
 callbacks have no scoped context and cannot register worker-bound listeners.
 
 - **Coordinator submission:** delivery uses that coordinator thread's mailbox.
@@ -83,7 +84,7 @@ callbacks have no scoped context and cannot register worker-bound listeners.
   notification in that job's scope. The parent stays alive and joins it.
 - **Independent root submission inside a job:** delivery is also pinned to the
   submitting worker, but the notification remains an independent root. This includes
-  `context.dispatcher().run(...)` and `context.continue_with(...)`. Neither source
+  `context.dispatcher()->run(...)` and `context.continue_with(...)`. Neither source
   nor listener becomes an implicit child. A continuation can therefore complete
   after its creator without introducing a completion cycle.
 - **Jobs submitted inside a caller-thread listener:** the listener has its own
@@ -105,17 +106,17 @@ not resumption of a returned C++ stack and not a fiber/coroutine implementation.
 `dispatch_callbacks(limit)` processes at most that many notification tasks and
 returns the number processed, including nonmatching delivery decisions. A budget
 such as 64 can bound event-loop work in task counts; it cannot bound a long callback
-in milliseconds. `source.wait()` waits for the source, not all its listeners.
+in milliseconds. `source.wait_result()` waits for the source, not all its listeners.
 Wait the returned notification handle when delivery must be complete before
 continuing. It can also be a prerequisite for `jobs.after(...)`.
 
-Source metadata is already terminal in the listener. Read `status()`, `exception()`
+Source metadata is already terminal in the listener. Read `status()`, `outcome()`, `failure_name()`
 or timings directly. Callbacks must not call task waits, `wait_idle()`, `shutdown()`
 or recursively pump callbacks. These operations are rejected even for a listener
 executing on the coordinator, preventing recursive waits and lifecycle deadlocks.
 
 An exiting coordinator closes its mailbox. Queued or future deliveries to that
-mailbox fail with `Callback owner thread exited before delivery`; the user function
+mailbox report `delivery_failed` with the notification ID. The user function
 is never redirected to a different thread. Accepted work is still drained and the
 notification's error remains observable. A live coordinator must pump/drain its
 notifications before abandoning participation; another thread cannot execute them
@@ -144,15 +145,15 @@ auto delivered = jobs.callbacks().on_complete(
     [](atlas::jobs::job_context&, const atlas::jobs::task_handle& result,
        batch_report*& output)
     {
-        output->status = result.status();
+        output->status = *result.status();
     });
 
 // A synchronous coordinator can wait this handle; an event loop can pump instead.
-delivered.wait();
+const auto outcome = delivered.wait_result();
 ```
 
 The listener observes completion after all range chunks and descendants join and
-source cleanup finishes. `delivered.wait()` can succeed while `work` failed:
+source cleanup finishes. `delivered.wait_result()` can succeed while `work` failed:
 the reporting listener succeeded at recording the failure.
 
 ## Child scopes and ownership
@@ -167,7 +168,7 @@ context.callbacks().on_complete(
     [](atlas::jobs::job_context&, const atlas::jobs::task_handle& result,
        parent_input*& owner)
     {
-        owner->last_status = result.status();
+        owner->last_status = *result.status();
         // Use the injected context to create joined descendants when needed.
     });
 ```

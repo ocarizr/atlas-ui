@@ -24,7 +24,7 @@ std::size_t view_model::impl::bucket(notification_kind kind, std::uint32_t index
 }
 
 /// @brief Boundary-only unlink preserves live notification traversal and registration order.
-void view_model::impl::unlink(std::size_t index)
+bool view_model::impl::unlink(std::size_t index)
 {
     auto& chain = buckets[bucket(listeners[index].kind, listeners[index].index)];
     const auto none = std::numeric_limits<std::size_t>::max();
@@ -47,33 +47,37 @@ void view_model::impl::unlink(std::size_t index)
                 chain.tail = previous;
             }
 
-            return;
+            return true;
         }
 
         previous = current;
     }
 
-    throw std::logic_error("corrupt MVVM observer chain");
+    return false;
 }
 
 /// @brief Reuse vacant metadata but never reuse a token that an old owner might retain.
 subscription view_model::impl::add(notification_kind kind, std::uint32_t index,
                                    std::shared_ptr<observer> listener)
 {
-    owner();
+    if (!owner())
+    {
+        return {};
+    }
+
     if (flushing || admitting)
     {
-        throw std::logic_error("MVVM subscription changes require a dispatch boundary");
+        return {};
     }
 
     if (!listener)
     {
-        throw std::invalid_argument("null MVVM observer");
+        return {};
     }
 
     if (sequence == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("MVVM subscription identities exhausted");
+        return {};
     }
 
     const auto vacant = std::find_if(listeners.begin(), listeners.end(),
@@ -83,7 +87,7 @@ subscription view_model::impl::add(notification_kind kind, std::uint32_t index,
                                      });
     if (vacant == listeners.end() && listeners.size() == limits.max_subscriptions)
     {
-        throw std::overflow_error("MVVM subscription capacity exhausted");
+        return {};
     }
 
     const auto slot = vacant == listeners.end()
@@ -91,7 +95,10 @@ subscription view_model::impl::add(notification_kind kind, std::uint32_t index,
                           : static_cast<std::size_t>(vacant - listeners.begin());
     if (vacant != listeners.end())
     {
-        unlink(slot);
+        if (!unlink(slot))
+        {
+            return {};
+        }
     }
 
     const auto token = ++sequence;
@@ -122,19 +129,26 @@ subscription view_model::impl::add(notification_kind kind, std::uint32_t index,
 /// @brief Fields notify only after distinct values commit.
 subscription view_model::subscribe(field_handle slot, std::shared_ptr<observer> listener)
 {
-    impl_->owner();
-    (void)impl_->description.type(slot);
+    if (!impl_->owner() || !impl_->description.type(slot))
+    {
+        return {};
+    }
+
     return impl_->add(notification_kind::changed, slot.index, std::move(listener));
 }
 
 /// @brief Actions retain input-protocol observers independently of field listeners.
 subscription view_model::subscribe(action_handle slot, std::shared_ptr<observer> listener)
 {
-    impl_->owner();
+    if (!impl_->owner())
+    {
+        return {};
+    }
+
     if (slot.schema != impl_->description.identity() ||
         slot.index >= impl_->layout->source.actions.size())
     {
-        throw std::invalid_argument("foreign or invalid MVVM action slot");
+        return {};
     }
 
     return impl_->add(notification_kind::action, slot.index, std::move(listener));
@@ -143,11 +157,15 @@ subscription view_model::subscribe(action_handle slot, std::shared_ptr<observer>
 /// @brief Explicit output events have their own validated namespace.
 subscription view_model::subscribe(event_handle slot, std::shared_ptr<observer> listener)
 {
-    impl_->owner();
+    if (!impl_->owner())
+    {
+        return {};
+    }
+
     if (slot.schema != impl_->description.identity() ||
         slot.index >= impl_->layout->source.events.size())
     {
-        throw std::invalid_argument("foreign or invalid MVVM event slot");
+        return {};
     }
 
     return impl_->add(notification_kind::event, slot.index, std::move(listener));
@@ -155,17 +173,16 @@ subscription view_model::subscribe(event_handle slot, std::shared_ptr<observer> 
 
 /// @brief Removing a listener during delivery suppresses its future callbacks without invalidating
 /// traversal.
-void view_model::unsubscribe(subscription token)
+bool view_model::unsubscribe(subscription token)
 {
-    impl_->owner();
-    if (impl_->admitting)
+    if (!impl_->owner() || impl_->admitting)
     {
-        throw std::logic_error("MVVM subscription retirement during admission");
+        return {};
     }
 
     if (token.instance != impl_->instance || !token.sequence)
     {
-        throw std::invalid_argument("foreign MVVM subscription");
+        return {};
     }
 
     const auto it = std::find_if(impl_->listeners.begin(), impl_->listeners.end(),
@@ -178,5 +195,7 @@ void view_model::unsubscribe(subscription token)
         const detail::flag_guard guard{impl_->admitting};
         it->listener.reset();
     }
+
+    return true;
 }
 } // namespace atlas::mvvm

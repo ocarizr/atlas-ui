@@ -1,9 +1,10 @@
 /** @file @brief Responsive logical geometry and bounded workspace YAML. */
 #include "workspace_shell.hpp"
 #include <algorithm>
+#include <atlas/application/settings_yaml.hpp>
 #include <atlas/input/text_entry.hpp>
+#include <charconv>
 #include <cmath>
-#include <yaml-cpp/yaml.h>
 
 namespace atlas::editor
 {
@@ -32,36 +33,8 @@ float pane(float available, float fraction, pane_limits limits)
     return std::clamp(available * fraction, lower, upper);
 }
 
-/// @brief Require all of the fixed version keys exactly once.
-void require_keys(const YAML::Node& node, std::span<const char* const> expected)
-{
-    if (!node.IsMap() || node.size() != expected.size() ||
-        std::ranges::any_of(expected,
-                            [&](const auto* key)
-                            {
-                                return !node[key].IsDefined();
-                            }))
-    {
-        throw std::invalid_argument("Invalid workspace preference keys");
-    }
-}
-
-/// @brief Read stable bookmarks without interpreting them as commands to open files.
-void read_bookmarks(workspace_preferences& result, const YAML::Node& bookmarks)
-{
-    require_keys(bookmarks, workspace_keys);
-    constexpr std::array fields{"source", "element"};
-    for (std::size_t index = 0; index < result.bookmarks.size(); ++index)
-    {
-        const auto row = bookmarks[workspace_keys[index]];
-        require_keys(row, fields);
-        result.bookmarks[index] = {row["source"].as<std::string>(),
-                                   row["element"].as<std::string>()};
-    }
-}
-
 /// @brief Reject unknown bits and non-finite splits in live and named layouts alike.
-void validate_docks(const dock_preferences& layout)
+bool validate_docks(const dock_preferences& layout)
 {
     if (layout.hidden > hidden_mask ||
         std::ranges::any_of(layout.fractions,
@@ -70,99 +43,173 @@ void validate_docks(const dock_preferences& layout)
                                 return !std::isfinite(value) || value < minimum || value > maximum;
                             }))
     {
-        throw std::invalid_argument("Invalid workspace dock bounds");
+        return false;
     }
+
+    return true;
 }
 
 /// @brief Reuse the input field's single-line UTF-8 contract for persisted names.
-void validate_layout_name(std::string_view name)
+bool validate_layout_name(std::string_view name)
 {
     auto text = input::text_entry::bounded<layout_name_bytes>();
     if (name.empty() || name.front() == ' ' || name.back() == ' ' ||
         text.begin(name) != input::text_status::ok)
     {
-        throw std::invalid_argument("Expected a nonempty, trimmed layout name");
+        return false;
     }
+
+    return true;
 }
 
 /// @brief Reject invalid workspace IDs, layouts and preset names.
-void validate(const workspace_preferences& preferences)
+bool validate(const workspace_preferences& preferences)
 {
     if (static_cast<std::size_t>(preferences.active) >= workspace_names.size() ||
         preferences.ribbon >= ribbon_names.size())
     {
-        throw std::invalid_argument("Unknown workspace or ribbon tab");
+        return false;
     }
 
     for (const auto& layout : preferences.docks)
     {
-        validate_docks(layout);
+        if (!validate_docks(layout))
+        {
+            return false;
+        }
     }
 
     for (std::size_t index = 0; index < workspace_keys.size(); ++index)
     {
         for (const auto& [name, layout] : preferences.layouts(index))
         {
-            validate_layout_name(name);
-            validate_docks(layout);
-        }
-    }
-}
-
-/// @brief Decode the same dock row for a live layout or a preset.
-dock_preferences read_docks(const YAML::Node& row)
-{
-    if (!row.IsSequence() || row.size() != dock_keys.size() + 1)
-    {
-        throw std::invalid_argument("Invalid workspace dock preference row");
-    }
-
-    dock_preferences target;
-    for (std::size_t dock = 0; dock < dock_keys.size(); ++dock)
-    {
-        target.fractions[dock] = row[dock].as<float>();
-    }
-
-    target.hidden = row[dock_keys.size()].as<unsigned>();
-    return target;
-}
-
-/// @brief Read the exact per-workspace maps, rejecting ambiguous names.
-void read_layouts(workspace_preferences& result, const YAML::Node& layouts)
-{
-    require_keys(layouts, workspace_keys);
-    for (std::size_t index = 0; index < workspace_keys.size(); ++index)
-    {
-        const auto presets = layouts[workspace_keys[index]];
-        if (!presets.IsMap())
-        {
-            throw std::invalid_argument("Expected a map of named workspace layouts");
-        }
-
-        for (const auto& preset : presets)
-        {
-            if (!result.layouts(index)
-                     .emplace(preset.first.as<std::string>(), read_docks(preset.second))
-                     .second)
+            if (!validate_layout_name(name))
             {
-                throw std::invalid_argument("Duplicate workspace layout name");
+                return false;
+            }
+
+            if (!validate_docks(layout))
+            {
+                return false;
             }
         }
     }
+
+    return true;
 }
 
-/// @brief Emit a compact row with full-precision fractions.
-YAML::Node write_docks(const dock_preferences& layout)
+/// @brief Require all fixed keys exactly once. The YAML reader already rejects duplicates.
+bool has_keys(const application::yaml_value& node, std::span<const char* const> expected)
 {
-    YAML::Node row{YAML::NodeType::Sequence};
-    row.SetStyle(YAML::EmitterStyle::Flow);
-    for (const auto fraction : layout.fractions)
+    return node.is_mapping() && node.fields.size() == expected.size() &&
+           std::ranges::all_of(expected,
+                               [&](const auto* key)
+                               {
+                                   return node.find(key) != nullptr;
+                               });
+}
+
+/// @brief Require complete numeric scalar consumption without locale-dependent coercion.
+template <class T> bool number(const application::yaml_value& source, T& target)
+{
+    if (!source.scalar)
     {
-        row.push_back(fraction);
+        return false;
     }
 
-    row.push_back(layout.hidden);
-    return row;
+    const auto& value = *source.scalar;
+    const auto end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, target);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
+/// @brief Decode the same dock row for a live layout or a preset.
+bool read_docks(const application::yaml_value& row, dock_preferences& target)
+{
+    if (!row.is_sequence() || row.items.size() != dock_keys.size() + 1)
+    {
+        return false;
+    }
+
+    for (std::size_t i = 0; i < dock_keys.size(); ++i)
+    {
+        if (!number(row.items[i], target.fractions[i]))
+        {
+            return false;
+        }
+    }
+
+    return number(row.items.back(), target.hidden);
+}
+
+/// @brief Decode each workspace's independent bookmarks and named layouts.
+bool read_layouts(workspace_preferences& result, const application::yaml_value& root)
+{
+    const auto& docks = *root.find("docks");
+    const auto* bookmarks = root.find("bookmarks");
+    const auto* layouts = root.find("layouts");
+    if (!has_keys(docks, workspace_keys) || (bookmarks && !has_keys(*bookmarks, workspace_keys)) ||
+        (layouts && !has_keys(*layouts, workspace_keys)))
+    {
+        return false;
+    }
+
+    for (std::size_t i = 0; i < workspace_keys.size(); ++i)
+    {
+        const auto key = workspace_keys[i];
+        if (!read_docks(*docks.find(key), result.docks[i]))
+        {
+            return false;
+        }
+
+        if (bookmarks)
+        {
+            const auto& entry = *bookmarks->find(key);
+            const auto source = entry.text("source");
+            const auto element = entry.text("element");
+            if (entry.fields.size() != 2 || !source || !element)
+            {
+                return false;
+            }
+
+            result.bookmarks[i] = {std::string{*source}, std::string{*element}};
+        }
+
+        if (layouts)
+        {
+            const auto& presets = *layouts->find(key);
+            if (!presets.is_mapping())
+            {
+                return false;
+            }
+
+            for (const auto& [name, row] : presets.fields)
+            {
+                if (!read_docks(row, result.layouts(i)[name]))
+                {
+                    return false;
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+/// @brief Shortest round-trippable float text preserves exact splitter preferences.
+std::string write_docks(const dock_preferences& layout)
+{
+    std::string row = "[";
+    for (const auto fraction : layout.fractions)
+    {
+        std::array<char, 32> digits{};
+        const auto formatted =
+            std::to_chars(digits.data(), digits.data() + digits.size(), fraction);
+        row.append(digits.data(), formatted.ptr);
+        row += ", ";
+    }
+
+    return row + std::to_string(layout.hidden) + "]";
 }
 } // namespace
 
@@ -271,116 +318,87 @@ workspace_regions arrange_workspace(ui::layout_rect area, const dock_preferences
 }
 
 /// @brief Decode one complete versioned document before publishing any workspace state.
-workspace_preferences parse_workspace_preferences(std::string_view bytes)
+std::optional<workspace_preferences> parse_workspace_preferences(std::string_view bytes)
 {
     if (bytes.size() > preference_bytes)
     {
-        throw std::invalid_argument("Workspace preferences exceed 128 KiB");
+        return {};
     }
 
-    try
+    const auto root = application::read_yaml(bytes);
+    constexpr std::array fields{"version", "workspace", "ribbon", "ribbon_collapsed",
+                                "docks",   "bookmarks", "layouts"};
+    unsigned version = 0;
+    if (!root || !root->find("version") || !number(*root->find("version"), version) ||
+        version < 1 || version > 4 ||
+        !has_keys(*root, std::span{fields}.first(std::min(4U + version, 7U))))
     {
-        const auto all = YAML::LoadAll(std::string{bytes});
-        constexpr std::array fields{"version", "workspace", "ribbon", "ribbon_collapsed", "docks"};
-        if (all.size() != 1)
-        {
-            throw std::invalid_argument("Expected one workspace preferences document");
-        }
-
-        const auto& root = all.front();
-        const auto version = root["version"].as<unsigned>();
-        constexpr std::array bookmark_fields{"version",          "workspace", "ribbon",
-                                             "ribbon_collapsed", "docks",     "bookmarks"};
-        constexpr std::array current_fields{"version", "workspace", "ribbon", "ribbon_collapsed",
-                                            "docks",   "bookmarks", "layouts"};
-        if (version == 1)
-        {
-            require_keys(root, fields);
-        }
-        else if (version == 2)
-        {
-            require_keys(root, bookmark_fields);
-        }
-        else if (version == 3 || version == 4)
-        {
-            require_keys(root, current_fields);
-        }
-        else
-        {
-            throw std::invalid_argument("Unsupported workspace preferences version");
-        }
-
-        workspace_preferences result;
-        const auto key = root["workspace"].as<std::string>();
-        const auto mode = std::ranges::find(workspace_keys, key);
-        if (mode == workspace_keys.end())
-        {
-            throw std::invalid_argument("Unknown workspace preference");
-        }
-
-        result.active = static_cast<workspace_mode>(mode - workspace_keys.begin());
-        result.ribbon = root["ribbon"].as<std::size_t>();
-        if (version < 4 && result.ribbon == old_layout_tab)
-        {
-            result.ribbon = view_tab;
-        }
-
-        result.ribbon_collapsed = root["ribbon_collapsed"].as<bool>();
-        const auto docks = root["docks"];
-        require_keys(docks, workspace_keys);
-        for (std::size_t index = 0; index < result.docks.size(); ++index)
-        {
-            result.docks[index] = read_docks(docks[workspace_keys[index]]);
-        }
-
-        if (version >= 2)
-        {
-            read_bookmarks(result, root["bookmarks"]);
-        }
-
-        if (version >= 3)
-        {
-            read_layouts(result, root["layouts"]);
-        }
-
-        validate(result);
-        return result;
+        return {};
     }
-    catch (const YAML::Exception& error)
+
+    workspace_preferences result;
+    const auto key = root->text("workspace");
+    if (!key)
     {
-        throw std::invalid_argument(error.what());
+        return {};
     }
+
+    const auto mode = std::ranges::find(workspace_keys, *key);
+    const auto collapsed = root->text("ribbon_collapsed");
+    if (mode == workspace_keys.end() || (collapsed != "true" && collapsed != "false") ||
+        !number(*root->find("ribbon"), result.ribbon))
+    {
+        return {};
+    }
+
+    result.active = static_cast<workspace_mode>(mode - workspace_keys.begin());
+    if (version < 4 && result.ribbon == old_layout_tab)
+    {
+        result.ribbon = view_tab;
+    }
+
+    result.ribbon_collapsed = collapsed == "true";
+    if (!read_layouts(result, *root) || !validate(result))
+    {
+        return {};
+    }
+
+    return result;
 }
 
-/// @brief Emit stable workspace keys and full-precision dock proportions.
+/// @brief Emit stable workspace keys and full-precision dock proportions. Empty signals failure.
 std::string write_workspace_preferences(const workspace_preferences& preferences)
 {
-    validate(preferences);
-    YAML::Node root;
-    root["version"] = 4;
-    root["workspace"] = workspace_keys[static_cast<std::size_t>(preferences.active)];
-    root["ribbon"] = preferences.ribbon;
-    root["ribbon_collapsed"] = preferences.ribbon_collapsed;
-    for (std::size_t index = 0; index < preferences.docks.size(); ++index)
+    if (!validate(preferences))
     {
-        root["docks"][workspace_keys[index]] = write_docks(preferences.docks[index]);
-        const auto& bookmark = preferences.bookmarks[index];
-        auto target = root["bookmarks"][workspace_keys[index]];
-        target["source"] = bookmark.source;
-        target["element"] = bookmark.element;
-        YAML::Node presets{YAML::NodeType::Map};
-        for (const auto& [name, layout] : preferences.layouts(index))
-        {
-            presets[name] = write_docks(layout);
-        }
-
-        root["layouts"][workspace_keys[index]] = presets;
+        return {};
     }
 
-    auto bytes = YAML::Dump(root) + '\n';
-    if (bytes.size() > preference_bytes)
+    std::string bytes = "version: 4\nworkspace: ";
+    bytes += workspace_keys[static_cast<std::size_t>(preferences.active)];
+    bytes += "\nribbon: " + std::to_string(preferences.ribbon) + "\nribbon_collapsed: ";
+    bytes += preferences.ribbon_collapsed ? "true" : "false";
+    bytes += "\ndocks:\n";
+    std::string bookmarks = "bookmarks:\n";
+    std::string layouts = "layouts:\n";
+    for (std::size_t i = 0; i < workspace_keys.size(); ++i)
     {
-        throw std::invalid_argument("Workspace preferences exceed 128 KiB");
+        const auto prefix = "  " + std::string{workspace_keys[i]} + ":";
+        bytes += prefix + " " + write_docks(preferences.docks[i]) + "\n";
+        const auto& bookmark = preferences.bookmarks[i];
+        bookmarks += prefix + "\n    source: " + application::quote_yaml(bookmark.source) +
+                     "\n    element: " + application::quote_yaml(bookmark.element) + "\n";
+        layouts += prefix + (preferences.layouts(i).empty() ? " {}\n" : "\n");
+        for (const auto& [name, layout] : preferences.layouts(i))
+        {
+            layouts += "    " + application::quote_yaml(name) + ": " + write_docks(layout) + "\n";
+        }
+    }
+
+    bytes += bookmarks + layouts;
+    if (bytes.size() > preference_bytes || !application::read_yaml(bytes))
+    {
+        return {};
     }
 
     return bytes;

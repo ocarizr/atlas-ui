@@ -64,8 +64,8 @@ TEST(authored_diagnostics, UsesInjectedDestinations)
     auto metrics = std::make_shared<diagnostics::metrics>();
     auto model = make_model();
     domain ui{{}, {}, {logger, profile}, {true, metrics}};
-    ui.bind_context("hud", model);
-    ui.register_source({"menu", 1, "@project/menu.lua", R"(
+    ASSERT_TRUE(ui.bind_context("hud", model));
+    ASSERT_TRUE(ui.register_source({"menu", 1, "@project/menu.lua", R"(
         return { tick = function()
             assert(diagnostic.log('warning', 'menu', 'opened'))
             assert(diagnostic.increment('opens', 2, {screen='main'}))
@@ -73,11 +73,14 @@ TEST(authored_diagnostics, UsesInjectedDestinations)
             assert(diagnostic.gauge('items', -4))
             return diagnostic.scope('layout', function(a,b) return a,b end, 7, 'done')
         end }
-    )"});
+    )"}));
     const auto menu = ui.create({"menu", "hud"});
+    ASSERT_NE(menu.sequence, 0U);
     model->begin_frame(3);
-    ui.begin_frame(3);
-    const auto result = ui.call(menu, "tick");
+    ASSERT_TRUE(ui.begin_frame(3));
+    const auto call = ui.try_call(menu, "tick");
+    ASSERT_TRUE(call.has_value());
+    const auto& result = *call.value_if();
     EXPECT_EQ(result, (std::vector<mvvm::value>{std::int64_t{7}, std::string{"done"}}));
     EXPECT_EQ(sink->category.view(), "lua.menu");
     EXPECT_EQ(sink->severity, diagnostics::log_level::warning);
@@ -107,14 +110,16 @@ TEST(authored_diagnostics, DisabledDestinationsKeepBehaviorSemantics)
     options.enabled = false;
     auto profile = std::make_shared<diagnostics::profiler>(options);
     session script{model, {}, {}, {{}, profile}, {true}};
-    script.load(R"(return {tick=function()
+    ASSERT_TRUE(script.load(R"(return {tick=function()
         assert(not diagnostic.log('info','ui','unused'))
         assert(not diagnostic.gauge('unused',1))
         return diagnostic.scope('disabled', function() return 9 end)
-    end})");
+    end})"));
     model->begin_frame(1);
-    script.begin_frame(1);
-    EXPECT_EQ(script.call("tick"), (std::vector<mvvm::value>{std::int64_t{9}}));
+    ASSERT_TRUE(script.begin_frame(1));
+    const auto reply_1 = script.try_call("tick");
+    ASSERT_TRUE(reply_1.has_value());
+    EXPECT_EQ((*reply_1.value_if()), (std::vector<mvvm::value>{std::int64_t{9}}));
     EXPECT_EQ(profile->statistics().recorded, 0U);
 }
 
@@ -124,24 +129,30 @@ TEST(authored_diagnostics, ClosesFailedRegionsAndCorrelatesNativeResultsAfterRel
     auto model = make_model();
     auto profile = std::make_shared<diagnostics::profiler>();
     domain ui{{}, {}, {{}, profile}, {true}};
-    ui.bind_context("hud", model);
-    ui.register_source({"menu", 1, "@menu.lua", R"(return {tick=function()
+    ASSERT_TRUE(ui.bind_context("hud", model));
+    ASSERT_TRUE(ui.register_source({"menu", 1, "@menu.lua", R"(return {tick=function()
         diagnostic.scope('broken',function() error('scope fault') end)
-    end})"});
+    end})"}));
     const auto first = ui.create({"menu", "hud"});
+    ASSERT_NE(first.sequence, 0U);
     model->begin_frame(1);
-    ui.begin_frame(1);
-    EXPECT_THROW(ui.call(first, "tick"), std::runtime_error);
-    ui.register_source({"menu", 2, "@menu.lua", R"(return {
+    ASSERT_TRUE(ui.begin_frame(1));
+    {
+        const auto failure = ui.try_call(first, "tick");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::lua);
+    }
+    ASSERT_TRUE(ui.register_source({"menu", 2, "@menu.lua", R"(return {
         tick=function() model.request('native') end,
         on_result=function() diagnostic.scope('result',function() end) end
-    })"});
+    })"}));
     const auto second = ui.reload(first);
-    ui.call(second, "tick");
+    ASSERT_NE(second.sequence, 0U);
+    ASSERT_TRUE(ui.try_call(second, "tick").has_value());
     auto work = ui.take_requests();
     ASSERT_EQ(work.size(), 1U);
     ASSERT_TRUE(work[0].work.complete());
-    ui.deliver_results();
+    ASSERT_TRUE(ui.deliver_results());
     const auto trace = trace_text(*profile);
     if constexpr (diagnostics::instrumentation_enabled)
     {
@@ -167,26 +178,29 @@ TEST(authored_diagnostics, IsolatesIndependentDomainsAndPrivateTables)
         tick=function(v) assert(diagnostic.increment('ticks',v)) end,
         clear=function() diagnostic.increment=nil end
     })"};
-    ui.bind_context("state", ui_model);
-    application.bind_context("state", app_model);
-    ui.register_source(source);
-    application.register_source(source);
+    ASSERT_TRUE(ui.bind_context("state", ui_model));
+    ASSERT_TRUE(application.bind_context("state", app_model));
+    ASSERT_TRUE(ui.register_source(source));
+    ASSERT_TRUE(application.register_source(source));
     const auto first = ui.create({"menu", "state"});
+    ASSERT_NE(first.sequence, 0U);
     const auto sibling = ui.create({"menu", "state"});
+    ASSERT_NE(sibling.sequence, 0U);
     const auto app = application.create({"menu", "state"});
+    ASSERT_NE(app.sequence, 0U);
     ui_model->begin_frame(1);
     app_model->begin_frame(1);
-    ui.begin_frame(1);
-    application.begin_frame(1);
-    ui.call(first, "clear");
+    ASSERT_TRUE(ui.begin_frame(1));
+    ASSERT_TRUE(application.begin_frame(1));
+    ASSERT_TRUE(ui.try_call(first, "clear").has_value());
     const mvvm::value two{std::int64_t{2}}, five{std::int64_t{5}};
-    ui.call(sibling, "tick", {&two, 1});
-    application.call(app, "tick", {&five, 1});
+    ASSERT_TRUE(ui.try_call(sibling, "tick", {&two, 1}).has_value());
+    ASSERT_TRUE(application.try_call(app, "tick", {&five, 1}).has_value());
     EXPECT_DOUBLE_EQ(ui_metrics->snapshot().points.at(0).value, 2);
     EXPECT_DOUBLE_EQ(app_metrics->snapshot().points.at(0).value, 5);
 
     auto standalone_model = make_model();
     session standalone{standalone_model, {}, {}, {}, {false, app_metrics}};
-    EXPECT_NO_THROW(standalone.load("assert(diagnostic == nil); return {}"));
+    EXPECT_TRUE(standalone.try_load("assert(diagnostic == nil); return {}").has_value());
 }
 } // namespace atlas::scripting::tests

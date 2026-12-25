@@ -12,5 +12,5 @@ struct package_icon_files
 };
 
 /// @brief Copy bounded ICO image entries into the executable's application icon group.
-void set_package_icon(const package_icon_files& files);
+bool set_package_icon(const package_icon_files& files);
 } // namespace atlas::editor

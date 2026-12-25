@@ -93,7 +93,19 @@ success logs. Profiling follows `ATLAS_PROFILING=auto|on|off`.
 none of those graphics/native libraries. `ui_renderer::frame_payload` retains a
 CPU snapshot for the [typed handoff](render_host.md#typed-packets) through
 `ui_renderer::paint_frames`. Image-aware frames have a separate packet type.
-`paint_renderer` is created, submitted and destroyed on the GPU coordinator.
+Call `paint_renderer::create` and retain the returned adapter on the GPU
+coordinator. Creation, shader registration and reflection, ordered submission
+and statistics queries all return `paint_result`. A rejected submission
+does not publish a fence or advance the most recent successful draw counters.
+The coordinator must outlive the adapter and destroy it outside active callbacks.
+
+An optional `paint_scratch` supplies temporary sorted bindings and projected
+vertex storage. Returning null rejects admission with `paint_errc::scratch`
+and releases any earlier scratch buffers. The default uses nonthrowing
+allocation. The injected PMR resource still owns the persistent shader
+registry. Standard container storage remains subject to process memory
+availability. Only scratch and explicit GPU admission failures are recoverable
+as allocation errors.
 
 The consumer resolves positive texture keys to resident store-local descriptors.
 Missing/duplicate keys fail before GPU allocation. The adapter performs no image

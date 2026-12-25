@@ -25,43 +25,68 @@ class virtual_probe
                                        {
                                            paint_style visual;
                                            visual.fill = true;
-                                           row.tree().set_paint(row.root(), visual);
+                                           if (!row.tree().set_paint(row.root(), visual))
+                                           {
+                                               row.reject();
+                                           }
                                        },
                                        {}, memory)
     {
-        tree.set_viewport({0, 0, 800, 600});
-        list.update(source, 600);
+        if (!tree.set_viewport({0, 0, 800, 600}))
+        {
+            return;
+        }
+
+        ready = static_cast<bool>(list.update(source, 600));
     } ///< Startup and logical source construction stay outside the sampled frame.
 
     element_handle viewport_setup()
     {
-        tree.set_panel(viewport, scroll_layout{});
+        if (!tree.set_panel(viewport, scroll_layout{}))
+        {
+            return {};
+        }
+
         return viewport;
     } ///< Bind a portable scroll owner before constructing the realization controller.
 
-    double sample(unsigned iteration)
+    bool ready = false; ///< Initial realization succeeded.
+
+    bool sample(unsigned iteration, double& total)
     {
         const auto start = std::chrono::steady_clock::now();
         const float position = iteration % 2 == 0 ? 2000.0F : 4000.0F;
-        tree.set_panel(viewport, scroll_layout{false, true, {0, position}});
-        list.update(source, 600);
+        if (!tree.set_panel(viewport, scroll_layout{false, true, {0, position}}))
+        {
+            return false;
+        }
+
+        if (!ready || !list.update(source, 600))
+        {
+            return false;
+        }
+
         const auto snapshot = tree.snapshot();
         const auto geometry = layout.calculate(snapshot);
         const auto painted = paint.calculate(snapshot, geometry);
-        input.begin_frame(++frame, snapshot, geometry);
-        input.process({});
-        input.tick();
-        input.late_tick();
-        input.end_frame();
-        tree.apply(tree.commands().seal());
+        if (!geometry.status() || !painted.status() ||
+            !input.begin_frame(++frame, snapshot, geometry) || !input.process({}) ||
+            !input.tick() || !input.late_tick() || !input.end_frame() ||
+            !tree.apply(tree.commands().seal()))
+        {
+            return false;
+        }
+
         if (painted.quads().size() > 30 || tree.size() > 36 || list.statistics().admitted_jobs ||
             list.rows().size() > 34)
         {
-            throw std::runtime_error("virtualization exceeded deterministic realization bounds");
+            std::cerr << "virtualization exceeded deterministic realization bounds" << "\n";
+            return false;
         }
 
-        return std::chrono::duration<double, std::micro>{std::chrono::steady_clock::now() - start}
-            .count();
+        total += std::chrono::duration<double, std::micro>{std::chrono::steady_clock::now() - start}
+                     .count();
+        return true;
     } ///< Include realization, capture, layout, paint, input and cleanup, excluding
       ///< presentation/GPU.
 
@@ -82,15 +107,28 @@ class virtual_probe
 int run_virtual_benchmark(bool smoke)
 {
     jobs::job_system pool{2};
-    jobs::workloads::verify_allocation_counter();
+    if (!pool.initialization().has_value())
+    {
+        return 1;
+    }
+
+    if (!jobs::workloads::verify_allocation_counter())
+    {
+        return 1;
+    }
+
     std::cout << "<virtual_list_benchmark profiling_compiled=\""
               << diagnostics::instrumentation_enabled << "\">\n";
     for (const std::size_t count : {1000U, 100000U, 10000000U})
     {
         virtual_probe probe{pool.dispatcher(), count};
+        double warmup = 0;
         for (unsigned i = 0; i < 3; ++i)
         {
-            (void)probe.sample(i);
+            if (!probe.sample(i, warmup))
+            {
+                return 1;
+            }
         }
 
         probe.memory->reset();
@@ -99,7 +137,11 @@ int run_virtual_benchmark(bool smoke)
         const unsigned samples = smoke ? 3 : 30;
         for (unsigned i = 0; i < samples; ++i)
         {
-            total += probe.sample(i);
+            if (!probe.sample(i, total))
+            {
+                (void)jobs::workloads::end_allocation_counting();
+                return 1;
+            }
         }
 
         const auto allocations = jobs::workloads::end_allocation_counting();

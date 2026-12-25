@@ -32,12 +32,12 @@ TEST_F(job_system_fixture, graph_chain_observes_prerequisite_writes)
                                  {
                                      EXPECT_EQ(value, 42);
                                  });
-    graph.precedes(first, second);
-    graph.precedes(second, third);
+    EXPECT_TRUE(graph.precedes(first, second).has_value());
+    EXPECT_TRUE(graph.precedes(second, third).has_value());
     const auto execution = system.submit_graph(graph);
-    system.wait(execution);
+    EXPECT_TRUE(system.wait_result(execution).has_value());
     EXPECT_EQ(execution.status(third), job_status::succeeded);
-    EXPECT_NO_THROW(system.wait(execution));
+    EXPECT_TRUE(system.wait_result(execution).has_value());
 }
 
 /// @brief Scenario state for graph width tests, isolated per test and released through RAII.
@@ -71,11 +71,11 @@ TEST_P(graph_width_tests, fan_out_and_fan_in_execute_each_callback_once)
                                       {
                                           ++values[index];
                                       });
-        graph.precedes(root, branch);
-        graph.precedes(branch, join);
+        EXPECT_TRUE(graph.precedes(root, branch).has_value());
+        EXPECT_TRUE(graph.precedes(branch, join).has_value());
     }
 
-    scheduler.wait(scheduler.submit_graph(graph));
+    EXPECT_TRUE(scheduler.wait_result(scheduler.submit_graph(graph)).has_value());
     EXPECT_EQ(scheduler.statistics().completed, 66U);
 }
 
@@ -96,7 +96,7 @@ TEST_F(job_system_fixture, a_pending_dependency_does_not_occupy_the_other_worker
                                      []
                                      {
                                      });
-    graph.precedes(root, dependent);
+    EXPECT_TRUE(graph.precedes(root, dependent).has_value());
     const auto execution = system.submit_graph(graph);
     system.submit(
         [&]
@@ -106,14 +106,14 @@ TEST_F(job_system_fixture, a_pending_dependency_does_not_occupy_the_other_worker
     EXPECT_EQ(observed.wait_for(std::chrono::seconds{3}), std::future_status::ready);
     EXPECT_EQ(execution.status(dependent), job_status::pending);
     gate.open();
-    system.wait(execution);
+    EXPECT_TRUE(system.wait_result(execution).has_value());
 }
 
 /// @brief Verify empty graph completes without changing job counts.
 TEST_F(job_system_fixture, empty_graph_completes_without_changing_job_counts)
 {
     job_graph graph;
-    system.wait(system.submit_graph(graph));
+    EXPECT_TRUE(system.wait_result(system.submit_graph(graph)).has_value());
     EXPECT_EQ(system.statistics().submitted, 0U);
 }
 
@@ -131,9 +131,9 @@ TEST_F(job_system_fixture, duplicate_edges_do_not_duplicate_execution_or_depende
                                 {
                                     ++count;
                                 });
-    graph.precedes(root, leaf);
-    graph.precedes(root, leaf);
-    system.wait(system.submit_graph(graph));
+    EXPECT_TRUE(graph.precedes(root, leaf).has_value());
+    EXPECT_TRUE(graph.precedes(root, leaf).has_value());
+    EXPECT_TRUE(system.wait_result(system.submit_graph(graph)).has_value());
     EXPECT_EQ(count.load(), 1);
 }
 
@@ -165,7 +165,7 @@ TEST_F(job_system_fixture, diagnostics_distinguish_ready_running_and_dependency_
                                    []
                                    {
                                    });
-    graph.precedes(held, pending);
+    EXPECT_TRUE(graph.precedes(held, pending).has_value());
     const auto execution = system.submit_graph(graph);
     EXPECT_EQ(first.wait_for(std::chrono::seconds{3}), std::future_status::ready);
     EXPECT_EQ(second.wait_for(std::chrono::seconds{3}), std::future_status::ready);
@@ -178,6 +178,6 @@ TEST_F(job_system_fixture, diagnostics_distinguish_ready_running_and_dependency_
     EXPECT_EQ(counts.waiting, 1U);
     EXPECT_EQ(counts.submitted, counts.queued + counts.running + counts.waiting + counts.completed);
     gate.open();
-    system.wait(execution);
+    EXPECT_TRUE(system.wait_result(execution).has_value());
 }
 } // namespace atlas::jobs::tests

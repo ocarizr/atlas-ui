@@ -1,6 +1,6 @@
 /** @file @brief Isolated WARP resource fixtures and deterministic GPU queue gates. */
 #pragma once
-#include "native_renderer.hpp"
+#include "native_device.hpp"
 #include <atlas/renderer/resources.hpp>
 #include <gtest/gtest.h>
 
@@ -17,9 +17,11 @@ class resource_test : public ::testing::Test
 
     void TearDown() override
     {
-        graphics.wait_idle();
-        resources.collect();
-        EXPECT_EQ(graphics.debug_error_count(), 0U);
+        ASSERT_TRUE(graphics.try_wait_idle().has_value());
+        ASSERT_TRUE(resources.try_collect().has_value());
+        const auto errors = graphics.try_debug_error_count();
+        ASSERT_TRUE(errors.has_value());
+        EXPECT_EQ(*errors.value_if(), 0U);
     } ///< Drain before validation inspection.
 };
 
@@ -30,25 +32,38 @@ class gpu_gate
     /// @brief Hold the GPU queue behind an independently CPU-signaled test fence.
     explicit gpu_gate(device& graphics)
         : context_(std::static_pointer_cast<detail::native_device>(
-              detail::device_access::retain(graphics)))
+              detail::device_access::try_retain(graphics)))
     {
-        detail::check(context_->gpu->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate_)),
-                      "create test gate");
-        detail::check(context_->queue->Wait(gate_.Get(), 1), "hold test queue");
+        if (context_ &&
+            SUCCEEDED(context_->gpu->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate_))))
+        {
+            held_ = SUCCEEDED(context_->queue->Wait(gate_.Get(), 1));
+        }
     }
+
+    bool ready() const noexcept
+    {
+        return held_;
+    } ///< A live queue wait protects this test.
 
     ~gpu_gate()
     {
-        (void)gate_->Signal(1);
+        if (held_)
+        {
+            (void)gate_->Signal(1);
+        }
     } ///< Never leave GPU teardown waiting behind a test failure.
 
     void open()
     {
-        detail::check(gate_->Signal(1), "open test queue");
+        ASSERT_TRUE(held_);
+        ASSERT_TRUE(SUCCEEDED(gate_->Signal(1)));
+        held_ = false;
     } ///< Release work deterministically.
   private:
     std::shared_ptr<detail::native_device>
         context_;                       ///< Retained device until the gate is released.
+    bool held_ = false;                 ///< Queue wait must be released on all exits.
     detail::com_ptr<ID3D12Fence> gate_; ///< Independent CPU-signaled completion gate.
 };
 } // namespace atlas::renderer::tests

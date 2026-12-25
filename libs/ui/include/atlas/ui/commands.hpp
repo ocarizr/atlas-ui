@@ -5,6 +5,7 @@
 #pragma once
 #include <array>
 #include <atlas/diagnostics/services.hpp>
+#include <atlas/ui/phase_results.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -138,6 +139,11 @@ class command_data; ///< Private immutable payload retaining its allocation reso
 class command_batch
 {
   public:
+    [[nodiscard]] frame_status status() const noexcept
+    {
+        return !data_ && status_ ? frame_status{frame_errc::invalid_state} : status_;
+    } ///< Failure or moved-from state has no packet.
+
     std::uint64_t frame() const noexcept;   ///< Zero on a moved-from batch.
     std::uint32_t ordinal() const noexcept; ///< One-based sync-boundary identity within the frame.
     std::uint64_t session() const noexcept; ///< Owning tree identity, or zero for unbound packets.
@@ -146,6 +152,12 @@ class command_batch
     std::span<const command_conflict> conflicts() const noexcept; ///< Sorted by winning sequence.
   private:
     friend class command_buffer; ///< Only sealing can publish validated data.
+
+    explicit command_batch(frame_status status) : status_(status)
+    {
+    } ///< Rejected seal leaves all producer cursors intact.
+
+    frame_status status_{};                                                   ///< Rejection cause.
     explicit command_batch(std::shared_ptr<const detail::command_data> data); ///< Retain payload.
     std::shared_ptr<const detail::command_data> data_; ///< Copies share immutable storage.
 };
@@ -153,9 +165,10 @@ class command_batch
 /// @brief Result of checking the complete group against the current frame.
 enum class command_capacity : std::uint8_t
 {
-    available, ///< All requested writes fit.
-    batches,   ///< The last allowed batch was sealed.
-    commands   ///< Earlier sealed and pending writes consume the frame budget.
+    unavailable, ///< No open frame on this owner, or an invalid producer.
+    available,   ///< All requested writes fit.
+    batches,     ///< The last allowed batch was sealed.
+    commands     ///< Earlier sealed and pending writes consume the frame budget.
 };
 
 /// @brief Owner-thread command producer; no tree mutation, worker submission or implicit scheduler.
@@ -168,22 +181,36 @@ class command_buffer
     ~command_buffer(); ///< Stop all callers before destruction; destroy on its owner thread.
     command_buffer(const command_buffer&) = delete; ///< One serial producer owns admission.
     command_buffer& operator=(const command_buffer&) = delete; ///< Ownership cannot be copied.
-    void begin_frame(std::uint64_t frame); ///< Require increasing identity and no pending writes.
-    void set(element_handle target, property field, property_value value,
-             std::uint64_t producer); ///< Validate before appending; never mutate live UI state.
+
+    [[nodiscard]] frame_status initialization() const noexcept
+    {
+        return initialization_;
+    } ///< Construction failure prevents admission.
+
+    [[nodiscard]] std::optional<std::size_t>
+    try_pending() const noexcept; ///< Empty outside a valid open frame.
+    frame_status
+    begin_frame(std::uint64_t frame); ///< Require increasing identity and no pending writes.
+    frame_status
+    set(element_handle target, property field, property_value value,
+        std::uint64_t producer); ///< Validate before appending; never mutate live UI state.
     /// @brief Inspect the remaining budget on the owner of an open frame.
     [[nodiscard]] command_capacity capacity_for(std::size_t writes) const;
-    void require_capacity(std::size_t writes) const; ///< Preflight a group of validated writes.
+    frame_status
+    require_capacity(std::size_t writes) const; ///< Preflight a group of validated writes.
     command_batch
-    seal(); ///< Strong exception guarantee; publish winners/conflicts, retain history.
-    void discard_pending();      ///< Roll back only unsealed writes after a dispatch failure.
-    std::size_t pending() const; ///< Owner-thread observation; no synchronization guarantee.
+    seal(); ///< Preserve pending writes on refusal and publish winners/conflicts, retain history.
+    frame_status discard_pending(); ///< Roll back only unsealed writes after a dispatch failure.
+    std::size_t pending() const;    ///< Owner-thread observation; no synchronization guarantee.
   private:
     friend class element_tree; ///< The tree binds its sole producer without exposing session
                                ///< forgery.
     command_buffer(std::uint64_t session, const bool* tree_busy, command_limits limits,
                    std::shared_ptr<std::pmr::memory_resource> memory,
                    diagnostics::services destinations); ///< Retain the tree's admission binding.
+    [[nodiscard]] frame_status check(bool need_frame = true)
+        const noexcept;             ///< Verify owner and lifecycle before reading state.
+    frame_status initialization_{}; ///< Stable admission status.
     class impl; ///< Frame history, owner guard, allocator and optional diagnostic endpoints.
     std::unique_ptr<impl> impl_; ///< Lives through all serial producer operations.
 };

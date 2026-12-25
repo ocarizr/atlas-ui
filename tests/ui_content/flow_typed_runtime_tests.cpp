@@ -1,4 +1,5 @@
 /** @file @brief Real streamed typed menu/region composition and prepared parity. */
+#include "prepared_support.hpp"
 #include <algorithm>
 #include <atlas/ui_content/prepared.hpp>
 #include <chrono>
@@ -139,15 +140,18 @@ TEST_F(typed_flow_test, ComposesTypedRegionsAndClosesPopupWithoutRetiringTheMenu
 /// @brief The new Flow/UI wire versions carry exactly the same typed presentation contracts.
 TEST_F(typed_flow_test, BuildsPreparedTypedFlowThroughTheRealStreamer)
 {
-    const auto prepared = prepare_flow(source, {*storage});
+    const auto prepared = flow_fixture(source, {*storage});
     for (const auto ref : {home, settings, audio, video, dialog})
     {
-        replace(ref, encode_prepared(prepare_view(ref, {*storage})));
+        replace(ref, encoded_bytes(prepared_fixture(ref, {*storage})));
     }
 
-    replace(source, encode_prepared(prepared));
+    replace(source, encoded_bytes(prepared));
     const auto binary = mount();
-    auto flow = build_prepared_flow(load_prepared_flow(source, {*binary}), {*binary});
+    const auto loaded = load_prepared_flow(source, {*binary});
+    ASSERT_TRUE(loaded);
+    auto flow = build_prepared_flow(*loaded, {*binary});
+    ASSERT_NE(flow, nullptr);
     flow->start();
     ASSERT_EQ(finish(*flow), flow_status::committed);
     ASSERT_TRUE(flow->request("open"));

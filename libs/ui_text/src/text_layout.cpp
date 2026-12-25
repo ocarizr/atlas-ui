@@ -1,8 +1,7 @@
 /** @file @brief Bounded public entry point for text layout and grayscale coverage. */
 #include "layout_backend.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
-#include <stdexcept>
 
 namespace atlas::ui_text
 {
@@ -13,9 +12,9 @@ bool available() noexcept
 }
 
 /// @brief Validate work limits before entering the native font service.
-text_layout shape(const text_request& request, const diagnostics::services& sinks)
+shaped_text shape(const text_request& request, const diagnostics::services& sinks) noexcept
 {
-    const diagnostics::operation_scope scope{sinks, {"ui.text.shape", "ui.text.cpu"}};
+    diagnostics::operation_measurement scope{sinks, {"ui.text.shape", "ui.text.cpu"}};
     const auto bounded = [](float value, float low, float high)
     {
         return std::isfinite(value) && value >= low && value <= high;
@@ -27,14 +26,21 @@ text_layout shape(const text_request& request, const diagnostics::services& sink
         request.locale.find('\0') != request.locale.npos || !bounded(request.size, 1, 256) ||
         !bounded(request.width, 1, 32768) || !bounded(request.dpi, 48, 768))
     {
-        throw std::invalid_argument("UI text request exceeds its layout or source limits");
+        scope.fail();
+        return shaped_text::failure(text_error{text_errc::request, "validate text request"});
     }
 
     if (request.text.empty())
     {
-        return {};
+        return shaped_text::success(text_layout{});
     }
 
-    return detail::shape_native(request);
+    auto shaped = detail::shape_native(request);
+    if (!shaped.has_value())
+    {
+        scope.fail();
+    }
+
+    return shaped;
 }
 } // namespace atlas::ui_text

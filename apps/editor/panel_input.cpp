@@ -65,9 +65,17 @@ panel_scene::begin_input(std::span<const input::event> events)
         return std::nullopt;
     }
 
-    ui::validate_input_events(input_bridge_.values());
-    input_.begin_frame(++frame_, source_, geometry_);
-    input_.process({});
+    if (!ui::validate_input_events(input_bridge_.values()))
+    {
+        return {};
+    }
+
+    pending_.clear();
+    if (!input_.begin_frame(++frame_, source_, geometry_) || !input_.process({}))
+    {
+        return {};
+    }
+
     if (initial_focus_)
     {
         const auto found =
@@ -77,9 +85,9 @@ panel_scene::begin_input(std::span<const input::event> events)
                                      return item.second.kind == initial_focus_->kind &&
                                             item.second.target == initial_focus_->target;
                                  });
-        if (found != focus_targets_.end())
+        if (found != focus_targets_.end() && !input_.focus(found->first))
         {
-            input_.focus(found->first);
+            return {};
         }
 
         initial_focus_.reset();
@@ -101,12 +109,15 @@ std::optional<control_action> panel_scene::focused_action() const
 }
 
 /// @brief Seal only after all window drag callbacks and transactions have returned.
-std::vector<control_action> panel_scene::finish_input()
+std::optional<std::vector<control_action>> panel_scene::finish_input()
 {
-    input_.tick();
-    input_.late_tick();
-    input_.end_frame();
-    tree_.apply(tree_.commands().seal());
+    if (!input_.tick() || !input_.late_tick() || !input_.end_frame() ||
+        !tree_.apply(tree_.commands().seal()))
+    {
+        pending_.clear();
+        return {};
+    }
+
     return std::exchange(pending_, {});
 }
 
@@ -120,7 +131,11 @@ panel_scene::dispatch(std::span<const input::event> events)
         return std::nullopt;
     }
 
-    input_.process_more(*packets);
+    if (!input_.process_more(*packets))
+    {
+        return {};
+    }
+
     return finish_input();
 }
 

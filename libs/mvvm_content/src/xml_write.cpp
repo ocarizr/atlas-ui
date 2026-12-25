@@ -1,23 +1,11 @@
 /** @file @brief Canonical editor serialization without filesystem ownership. */
 #include "content_state.hpp"
 #include "xml_writer.hpp"
-#include <stdexcept>
 
 namespace atlas::mvvm_content
 {
 namespace
 {
-/// @brief Report a checked XML failure to existing editor clients.
-[[noreturn]] void reject_output(const content_error& error)
-{
-    if (error.code == content_errc::output_limit || error.code == content_errc::serialization)
-    {
-        throw std::overflow_error("MVVM XML output limit exhausted");
-    }
-
-    detail::reject_definition(error);
-}
-
 /// @brief Preserve declared parameter order in both XML and generated factories.
 bool write_signals(pugi::xml_node parent, const char* tag,
                    const std::vector<mvvm::signal_definition>& signals)
@@ -89,18 +77,5 @@ generated_source try_write_xml(const mvvm::definition& source, content_limits li
     }
 
     return generated_source::success(std::move(output.text));
-}
-
-/// @brief Preserve the editor's existing persistence boundary.
-std::string write_xml(const mvvm::definition& source, content_limits limits,
-                      const diagnostics::services& destinations)
-{
-    auto result = try_write_xml(source, limits, destinations);
-    if (auto* value = result.value_if())
-    {
-        return std::move(*value);
-    }
-
-    reject_output(*result.error_if());
 }
 } // namespace atlas::mvvm_content

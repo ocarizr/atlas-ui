@@ -83,7 +83,7 @@ Invalid empty/oversized geometry is rejected before native allocation.
 Every representation also rejects an already requested stop before recording and
 checks that the submission counter, queue fence and full color image did not
 change. Subsequent timed work exercises successful reuse. The coordinator waits
-before resetting its allocator; destruction drains the queue on exceptional exits.
+before resetting its allocator; destruction drains the queue after failed submissions.
 This local stop check is not cancellation of already submitted GPU work.
 
 Runs stop at every texture/scissor boundary and are never sorted. One experiment

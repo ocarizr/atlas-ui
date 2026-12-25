@@ -46,8 +46,14 @@ TEST(editor_accessibility, ChromeExposesNamedSemanticControls)
     const accessibility::request request{nodes.front().id, accessibility::action::invoke};
     chrome.input().process_accessibility({&request, 1});
     const auto commands = chrome.finish_input();
-    ASSERT_EQ(commands.size(), 1);
-    EXPECT_EQ(commands.front().kind, control_kind::save);
+    if (!commands)
+    {
+        FAIL() << "Expected commands";
+    }
+
+    ASSERT_EQ(commands->size(), 1);
+    EXPECT_EQ(commands->front().kind, control_kind::save);
+    EXPECT_FALSE(chrome.finish_input().has_value());
 }
 
 /// @brief Exercise the same window-free view API used by the native composition root.
@@ -80,7 +86,8 @@ class editor_accessibility_test : public testing::Test
         const auto found = std::ranges::find(snapshot->nodes(), name, &accessibility::node::name);
         if (found == snapshot->nodes().end())
         {
-            throw std::runtime_error("Missing accessible editor control");
+            ADD_FAILURE() << "Missing accessible editor control: " << name;
+            return {};
         }
 
         return *found;
@@ -166,7 +173,7 @@ TEST_F(workspace_shell_test, AccessibilityTreeExposesLocalizedDescendantsAndReti
     ASSERT_TRUE(session.set_accessibility(
         ui::accessible_element{.role = accessibility::role::image, .name = "Confirm"}, false));
     frame();
-    EXPECT_THROW((void)node("element_0 | Unresolved description key"), std::runtime_error);
+    EXPECT_FALSE(has_node("element_0 | Unresolved description key"));
     EXPECT_FALSE(channel->request({stale.id, accessibility::action::invoke}));
 }
 
@@ -199,7 +206,7 @@ TEST_F(workspace_shell_test, AccessibilityWalkthroughReplaysFocusAndDiscardsItOn
     EXPECT_EQ(session.selected(), "root");
     invoke("first.xml *");
     EXPECT_TRUE(node("Start Walkthrough").invoke);
-    EXPECT_THROW((void)node("Replay Next"), std::runtime_error);
+    EXPECT_FALSE(has_node("Replay Next"));
 }
 
 /// @brief The default window can present semantic context and reach the editable fields.

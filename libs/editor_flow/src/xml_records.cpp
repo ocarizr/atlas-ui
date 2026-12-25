@@ -30,8 +30,25 @@ void screen_fields(fields& codec, ui_content::flow_screen& value)
     codec.value("asset-type", type);
     if (codec.reading())
     {
-        value.asset = {asset.empty() ? assets::asset_id{} : assets::parse_id(asset),
-                       assets::parse_type(type)};
+        auto kind = assets::try_parse_type(type);
+        if (!kind.has_value())
+        {
+            codec.reject();
+            return;
+        }
+
+        value.asset.type = *kind.value_if();
+        if (!asset.empty())
+        {
+            auto id = assets::try_parse_id(asset);
+            if (!id.has_value())
+            {
+                codec.reject();
+                return;
+            }
+
+            value.asset.id = *id.value_if();
+        }
     }
 
     codec.optional_bool("modal", value.popup.modal);
@@ -59,7 +76,8 @@ void transition_fields(fields& codec, ui_content::flow_transition& value)
     codec.value("operation", operation);
     if (operation > static_cast<unsigned>(ui_content::flow_operation::close_popup))
     {
-        throw std::invalid_argument("Unknown Flow draft operation");
+        codec.reject();
+        return;
     }
 
     value.operation = static_cast<ui_content::flow_operation>(operation);
@@ -75,15 +93,19 @@ void transition_fields(fields& codec, ui_content::flow_transition& value)
             if (node.type() != pugi::node_element || std::string_view{node.name()} != "guard" ||
                 value.guard)
             {
-                throw std::invalid_argument("Invalid Flow draft transition content");
+                codec.reject();
+                return;
             }
 
             fields child{node, true};
             auto& guard = value.guard.emplace();
             child.value("parameter", guard.parameter);
             scalar_fields(child, guard.equals);
-            child.finish();
-            empty(node);
+            if (!child.finish() || !empty(node))
+            {
+                codec.reject();
+                return;
+            }
         }
     }
     else if (value.guard)
@@ -91,6 +113,10 @@ void transition_fields(fields& codec, ui_content::flow_transition& value)
         fields child{codec.node().append_child("guard"), false};
         child.value("parameter", value.guard->parameter);
         scalar_fields(child, value.guard->equals);
+        if (!child.finish())
+        {
+            codec.reject();
+        }
     }
 }
 

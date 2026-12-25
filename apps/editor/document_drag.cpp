@@ -83,17 +83,9 @@ std::string parent_rejection(const nodes& elements, std::string_view parent)
         }
 
         slots.emplace_back();
-        try
+        if (!ui::resolve_grid_slots(*grid, slots, slots))
         {
-            ui::resolve_grid_slots(*grid, slots, slots);
-        }
-        catch (const std::invalid_argument& error)
-        {
-            return error.what();
-        }
-        catch (const std::overflow_error& error)
-        {
-            return error.what();
+            return "Grid has no room for the requested child";
         }
     }
 
@@ -225,19 +217,7 @@ std::string prepare_move(ui_content::document& candidate, std::string_view sourc
 
     elements.insert(insertion, std::make_move_iterator(moved.begin()),
                     std::make_move_iterator(moved.end()));
-    try
-    {
-        ui_content::validate_document(candidate);
-        return {};
-    }
-    catch (const std::invalid_argument& error)
-    {
-        return error.what();
-    }
-    catch (const std::overflow_error& error)
-    {
-        return error.what();
-    }
+    return ui_content::validate_document(candidate) ? "" : "Invalid document hierarchy";
 }
 } // namespace
 
@@ -272,23 +252,14 @@ bool document_session::reparent(std::string_view source, std::string_view destin
 /// @brief Publish candidate authoring and preview together after validation.
 bool document_session::publish_hierarchy(ui_content::document source, std::string selected)
 {
-    try
-    {
-        publish_edit(std::move(source), std::move(selected));
-        return true;
-    }
-    catch (const std::invalid_argument& error)
+    if (!publish_edit(std::move(source), std::move(selected)))
     {
         diagnostics::write(options_.diagnostics, diagnostics::log_level::warning,
-                           "editor.hierarchy", error.what());
+                           "editor.hierarchy", "Invalid preview candidate");
         return false;
     }
-    catch (const std::overflow_error& error)
-    {
-        diagnostics::write(options_.diagnostics, diagnostics::log_level::warning,
-                           "editor.hierarchy", error.what());
-        return false;
-    }
+
+    return true;
 }
 
 /// @brief Create one typed child under an eligible container.
@@ -301,6 +272,11 @@ bool document_session::insert_element(element_type type, std::string_view parent
 
     auto candidate = document();
     auto id = allocate_element_id(candidate);
+    if (id.empty())
+    {
+        return false;
+    }
+
     candidate.elements.push_back(make_element(type, id, std::string{parent}));
     return publish_hierarchy(std::move(candidate), std::move(id));
 }
@@ -316,6 +292,11 @@ bool document_session::insert_widget(std::string_view parent, assets::asset_ref 
 
     auto candidate = document();
     auto id = allocate_element_id(candidate);
+    if (id.empty())
+    {
+        return false;
+    }
+
     auto widget = make_element(element_type::overlay, id, std::string{parent});
     widget.name = name;
     widget.widget = reference;
@@ -338,11 +319,7 @@ std::string document_session::widget_rejection(assets::asset_ref reference,
     }
 
     const auto& storage = asset_mount_ ? *asset_mount_ : options_.storage;
-    try
-    {
-        (void)storage.describe(reference);
-    }
-    catch (const std::out_of_range&)
+    if (!storage.try_metadata(reference).has_value())
     {
         return "The project widget asset is unavailable";
     }
@@ -376,6 +353,11 @@ bool document_session::wrap_element(std::string_view source, element_type type)
     }
 
     auto id = allocate_element_id(candidate);
+    if (id.empty())
+    {
+        return false;
+    }
+
     auto wrapper = make_element(type, id, target->parent);
     wrapper.canvas = target->canvas;
     wrapper.stack = target->stack;
@@ -420,7 +402,13 @@ bool document_session::duplicate_element(std::string_view source)
     std::map<std::string, std::string, std::less<>> copies;
     for (const auto& id : ids)
     {
-        copies.emplace(id, allocate_element_id(candidate));
+        auto copy = allocate_element_id(candidate);
+        if (copy.empty())
+        {
+            return false;
+        }
+
+        copies.emplace(id, std::move(copy));
     }
 
     auto remap = [&](std::string& id)

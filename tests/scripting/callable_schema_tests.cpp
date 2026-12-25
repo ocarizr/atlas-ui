@@ -9,30 +9,25 @@ TEST_F(callable_test, RejectsForeignNamespaceAndDuplicateNativeLuaIds)
     const native_action noop = [](action_context&, std::span<const mvvm::value>)
     {
     };
-    EXPECT_THROW(
-        scripts.register_action({"project"},
-                                {.id = "engine.bad", .label = "Bad", .category = "General"}, noop),
-        std::invalid_argument);
-    scripts.register_action({"project"}, {.id = "project.ok", .label = "OK", .category = "General"},
-                            noop);
+    EXPECT_FALSE(scripts.register_action(
+        {"project"}, {.id = "engine.bad", .label = "Bad", .category = "General"}, noop));
+    ASSERT_TRUE(scripts.register_action(
+        {"project"}, {.id = "project.ok", .label = "OK", .category = "General"}, noop));
     const auto binding = scripts.bind_callable("project.ok", "hud");
-    EXPECT_THROW(
-        scripts.register_action(
-            {"project"}, {.id = "project.ok", .label = "Duplicate", .category = "General"}, noop),
-        std::invalid_argument);
-    EXPECT_THROW(load("actions.register({id='project.ok',label='Duplicate',category='General',"
-                      "execute=function()end});return {}"),
-                 std::invalid_argument);
+    EXPECT_FALSE(scripts.register_action(
+        {"project"}, {.id = "project.ok", .label = "Duplicate", .category = "General"}, noop));
+    EXPECT_FALSE(load("actions.register({id='project.ok',label='Duplicate',category='General',"
+                      "execute=function()end});return {}"));
     EXPECT_TRUE(scripts.callable_current(binding));
     EXPECT_EQ(scripts.callable_descriptors().size(), 1U);
-    EXPECT_THROW((void)scripts.bind_callable("project.missing", "hud"), std::invalid_argument);
+    EXPECT_EQ(scripts.bind_callable("project.missing", "hud").sequence, 0U);
 }
 
 /// @brief Choices constrain integers; defaults fill trailing omissions without numeric coercion.
 TEST_F(callable_test, EnforcesChoicesDefaultsAndScalarTypesBeforeCallingImplementation)
 {
     int calls = 0;
-    scripts.register_action(
+    ASSERT_TRUE(scripts.register_action(
         {"project"},
         {.id = "project.choose",
          .label = "Choose",
@@ -43,13 +38,13 @@ TEST_F(callable_test, EnforcesChoicesDefaultsAndScalarTypesBeforeCallingImplemen
         {
             ++calls;
             EXPECT_EQ(values.front(), mvvm::value{std::int64_t{2}});
-        });
+        }));
     const auto action = scripts.bind_callable("project.choose", "hud");
     begin();
-    scripts.invoke_action(action);
+    ASSERT_TRUE(scripts.invoke_action(action));
     const std::array<mvvm::value, 1> wrong_choice{std::int64_t{3}}, wrong_type{2.0};
-    EXPECT_THROW(scripts.invoke_action(action, wrong_choice), std::invalid_argument);
-    EXPECT_THROW(scripts.invoke_action(action, wrong_type), std::invalid_argument);
+    EXPECT_FALSE(scripts.invoke_action(action, wrong_choice));
+    EXPECT_FALSE(scripts.invoke_action(action, wrong_type));
     EXPECT_EQ(calls, 1);
 }
 
@@ -62,9 +57,7 @@ TEST(CallableSchema, RejectsInvalidGeneratedParameterNames)
                                              .label = "Bad",
                                              .category = "General",
                                              .parameters = {{name, mvvm::value_type::integer}}};
-        EXPECT_THROW((void)generate_callable_category(std::span{&definition, 1}),
-                     std::invalid_argument)
-            << name;
+        EXPECT_TRUE(generate_callable_category(std::span{&definition, 1}).empty()) << name;
     }
 }
 
@@ -77,7 +70,7 @@ class callable_invalid_module_test : public callable_test,
 /// @brief Structural decoding is exact rather than silently accepting malformed descriptor fields.
 TEST_P(callable_invalid_module_test, RejectsDescriptorAndPublishesNothing)
 {
-    EXPECT_THROW(load(GetParam()), std::invalid_argument);
+    EXPECT_FALSE(load(GetParam()));
     EXPECT_TRUE(scripts.callable_descriptors().empty());
 }
 

@@ -1,14 +1,13 @@
 /** @file @brief Physical Lua stack ownership and per-instance environment initialization. */
 #include "director_source.hpp"
 #include "session_state.hpp"
-#include <stdexcept>
 
 namespace atlas::scripting::detail
 {
 /// @brief Allocate one bounded interpreter without exposing any script capabilities.
 lua_host::lua_host(session_limits policy, std::shared_ptr<std::pmr::memory_resource> resource,
                    failure_slot failure)
-    : memory{std::move(resource), 0, 0, policy.max_memory_bytes}
+    : memory{std::move(resource), std::move(policy.admit_storage), 0, 0, policy.max_memory_bytes}
 {
     state = lua_newstate(lua_vm::allocate, &memory, 0);
     if (!state)
@@ -18,7 +17,7 @@ lua_host::lua_host(session_limits policy, std::shared_ptr<std::pmr::memory_resou
             failure->emplace(script_failure{script_error::memory});
         }
 
-        throw std::bad_alloc{};
+        return;
     }
 
     *static_cast<lua_vm**>(lua_getextraspace(state)) = nullptr;
@@ -32,7 +31,10 @@ lua_host::~lua_host()
         std::terminate();
     }
 
-    lua_close(state);
+    if (state)
+    {
+        lua_close(state);
+    }
 }
 
 /// @brief Retire only this context; the shared interpreter and other contexts stay alive.

@@ -17,7 +17,8 @@ TEST_F(focus_navigation_fixture, candidate_budget_failure_does_not_deliver_an_un
     limited.begin_frame(1, source, geometry);
     limited.focus(a);
     const auto before = count(event_kind::focus_gained);
-    EXPECT_THROW((void)limited.navigate(focus_direction::right), std::overflow_error);
+    EXPECT_FALSE(limited.navigate(focus_direction::right));
+    EXPECT_EQ(limited.statistics().status.code, frame_errc::capacity_exceeded);
     EXPECT_TRUE(limited.statistics().failed);
     EXPECT_EQ(count(event_kind::focus_gained), before);
     limited.begin_frame(2, source, geometry);

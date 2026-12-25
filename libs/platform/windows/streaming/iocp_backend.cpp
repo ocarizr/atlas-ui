@@ -10,10 +10,18 @@ iocp_backend::iocp_backend(std::shared_ptr<iocp_api> api, std::size_t transfer_l
 {
     if (!api_ || transfer_limit == 0 || transfer_limit > MAXDWORD)
     {
-        throw std::invalid_argument{"Invalid IOCP adapter or transfer limit"};
+        failure_ = read_failure{read_errc::io_error, ERROR_INVALID_PARAMETER};
+        return;
     }
 
-    port_ = api_->create_port();
+    const auto opened = api_->create_port();
+    if (const auto* error = opened.error_if())
+    {
+        failure_ = *error;
+        return;
+    }
+
+    port_ = *opened.value_if();
 }
 
 /// @brief Never destroy an OVERLAPPED or payload still referenced by Windows.
@@ -21,7 +29,10 @@ iocp_backend::~iocp_backend()
 {
     drain();
     active_.clear();
-    api_->close(port_);
+    if (port_)
+    {
+        api_->close(port_);
+    }
 }
 
 /// @brief Emergency waits stay on the storage owner, never a CPU worker.
@@ -48,12 +59,13 @@ void iocp_backend::drain() noexcept
 }
 
 /// @brief Finalize only after the kernel releases the current chunk.
-file_completion iocp_backend::complete(OVERLAPPED* identity, std::exception_ptr error) noexcept
+file_completion iocp_backend::complete(OVERLAPPED* identity,
+                                       std::optional<read_failure> error) noexcept
 {
     auto node = active_.extract(identity);
     auto& request = *node.mapped();
     acquisition result =
-        error ? acquisition{std::move(error)}
+        error ? acquisition{*error}
               : acquisition{std::shared_ptr<const asset_bytes>{std::move(request.output)}};
     return {std::move(request.operation), std::move(result)};
 }
@@ -85,7 +97,7 @@ std::optional<file_completion> iocp_backend::poll(bool block) noexcept
     {
         if (packet.error != ERROR_SUCCESS && packet.error != WAIT_TIMEOUT)
         {
-            failure_ = io_error(packet.error);
+            failure_ = read_failure{read_errc::io_error, packet.error};
             drain();
             if (!active_.empty())
             {
@@ -107,25 +119,17 @@ std::optional<file_completion> iocp_backend::poll(bool block) noexcept
     if (request.operation->options.cancellation.stop_requested() ||
         packet.error == ERROR_OPERATION_ABORTED)
     {
-        request.operation->failure_code = read_errc::cancelled;
-        try
-        {
-            throw jobs::job_cancelled{};
-        }
-        catch (...)
-        {
-            return complete(packet.overlapped, std::current_exception());
-        }
+        return complete(packet.overlapped, read_failure{read_errc::cancelled, packet.error});
     }
 
     if (packet.error != ERROR_SUCCESS)
     {
-        return complete(packet.overlapped, io_error(packet.error));
+        return complete(packet.overlapped, read_failure{read_errc::io_error, packet.error});
     }
 
     if (packet.bytes != request.transfer)
     {
-        return complete(packet.overlapped, io_error(ERROR_HANDLE_EOF));
+        return complete(packet.overlapped, read_failure{read_errc::io_error, ERROR_HANDLE_EOF});
     }
 
     request.progress += packet.bytes;
@@ -134,7 +138,7 @@ std::optional<file_completion> iocp_backend::poll(bool block) noexcept
         const auto status = issue(request);
         if (status != ERROR_SUCCESS && status != ERROR_IO_PENDING)
         {
-            return complete(packet.overlapped, io_error(status));
+            return complete(packet.overlapped, read_failure{read_errc::io_error, status});
         }
 
         return std::nullopt;

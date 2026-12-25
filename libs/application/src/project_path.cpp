@@ -2,7 +2,6 @@
 #include "project_path.hpp"
 #include <algorithm>
 #include <atlas/application/project_descriptor.hpp>
-#include <stdexcept>
 
 namespace atlas::application
 {
@@ -58,50 +57,55 @@ bool project_paths::covers(const std::filesystem::path& directory,
 }
 
 /// @brief Validate descendant paths and reject filesystem aliases.
-std::filesystem::path authorize_project_path(const std::filesystem::path& root,
-                                             const std::filesystem::path& path)
+std::optional<std::filesystem::path> authorize_project_path(const std::filesystem::path& root,
+                                                            const std::filesystem::path& path)
 {
     const auto relative = path.lexically_relative(root);
     if (!root.is_absolute() || !path.is_absolute() || relative.empty() ||
         relative.has_root_path() || relative == ".")
     {
-        throw std::invalid_argument("Expected a path inside the authorized project directory");
+        return std::nullopt;
     }
 
+    std::error_code error;
     auto current = root;
     for (const auto& part : relative)
     {
         if (!project_paths::portable_segment(part.generic_string()))
         {
-            throw std::invalid_argument("Invalid project path component");
+            return std::nullopt;
         }
 
         current /= part;
-        if (std::filesystem::is_symlink(std::filesystem::symlink_status(current)))
+        const auto status = std::filesystem::symlink_status(current, error);
+        if ((error && error != std::errc::no_such_file_or_directory) ||
+            std::filesystem::is_symlink(status))
         {
-            throw std::invalid_argument("Project paths cannot traverse symbolic links");
+            return std::nullopt;
         }
     }
 
-    const auto resolved = std::filesystem::weakly_canonical(current);
-    if (!project_paths::covers(current, resolved) || !project_paths::covers(resolved, current))
+    const auto resolved = std::filesystem::weakly_canonical(current, error);
+    if (error || !project_paths::covers(current, resolved) ||
+        !project_paths::covers(resolved, current))
     {
-        throw std::invalid_argument("Project paths cannot traverse filesystem aliases");
+        return std::nullopt;
     }
 
     return current;
 }
 
 /// @brief Authorize a source path against both the project and its type root.
-std::filesystem::path authorize_project_source(const project_descriptor& project,
-                                               std::string_view key,
-                                               const std::filesystem::path& path)
+std::optional<std::filesystem::path> authorize_project_source(const project_descriptor& project,
+                                                              std::string_view key,
+                                                              const std::filesystem::path& path)
 {
-    const auto actual = authorize_project_path(project.root(), path);
-    const auto& root = project.source_root(key);
-    if (!project_paths::covers(root, actual) || project_paths::covers(actual, root))
+    auto actual = authorize_project_path(project.root(), path);
+    const auto* root = project.source_root(key);
+    if (!root || !actual || !project_paths::covers(*root, *actual) ||
+        project_paths::covers(*actual, *root))
     {
-        throw std::invalid_argument("Asset path is outside its project source root");
+        return std::nullopt;
     }
 
     return actual;

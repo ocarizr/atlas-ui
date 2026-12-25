@@ -31,9 +31,9 @@ struct project_settings_data
 /// @brief Project-owned persistence for the modal form.
 struct project_settings_actions
 {
-    std::function<project_settings_data()> load;               ///< Reload on each open.
-    std::function<void(const project_package_settings&)> save; ///< Commit to the project.
-    std::function<void()> encryption; ///< Open project credential and policy controls.
+    std::function<std::optional<project_settings_data>()> load; ///< Reload on each open.
+    std::function<bool(const project_package_settings&)> save;  ///< Commit to the project.
+    std::function<bool()> encryption; ///< Open project credential and policy controls.
 };
 
 /// @brief Recoverable conflicts are reported without launching a cook or package.
@@ -47,9 +47,9 @@ enum class project_save_status : std::uint8_t
 /// @brief Project operations provided by the editor host for the Project ribbon.
 struct project_actions
 {
-    std::function<void(const std::filesystem::path&)>
+    std::function<bool(const std::filesystem::path&)>
         create;                 ///< Choose and scaffold a new project folder.
-    std::function<void()> open; ///< Open an existing project descriptor.
+    std::function<bool()> open; ///< Open an existing project descriptor.
     std::function<project_save_status()>
         save;                            ///< Persist dirty sources owned by the current project.
     project_settings_actions settings{}; ///< Settings for the current project.
@@ -83,8 +83,8 @@ class editor_view
     editor_view(document_workspace& workspace, jobs::job_system& jobs,
                 const diagnostics::services& sinks, const tool_registry* tools = nullptr);
     /// @brief Opt into the workspace prototype with optional validated user preferences.
-    void enable_workspace_shell(std::string_view preferences = {},
-                                std::function<void(std::string_view)> persist = {});
+    bool enable_workspace_shell(std::string_view preferences = {},
+                                std::function<bool(std::string_view)> persist = {});
     void bind_project_actions(project_actions actions); ///< Install Project ribbon handlers.
     void
     bind_clipboard(editor_clipboard clipboard); ///< Install the owner-thread clipboard transport.
@@ -99,10 +99,10 @@ class editor_view
                    std::shared_ptr<std::pmr::memory_resource> memory = {},
                    const std::string& identity_scope = {});
     /// @brief Discover typed actions/conditions from streamer-supplied immutable catalog sources.
-    void bind_flow_module(std::span<const scripting::source_asset> sources,
+    bool bind_flow_module(std::span<const scripting::source_asset> sources,
                           scripting::callable_module entry);
     /// @brief Attach the retained typed mount used only by explicit isolated Flow preview.
-    void bind_flow_preview(std::shared_ptr<streaming::catalog_streamer> storage,
+    bool bind_flow_preview(std::shared_ptr<streaming::catalog_streamer> storage,
                            std::shared_ptr<std::pmr::memory_resource> memory = {});
     ~editor_view(); ///< Retire UI and input on the main owner.
     void bind_accessibility(std::shared_ptr<accessibility::channel> source,

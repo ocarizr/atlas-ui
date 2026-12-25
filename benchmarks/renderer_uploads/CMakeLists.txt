@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 if(ATLAS_BUILD_WINDOWS_INTEGRATION)
     add_executable(atlas_renderer_upload_study main.cpp)
     target_link_libraries(atlas_renderer_upload_study PRIVATE atlas::renderer)

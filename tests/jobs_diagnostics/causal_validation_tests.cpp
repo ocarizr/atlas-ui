@@ -52,7 +52,7 @@ TEST_P(causal_validation_tests, rejects_invalid_snapshot_before_publishing_json)
     options.trace_capacity = 2;
     jobs::job_system pool{options};
     const auto first = pool.dispatcher().fence("first", {});
-    pool.dispatcher().fence("second", std::span{&first, 1}).wait();
+    ASSERT_TRUE(pool.dispatcher().fence("second", std::span{&first, 1}).wait_result().has_value());
     auto report = pool.trace_report();
     auto& source = report.tasks.front();
     auto& destination = report.tasks.back();
@@ -135,16 +135,19 @@ TEST(causal_trace_tests, pending_capture_and_missing_edges_are_explicit)
     gate_release release_on_exit{release};
     const auto held =
         pool.dispatcher().run("held", &release,
-                              [](jobs::job_context&, auto*& gate)
+                              [](jobs::job_context&, auto*& gate) noexcept
                               {
                                   if (!gate->try_acquire_for(std::chrono::seconds{5}))
                                   {
-                                      throw std::runtime_error{"Causal capture release timed out"};
+                                      return jobs::job_result::failure(
+                                          jobs::job_failure{jobs::job_errc::callback_failed});
                                   }
+
+                                  return jobs::job_result::success();
                               });
     const auto pending = pool.trace_report();
     release_on_exit.open();
-    held.wait();
+    ASSERT_TRUE(held.wait_result().has_value());
     const std::array captures{causal_capture{pending, 1}};
     std::ostringstream live;
     EXPECT_EQ(write_causal_trace(live, captures), trace_status::success);

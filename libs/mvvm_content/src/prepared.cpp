@@ -1,6 +1,6 @@
 /** @file @brief Standalone ViewModel prepared document implementation. */
 #include <atlas/mvvm_content/detail/prepared_definition.hpp>
-#include <atlas/mvvm_content/detail/prepared_envelope.hpp>
+#include <atlas/mvvm_content/detail/prepared_wire.hpp>
 #include <atlas/mvvm_content/prepared.hpp>
 
 namespace atlas::mvvm_content::detail
@@ -61,18 +61,6 @@ encoded_definition try_encode_prepared(const mvvm::definition& source)
     return encoded_definition::success(std::move(*sealed.value_if()));
 }
 
-/// @brief Preserve existing offline cook exceptions at its vector-returning boundary.
-std::vector<std::byte> encode_prepared(const mvvm::definition& source)
-{
-    auto encoded = try_encode_prepared(source);
-    if (const auto* error = std::get_if<mvvm::schema_error>(encoded.error_if()))
-    {
-        error->raise();
-    }
-
-    return detail::require_sealed(std::move(encoded));
-}
-
 /// @brief Preserve either the precise wire failure or the original semantic rejection.
 decoded_schema try_decode_prepared(std::span<const std::byte> bytes)
 {
@@ -89,35 +77,6 @@ decoded_schema try_decode_prepared(std::span<const std::byte> bytes)
     }
 
     return decoded_schema::success(*compiled.value_if());
-}
-
-/// @brief Retain the existing envelope diagnostics for bundle validation.
-mvvm::schema decode_prepared(std::span<const std::byte> bytes)
-{
-    const auto record = try_decode_prepared(bytes);
-    if (const auto* schema = record.value_if())
-    {
-        return *schema;
-    }
-
-    if (const auto* error = std::get_if<mvvm::schema_error>(record.error_if()))
-    {
-        error->raise();
-    }
-
-    const auto code = std::get_if<prepared_error>(record.error_if())->code;
-    if (code == prepared_errc::truncated || code == prepared_errc::byte_limit ||
-        code == prepared_errc::extent)
-    {
-        throw std::invalid_argument("Invalid prepared ViewModel envelope size");
-    }
-
-    if (code == prepared_errc::version || code == prepared_errc::signature)
-    {
-        throw std::invalid_argument("Unsupported prepared ViewModel version");
-    }
-
-    throw std::invalid_argument("Trailing prepared ViewModel payload");
 }
 
 /// @brief Only return a definition after the whole record has been consumed.

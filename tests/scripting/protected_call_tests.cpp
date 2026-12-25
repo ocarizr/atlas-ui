@@ -7,14 +7,25 @@ namespace atlas::scripting::tests
 {
 namespace
 {
+/// @brief Route Lua admission through the same storage budget as the PMR fixture.
+session_limits storage_limits(const std::shared_ptr<mvvm::benchmarks::counting_resource>& resource)
+{
+    session_limits limits;
+    limits.admit_storage = [resource](std::size_t bytes)
+    {
+        return resource->admit(bytes);
+    };
+    return limits;
+}
+
 /// @brief Refusing the first state allocation never publishes a partial registration.
 TEST(protected_load, RefusedStateCreationCanBeRetriedOnTheSameDomain)
 {
     auto resource = std::make_shared<mvvm::benchmarks::counting_resource>();
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
-    domain scripts{{}, resource};
-    scripts.bind_context("view", model);
-    scripts.register_source({"main", 1, "@main.lua", "return {}"});
+    domain scripts{storage_limits(resource), resource};
+    ASSERT_TRUE(scripts.bind_context("view", model));
+    ASSERT_TRUE(scripts.register_source({"main", 1, "@main.lua", "return {}"}));
     resource->reject = true;
     const auto failed = scripts.try_create({"main", "view"});
     resource->reject = false;
@@ -23,7 +34,7 @@ TEST(protected_load, RefusedStateCreationCanBeRetriedOnTheSameDomain)
     EXPECT_EQ(scripts.inspect().instances, 0);
     EXPECT_EQ(scripts.inspect().interpreters, 0);
     EXPECT_TRUE(scripts.try_create({"main", "view"}).has_value());
-    scripts.shutdown();
+    ASSERT_TRUE(scripts.shutdown());
     EXPECT_EQ(resource->live_bytes, 0);
 }
 
@@ -39,7 +50,7 @@ TEST(protected_load, CompilerAllocationFailureRetainsPriorSession)
     ASSERT_NE(denied.error_if(), nullptr);
     EXPECT_EQ(denied.error_if()->code, script_error::memory);
     model->begin_frame(1);
-    behavior.begin_frame(1);
+    ASSERT_TRUE(behavior.begin_frame(1));
     const auto success = behavior.try_call("tick");
     ASSERT_NE(success.value_if(), nullptr);
     EXPECT_EQ(*success.value_if(), (std::vector<mvvm::value>{true}));
@@ -69,16 +80,16 @@ class protected_domain : public ::testing::Test
     std::shared_ptr<mvvm::view_model> other =
         std::make_shared<mvvm::view_model>(mvvm::compile({"other"})); ///< Surviving producer.
     std::shared_ptr<rejecting_service> service =
-        std::make_shared<rejecting_service>(); ///< Domain capability.
-    domain scripts{{}, resource};              ///< Interpreter under test.
-    instance_handle target, sibling;           ///< Exact initial generations.
+        std::make_shared<rejecting_service>();          ///< Domain capability.
+    domain scripts{storage_limits(resource), resource}; ///< Interpreter under test.
+    instance_handle target, sibling;                    ///< Exact initial generations.
 
     void SetUp() override
     {
-        scripts.bind_context("target", model);
-        scripts.bind_context("sibling", other);
-        scripts.register_service({"reject", {}, {}, service});
-        scripts.register_source({"main", 1, "@main.lua", R"(
+        ASSERT_TRUE(scripts.bind_context("target", model));
+        ASSERT_TRUE(scripts.bind_context("sibling", other));
+        ASSERT_TRUE(scripts.register_service({"reject", {}, {}, service}));
+        ASSERT_TRUE(scripts.register_source({"main", 1, "@main.lua", R"(
             local count=model.field("count")
             local function stage()
                 model.set(count, 9)
@@ -94,19 +105,22 @@ class protected_domain : public ::testing::Test
                 allocate=function() stage() return string.rep("x", 5000) end,
                 read=function() return model.get(count) end
             }
-        )"});
-        scripts.register_source({"other", 1, "@other.lua",
-                                 "local n=0; return {tick=function() n=n+1;return n,true end}"});
+        )"}));
+        ASSERT_TRUE(scripts.register_source(
+            {"other", 1, "@other.lua",
+             "local n=0; return {tick=function() n=n+1;return n,true end}"}));
         target = scripts.create({"main", "target"});
+        ASSERT_NE(target.sequence, 0U);
         sibling = scripts.create({"other", "sibling"});
+        ASSERT_NE(sibling.sequence, 0U);
         model->begin_frame(1);
         other->begin_frame(1);
-        scripts.begin_frame(1);
+        ASSERT_TRUE(scripts.begin_frame(1));
     } ///< Independent domain and resources for each case.
 
     void TearDown() override
     {
-        scripts.shutdown();
+        ASSERT_TRUE(scripts.shutdown());
         EXPECT_EQ(resource->live_bytes, 0);
     } ///< No VM roots survive shutdown.
 };
@@ -137,15 +151,27 @@ TEST_P(protected_call, DiscardsDemandsAndRestoresSharedStack)
         EXPECT_EQ(call.error_if()->service, service_error::capacity);
     }
 
-    EXPECT_TRUE(scripts.inspect(target).failed);
-    EXPECT_EQ(scripts.inspect(target).pending_work, 0);
+    const auto target_stats = scripts.inspect(target);
+    if (!target_stats)
+    {
+        FAIL() << "Expected target stats";
+    }
+
+    EXPECT_TRUE(target_stats->failed);
+    EXPECT_EQ(target_stats->pending_work, 0);
     EXPECT_EQ(model->inspect().commands, 0);
-    scripts.set_enabled(target, false);
-    scripts.synchronize();
+    ASSERT_TRUE(scripts.set_enabled(target, false));
+    ASSERT_TRUE(scripts.synchronize());
     const auto result = scripts.try_call(sibling, "tick");
     ASSERT_NE(result.value_if(), nullptr);
     EXPECT_EQ(*result.value_if(), (std::vector<mvvm::value>{std::int64_t{1}, true}));
-    EXPECT_FALSE(scripts.inspect(sibling).failed);
+    const auto sibling_stats = scripts.inspect(sibling);
+    if (!sibling_stats)
+    {
+        FAIL() << "Expected sibling stats";
+    }
+
+    EXPECT_FALSE(sibling_stats->failed);
 }
 
 INSTANTIATE_TEST_SUITE_P(causes, protected_call,
@@ -162,40 +188,47 @@ INSTANTIATE_TEST_SUITE_P(causes, protected_call,
 /// @brief Syntax and allocation failures leave the original handle valid until replacement.
 TEST_F(protected_domain, FailedCandidateKeepsOldGenerationAndDoesNotPoisonLaterReload)
 {
-    scripts.register_source({"main", 2, "@main.lua", "return {"});
+    ASSERT_TRUE(scripts.register_source({"main", 2, "@main.lua", "return {"}));
     const auto syntax = scripts.try_reload(target);
     ASSERT_NE(syntax.error_if(), nullptr);
     EXPECT_EQ(syntax.error_if()->code, script_error::lua);
-    scripts.register_source({"main", 3, "@main.lua", "return {read=function() return 7 end}"});
+    ASSERT_TRUE(
+        scripts.register_source({"main", 3, "@main.lua", "return {read=function() return 7 end}"}));
     resource->reject = true;
     const auto denied = scripts.try_reload(target);
     resource->reject = false;
     ASSERT_NE(denied.error_if(), nullptr);
     EXPECT_EQ(denied.error_if()->code, script_error::memory);
-    EXPECT_EQ(std::get<std::int64_t>(scripts.call(target, "read").at(0)), 0);
+    const auto reply_1 = scripts.try_call(target, "read");
+    ASSERT_TRUE(reply_1.has_value());
+    EXPECT_EQ(std::get<std::int64_t>((*reply_1.value_if()).at(0)), 0);
     const auto fresh = scripts.try_reload(target);
     ASSERT_NE(fresh.value_if(), nullptr);
-    EXPECT_EQ(std::get<std::int64_t>(scripts.call(*fresh.value_if(), "read").at(0)), 7);
+    const auto reply_2 = scripts.try_call(*fresh.value_if(), "read");
+    ASSERT_TRUE(reply_2.has_value());
+    EXPECT_EQ(std::get<std::int64_t>((*reply_2.value_if()).at(0)), 7);
     EXPECT_FALSE(scripts.try_call(target, "read").has_value());
 }
 
 /// @brief Losing the destination releases its last model reference and skips pending messages.
 TEST_F(protected_domain, ConsumesFailedMessageOnceAndDropsRetiredContextBeforeResuming)
 {
-    scripts.enqueue({target, 1, 1, "reject", {}});
-    scripts.enqueue({target, 2, 1, "reject", {}});
-    scripts.enqueue({sibling, 3, 1, "tick", {}});
+    ASSERT_TRUE(scripts.enqueue({target, 1, 1, "reject", {}}).has_value());
+    ASSERT_TRUE(scripts.enqueue({target, 2, 1, "reject", {}}).has_value());
+    ASSERT_TRUE(scripts.enqueue({sibling, 3, 1, "tick", {}}).has_value());
     const auto first = scripts.try_deliver_messages();
     ASSERT_NE(first.error_if(), nullptr);
     EXPECT_EQ(first.error_if()->code, script_error::service);
     EXPECT_EQ(model->inspect().commands, 0);
     std::weak_ptr<mvvm::view_model> retired = model;
-    scripts.release_context("target");
+    ASSERT_TRUE(scripts.release_context("target"));
     model.reset();
     EXPECT_TRUE(retired.expired());
     EXPECT_TRUE(scripts.try_deliver_messages().has_value());
     EXPECT_EQ(service->calls, 1);
-    EXPECT_EQ(std::get<std::int64_t>(scripts.call(sibling, "tick").at(0)), 2);
+    const auto reply_3 = scripts.try_call(sibling, "tick");
+    ASSERT_TRUE(reply_3.has_value());
+    EXPECT_EQ(std::get<std::int64_t>((*reply_3.value_if()).at(0)), 2);
 }
 } // namespace
 } // namespace atlas::scripting::tests

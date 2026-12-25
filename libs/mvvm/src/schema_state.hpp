@@ -23,7 +23,7 @@ struct schema_data
         events; ///< Sorted name indexes.
 };
 
-/// @brief Restore an owner-only operation flag during exception unwinding.
+/// @brief Restore the owner operation flag on every return.
 struct flag_guard
 {
     bool& flag; ///< Borrowed guard state.
@@ -46,8 +46,4 @@ using rejection = std::optional<schema_error>; ///< First failed schema invarian
 [[nodiscard]] rejection check_name(std::string_view name) noexcept;      ///< Validate identifier.
 [[nodiscard]] rejection check_value(const value& data,
                                     std::size_t max_text) noexcept; ///< Validate scalar.
-[[noreturn]] void reject_value(schema_errc code);      ///< Preserve legacy scalar diagnostics.
-[[noreturn]] void reject_collection(schema_errc code); ///< Preserve legacy collection diagnostics.
-std::uint64_t next_identity();                         ///< Legacy runtime identity allocator.
-void validate_value(const value& data, std::size_t max_text); ///< Validate runtime arguments.
 } // namespace atlas::mvvm::detail

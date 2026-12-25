@@ -36,17 +36,30 @@ enum class job_status : std::uint8_t
 /// @brief Scheduler failure categories, distinct from terminal execution status.
 enum class job_errc : std::uint8_t
 {
-    callback_failed,     ///< Explicit application failure.
-    cancelled,           ///< Cooperative cancellation.
-    ownership_violation, ///< Declared access outlived its callback.
-    delivery_failed,     ///< Notification lost its delivery thread.
-    capacity_exceeded,   ///< Insufficient scheduler capacity.
-    legacy_exception,    ///< An exception crossed a legacy callback boundary.
-    invalid_handle,      ///< No such execution.
-    not_ready,           ///< Completion has not yet been published.
-    invalid_callback,    ///< Null function or callback rejected before admission.
-    invalid_event,       ///< Unsupported completion event filter.
-    invalid_range        ///< A range policy requires a positive grain and a known mode.
+    callback_failed,      ///< Explicit application failure.
+    cancelled,            ///< Cooperative cancellation.
+    ownership_violation,  ///< Declared access outlived its callback.
+    delivery_failed,      ///< Notification lost its delivery thread.
+    capacity_exceeded,    ///< Insufficient scheduler capacity.
+    invalid_priority,     ///< A priority outside the configured scheduler queues.
+    invalid_handle,       ///< No such execution.
+    not_ready,            ///< Completion has not yet been published.
+    invalid_callback,     ///< Null function or callback rejected before admission.
+    invalid_event,        ///< Unsupported completion event filter.
+    invalid_range,        ///< A range policy requires a positive grain and a known mode.
+    invalid_name,         ///< A job needs a nonempty diagnostic name.
+    invalid_builder,      ///< The graph builder has been moved from.
+    dependency_cycle,     ///< The indicated graph node cannot run because of a cycle.
+    record_overflow,      ///< The number of retained records exceeds the accounting type.
+    stopped,              ///< Shutdown closed admission to new work.
+    identity_exhausted,   ///< Direct task IDs cannot be reused within a runtime.
+    conflicting_access,   ///< Another live declaration conflicts with the requested region.
+    invalid_access,       ///< A region is null, overflows or has an invalid mode.
+    invalid_worker_count, ///< A runtime must start at least one worker.
+    invalid_sanitizer,    ///< Cache line size must be a positive power of two.
+    invalid_scratch,      ///< Scratch block size, budget and upstream must be valid.
+    storage_exhausted,    ///< Scheduler publication storage could not be prepared.
+    wrong_thread          ///< Waiting on the current thread would deadlock or permit reentry.
 };
 
 /// @brief Numeric cause copied without allocating or retaining a callback.

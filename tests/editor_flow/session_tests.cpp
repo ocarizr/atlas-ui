@@ -7,7 +7,7 @@ namespace atlas::editor_flow::tests
 TEST(flow_session, preserves_ids_and_last_valid_runtime_while_editing_invalid_drafts)
 {
     session editor{example()};
-    auto initial = editor.compile();
+    auto initial = accepted(editor.compile());
     ASSERT_TRUE(editor.publish(initial));
     const auto previous = editor.published();
     auto edit = editor.current();
@@ -18,7 +18,7 @@ TEST(flow_session, preserves_ids_and_last_valid_runtime_while_editing_invalid_dr
     const auto rejected = editor.revision();
     const auto draft = write_xml(editor.current());
     EXPECT_TRUE(editor.dirty());
-    EXPECT_THROW((void)editor.compile(), std::invalid_argument);
+    EXPECT_FALSE(editor.compile());
     EXPECT_EQ(editor.revision(), rejected);
     EXPECT_EQ(write_xml(editor.current()), draft);
     EXPECT_TRUE(editor.dirty());
@@ -41,7 +41,7 @@ TEST(flow_session, bounds_history_and_rejects_foreign_candidates)
 {
     session editor{example(), true, 2};
     session other{example()};
-    const auto foreign = other.compile();
+    const auto foreign = accepted(other.compile());
     EXPECT_FALSE(editor.publish(foreign));
     for (int i = 0; i < 4; ++i)
     {
@@ -65,14 +65,13 @@ TEST(flow_session, bounds_history_and_rejects_foreign_candidates)
 TEST(flow_session, rejected_catalog_candidate_preserves_last_valid_runtime)
 {
     session editor{example()};
-    ASSERT_TRUE(editor.publish(editor.compile()));
+    ASSERT_TRUE(editor.publish(accepted(editor.compile())));
     const auto valid = editor.published();
-    EXPECT_THROW((void)editor.compile(
-                     [](assets::asset_ref)
-                     {
-                         return false;
-                     }),
-                 std::invalid_argument);
+    EXPECT_FALSE(editor.compile(
+        [](assets::asset_ref)
+        {
+            return false;
+        }));
     EXPECT_EQ(editor.published(), valid);
 }
 
@@ -80,14 +79,14 @@ TEST(flow_session, rejected_catalog_candidate_preserves_last_valid_runtime)
 TEST(flow_session, revalidates_asset_generation_at_publication)
 {
     session editor{example()};
-    ASSERT_TRUE(editor.publish(editor.compile()));
+    ASSERT_TRUE(editor.publish(accepted(editor.compile())));
     const auto previous = editor.published();
     bool available = true;
-    const auto candidate = editor.compile(
+    const auto candidate = accepted(editor.compile(
         [&](assets::asset_ref)
         {
             return available;
-        });
+        }));
     available = false;
     EXPECT_FALSE(editor.publish(candidate));
     EXPECT_EQ(editor.published(), previous);
@@ -101,11 +100,11 @@ TEST(flow_session, retains_published_dependency_snapshot)
     {
         auto snapshot = std::make_shared<const int>(1);
         lifetime = snapshot;
-        const auto candidate = editor.compile(
+        const auto candidate = accepted(editor.compile(
             [snapshot](assets::asset_ref)
             {
                 return *snapshot == 1;
-            });
+            }));
         ASSERT_TRUE(editor.publish(candidate));
     }
     EXPECT_FALSE(lifetime.expired());

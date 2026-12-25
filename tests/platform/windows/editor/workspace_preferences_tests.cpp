@@ -24,9 +24,11 @@ TEST_F(workspace_shell_test, RestoresSelectedDocumentAndElementAfterRestart)
                                  },
                                  [](const auto&, const auto&)
                                  {
+                                     return true;
                                  },
                                  [](const auto&)
                                  {
+                                     return true;
                                  }}};
     const auto fallback = reopened.open("second.xml");
     const auto target = reopened.open("first.xml");
@@ -38,7 +40,13 @@ TEST_F(workspace_shell_test, RestoresSelectedDocumentAndElementAfterRestart)
     EXPECT_FALSE(reopened.active().dirty());
     EXPECT_FALSE(reopened.active().can_undo());
 
-    auto missing = parse_workspace_preferences(preferences);
+    const auto parsed = parse_workspace_preferences(preferences);
+    if (!parsed)
+    {
+        FAIL() << "Expected parsed";
+    }
+
+    auto missing = *parsed;
     missing.bookmarks[0].element = "removed_element";
     reopened.active().select("root");
     restarted.enable_workspace_shell(write_workspace_preferences(missing));
@@ -80,9 +88,11 @@ TEST_F(workspace_shell_test, RestoresIndependentBookmarkForEachAuthoringWorkspac
                                  },
                                  [](const auto&, const auto&)
                                  {
+                                     return true;
                                  },
                                  [](const auto&)
                                  {
+                                     return true;
                                  }}};
     const auto accessible = reopened.open("second.xml");
     const auto designer = reopened.open("first.xml");
@@ -113,13 +123,20 @@ TEST_F(workspace_shell_test, SavesAndLoadsNamedLayoutsFromTheRibbon)
     invoke("Hide Inspector");
     name_layout(U" Review ");
     invoke("Restore default layout");
-    const auto prefs = parse_workspace_preferences(preferences);
+    const auto restored = parse_workspace_preferences(preferences);
+    if (!restored)
+    {
+        FAIL() << "Expected restored";
+    }
+
+    const auto& prefs = *restored;
     EXPECT_TRUE(prefs.layouts(0).at("Review").collapsed(workspace_dock::inspector));
     EXPECT_EQ(parse_workspace_preferences(write_workspace_preferences(prefs)), prefs);
     view->enable_workspace_shell(preferences,
                                  [&](std::string_view bytes)
                                  {
                                      preferences = bytes;
+                                     return true;
                                  });
     state = {1920, 1350, 1.5F};
     frame();
@@ -155,10 +172,13 @@ TEST_F(workspace_shell_test, ConfirmsReplacementAndKeepsPresetsLocalToTheirWorks
     EXPECT_TRUE(node("Replace Layout").enabled);
     reject_preferences = false;
     invoke("Replace Layout");
-    EXPECT_FALSE(parse_workspace_preferences(preferences)
-                     .layouts(0)
-                     .at("Review")
-                     .collapsed(workspace_dock::inspector));
+    const auto after_replacement = parse_workspace_preferences(preferences);
+    if (!after_replacement)
+    {
+        FAIL() << "Workspace preferences must remain readable after layout replacement";
+    }
+
+    EXPECT_FALSE(after_replacement->layouts(0).at("Review").collapsed(workspace_dock::inspector));
 
     invoke("Workspace");
     invoke("Accessibility");
@@ -172,7 +192,13 @@ TEST_F(workspace_shell_test, ConfirmsReplacementAndKeepsPresetsLocalToTheirWorks
     invoke("Load Layout");
     EXPECT_TRUE(node("Overview").focused);
     EXPECT_TRUE(node("Review").enabled);
-    const auto prefs = parse_workspace_preferences(preferences);
+    const auto restored = parse_workspace_preferences(preferences);
+    if (!restored)
+    {
+        FAIL() << "Expected restored";
+    }
+
+    const auto& prefs = *restored;
     EXPECT_EQ(prefs.layouts(0).size(), 1U);
     EXPECT_EQ(prefs.layouts(4).size(), 2U);
     EXPECT_TRUE(prefs.layouts(4).at("Review").collapsed(workspace_dock::inspector));
@@ -210,7 +236,14 @@ TEST(workspace_shell, PersistsProjectManagementTab)
 {
     workspace_preferences preferences;
     preferences.ribbon = 4;
-    EXPECT_EQ(parse_workspace_preferences(write_workspace_preferences(preferences)).ribbon, 4U);
+    const auto parsed_preferences =
+        parse_workspace_preferences(write_workspace_preferences(preferences));
+    if (!parsed_preferences)
+    {
+        FAIL() << "Expected parsed preferences";
+    }
+
+    EXPECT_EQ(parsed_preferences->ribbon, 4U);
 }
 
 /// @brief Existing preference files remain valid without bookmarks or named layouts.
@@ -227,7 +260,13 @@ docks:
   localization: [0.22, 0.24, 0.28, 0.5, 0.5, 0]
   accessibility: [0.22, 0.24, 0.28, 0.5, 0.5, 0]
 )";
-    const auto result = parse_workspace_preferences(legacy);
+    const auto restored = parse_workspace_preferences(legacy);
+    if (!restored)
+    {
+        FAIL() << "Expected restored";
+    }
+
+    const auto& result = *restored;
     EXPECT_EQ(result.ribbon, 3U);
     EXPECT_FLOAT_EQ(result.docks[0].fractions[1], 0.25F);
     EXPECT_TRUE(result.docks[0].collapsed(workspace_dock::inspector));

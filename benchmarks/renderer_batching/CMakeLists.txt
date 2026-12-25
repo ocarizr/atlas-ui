@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 if(ATLAS_BUILD_WINDOWS_INTEGRATION)
     # Keep the experimental SDK implementation inside the native integration boundary.
     set(study_sources ${PROJECT_SOURCE_DIR}/tests/platform/windows/renderer_batching)
@@ -14,6 +15,10 @@ if(ATLAS_BUILD_WINDOWS_INTEGRATION)
     add_custom_command(TARGET atlas_renderer_batching_study POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_renderer_batching_study>")
     if(BUILD_TESTING)
+        add_test(NAME renderer_batching_study_invalid_option COMMAND ${CMAKE_COMMAND}
+            "-Dprogram=$<TARGET_FILE:atlas_renderer_batching_study>" -Dexpected_status=2
+            -P "${PROJECT_SOURCE_DIR}/cmake/check_benchmark_usage.cmake")
+        set_tests_properties(renderer_batching_study_invalid_option PROPERTIES LABELS renderer TIMEOUT 30)
         add_test(NAME renderer_batching_study_smoke COMMAND atlas_renderer_batching_study --warp --smoke)
         set_tests_properties(renderer_batching_study_smoke PROPERTIES LABELS renderer TIMEOUT 120)
     endif()

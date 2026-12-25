@@ -34,7 +34,12 @@ job_result run_chunk(job_context& context, range_chunk<T, Function>& payload)
             return write_access(payload.values);
         }
     }();
-    auto guard = context.access(region);
+    const auto guard = context.try_access(region);
+    if (const auto* error = guard.error_if())
+    {
+        return job_result::failure(*error);
+    }
+
     return invoke_job(payload.function, context, payload.values);
 }
 
@@ -56,7 +61,11 @@ template <typename T, typename Function> struct range_payload
 template <typename T, typename Function>
 job_result run_ranges(job_context& context, range_payload<T, Function>& payload)
 {
-    context.throw_if_cancelled();
+    if (context.stop_requested())
+    {
+        return job_result::failure(job_failure{job_errc::cancelled});
+    }
+
     if (payload.values.empty())
     {
         return job_result::success();
@@ -72,7 +81,11 @@ job_result run_ranges(job_context& context, range_payload<T, Function>& payload)
     {
         for (std::size_t start = 0; start < payload.values.size();)
         {
-            context.throw_if_cancelled();
+            if (context.stop_requested())
+            {
+                return job_result::failure(job_failure{job_errc::cancelled});
+            }
+
             const auto count = std::min(payload.policy.grain, payload.values.size() - start);
             range_chunk<T, Function> chunk{payload.values.subspan(start, count), payload.function};
             auto result = run_chunk(context, chunk);
@@ -91,7 +104,7 @@ job_result run_ranges(job_context& context, range_payload<T, Function>& payload)
     const auto grain = payload.policy.grain;
     const auto chunks = 1 + (payload.values.size() - 1) / grain;
     std::size_t start = 0;
-    range_access::submit(
+    return range_access::submit(
         context, chunks,
         [&]
         {
@@ -104,7 +117,6 @@ job_result run_ranges(job_context& context, range_payload<T, Function>& payload)
             start += count;
             return request;
         });
-    return job_result::success();
 }
 
 /// @brief Reject invalid policies before scheduler admission, including for empty input.
@@ -120,8 +132,8 @@ namespace atlas::jobs
 /// @brief Split a borrowed span into disjoint grains and return a handle joining every admitted
 /// chunk.
 ///
-/// Scope rejection throws job_capacity_exceeded at submission. Later chunk rejection fails
-/// the returned scope with job_error after accepted chunks join; partial writes remain.
+/// Inspect admission() for a rejected root. Later chunk rejection fails
+/// the returned scope after accepted chunks join. Partial writes remain visible.
 ///
 /// @param label Owned diagnostic name and optional category for this work.
 /// @param values Borrowed range; keep its elements alive until the returned handle joins all
@@ -139,8 +151,8 @@ task_handle job_dispatcher::parallel_for(job_label label, std::span<T> values, s
 /// @brief Split a borrowed span into disjoint grains and return a handle joining every admitted
 /// chunk.
 ///
-/// Scope rejection throws job_capacity_exceeded at submission. Later chunk rejection fails
-/// the returned scope with job_error after accepted chunks join; partial writes remain.
+/// Inspect admission() for a rejected root. Later chunk rejection fails
+/// the returned scope after accepted chunks join. Partial writes remain visible.
 ///
 /// @param label Owned diagnostic name and optional category for this work.
 /// @param values Borrowed range; keep its elements alive until the returned handle joins all
@@ -161,26 +173,14 @@ template <typename T, typename Function>
 task_handle job_dispatcher::parallel_for(job_label label, std::span<T> values, range_policy policy,
                                          Function function) const
 {
-    if (!detail::valid_range_policy(policy))
-    {
-        return task_handle{job_errc::invalid_range};
-    }
-
-    if (!detail::supplied(function))
-    {
-        return task_handle{job_errc::invalid_callback};
-    }
-
-    detail::range_payload<T, Function> payload{values, policy, std::move(function)};
-    return submit(std::move(label),
-                  detail::bind_job(std::move(payload), &detail::run_ranges<T, Function>), {});
+    return range_root(std::move(label), values, policy, std::move(function), false);
 }
 
-/// @brief Validate policy and attach a joining range scope to the executing parent.
+/// @brief Create the same range payload for both checked and legacy root submission.
 template <typename T, typename Function>
     requires job_function<Function, std::span<T>>
-task_handle job_context::parallel_for(job_label label, std::span<T> values, range_policy policy,
-                                      Function function) const
+task_handle job_dispatcher::range_root(job_label label, std::span<T> values, range_policy policy,
+                                       Function function, bool checked) const
 {
     if (!detail::valid_range_policy(policy))
     {
@@ -193,7 +193,47 @@ task_handle job_context::parallel_for(job_label label, std::span<T> values, rang
     }
 
     detail::range_payload<T, Function> payload{values, policy, std::move(function)};
-    return submit(std::move(label),
-                  detail::bind_job(std::move(payload), &detail::run_ranges<T, Function>), {});
+    auto body = detail::bind_job(std::move(payload), &detail::run_ranges<T, Function>);
+    if (checked)
+    {
+        return submit_checked(std::move(label), std::move(body));
+    }
+
+    return submit(std::move(label), std::move(body), {});
+}
+
+/// @brief Validate policy and attach a joining range scope to the executing parent.
+template <typename T, typename Function>
+    requires job_function<Function, std::span<T>>
+task_handle job_context::parallel_for(job_label label, std::span<T> values, range_policy policy,
+                                      Function function) const
+{
+    return attach_range(std::move(label), values, policy, std::move(function), false);
+}
+
+/// @brief Validate and attach a joining range to the active parent.
+template <typename T, typename Function>
+    requires job_function<Function, std::span<T>>
+task_handle job_context::attach_range(job_label label, std::span<T> values, range_policy policy,
+                                      Function function, bool checked) const
+{
+    if (!detail::valid_range_policy(policy))
+    {
+        return task_handle{job_errc::invalid_range};
+    }
+
+    if (!detail::supplied(function))
+    {
+        return task_handle{job_errc::invalid_callback};
+    }
+
+    detail::range_payload<T, Function> payload{values, policy, std::move(function)};
+    auto body = detail::bind_job(std::move(payload), &detail::run_ranges<T, Function>);
+    if (checked)
+    {
+        return submit_child(std::move(label), std::move(body));
+    }
+
+    return submit(std::move(label), std::move(body), {});
 }
 } // namespace atlas::jobs

@@ -9,7 +9,7 @@ namespace atlas::jobs::workloads
 namespace
 {
 /// @brief Compare all strategies on one persistent runtime and producer set.
-void sample_case(std::ostream& output, const range_detail::case_options& options, bool smoke)
+bool sample_case(std::ostream& output, const range_detail::case_options& options, bool smoke)
 {
     using namespace range_detail;
     const auto [size, grain, rounds, workers, count, uneven] = options;
@@ -18,7 +18,10 @@ void sample_case(std::ostream& output, const range_detail::case_options& options
     {
         for (const auto mode : strategies)
         {
-            (void)producer_set.wave(mode);
+            if (!producer_set.wave(mode))
+            {
+                return false;
+            }
         }
     }
 
@@ -36,15 +39,25 @@ void sample_case(std::ostream& output, const range_detail::case_options& options
                 (sample + (sample % 2 != 0 ? strategies.size() - 1 - position : position)) %
                 strategies.size();
             const auto result = producer_set.wave(strategies[index]);
+            if (!result)
+            {
+                return false;
+            }
+
             output << "  <sample strategy=\"" << names[index] << "\" index=\"" << sample
-                   << "\" elapsed_ns=\"" << result.elapsed << "\" submission_ns=\""
-                   << result.submission << "\" verified=\"1\"/>\n";
+                   << "\" elapsed_ns=\"" << result->elapsed << "\" submission_ns=\""
+                   << result->submission << "\" verified=\"1\"/>\n";
         }
     }
 
     for (std::size_t index = 0; index < strategies.size(); ++index)
     {
         const auto result = producer_set.wave(strategies[index], true);
+        if (!result)
+        {
+            return false;
+        }
+
         const auto chunks = size / grain + (size % grain != 0);
         const auto children =
             size <= grain || strategies[index] == strategy::single_task
@@ -52,15 +65,15 @@ void sample_case(std::ostream& output, const range_detail::case_options& options
                 : (strategies[index] == strategy::chunks ? chunks : std::min(chunks, workers));
         const auto expected =
             strategies[index] == strategy::sequential ? 0 : count * (1 + children);
-        if (result.tasks != expected)
+        if (result->tasks != expected)
         {
-            throw std::runtime_error{"Range strategy admitted an unexpected number of tasks"};
+            return false;
         }
 
         output << "  <census strategy=\"" << names[index] << "\" requests=\""
-               << result.allocations.calls << "\" requested_bytes=\""
-               << result.allocations.requested_bytes << "\" tasks=\"" << result.tasks
-               << "\" remaining_records=\"" << result.remaining_records << "\"/>\n";
+               << result->allocations.calls << "\" requested_bytes=\""
+               << result->allocations.requested_bytes << "\" tasks=\"" << result->tasks
+               << "\" remaining_records=\"" << result->remaining_records << "\"/>\n";
     }
 
     // Default unlimited admission does not count records. Check lifetime separately with an
@@ -69,24 +82,34 @@ void sample_case(std::ostream& output, const range_detail::case_options& options
     for (std::size_t index = 0; index < strategies.size(); ++index)
     {
         const auto result = bounded.wave(strategies[index]);
-        if (strategies[index] != strategy::sequential && !result.peak_records)
+        if (!result)
         {
-            throw std::runtime_error{"Bounded range lifecycle check did not reserve records"};
+            return false;
+        }
+
+        if (strategies[index] != strategy::sequential && !result->peak_records)
+        {
+            return false;
         }
 
         output << "  <lifecycle strategy=\"" << names[index]
-               << "\" capacity=\"65536\" peak_records=\"" << result.peak_records
-               << "\" remaining_records=\"" << result.remaining_records << "\"/>\n";
+               << "\" capacity=\"65536\" peak_records=\"" << result->peak_records
+               << "\" remaining_records=\"" << result->remaining_records << "\"/>\n";
     }
 
     output << " </case>\n";
+    return output.good();
 }
 } // namespace
 
 /// @brief Emit the fixed experiment matrix; ordinary CI uses only the short correctness mode.
-void write_range_study(std::ostream& output, bool smoke)
+bool write_range_study(std::ostream& output, bool smoke)
 {
-    verify_allocation_counter();
+    if (!verify_allocation_counter())
+    {
+        return false;
+    }
+
     output << "<job_range_study schema_version=\"2\" compiler=\"" << ATLAS_BENCHMARK_COMPILER
            << "\" configuration=\"" << ATLAS_BENCHMARK_CONFIGURATION << "\" hardware_threads=\""
            << std::thread::hardware_concurrency() << "\" job_sanitizer=\"" << ATLAS_JOBS_SANITIZER
@@ -95,7 +118,10 @@ void write_range_study(std::ostream& output, bool smoke)
     {
         for (const bool uneven : {false, true})
         {
-            sample_case(output, {size, 32, 8, 1, 1, uneven}, smoke);
+            if (!sample_case(output, {size, 32, 8, 1, 1, uneven}, smoke))
+            {
+                return false;
+            }
         }
     }
 
@@ -111,8 +137,11 @@ void write_range_study(std::ostream& output, bool smoke)
                     {
                         for (const bool uneven : {false, true})
                         {
-                            sample_case(output, {size, grain, rounds, workers, count, uneven},
-                                        smoke);
+                            if (!sample_case(output, {size, grain, rounds, workers, count, uneven},
+                                             smoke))
+                            {
+                                return false;
+                            }
                         }
                     }
                 }
@@ -121,5 +150,6 @@ void write_range_study(std::ostream& output, bool smoke)
     }
 
     output << "</job_range_study>\n";
+    return output.good();
 }
 } // namespace atlas::jobs::workloads

@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
-#include <stdexcept>
+#include <new>
 
 namespace atlas::jobs::detail
 {
@@ -16,61 +16,62 @@ namespace atlas::jobs::detail
 /// bulk reclamation.
 scratch_resource::scratch_resource(scratch_options options) : options_{options}
 {
-    if (!options.block_size || !options.max_reserved_bytes || !options.upstream)
-    {
-        throw std::invalid_argument{
-            "Scratch needs positive block/budget sizes and a live upstream"};
-    }
 }
 
-/// @brief Return the block to its original upstream with the recorded size/alignment; terminate if
-/// the upstream violates no-throw cleanup.
+/// @brief Release the default aligned allocation or the matching custom resource block.
 void scratch_resource::block_deleter::operator()(std::byte* pointer) const noexcept
 {
-    try
+    if (upstream == std::pmr::new_delete_resource())
     {
-        upstream->deallocate(pointer, size, alignment);
+        ::operator delete(pointer, static_cast<std::align_val_t>(alignment));
+        return;
     }
-    catch (...)
-    {
-        std::terminate();
-    }
+
+    upstream->deallocate(pointer, size, alignment);
 }
 
 /// @brief Reserve an aligned scratch block within the configured per-task byte budget.
-void scratch_resource::add_block(std::size_t bytes, std::align_val_t requested_alignment)
+bool scratch_resource::add_block(std::size_t bytes, std::align_val_t requested_alignment)
 {
     const auto remaining = options_.max_reserved_bytes - statistics_.reserved_bytes;
     if (bytes > remaining)
     {
-        throw std::bad_alloc{};
+        return false;
     }
 
     const auto size = std::min(std::max(options_.block_size, bytes), remaining);
     const auto alignment =
         std::max(static_cast<std::size_t>(requested_alignment), alignof(std::max_align_t));
-    auto* pointer = static_cast<std::byte*>(options_.upstream->allocate(size, alignment));
+    auto* pointer = static_cast<std::byte*>(
+        options_.upstream == std::pmr::new_delete_resource()
+            ? ::operator new(size, static_cast<std::align_val_t>(alignment), std::nothrow)
+            : options_.upstream->allocate(size, alignment));
+    if (!pointer)
+    {
+        return false;
+    }
+
     block pending{{pointer, block_deleter{options_.upstream, size, alignment}}, size};
     blocks_.push_back(std::move(pending));
     statistics_.reserved_bytes += size;
     ++statistics_.block_count;
+    return true;
 }
 
-/// Standard memory_resource override fixes the bytes/alignment parameter order.
 /// @brief Allocate aligned temporary storage from this task's synchronized monotonic blocks.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-void* scratch_resource::do_allocate(std::size_t bytes, std::size_t alignment)
+void* scratch_resource::try_allocate(std::size_t bytes, std::size_t alignment)
 {
     if (!std::has_single_bit(alignment))
     {
-        throw std::invalid_argument{"Invalid scratch alignment"};
+        return nullptr;
     }
 
     const auto needed = std::max<std::size_t>(bytes, 1);
     const std::lock_guard lock{mutex_};
     if (bytes > std::numeric_limits<std::size_t>::max() - statistics_.requested_bytes)
     {
-        throw std::bad_alloc{};
+        return nullptr;
     }
 
     void* pointer = nullptr;
@@ -84,7 +85,11 @@ void* scratch_resource::do_allocate(std::size_t bytes, std::size_t alignment)
 
     if (!pointer || !std::align(alignment, needed, pointer, space))
     {
-        add_block(needed, static_cast<std::align_val_t>(alignment));
+        if (!add_block(needed, static_cast<std::align_val_t>(alignment)))
+        {
+            return nullptr;
+        }
+
         pointer = blocks_.back().data.get();
     }
 

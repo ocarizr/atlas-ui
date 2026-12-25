@@ -56,7 +56,14 @@ TEST(cancellation_scope_tests, children_inherit_policy_but_independent_roots_do_
                                                                 {
                                                                     FAIL();
                                                                 });
-                             data.output->independent = context.dispatcher().run(
+                             const auto dispatcher = context.dispatcher();
+                             if (!dispatcher)
+                             {
+                                 ADD_FAILURE() << "Missing active dispatcher";
+                                 return;
+                             }
+
+                             data.output->independent = dispatcher->run(
                                  "independent", data.output,
                                  [](job_context& inner, results*& result)
                                  {
@@ -71,9 +78,9 @@ TEST(cancellation_scope_tests, children_inherit_policy_but_independent_roots_do_
                                                                                });
                              data.stop->request_stop();
                          });
-    EXPECT_THROW(root.wait(), job_error);
-    output.independent.wait();
-    EXPECT_THROW(output.continuation.wait(), job_error);
+    EXPECT_FALSE(root.wait_result().has_value());
+    EXPECT_TRUE(output.independent.wait_result().has_value());
+    EXPECT_FALSE(output.continuation.wait_result().has_value());
     EXPECT_TRUE(output.ran);
     EXPECT_EQ(output.child.priority(), job_priority::background);
     EXPECT_EQ(output.child.status(), job_status::cancelled);
@@ -111,7 +118,7 @@ TEST(cancellation_scope_tests, cancelled_ranges_suppress_chunks_and_join_their_o
                                                   });
                              data.stop->request_stop();
                          });
-    EXPECT_THROW(root.wait(), job_error);
+    EXPECT_FALSE(root.wait_result().has_value());
     EXPECT_EQ(root.status(), job_status::cancelled);
     EXPECT_EQ(values, std::vector<int>(32));
     EXPECT_EQ(system.statistics().submitted, system.statistics().completed);
@@ -141,7 +148,7 @@ TEST_F(job_system_fixture, cancellation_joins_running_children_before_releasing_
 
     auto root = system.dispatcher().run(
         "cancelled owner", input{std::move(alive), &gate, started},
-        [](job_context& context, input& data)
+        [](job_context& context, input& data) noexcept
         {
             /// @brief Scenario state for borrowed, isolated per test and released through RAII.
             struct borrowed
@@ -156,20 +163,28 @@ TEST_F(job_system_fixture, cancellation_joins_running_children_before_releasing_
                 /// sharing mutable state between tests.
                 std::shared_ptr<std::promise<void>> started;
             };
-            context.spawn("running child", borrowed{data.alive.get(), data.gate, data.started},
-                          [](job_context&, borrowed& child)
-                          {
-                              child.started->set_value();
-                              child.gate->wait();
-                              EXPECT_EQ(*child.value, 42);
-                          });
-            throw job_cancelled{};
+            auto admitted =
+                context
+                    .try_spawn("running child", borrowed{data.alive.get(), data.gate, data.started},
+                               [](job_context&, borrowed& child)
+                               {
+                                   child.started->set_value();
+                                   child.gate->wait();
+                                   EXPECT_EQ(*child.value, 42);
+                               })
+                    .admission();
+            if (!admitted.has_value())
+            {
+                return admitted;
+            }
+
+            return job_result::failure(job_failure{job_errc::cancelled});
         });
     EXPECT_EQ(ready.wait_for(std::chrono::seconds{3}), std::future_status::ready);
     EXPECT_FALSE(root.ready());
     EXPECT_FALSE(lifetime.expired());
     gate.open();
-    EXPECT_THROW(root.wait(), job_error);
+    EXPECT_FALSE(root.wait_result().has_value());
     EXPECT_EQ(root.status(), job_status::cancelled);
     EXPECT_TRUE(lifetime.expired());
 }
@@ -178,63 +193,69 @@ TEST_F(job_system_fixture, cancellation_joins_running_children_before_releasing_
 TEST(cancellation_scope_tests, a_real_child_failure_outranks_parent_or_sibling_cancellation)
 {
     job_system system{1};
-    auto root = system.dispatcher().run("owner",
-                                        [](job_context& context)
-                                        {
-                                            context.spawn("cancelled child",
-                                                          [](job_context&)
-                                                          {
-                                                              throw job_cancelled{};
-                                                          });
-                                            context.spawn("broken child",
-                                                          [](job_context&)
-                                                          {
-                                                              throw std::runtime_error{"broken"};
-                                                          });
-                                            throw job_cancelled{};
-                                        });
-    EXPECT_THROW(root.wait(), job_error);
+    auto root = system.dispatcher().try_run(
+        "owner",
+        [](job_context& context) noexcept
+        {
+            auto early =
+                context
+                    .try_spawn("cancelled child",
+                               [](job_context&) noexcept
+                               {
+                                   return job_result::failure(job_failure{job_errc::cancelled});
+                               })
+                    .admission();
+            if (!early.has_value())
+            {
+                return early;
+            }
+
+            auto late = context
+                            .try_spawn("broken child",
+                                       [](job_context&) noexcept
+                                       {
+                                           return job_result::failure(
+                                               job_failure{job_errc::callback_failed, 73});
+                                       })
+                            .admission();
+            if (!late.has_value())
+            {
+                return late;
+            }
+
+            return job_result::failure(job_failure{job_errc::cancelled});
+        });
+    EXPECT_FALSE(root.wait_result().has_value());
     EXPECT_EQ(root.status(), job_status::failed);
-    EXPECT_THROW(std::rethrow_exception(root.exception()), std::runtime_error);
-    try
-    {
-        root.wait();
-        FAIL();
-    }
-    catch (const job_error& error)
-    {
-        EXPECT_EQ(error.job_name(), "broken child");
-    }
+    const auto root_result = root.outcome();
+    ASSERT_NE(root_result.error_if(), nullptr);
+    EXPECT_EQ(root_result.error_if()->code, job_errc::callback_failed);
+    EXPECT_EQ(root_result.error_if()->detail, 73U);
+    EXPECT_EQ(root.failure_name(), "broken child");
 }
 
 /// @brief Verify multiple cancelled children select the first registered cause.
 TEST(cancellation_scope_tests, multiple_cancelled_children_select_the_first_registered_cause)
 {
     job_system system{2};
-    auto root = system.dispatcher().run("owner",
-                                        [](job_context& context)
-                                        {
-                                            context.spawn("first",
-                                                          [](job_context&)
-                                                          {
-                                                              throw job_cancelled{};
-                                                          });
-                                            context.spawn("second",
-                                                          [](job_context&)
-                                                          {
-                                                              throw job_cancelled{};
-                                                          });
-                                        });
-    EXPECT_THROW(root.wait(), job_error);
+    auto root = system.dispatcher().try_run(
+        "owner",
+        [](job_context& context) noexcept
+        {
+            const auto cancelled = [](job_context&) noexcept
+            {
+                return job_result::failure(job_failure{job_errc::cancelled});
+            };
+            auto first = context.try_spawn("first", cancelled).admission();
+            if (!first.has_value())
+            {
+                return first;
+            }
+
+            return context.try_spawn("second", cancelled).admission();
+        });
+    EXPECT_FALSE(root.wait_result().has_value());
     EXPECT_EQ(root.status(), job_status::cancelled);
-    try
-    {
-        root.wait();
-        FAIL();
-    }
-    catch (const job_error& error)
-    {
-        EXPECT_EQ(error.job_name(), "first");
-    }
+    EXPECT_EQ(root.failure_name(), "first");
 }
 } // namespace atlas::jobs::tests

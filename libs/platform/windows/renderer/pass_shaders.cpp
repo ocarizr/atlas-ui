@@ -7,7 +7,7 @@ namespace atlas::renderer::detail
 namespace
 {
 /// @brief Export only scalar and vector floats the portable draw packet can supply.
-void collect_constants(ID3D12ShaderReflectionConstantBuffer& buffer, UINT variables,
+bool collect_constants(ID3D12ShaderReflectionConstantBuffer& buffer, UINT variables,
                        std::vector<pixel_constant>& output)
 {
     for (UINT index = 0; index < variables; ++index)
@@ -15,8 +15,16 @@ void collect_constants(ID3D12ShaderReflectionConstantBuffer& buffer, UINT variab
         auto* variable = buffer.GetVariableByIndex(index);
         D3D12_SHADER_VARIABLE_DESC field{};
         D3D12_SHADER_TYPE_DESC type{};
-        check(variable->GetDesc(&field), "describe pixel field");
-        check(variable->GetType()->GetDesc(&type), "describe pixel field type");
+        if (FAILED(variable->GetDesc(&field)))
+        {
+            return false;
+        }
+
+        if (FAILED(variable->GetType()->GetDesc(&type)))
+        {
+            return false;
+        }
+
         if (type.Type == D3D_SVT_FLOAT && type.Elements == 0 && type.Rows == 1 &&
             (type.Class == D3D_SVC_SCALAR || type.Class == D3D_SVC_VECTOR) && type.Columns >= 1 &&
             type.Columns <= 4 && field.StartOffset % 4 == 0 &&
@@ -26,34 +34,58 @@ void collect_constants(ID3D12ShaderReflectionConstantBuffer& buffer, UINT variab
                 {field.Name, field.StartOffset, type.Columns, type.Class == D3D_SVC_VECTOR});
         }
     }
+
+    return true;
 }
 
 /// @brief Reject resources outside the fixed b0 and opt-in pixel bindings.
-void reflect(IDxcResult& result, const shader_input& shader, compiled_shader& output)
+resource_result<void> reflect(IDxcResult& result, const shader_input& shader,
+                              compiled_shader& output)
 {
     com_ptr<IDxcBlob> metadata;
-    check(result.GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&metadata), nullptr),
-          "read shader reflection");
+    if (FAILED(result.GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&metadata), nullptr)))
+    {
+        return resource_result<void>::failure(resource_errc::backend_failed);
+    }
+
     com_ptr<IDxcUtils> utilities;
-    check(DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utilities)),
-          "create reflection utilities");
+    if (FAILED(DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utilities))))
+    {
+        return resource_result<void>::failure(resource_errc::backend_failed);
+    }
+
     DxcBuffer input{metadata->GetBufferPointer(), metadata->GetBufferSize(), 0};
     com_ptr<ID3D12ShaderReflection> reflection;
-    check(utilities->CreateReflection(&input, IID_PPV_ARGS(&reflection)), "reflect shader ABI");
+    if (FAILED(utilities->CreateReflection(&input, IID_PPV_ARGS(&reflection))))
+    {
+        return resource_result<void>::failure(resource_errc::backend_failed);
+    }
+
     D3D12_SHADER_DESC description{};
-    check(reflection->GetDesc(&description), "describe shader bindings");
+    if (FAILED(reflection->GetDesc(&description)))
+    {
+        return resource_result<void>::failure(resource_errc::backend_failed);
+    }
+
     for (UINT index = 0; index < description.BoundResources; ++index)
     {
         D3D12_SHADER_INPUT_BIND_DESC binding{};
-        check(reflection->GetResourceBindingDesc(index, &binding), "describe shader binding");
+        if (FAILED(reflection->GetResourceBindingDesc(index, &binding)))
+        {
+            return resource_result<void>::failure(resource_errc::backend_failed);
+        }
+
         bool allowed = false;
         if (binding.Space == 0 && binding.BindPoint == 0 && binding.BindCount == 1)
         {
             if (binding.Type == D3D_SIT_CBUFFER)
             {
                 D3D12_SHADER_BUFFER_DESC buffer{};
-                check(reflection->GetConstantBufferByName(binding.Name)->GetDesc(&buffer),
-                      "describe draw constants");
+                if (FAILED(reflection->GetConstantBufferByName(binding.Name)->GetDesc(&buffer)))
+                {
+                    return resource_result<void>::failure(resource_errc::backend_failed);
+                }
+
                 allowed = buffer.Size <= 80;
             }
             else if (shader.pixel && binding.Type == D3D_SIT_TEXTURE &&
@@ -75,82 +107,106 @@ void reflect(IDxcResult& result, const shader_input& shader, compiled_shader& ou
         {
             D3D12_SHADER_BUFFER_DESC buffer{};
             auto* constants = reflection->GetConstantBufferByName(binding.Name);
-            check(constants->GetDesc(&buffer), "describe pixel parameters");
+            if (FAILED(constants->GetDesc(&buffer)))
+            {
+                return resource_result<void>::failure(resource_errc::backend_failed);
+            }
+
             allowed = buffer.Size <= 64;
             output.pixel_parameter_bytes = buffer.Size;
             if (allowed && shader.collect_constants)
             {
-                collect_constants(*constants, buffer.Variables, output.constants);
+                if (!collect_constants(*constants, buffer.Variables, output.constants))
+                {
+                    return resource_result<void>::failure(resource_errc::backend_failed);
+                }
             }
         }
 
         if (!allowed)
         {
-            throw std::invalid_argument("shader binding exceeds the declared graphics ABI");
+            return resource_result<void>::failure(resource_errc::invalid_shader_interface);
         }
     }
+
+    return resource_result<void>::success();
 }
 } // namespace
 
 /// @brief Compile trusted UTF-8 HLSL without a file include handler, then validate resource
 /// bindings.
-compiled_shader compile_pass_shader(shader_input shader)
+resource_result<compiled_shader> compile_pass_shader(shader_input shader)
 {
+    using compilation = resource_result<compiled_shader>; ///< Validated object code and metadata.
     com_ptr<IDxcCompiler3> compiler;
-    check(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)),
-          "create pass shader compiler");
+    if (FAILED(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))))
+    {
+        return compilation::failure(resource_errc::backend_failed);
+    }
+
     const std::wstring wide_entry(shader.entry.begin(), shader.entry.end());
     const wchar_t* arguments[]{
         L"-E",  wide_entry.c_str(), L"-T", shader.pixel ? L"ps_6_0" : L"vs_6_0", L"-Ges", L"-WX",
         L"-Zpr"};
     DxcBuffer input{shader.source.data(), shader.source.size(), DXC_CP_UTF8};
     com_ptr<IDxcResult> result;
-    check(compiler->Compile(&input, arguments, static_cast<UINT32>(std::size(arguments)), nullptr,
-                            IID_PPV_ARGS(&result)),
-          "compile pass shader");
+    if (FAILED(compiler->Compile(&input, arguments, static_cast<UINT32>(std::size(arguments)),
+                                 nullptr, IID_PPV_ARGS(&result))))
+    {
+        return compilation::failure(resource_errc::backend_failed);
+    }
+
     HRESULT status = E_FAIL;
-    check(result->GetStatus(&status), "query pass shader status");
+    if (FAILED(result->GetStatus(&status)))
+    {
+        return compilation::failure(resource_errc::backend_failed);
+    }
+
     if (FAILED(status))
     {
-        com_ptr<IDxcBlobUtf8> errors;
-        check(result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr),
-              "read pass shader errors");
-        throw std::runtime_error(errors ? errors->GetStringPointer() : "shader compilation failed");
+        return compilation::failure(resource_errc::shader_compilation);
     }
 
     compiled_shader output;
-    reflect(*result.Get(), shader, output);
-    check(result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&output.code), nullptr),
-          "read pass shader object");
-    return output;
+    const auto reflected = reflect(*result.Get(), shader, output);
+    if (const auto* error = reflected.error_if())
+    {
+        return compilation::failure(*error);
+    }
+
+    if (FAILED(result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&output.code), nullptr)))
+    {
+        return compilation::failure(resource_errc::backend_failed);
+    }
+
+    return compilation::success(std::move(output));
 }
 
 /// @brief Verify size and sampling requirements for a declared pixel family.
-void validate_pixel_resources(const compiled_shader& shader, pixel_resource_policy policy)
+bool valid_pixel_resources(const compiled_shader& shader, pixel_resource_policy policy)
 {
     const bool sampled = policy == pixel_resource_policy::constants_and_texture;
-    if (policy != pixel_resource_policy::infer &&
-        (shader.pixel_parameter_bytes != (sampled ? 16U : 64U) || shader.textured != sampled))
+    return policy == pixel_resource_policy::infer ||
+           (shader.pixel_parameter_bytes == (sampled ? 16U : 64U) && shader.textured == sampled);
+}
+
+/// @brief Compile the pixel entry and export its portable float metadata.
+resource_result<std::vector<pixel_constant>>
+reflect_pixel_constants(const pipeline_description& description)
+{
+    using reflected = resource_result<std::vector<pixel_constant>>; ///< Checked pixel ABI.
+    auto shader =
+        compile_pass_shader({description.source, description.pixel_entry, true, true, true});
+    if (const auto* error = shader.error_if())
     {
-        throw std::invalid_argument("Pixel shader does not match the material bindings");
+        return reflected::failure(*error);
     }
+
+    if (!valid_pixel_resources(*shader.value_if(), description.pixel_resources))
+    {
+        return reflected::failure(resource_errc::invalid_shader_interface);
+    }
+
+    return reflected::success(std::move(shader.value_if()->constants));
 }
 } // namespace atlas::renderer::detail
-
-namespace atlas::renderer
-{
-/// @brief Compile the pixel entry and export its portable float metadata.
-std::vector<pixel_constant> reflect_pixel_constants(const pipeline_description& description)
-{
-    description.validate();
-    if (description.program != shader_program::custom || !description.pixel_parameters)
-    {
-        throw std::invalid_argument("Pixel constant reflection requires a custom shader with b1");
-    }
-
-    auto shader = detail::compile_pass_shader(
-        {description.source, description.pixel_entry, true, true, true});
-    detail::validate_pixel_resources(shader, description.pixel_resources);
-    return std::move(shader.constants);
-}
-} // namespace atlas::renderer

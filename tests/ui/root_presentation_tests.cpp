@@ -43,12 +43,11 @@ TEST_F(root_presentation_test, RejectsMismatchedSnapshotsAndNonrootQueries)
     const auto child = tree.create(root);
     const auto geometry = layout.update(tree, {0, 0, 20, 10});
     const auto source = tree.snapshot();
-    EXPECT_THROW((void)root_visual_bounds(source, geometry, child), std::invalid_argument);
+    EXPECT_FALSE(try_root_visual_bounds(source, geometry, child));
     element_tree other;
     (void)other.create();
-    EXPECT_THROW((void)root_visual_bounds(other.snapshot(), geometry, root), std::invalid_argument);
-    EXPECT_THROW((void)root_visual_contains(source, geometry, root,
-                                            {std::numeric_limits<float>::quiet_NaN(), 0}),
-                 std::invalid_argument);
+    EXPECT_FALSE(try_root_visual_bounds(other.snapshot(), geometry, root));
+    EXPECT_FALSE(
+        root_visual_contains(source, geometry, root, {std::numeric_limits<float>::quiet_NaN(), 0}));
 }
 } // namespace atlas::ui::tests

@@ -87,7 +87,7 @@ TEST_P(invalid_layout_style_test, rejects_without_mutation)
     engine.update(tree, {0, 0, 100, 50});
     tree.acknowledge(root);
     const auto revision = tree.snapshot().revision();
-    EXPECT_THROW(tree.set_layout(root, GetParam().value), std::invalid_argument);
+    EXPECT_EQ(tree.set_layout(root, GetParam().value).code, frame_errc::invalid_request);
     EXPECT_EQ(tree.layout(root), layout_style{});
     EXPECT_EQ(tree.snapshot().revision(), revision);
     EXPECT_TRUE(tree.computed(root));
@@ -147,12 +147,12 @@ TEST(layout_constraints, leaf_and_size_box_reject_extra_children)
     tree.set_panel(box, size_box_layout{});
     const auto first = tree.create(box);
     const auto other = tree.create();
-    EXPECT_THROW(tree.create(box), std::invalid_argument);
-    EXPECT_THROW(tree.reparent(other, box), std::invalid_argument);
+    EXPECT_EQ(tree.create(box), element_handle{});
+    EXPECT_EQ(tree.reparent(other, box).code, frame_errc::invalid_request);
     EXPECT_EQ(tree.parent(other), element_handle{});
-    EXPECT_THROW(tree.set_panel(box, leaf_layout{}), std::invalid_argument);
+    EXPECT_EQ(tree.set_panel(box, leaf_layout{}).code, frame_errc::invalid_request);
     tree.set_panel(other, leaf_layout{});
-    EXPECT_THROW(tree.create(other), std::invalid_argument);
+    EXPECT_EQ(tree.create(other), element_handle{});
     EXPECT_EQ(tree.first_child(box), first);
     EXPECT_EQ(tree.size(), 3U);
 }
@@ -163,10 +163,11 @@ TEST(layout_constraints, rejects_invalid_viewport_without_partial_changes)
     element_tree tree;
     const auto root = tree.create();
     const auto revision = tree.snapshot().revision();
-    EXPECT_THROW(tree.set_viewport({0, 0, -1, 10}), std::invalid_argument);
-    EXPECT_THROW(tree.set_viewport(
-                     {std::numeric_limits<float>::max(), 0, std::numeric_limits<float>::max(), 1}),
-                 std::invalid_argument);
+    EXPECT_EQ(tree.set_viewport({0, 0, -1, 10}).code, frame_errc::invalid_request);
+    EXPECT_EQ(tree.set_viewport(
+                      {std::numeric_limits<float>::max(), 0, std::numeric_limits<float>::max(), 1})
+                  .code,
+              frame_errc::invalid_request);
     EXPECT_EQ(tree.snapshot().revision(), revision);
     EXPECT_TRUE(tree.contains(root));
 }

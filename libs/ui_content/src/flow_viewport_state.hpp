@@ -27,26 +27,27 @@ class flow_viewport::impl
         float opacity = 1; ///< Inherited host opacity outside this independently authored tree.
     };
 
-    void arrange(ui::layout_rect bounds); ///< Parent-first host mapping and clipping.
-    void activate(layer& entry, std::uint64_t frame,
+    bool arrange(ui::layout_rect bounds); ///< Parent-first host mapping and clipping.
+    bool activate(layer& entry, std::uint64_t frame,
                   float seconds);                   ///< Track host visibility and lifecycle.
-    void begin(std::uint64_t frame, float seconds); ///< Open eligible frames and select focus.
+    bool begin(std::uint64_t frame, float seconds); ///< Open eligible frames and select focus.
     void accessibility_begin(const flow_frame_options& options); ///< Owner-phase native admission.
     /// @brief Keep one keyboard owner across the preview and independent editor chrome.
     void accessibility_route(const ui::input_event& event, const flow_frame_options& options);
     ///< One window-level keyboard owner, including independent editor chrome.
     void accessibility_capture(const flow_frame_options& options); ///< Active layer snapshots.
-    void finish(); ///< Close serial phases before immutable paint preparation.
+    bool finish(); ///< Close serial phases before immutable paint preparation.
     void route_pointer(const ui::input_event& event); ///< Front-to-back pointer admission.
     void route(const ui::input_event& event, std::uint32_t back_action); ///< Exactly one recipient.
     void deliver(std::size_t target,
                  const ui::input_event& event); ///< Clear hover in other layers.
     void focus(std::size_t selected); ///< Preserve one keyboard owner, including modeless layers.
-    flow_manager& flow;               ///< Owner-thread publication service.
-    ui::layout_engine& layout;        ///< Shared immutable layout preparation.
-    ui::paint_engine& paint;          ///< Shared deterministic paint preparation.
-    diagnostics::services sinks;      ///< Optional logging/profiling.
-    std::vector<layer> layers;        ///< Rebuilt after each publication.
+    bool routed = true;          ///< Keep the first rejected input until all opened sessions close.
+    flow_manager& flow;          ///< Owner-thread publication service.
+    ui::layout_engine& layout;   ///< Shared immutable layout preparation.
+    ui::paint_engine& paint;     ///< Shared deterministic paint preparation.
+    diagnostics::services sinks; ///< Optional logging/profiling.
+    std::vector<layer> layers;   ///< Rebuilt after each publication.
     std::set<std::uint64_t> input_sessions; ///< Bounded currently enabled view identities.
     std::string keyboard;       ///< Stable selected screen rather than a borrowed instance pointer.
     std::string front;          ///< New foreground presentations take initial keyboard ownership.

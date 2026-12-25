@@ -54,11 +54,4 @@ using generated_source = result<std::string, content_error>;       ///< Complete
 try_generate_factory_cpp(const mvvm::definition& source, std::string_view function_name,
                          content_limits limits = {},
                          const diagnostics::services& destinations = {});
-
-/// @brief Parse borrowed UTF-8 bytes supplied by the caller/streamer; never open a path.
-mvvm::definition parse_xml(std::string_view bytes, content_limits limits = {},
-                           const diagnostics::services& destinations = {});
-/// @brief Return canonical authored XML for the editor persistence boundary.
-std::string write_xml(const mvvm::definition& source, content_limits limits = {},
-                      const diagnostics::services& destinations = {});
 } // namespace atlas::mvvm_content

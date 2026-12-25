@@ -2,21 +2,22 @@
 #include "session_state.hpp"
 #include <array>
 #include <cmath>
-#include <stdexcept>
 
 namespace atlas::scripting::detail
 {
 namespace
 {
 /// @brief Bound all authored emissions before any optional destination admission.
-void consume(authored_diagnostics& output)
+bool consume(authored_diagnostics& output)
 {
+
     if (output.observations >= 64)
     {
-        throw std::overflow_error("script diagnostic observation budget exhausted");
+        return false;
     }
 
     ++output.observations;
+    return true;
 }
 
 /// @brief Borrow an exact Lua string held on the protected stack.
@@ -24,7 +25,7 @@ std::string_view text_at(lua_State* state, int index)
 {
     if (lua_type(state, index) != LUA_TSTRING)
     {
-        throw std::invalid_argument("script diagnostic expects a string");
+        return {};
     }
 
     std::size_t size = 0;
@@ -41,7 +42,7 @@ std::string_view key_at(lua_State* state, int index)
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") !=
             std::string_view::npos)
     {
-        throw std::invalid_argument("invalid script diagnostic key");
+        return {};
     }
 
     return key;
@@ -66,7 +67,7 @@ std::string origin(const authored_diagnostics& output, std::string_view source)
 }
 
 /// @brief An authored severity is independent of the injected logger's filtering policy.
-diagnostics::log_level severity(std::string_view name)
+std::optional<diagnostics::log_level> severity(std::string_view name)
 {
     constexpr std::array levels{std::string_view{"trace"}, std::string_view{"debug"},
                                 std::string_view{"info"},  std::string_view{"warning"},
@@ -79,34 +80,49 @@ diagnostics::log_level severity(std::string_view name)
         }
     }
 
-    throw std::invalid_argument("invalid script diagnostic severity");
+    return {};
 }
 
 /// @brief Log admission is observational and does not mutate the producer command batch.
-bool log(lua_State* state, authored_diagnostics& output, std::string_view source)
+std::optional<bool> log(lua_State* state, authored_diagnostics& output, std::string_view source,
+                        std::string_view& reason)
 {
     if (lua_gettop(state) != 3)
     {
-        throw std::invalid_argument("diagnostic.log expects severity, category and message");
+        reason = "diagnostic.log expects severity, category and message";
+        return {};
     }
 
     const auto level = severity(text_at(state, 1));
     const auto category = key_at(state, 2);
     const auto message = text_at(state, 3);
-    mvvm::validate_text(message, 2048);
+    if (!level || category.empty() || lua_type(state, 3) != LUA_TSTRING ||
+        !mvvm::validate_text(message, 2048))
+    {
+        reason = !level                              ? "invalid script diagnostic severity"
+                 : category.empty()                  ? "invalid diagnostic key"
+                 : lua_type(state, 3) != LUA_TSTRING ? "diagnostic expects a string"
+                                                     : "invalid message or exceeded byte limit";
+        return std::nullopt;
+    }
+
     if (!output.log)
     {
         return false;
     }
 
-    consume(output);
+    if (!consume(output))
+    {
+        return std::nullopt;
+    }
+
     auto attributed = "[" + origin(output, source) + "] ";
     attributed += message;
-    return output.log->write(level, "lua." + std::string{category}, attributed);
+    return output.log->write(*level, "lua." + std::string{category}, attributed);
 }
 
 /// @brief Copy at most eight raw dimensions; Lua metamethods never run during observation.
-diagnostics::metric_attributes dimensions(lua_State* state)
+std::optional<diagnostics::metric_attributes> dimensions(lua_State* state, std::string_view& reason)
 {
     diagnostics::metric_attributes result;
     if (lua_isnoneornil(state, 3))
@@ -119,12 +135,21 @@ diagnostics::metric_attributes dimensions(lua_State* state)
     {
         if (result.size() == 8)
         {
-            throw std::invalid_argument("script diagnostic dimension limit exceeded");
+            reason = "diagnostic dimension limit exceeded";
+            return {};
         }
 
         const auto key = key_at(state, -2);
         const auto value = text_at(state, -1);
-        mvvm::validate_text(value, 128);
+        if (key.empty() || lua_type(state, -1) != LUA_TSTRING || !mvvm::validate_text(value, 128))
+        {
+            reason = key.empty() ? "invalid diagnostic key"
+                     : lua_type(state, -1) != LUA_TSTRING
+                         ? "diagnostic expects a string"
+                         : "invalid dimension or exceeded byte limit";
+            return std::nullopt;
+        }
+
         result.emplace_back(key, value);
         lua_pop(state, 1);
     }
@@ -133,20 +158,23 @@ diagnostics::metric_attributes dimensions(lua_State* state)
 }
 
 /// @brief Observe a finite scalar through the registry's existing kind and cardinality rules.
-bool metric(lua_State* state, authored_diagnostics& output, diagnostics::metric_kind kind)
+std::optional<bool> metric(lua_State* state, authored_diagnostics& output,
+                           diagnostics::metric_kind kind, std::string_view& reason)
 {
     if (lua_gettop(state) < 2 || lua_gettop(state) > 3 || lua_type(state, 2) != LUA_TNUMBER ||
         (!lua_isnoneornil(state, 3) && lua_type(state, 3) != LUA_TTABLE))
     {
-        throw std::invalid_argument(
-            "diagnostic metric expects name, number and optional dimensions");
+        reason = "diagnostic metric expects name, number and optional dimensions";
+        return {};
     }
 
     const auto key = key_at(state, 1);
     const auto value = lua_tonumber(state, 2);
-    if (!std::isfinite(value) || (kind == diagnostics::metric_kind::counter && value < 0))
+    if (key.empty() || !std::isfinite(value) ||
+        (kind == diagnostics::metric_kind::counter && value < 0))
     {
-        throw std::invalid_argument("invalid script diagnostic metric value");
+        reason = key.empty() ? "invalid diagnostic key" : "invalid metric value";
+        return {};
     }
 
     if (!output.metrics)
@@ -154,12 +182,21 @@ bool metric(lua_State* state, authored_diagnostics& output, diagnostics::metric_
         return false;
     }
 
-    consume(output);
+    if (!consume(output))
+    {
+        return std::nullopt;
+    }
+
     const auto name = "lua." + std::string{key};
-    const auto attributes = dimensions(state);
+    const auto attributes = dimensions(state, reason);
+    if (!attributes)
+    {
+        return std::nullopt;
+    }
+
     return kind == diagnostics::metric_kind::counter
-               ? output.metrics->increment(name, value, attributes)
-               : output.metrics->set(name, value, attributes);
+               ? output.metrics->increment(name, value, *attributes)
+               : output.metrics->set(name, value, *attributes);
 }
 
 /// @brief Own all borrowed labels while Lua executes or unwinds the callback.
@@ -170,16 +207,16 @@ struct duration
     std::string origin;             ///< Owned source and invocation provenance.
     diagnostics::profiler::clock::time_point start =
         diagnostics::profiler::clock::now(); ///< Start after constructing all observation labels.
-    int exceptions = std::uncaught_exceptions(); ///< C++ Lua unwinding baseline.
+    bool failed = false;                     ///< Protected call status.
 
     ~duration()
     {
         diagnostics::event_context context;
-        context.result = std::uncaught_exceptions() > exceptions ? "failed" : "succeeded";
+        context.result = failed ? "failed" : "succeeded";
         context.origin = origin;
         (void)capture.duration(name, "lua.scope", start, diagnostics::profiler::clock::now(),
                                context);
-    } ///< Record exactly once on normal return or protected Lua/native unwinding.
+    } ///< Record once on success or protected failure.
 };
 
 /// @brief Preserve normal Lua result and error behavior under every capture policy.
@@ -187,9 +224,9 @@ int call_region(lua_vm& vm, std::string_view source)
 {
     auto* state = vm.state;
     const auto name = key_at(state, 1);
-    if (!lua_isfunction(state, 2))
+    if (name.empty() || !lua_isfunction(state, 2))
     {
-        throw std::invalid_argument("diagnostic.scope expects a Lua function");
+        return -1;
     }
 
     const auto arguments = lua_gettop(state) - 2;
@@ -198,14 +235,27 @@ int call_region(lua_vm& vm, std::string_view source)
     {
         if (output.profile && output.profile->enabled() && !vm.debugging())
         {
-            consume(output);
-            const duration observed{*output.profile, std::string{name}, origin(output, source)};
-            lua_call(state, arguments, LUA_MULTRET);
+            if (!consume(output))
+            {
+                return -1;
+            }
+
+            duration observed{*output.profile, std::string{name}, origin(output, source)};
+            observed.failed = lua_pcall(state, arguments, LUA_MULTRET, 0) != LUA_OK;
+            if (observed.failed)
+            {
+                return -1;
+            }
+
             return lua_gettop(state) - 1;
         }
     }
 
-    lua_call(state, arguments, LUA_MULTRET);
+    if (lua_pcall(state, arguments, LUA_MULTRET, 0) != LUA_OK)
+    {
+        return -1;
+    }
+
     return lua_gettop(state) - 1;
 }
 } // namespace
@@ -225,7 +275,7 @@ void lua_vm::install_diagnostics()
     lua_setglobal(state, "diagnostic");
 }
 
-/// @brief Preserve native failures and let Lua's own exception reach the protected trampoline.
+/// @brief Preserve the first rejected diagnostic observation across the protected call.
 int lua_vm::diagnostic_native(lua_State* state)
 {
     return invoke_callback(
@@ -242,7 +292,7 @@ int lua_vm::observe_diagnostic(int code)
 {
     if (!authored || operation_ != operation::call || loading || !authored->frame)
     {
-        throw std::logic_error("script diagnostics require an admitted handler");
+        return reject("diagnostics require an admitted handler");
     }
 
     if (code == 1)
@@ -250,11 +300,18 @@ int lua_vm::observe_diagnostic(int code)
         return call_region(*this, source_name_);
     }
 
-    const auto accepted = code == 0 ? log(state, *authored, source_name_)
+    std::string_view reason = "script diagnostic observation budget exhausted";
+    const auto accepted = code == 0 ? log(state, *authored, source_name_, reason)
                                     : metric(state, *authored,
                                              code == 2 ? diagnostics::metric_kind::counter
-                                                       : diagnostics::metric_kind::gauge);
-    lua_pushboolean(state, accepted);
+                                                       : diagnostics::metric_kind::gauge,
+                                             reason);
+    if (!accepted)
+    {
+        return reject(reason);
+    }
+
+    lua_pushboolean(state, *accepted);
     return 1;
 }
 } // namespace atlas::scripting::detail

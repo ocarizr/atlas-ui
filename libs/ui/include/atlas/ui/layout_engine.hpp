@@ -27,6 +27,7 @@ struct layout_statistics
     std::size_t arranged_nodes = 0;   ///< Nodes assigned rectangles.
     std::size_t cached_roots = 0;     ///< Roots reused without numeric layout work.
     std::size_t admitted_jobs = 0;    ///< Accepted jobs across both joined phases.
+    frame_status status{};            ///< First refused preparation or joined operation.
     bool failed = false;              ///< No partial result was returned.
     std::size_t subtree_ranges = 0;   ///< Disjoint measurement ranges in a single changed root.
     std::size_t subtree_nodes = 0;    ///< Nodes measured by those ranges before ancestor reduction.
@@ -49,9 +50,16 @@ class layout_engine
     layout_snapshot
     update(element_tree& tree, layout_rect viewport,
            const jobs::job_options& options = {}); ///< Capture, calculate and publish.
-    layout_statistics statistics() const;          ///< Owner-only, non-reentrant observations.
+
+    [[nodiscard]] frame_status initialization() const noexcept
+    {
+        return initialization_;
+    } ///< Construction status is independent of cache statistics.
+
+    layout_statistics statistics() const; ///< Owner-only, non-reentrant observations.
   private:
-    class impl;                  ///< Exact root cache, iterative kernels and injected phases.
-    std::unique_ptr<impl> impl_; ///< No hidden pool, native window or graphics resources.
+    frame_status initialization_{}; ///< Failed construction admits no calls.
+    class impl;                     ///< Exact root cache, iterative kernels and injected phases.
+    std::unique_ptr<impl> impl_;    ///< No hidden pool, native window or graphics resources.
 };
 } // namespace atlas::ui

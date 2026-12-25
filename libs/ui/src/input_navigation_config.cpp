@@ -6,8 +6,9 @@ namespace atlas::ui
 namespace
 {
 /// @brief No ID can ambiguously target two independent focus groups.
-void validate_actions(std::span<const detail::focus_scope> scopes, focus_navigation_actions global,
-                      std::optional<detail::focus_scope> replacement = {})
+frame_status validate_actions(std::span<const detail::focus_scope> scopes,
+                              focus_navigation_actions global,
+                              std::optional<detail::focus_scope> replacement = {})
 {
     const auto duplicate = [](auto ids, auto other)
     {
@@ -31,14 +32,14 @@ void validate_actions(std::span<const detail::focus_scope> scopes, focus_navigat
         {
             if (local[i] && local[i] == local[j])
             {
-                throw std::invalid_argument("duplicate focus navigation action");
+                return {frame_errc::invalid_request};
             }
         }
     }
 
     if (replacement && duplicate(local, detail::focus_actions(global)))
     {
-        throw std::invalid_argument("ambiguous global/group focus action");
+        return {frame_errc::invalid_request};
     }
 
     for (const auto& scope : scopes)
@@ -50,36 +51,51 @@ void validate_actions(std::span<const detail::focus_scope> scopes, focus_navigat
 
         if (duplicate(local, detail::focus_actions(scope.options.actions)))
         {
-            throw std::invalid_argument("ambiguous focus group action");
+            return {frame_errc::invalid_request};
         }
     }
+
+    return {};
 }
 } // namespace
 
 /// @brief Keyboard traversal is explicit opt-in; semantic actions remain device-independent.
-void input_session::configure_navigation(focus_navigation_actions actions, bool keyboard)
+frame_status input_session::configure_navigation(focus_navigation_actions actions, bool keyboard)
 {
-    impl_->idle();
+    if (const auto status = impl_ ? impl_->idle() : initialization_; !status)
+    {
+        return status;
+    }
+
     std::erase_if(impl_->focus_scopes,
                   [&](const auto& scope)
                   {
                       return !impl_->tree.contains(scope.target);
                   });
-    validate_actions(impl_->focus_scopes, actions);
+    if (const auto status = validate_actions(impl_->focus_scopes, actions); !status)
+    {
+        return status;
+    }
+
     impl_->focus_actions = actions;
     impl_->focus_keyboard = keyboard;
     impl_->focus_shift = false;
+    return {};
 }
 
 /// @brief Only non-default relationships allocate metadata, bounded by existing input admission.
-void input_session::configure_navigation(element_handle target,
-                                         const focus_navigation_options& options)
+frame_status input_session::configure_navigation(element_handle target,
+                                                 const focus_navigation_options& options)
 {
-    impl_->idle();
+    if (const auto status = impl_ ? impl_->idle() : initialization_; !status)
+    {
+        return status;
+    }
+
     const auto* binding = impl_->find(target);
     if (!binding || binding->retiring || binding->ended || !impl_->tree.contains(target))
     {
-        throw std::invalid_argument("focus navigation needs a live bound element");
+        return {frame_errc::invalid_request};
     }
 
     for (std::size_t i = 0; i < options.destinations.size(); ++i)
@@ -88,7 +104,7 @@ void input_session::configure_navigation(element_handle target,
         if ((options.blocked[i] && destination.generation) ||
             (destination.generation && !impl_->tree.contains(destination)))
         {
-            throw std::invalid_argument("invalid explicit focus navigation destination");
+            return {frame_errc::invalid_request};
         }
     }
 
@@ -109,30 +125,36 @@ void input_session::configure_navigation(element_handle target,
             impl_->focus_nodes.erase(found);
         }
 
-        return;
+        return {};
     }
 
     if (found != impl_->focus_nodes.end())
     {
         found->options = options;
-        return;
+        return {};
     }
 
     if (impl_->focus_nodes.size() >= impl_->limits.max_bindings)
     {
-        throw std::overflow_error("focus navigation metadata budget exhausted");
+        return {frame_errc::capacity_exceeded};
     }
 
     impl_->focus_nodes.push_back({target, options});
+    return {};
 }
 
 /// @brief Scope actions remember their group entry while focus moves into other content.
-void input_session::configure_navigation_scope(element_handle root, focus_navigation_scope options)
+frame_status input_session::configure_navigation_scope(element_handle root,
+                                                       focus_navigation_scope options)
 {
-    impl_->idle();
+    if (const auto status = impl_ ? impl_->idle() : initialization_; !status)
+    {
+        return status;
+    }
+
     if (!impl_->tree.contains(root))
     {
-        throw std::invalid_argument("focus scope needs a live root");
+        return {frame_errc::invalid_request};
     }
 
     std::erase_if(impl_->focus_scopes,
@@ -141,7 +163,12 @@ void input_session::configure_navigation_scope(element_handle root, focus_naviga
                       return !impl_->tree.contains(scope.target);
                   });
     detail::focus_scope candidate{root, options};
-    validate_actions(impl_->focus_scopes, impl_->focus_actions, candidate);
+    if (const auto status = validate_actions(impl_->focus_scopes, impl_->focus_actions, candidate);
+        !status)
+    {
+        return status;
+    }
+
     auto found = std::find_if(impl_->focus_scopes.begin(), impl_->focus_scopes.end(),
                               [&](const auto& scope)
                               {
@@ -150,26 +177,32 @@ void input_session::configure_navigation_scope(element_handle root, focus_naviga
     if (found != impl_->focus_scopes.end())
     {
         found->options = options;
-        return;
+        return {};
     }
 
     if (impl_->focus_scopes.size() >= impl_->limits.max_bindings)
     {
-        throw std::overflow_error("focus scope budget exhausted");
+        return {frame_errc::capacity_exceeded};
     }
 
     impl_->focus_scopes.push_back(candidate);
+    return {};
 }
 
 /// @brief Removing a group restores automatic traversal to the enclosing group/root.
-void input_session::reset_navigation_scope(element_handle root)
+frame_status input_session::reset_navigation_scope(element_handle root)
 {
-    impl_->idle();
+    if (const auto status = impl_ ? impl_->idle() : initialization_; !status)
+    {
+        return status;
+    }
+
     std::erase_if(impl_->focus_scopes,
                   [&](const auto& scope)
                   {
                       return scope.target == root;
                   });
+    return {};
 }
 
 /// @brief Copy author options without exposing live mutable metadata.

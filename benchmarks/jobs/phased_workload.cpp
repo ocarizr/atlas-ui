@@ -4,6 +4,7 @@
  */
 
 #include "phased_workload.hpp"
+#include <limits>
 
 #include <algorithm>
 #include <memory_resource>
@@ -58,12 +59,12 @@ std::uint64_t power(std::size_t exponent)
 
 /// @brief Visit one disjoint input span, recomputing dirty elements and counting all visited
 /// elements.
-void map_chunk(job_context&, std::span<work_item> items)
+job_result map_chunk(job_context&, std::span<work_item> items) noexcept
 {
     auto& state = *items.front().owner;
     if (state.phase.load() != 1)
     {
-        throw std::logic_error{"Map escaped its owning phase"};
+        return job_result::failure(job_failure{job_errc::callback_failed, 1});
     }
 
     std::size_t computed = 0;
@@ -71,7 +72,7 @@ void map_chunk(job_context&, std::span<work_item> items)
     {
         if (item.index == state.config.fail_index)
         {
-            throw std::runtime_error{"Injected map failure"};
+            return job_result::failure(job_failure{job_errc::callback_failed, 2});
         }
 
         if (item.dirty)
@@ -83,19 +84,22 @@ void map_chunk(job_context&, std::span<work_item> items)
 
     state.computed.fetch_add(computed);
     state.mapped.fetch_add(items.size());
+    return job_result::success();
 }
 
 /// @brief Advance the batch into its map phase and dispatch disjoint chunks; only dirty elements
 /// are transformed inside each chunk.
-void map_stage(job_context& context, std::shared_ptr<workload_state>& state)
+job_result map_stage(job_context& context, std::shared_ptr<workload_state>& state) noexcept
 {
     int initial = 0;
     if (!state->phase.compare_exchange_strong(initial, 1))
     {
-        throw std::logic_error{"A workload batch cannot be reopened"};
+        return job_result::failure(job_failure{job_errc::callback_failed, 3});
     }
 
-    context.parallel_for("map range", std::span{state->items}, state->config.grain, map_chunk);
+    return context
+        .try_parallel_for("map range", std::span{state->items}, state->config.grain, map_chunk)
+        .admission();
 }
 
 /// @brief Owned/borrowed state required by one scratch-backed range-fold stage.
@@ -108,15 +112,33 @@ struct fold_input
 };
 
 /// @brief Compute a scratch-backed partial hash for one deterministic range.
-void fold_chunk(job_context& context, fold_input& data)
+job_result fold_chunk(job_context& context, fold_input& data) noexcept
 {
     auto access =
-        context.access({read_access(data.items), write_access(std::span{data.output, 1})});
-    std::pmr::vector<std::uint64_t> temporary{&context.scratch()};
-    temporary.reserve(data.items.size());
-    for (const auto& item : data.items)
+        context.try_access({read_access(data.items), write_access(std::span{data.output, 1})});
+    if (const auto* error = access.error_if())
     {
-        temporary.push_back(item.output);
+        return job_result::failure(*error);
+    }
+
+    auto* scratch = context.try_scratch();
+    if (!scratch ||
+        data.items.size() > std::numeric_limits<std::size_t>::max() / sizeof(std::uint64_t))
+    {
+        return job_result::failure(job_failure{job_errc::storage_exhausted});
+    }
+
+    auto* values = static_cast<std::uint64_t*>(
+        scratch->try_allocate(data.items.size() * sizeof(std::uint64_t), alignof(std::uint64_t)));
+    if (!values)
+    {
+        return job_result::failure(job_failure{job_errc::storage_exhausted});
+    }
+
+    const std::span temporary{values, data.items.size()};
+    for (std::size_t index = 0; index < temporary.size(); ++index)
+    {
+        std::construct_at(&temporary[index], data.items[index].output);
     }
 
     std::uint64_t hash = 0;
@@ -127,14 +149,15 @@ void fold_chunk(job_context& context, fold_input& data)
 
     *data.output = {hash, temporary.size()};
     data.items.front().owner->folded.fetch_add(data.items.size());
+    return job_result::success();
 }
 
 /// @brief Schedule partial folding after mapping has completed.
-void fold_stage(job_context& context, std::shared_ptr<workload_state>& state)
+job_result fold_stage(job_context& context, std::shared_ptr<workload_state>& state) noexcept
 {
     if (state->mapped.load() != state->items.size())
     {
-        throw std::logic_error{"Fold started before map descendants completed"};
+        return job_result::failure(job_failure{job_errc::callback_failed, 4});
     }
 
     state->phase.store(2);
@@ -143,17 +166,27 @@ void fold_stage(job_context& context, std::shared_ptr<workload_state>& state)
     {
         const auto start = index * state->config.grain;
         const auto count = std::min(state->config.grain, items.size() - start);
-        context.spawn("fold [" + std::to_string(index) + "]",
-                      fold_input{items.subspan(start, count), &state->partials[index]}, fold_chunk);
+        auto admitted =
+            context
+                .try_spawn("fold [" + std::to_string(index) + "]",
+                           fold_input{items.subspan(start, count), &state->partials[index]},
+                           fold_chunk)
+                .admission();
+        if (!admitted.has_value())
+        {
+            return admitted;
+        }
     }
+
+    return job_result::success();
 }
 
 /// @brief Merge partial results in stable range order and publish the final checksum.
-void merge_stage(job_context&, std::shared_ptr<workload_state>& state)
+job_result merge_stage(job_context&, std::shared_ptr<workload_state>& state) noexcept
 {
     if (state->folded.load() != state->items.size())
     {
-        throw std::logic_error{"Merge started before fold descendants completed"};
+        return job_result::failure(job_failure{job_errc::callback_failed, 5});
     }
 
     for (const auto& partial : state->partials)
@@ -162,6 +195,7 @@ void merge_stage(job_context&, std::shared_ptr<workload_state>& state)
     }
 
     state->phase.store(3);
+    return job_result::success();
 }
 } // namespace
 
@@ -170,7 +204,7 @@ std::shared_ptr<workload_state> prepare_workload(workload_config config)
 {
     if (config.grain == 0 || config.rounds == 0)
     {
-        throw std::invalid_argument{"A workload needs positive grain and rounds"};
+        return {};
     }
 
     auto state = std::make_shared<workload_state>();
@@ -209,9 +243,30 @@ std::uint64_t sequential_reference(const workload_state& state)
 workload_run submit_workload(const job_dispatcher& jobs,
                              const std::shared_ptr<workload_state>& state)
 {
-    auto map = jobs.run(job_label{"map", "map"}, state, map_stage);
-    auto fold = jobs.after(map, job_label{"fold", "fold"}, state, fold_stage);
-    auto merge = jobs.after(fold, job_label{"merge", "merge"}, state, merge_stage);
+    if (!state)
+    {
+        return {};
+    }
+
+    auto map = jobs.try_run(job_label{"map", "map"}, state, map_stage);
+    if (!map.admission().has_value())
+    {
+        return {map, map, map};
+    }
+
+    auto fold = jobs.try_after(map, job_label{"fold", "fold"}, state, fold_stage);
+    if (!fold.admission().has_value())
+    {
+        (void)map.wait_result();
+        return {map, fold, fold};
+    }
+
+    auto merge = jobs.try_after(fold, job_label{"merge", "merge"}, state, merge_stage);
+    if (!merge.admission().has_value())
+    {
+        (void)fold.wait_result();
+    }
+
     return {std::move(map), std::move(fold), std::move(merge)};
 }
 } // namespace atlas::jobs::workloads

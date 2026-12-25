@@ -45,7 +45,7 @@ TEST(causal_trace_tests, exports_chain_fan_in_and_parent_join)
                                               {
                                               });
     const std::array prerequisites{first, second};
-    pool.dispatcher().fence("fan-in", prerequisites).wait();
+    ASSERT_TRUE(pool.dispatcher().fence("fan-in", prerequisites).wait_result().has_value());
     pool.shutdown();
     const auto report = pool.trace_report();
     const std::array captures{causal_capture{report, 17}};
@@ -69,8 +69,8 @@ TEST(causal_trace_tests, separates_runtimes_and_rejects_duplicate_snapshots)
     options.trace_capacity = 1;
     jobs::job_system first{options};
     jobs::job_system second{options};
-    first.dispatcher().fence("first", {}).wait();
-    second.dispatcher().fence("second", {}).wait();
+    ASSERT_TRUE(first.dispatcher().fence("first", {}).wait_result().has_value());
+    ASSERT_TRUE(second.dispatcher().fence("second", {}).wait_result().has_value());
     const auto one = first.trace_report();
     const auto two = second.trace_report();
     const std::array combined{causal_capture{one, 2}, causal_capture{two, 2}};
@@ -92,8 +92,8 @@ TEST(causal_trace_tests, exports_loss_and_pending_without_inventing_missing_endp
     jobs::job_system_options options;
     options.trace_capacity = 1;
     jobs::job_system pool{options};
-    pool.dispatcher().fence("admitted", {}).wait();
-    pool.dispatcher().fence("dropped", {}).wait();
+    ASSERT_TRUE(pool.dispatcher().fence("admitted", {}).wait_result().has_value());
+    ASSERT_TRUE(pool.dispatcher().fence("dropped", {}).wait_result().has_value());
     const auto report = pool.trace_report();
     std::ostringstream trace;
     const std::array captures{causal_capture{report, 0}};

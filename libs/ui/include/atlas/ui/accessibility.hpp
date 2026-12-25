@@ -40,5 +40,5 @@ struct accessibility_view
 
 /// @brief Owner-only localization resolution; never executed by native provider queries.
 using accessible_text = std::function<std::string(std::string_view)>;
-void validate_accessibility(const accessible_element& source); ///< Check metadata before binding.
+bool validate_accessibility(const accessible_element& source); ///< Check metadata before binding.
 } // namespace atlas::ui

@@ -72,9 +72,11 @@ TEST_F(paint_fixture, MismatchedStaleAndForeignGeometryAreRejected)
     auto style = tree.layout(node);
     style.intrinsic = {2, 3};
     tree.set_layout(node, style);
-    EXPECT_THROW(paint.calculate(tree.snapshot(), geometry), std::invalid_argument);
+    EXPECT_EQ(paint.calculate(tree.snapshot(), geometry).status().code,
+              frame_errc::invalid_request);
     element_tree foreign;
-    EXPECT_THROW(paint.calculate(foreign.snapshot(), geometry), std::invalid_argument);
+    EXPECT_EQ(paint.calculate(foreign.snapshot(), geometry).status().code,
+              frame_errc::invalid_request);
     EXPECT_TRUE(paint.statistics().failed);
 }
 
@@ -89,13 +91,13 @@ TEST_F(paint_fixture, PreCancelledCalculationPublishesNothingAndCanBeRetried)
     stop.request_stop();
     jobs::job_options options;
     options.cancellation = stop.get_token();
-    EXPECT_THROW(paint.calculate(source, geometry, options), jobs::job_cancelled);
+    EXPECT_EQ(paint.calculate(source, geometry, options).status().code, frame_errc::cancelled);
     EXPECT_TRUE(paint.statistics().failed);
     EXPECT_EQ(paint.calculate(source, geometry).quads().size(), 1);
 }
 
-/// @brief Verify every observed pmr allocation failure releases scratch and keeps prior packet.
-TEST_F(paint_fixture, EveryObservedPmrAllocationFailureReleasesScratchAndKeepsPriorPacket)
+/// @brief Verify every refused storage stage releases scratch and keeps prior packet.
+TEST_F(paint_fixture, EachRefusedPreparationStageReleasesScratchAndKeepsPriorPacket)
 {
     (void)rectangle();
     (void)capture();
@@ -106,16 +108,18 @@ TEST_F(paint_fixture, EveryObservedPmrAllocationFailureReleasesScratchAndKeepsPr
         paint_engine checked{workers.dispatcher(), {}, memory};
         const auto reference = checked.calculate(source, geometry);
         const auto live = memory->live_bytes;
-        const auto before = memory->calls;
+        detail::preparation_limit observed;
         {
             (void)checked.calculate(source, geometry);
         }
-        const auto allocations = memory->calls - before;
+        const auto allocations = observed.count();
+        ASSERT_GT(allocations, 0U);
         for (std::size_t i = 0; i < allocations; ++i)
         {
-            memory->remaining = i;
-            EXPECT_THROW(checked.calculate(source, geometry), std::bad_alloc);
-            memory->remaining = std::numeric_limits<std::size_t>::max();
+            detail::preparation_limit limited{i};
+            EXPECT_EQ(checked.calculate(source, geometry).status().code,
+                      frame_errc::storage_exhausted);
+            limited.reset();
             EXPECT_EQ(memory->live_bytes, live);
             ASSERT_EQ(reference.quads().size(), 1);
         }
@@ -139,12 +143,21 @@ TEST_F(paint_fixture, capacity_failure_preserves_prior_output_and_releases_jobs)
     options.max_admission_records = 3;
     jobs::job_system bounded{options};
     paint_engine parallel{bounded.dispatcher(), {65536, 1, 8, paint_execution::chunks}};
-    EXPECT_THROW(parallel.calculate(source, geometry), jobs::job_capacity_exceeded);
+    EXPECT_EQ(parallel.calculate(source, geometry).status().code, frame_errc::capacity_exceeded);
     EXPECT_TRUE(parallel.statistics().failed);
     EXPECT_EQ(reference.quads().size(), 8U);
     bounded.wait_idle();
     EXPECT_EQ(bounded.statistics().admission_records, 0U);
     paint_engine retry{bounded.dispatcher()};
     EXPECT_TRUE(std::ranges::equal(reference.quads(), retry.calculate(source, geometry).quads()));
+}
+
+/// @brief Invalid limits do not allocate or admit paint work.
+TEST_F(paint_fixture, RejectsInvalidPolicyBeforePreparation)
+{
+    paint_engine rejected{workers.dispatcher(), {.max_nodes = 0}};
+    EXPECT_EQ(rejected.initialization().code, frame_errc::invalid_request);
+    EXPECT_EQ(rejected.calculate({}, {}).status().code, frame_errc::invalid_request);
+    EXPECT_TRUE(rejected.statistics().failed);
 }
 } // namespace atlas::ui::tests

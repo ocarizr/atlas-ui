@@ -5,13 +5,14 @@
 namespace atlas::ui_mvvm
 {
 /// @brief Reuse the single checked scalar conversion path for compiled entry-local bindings.
-ui::property_value convert_property(const mvvm::value& value, ui::property property)
+std::optional<ui::property_value> convert_property(const mvvm::value& value, ui::property property)
 {
     return to_ui(value, property);
 }
 
 /// @brief Entry-local model reverse writes obey ordinary binding type/domain rules.
-mvvm::value convert_value(ui::property_value value, mvvm::value_type type, ui::property property)
+std::optional<mvvm::value> convert_value(ui::property_value value, mvvm::value_type type,
+                                         ui::property property)
 {
     return to_model(std::move(value), type, property);
 }
@@ -24,33 +25,48 @@ item_binding::item_binding(const mvvm::schema& schema, mvvm::collection_handle c
 {
     if (mode_ > binding_mode::two_way || schema.item_type(field_) != mvvm::type_of(absent_))
     {
-        throw std::invalid_argument("invalid item binding mode or absent type");
+        return;
     }
 
-    (void)to_ui(absent_, property_);
+    valid_ = to_ui(absent_, property_).has_value();
 }
 
 /// @brief Snapshot reads validate the complete item generation, never just its application key.
-ui::property_value item_binding::read(const mvvm::collection_view& source,
-                                      std::optional<mvvm::item_handle> item) const
+std::optional<ui::property_value> item_binding::read(const mvvm::collection_view& source,
+                                                     std::optional<mvvm::item_handle> item) const
 {
-    return to_ui(item ? source.read(*item, field_) : absent_, property_);
+    if (!valid_)
+    {
+        return std::nullopt;
+    }
+
+    const auto* data = item ? source.read(*item, field_) : &absent_;
+    return data ? to_ui(*data, property_) : std::nullopt;
 }
 
 /// @brief Reject retired, absent and foreign records before admitting any model side effect.
-void item_binding::write_back(mvvm::view_model& model, mvvm::item_handle item,
+bool item_binding::write_back(mvvm::view_model& model, mvvm::item_handle item,
                               ui::property_value value) const
 {
-    if (mode_ != binding_mode::two_way)
+    if (!valid_ || mode_ != binding_mode::two_way)
     {
-        throw std::invalid_argument("item binding is not two-way");
+        return false;
     }
 
     const auto source = model.capture(field_.collection);
-    (void)source.read(item, field_);
-    const std::array edits{mvvm::collection_edit::set(
-        item, field_,
-        to_model(std::move(value), model.description().item_type(field_), property_))};
-    model.submit(field_.collection, edits);
+    const auto type = model.description().item_type(field_);
+    if (!type || !source.read(item, field_))
+    {
+        return false;
+    }
+
+    auto converted = to_model(std::move(value), *type, property_);
+    if (!converted)
+    {
+        return false;
+    }
+
+    const std::array edits{mvvm::collection_edit::set(item, field_, std::move(*converted))};
+    return model.submit(field_.collection, edits);
 }
 } // namespace atlas::ui_mvvm

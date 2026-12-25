@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_scripting_tests session_tests.cpp failure_tests.cpp observer_tests.cpp boundary_tests.cpp resource_tests.cpp diagnostics_tests.cpp)
 target_sources(atlas_scripting_tests PRIVATE domain_tests.cpp domain_observer_tests.cpp domain_catalog_tests.cpp)
 target_sources(atlas_scripting_tests PRIVATE domain_context_tests.cpp)
@@ -44,7 +45,7 @@ if(NOT ATLAS_SHIPPING_BUILD)
     add_executable(atlas_scripting_debug_tests debugger_tests.cpp debugger_lifecycle_tests.cpp debugger_domain_tests.cpp)
     target_link_libraries(atlas_scripting_debug_tests PRIVATE ${atlas_debug_library} GTest::gtest_main)
     target_compile_definitions(atlas_scripting_debug_tests PRIVATE ATLAS_LUAPANDA_FIXTURE="${PROJECT_SOURCE_DIR}/.tools/lua_dev/luapanda/LuaPanda.lua")
-    atlas_configure_test(atlas_scripting_debug_tests)
+    atlas_configure_test(atlas_scripting_debug_tests NO_EXCEPTIONS)
     gtest_discover_tests(atlas_scripting_debug_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
         PROPERTIES LABELS scripting TIMEOUT 30)
 endif()

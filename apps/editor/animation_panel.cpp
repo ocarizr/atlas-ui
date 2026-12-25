@@ -70,10 +70,21 @@ void animation_panel::pose(document_session& session, document_view& owner, clip
         return;
     }
 
-    session.seek_animation_preview(owner.clip, view.time);
+    if (!session.seek_animation_preview(owner.clip, view.time))
+    {
+        error_ = "Animation preview unavailable";
+        view.posed = view.playing = false;
+        return;
+    }
+
     if (replaced && view.backwards)
     {
-        session.reverse_animation_preview();
+        if (!session.reverse_animation_preview())
+        {
+            error_ = "Animation preview unavailable";
+            view.posed = view.playing = false;
+            return;
+        }
     }
 
     owner.preview_owner = root;
@@ -82,17 +93,23 @@ void animation_panel::pose(document_session& session, document_view& owner, clip
 }
 
 /// @brief Publish the selected clip edit through document history.
-void animation_panel::edit(document_session& session,
+bool animation_panel::edit(document_session& session,
                            const std::function<void(authored_animation&)>& change)
 {
     auto& owner = state(session);
-    session.edit_animations(
-        [&](auto& clips)
-        {
-            auto& clip = *std::ranges::find(clips, owner.clip, &authored_animation::id);
-            change(clip);
-        });
+    if (!session.edit_animations(
+            [&](auto& clips)
+            {
+                auto& clip = *std::ranges::find(clips, owner.clip, &authored_animation::id);
+                change(clip);
+            }))
+    {
+        error_ = "Invalid animation edit";
+        return false;
+    }
+
     owner.views.at(owner.clip).playing = false;
+    return true;
 }
 
 /// @brief Play the already posed clip only while its owner is visible in the Designer.
@@ -118,48 +135,53 @@ bool animation_panel::tick(document_session& session, bool visible)
     auto& view = owner.views[clip->id];
     const auto root = session.preview_element(session.document().elements.front().id);
     const bool replaced = view.posed && root != owner.preview_owner;
-    try
+    if (replaced)
     {
-        if (replaced)
-        {
-            pose(session, owner, view);
-        }
+        pose(session, owner, view);
+    }
 
-        if (!view.playing || previous == decltype(tick_){} || now == previous)
-        {
-            return replaced;
-        }
+    if (!view.playing || previous == decltype(tick_){} || now == previous)
+    {
+        return replaced;
+    }
 
-        const auto distance = view.backwards ? view.time : clip->clip.duration - view.time;
-        if (distance == animation_time{})
+    const auto distance = view.backwards ? view.time : clip->clip.duration - view.time;
+    if (distance == animation_time{})
+    {
+        if (!session.reverse_animation_preview())
         {
-            session.reverse_animation_preview();
-            view.backwards = !view.backwards;
+            error_ = "Animation preview unavailable";
+            view.posed = view.playing = false;
             return true;
         }
 
-        const auto delta =
-            std::min(std::chrono::duration_cast<animation_time>(now - previous), distance);
-        const auto events = session.advance_animation_preview(delta);
-        for (const auto& event : events)
-        {
-            if (view.audition && event.kind == animation_event_kind::marker)
-            {
-                view.last_event = event.name;
-            }
-        }
-
-        view.time += view.backwards ? -delta : delta;
-        if (delta == distance)
-        {
-            view.backwards = !view.backwards;
-            view.playing = view.bounce;
-        }
+        view.backwards = !view.backwards;
+        return true;
     }
-    catch (const std::logic_error& e)
+
+    const auto delta =
+        std::min(std::chrono::duration_cast<animation_time>(now - previous), distance);
+    const auto events = session.advance_animation_preview(delta);
+    if (!events)
     {
         view.posed = view.playing = false;
-        error_ = e.what();
+        error_ = "Animation preview failed";
+        return true;
+    }
+
+    for (const auto& event : *events)
+    {
+        if (view.audition && event.kind == animation_event_kind::marker)
+        {
+            view.last_event = event.name;
+        }
+    }
+
+    view.time += view.backwards ? -delta : delta;
+    if (delta == distance)
+    {
+        view.backwards = !view.backwards;
+        view.playing = view.bounce;
     }
 
     return true;
@@ -179,7 +201,12 @@ bool animation_panel::execute_clip_list(std::string_view action, document_sessio
         }
 
         owner.views[owner.clip].playing = false;
-        session.clear_animation_preview();
+        if (!session.clear_animation_preview())
+        {
+            error_ = "Unable to restore animation preview";
+            return true;
+        }
+
         owner.preview_clip.clear();
         owner.clip = selected->id;
         auto& view = owner.views[owner.clip];
@@ -218,11 +245,16 @@ bool animation_panel::execute_clip_list(std::string_view action, document_sessio
             }
         }
 
-        session.edit_animations(
-            [&](auto& clips)
-            {
-                clips.push_back(clip);
-            });
+        if (!session.edit_animations(
+                [&](auto& clips)
+                {
+                    clips.push_back(clip);
+                }))
+        {
+            error_ = "Invalid animation clip";
+            return true;
+        }
+
         owner.clip = clip.id;
         owner.views.erase(owner.clip);
         owner.clip_scroll = session.document().animations.size() - 1;
@@ -268,16 +300,7 @@ void animation_panel::execute(std::string_view action, document_session& session
     }
     else if (action == "delete")
     {
-        session.edit_animations(
-            [&](auto& clips)
-            {
-                std::erase_if(clips,
-                              [&](const auto& item)
-                              {
-                                  return item.id == owner.clip;
-                              });
-            });
-        owner.clip.clear();
+        erase_clip(session, owner);
     }
     else if (action == "play")
     {
@@ -288,7 +311,12 @@ void animation_panel::execute(std::string_view action, document_session& session
     }
     else if (action == "stop")
     {
-        session.clear_animation_preview();
+        if (!session.clear_animation_preview())
+        {
+            error_ = "Unable to restore animation preview";
+            return;
+        }
+
         owner.preview_clip.clear();
         view.time = {};
         view.playing = view.posed = view.backwards = false;
@@ -298,7 +326,13 @@ void animation_panel::execute(std::string_view action, document_session& session
         pose(session, owner, view);
         if (view.posed)
         {
-            session.reverse_animation_preview();
+            if (!session.reverse_animation_preview())
+            {
+                error_ = "Animation preview unavailable";
+                view.posed = view.playing = false;
+                return;
+            }
+
             view.backwards = !view.backwards;
         }
     }
@@ -332,4 +366,23 @@ void animation_panel::execute(std::string_view action, document_session& session
     }
 }
 
+/// @brief Retain the selected clip when its removal would invalidate references.
+void animation_panel::erase_clip(document_session& session, document_view& owner)
+{
+    if (!session.edit_animations(
+            [&](auto& clips)
+            {
+                std::erase_if(clips,
+                              [&](const auto& item)
+                              {
+                                  return item.id == owner.clip;
+                              });
+            }))
+    {
+        error_ = "Could not remove clip";
+        return;
+    }
+
+    owner.clip.clear();
+}
 } // namespace atlas::editor

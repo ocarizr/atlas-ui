@@ -47,12 +47,13 @@ TEST(bootstrap_storage, worker_cannot_read_or_truncate)
     files.write();
     diagnostics::profiler profile;
     jobs::job_system pool{1};
-    pool.wait(pool.submit(
+    const auto work = pool.submit(
         [&]
         {
             expect_error(read_bootstrap(files.path(), 4), storage_errc::wrong_thread);
             expect_error(export_profile(files.path(), profile), storage_errc::wrong_thread);
-        }));
+        });
+    ASSERT_TRUE(pool.wait_result(work).has_value());
     const auto bytes = read_bootstrap(files.path(), 4);
     ASSERT_TRUE(bytes.has_value());
     EXPECT_EQ(*bytes.value_if(), "ABCD");
@@ -64,17 +65,23 @@ TEST(bootstrap_storage, registered_reads_preflight_before_admission_and_charge_r
     jobs::job_system pool{1};
     const auto source = std::make_shared<const asset_bytes>(asset_bytes{1, 2, 3});
     asset_streamer storage{pool, {{"input", memory_asset{source}}}};
-    const auto job = pool.submit(
-        [&storage]
-        {
-            (void)read_for_setup(storage, {"input", 1, 2});
-        });
-    const auto rejected = pool.wait_result(job);
-    ASSERT_TRUE(rejected.error_if());
-    EXPECT_EQ(rejected.error_if()->code, jobs::job_errc::legacy_exception);
+    const auto job =
+        pool.dispatcher().try_run("setup", &storage,
+                                  [](jobs::job_context&, asset_streamer* target)
+                                  {
+                                      const auto result = read_for_setup(*target, {"input", 1, 2});
+                                      ASSERT_NE(result.error_if(), nullptr);
+                                      EXPECT_EQ(*result.error_if(), read_errc::wrong_thread);
+                                  });
+    EXPECT_TRUE(job.wait_result().has_value());
     EXPECT_EQ(storage.statistics().peak_resident_bytes, 0U);
     EXPECT_EQ(storage.statistics().completed, 0U);
-    auto bytes = read_for_setup(storage, {"input", 1, 2});
+    auto missing = read_for_setup(storage, {"missing", 0, 1});
+    ASSERT_NE(missing.error_if(), nullptr);
+    EXPECT_EQ(*missing.error_if(), read_errc::not_found);
+    auto loaded = read_for_setup(storage, {"input", 1, 2});
+    ASSERT_TRUE(loaded.has_value());
+    auto bytes = std::move(*loaded.value_if());
     EXPECT_EQ(*bytes, (asset_bytes{2, 3}));
     EXPECT_EQ(storage.statistics().resident_bytes, 2U);
     bytes.reset();

@@ -35,10 +35,13 @@ enum class storage_errc : std::uint8_t
 [[nodiscard]] result<std::string, storage_errc> read_bootstrap(const std::filesystem::path& path,
                                                                std::size_t limit);
 
+using setup_read = result<std::shared_ptr<const asset_bytes>,
+                          read_errc>; ///< Complete charged bytes or a typed failure.
+
 /// @brief Join a registered read during setup, before any consumer can borrow a worker stack.
-/// @details Retain the charged bytes on success. Propagate legacy errors on the coordinator.
-[[nodiscard]] std::shared_ptr<const asset_bytes> read_for_setup(asset_streamer& storage,
-                                                                read_request request);
+/// @details Retain the charged bytes on success. Report admission, acquisition and delivery
+/// failures.
+[[nodiscard]] setup_read read_for_setup(asset_streamer& storage, read_request request);
 
 /// @brief Export one drained capture. Cancellation is honored until the destination is opened.
 /// @details Success includes closing the stream. No durable flush or rotation is implied.

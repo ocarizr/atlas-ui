@@ -16,24 +16,35 @@ bool causal_study(std::ostream& output)
         options.worker_count = 2;
         options.trace_capacity = 8;
         jobs::job_system pool{options};
-        const auto root = pool.dispatcher().run("root \"quoted\"",
-                                                [](jobs::job_context& context)
-                                                {
-                                                    context.spawn("child",
-                                                                  [](jobs::job_context&)
-                                                                  {
-                                                                  });
-                                                });
-        const auto other = pool.dispatcher().fence("other", {});
+        if (!pool.initialization().has_value())
+        {
+            return false;
+        }
+
+        const auto root = pool.dispatcher().try_run("root \"quoted\"",
+                                                    [](jobs::job_context& context) noexcept
+                                                    {
+                                                        return context
+                                                            .try_spawn("child",
+                                                                       [](jobs::job_context&)
+                                                                       {
+                                                                       })
+                                                            .admission();
+                                                    });
+        const auto other = pool.dispatcher().try_fence("other", {});
         const std::array inputs{root, other};
-        const auto joined = pool.dispatcher().fence("fan-in", inputs);
-        pool.dispatcher()
-            .after(joined, "tail \xc3\xa9",
-                   [](jobs::job_context&)
-                   {
-                   })
-            .wait();
-        pool.shutdown();
+        const auto joined = pool.dispatcher().try_fence("fan-in", inputs);
+        const auto tail = pool.dispatcher()
+                              .try_after(joined, "tail \xc3\xa9",
+                                         [](jobs::job_context&)
+                                         {
+                                         })
+                              .wait_result();
+        if (!pool.try_shutdown().has_value() || !tail.has_value())
+        {
+            return false;
+        }
+
         report = pool.trace_report();
     }
 

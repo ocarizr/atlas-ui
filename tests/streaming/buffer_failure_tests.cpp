@@ -11,24 +11,18 @@
 namespace atlas::streaming::tests
 {
 /// @brief Deterministically failing payload resource; no ambient low-memory assumptions.
-class rejecting_resource final : public std::pmr::memory_resource
+class rejecting_resource final
 {
-  private:
+  public:
     /// @brief Reject allocation with the same failure a real allocator would report.
-    void* do_allocate(std::size_t, std::size_t) override
+    void* try_acquire(std::size_t, std::size_t) noexcept
     {
-        throw std::bad_alloc{};
+        return nullptr;
     }
 
     /// @brief No storage can be returned because allocation always fails.
-    void do_deallocate(void*, std::size_t, std::size_t) override
+    void release(void*, std::size_t, std::size_t) noexcept
     {
-    }
-
-    /// @brief Compare by resource identity.
-    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
-    {
-        return this == &other;
     }
 };
 
@@ -92,23 +86,23 @@ TEST(buffer_failure_tests, producers_share_one_atomic_byte_budget)
                 [&, index]
                 {
                     ready.arrive_and_wait();
-                    try
+                    auto ticket =
+                        streamer.read({"data", 0, 4},
+                                      [&, index](const read_result& result)
+                                      {
+                                          held[index] =
+                                              std::get<std::shared_ptr<const asset_bytes>>(result);
+                                      });
+                    const auto outcome = ticket.get();
+                    if (outcome.delivered())
                     {
-                        streamer
-                            .read({"data", 0, 4},
-                                  [&, index](const read_result& result)
-                                  {
-                                      held[index] =
-                                          std::get<std::shared_ptr<const asset_bytes>>(result);
-                                  })
-                            .get();
                         ++accepted;
                     }
-                    catch (const std::overflow_error&)
+                    else if (outcome.refusal == admission_errc::resident_limit)
                     {
                         ++rejected;
                     }
-                    catch (...)
+                    else
                     {
                         ++unexpected;
                     }

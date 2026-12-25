@@ -20,24 +20,22 @@ auto jobs = runtime.dispatcher().with_options({
 });
 auto work = jobs.parallel_for(
     "transform", std::span{values}, 128,
-    [](atlas::jobs::job_context& context, std::span<int>& range)
+    [](atlas::jobs::job_context& context, std::span<int>& range) noexcept
     {
         for (auto& value : range)
         {
-            context.throw_if_cancelled();
+            if (context.stop_requested()) { return context.cancellation(); }
             value *= 2;
         }
+        return atlas::jobs::job_result::success();
     });
 
 // Any owner of this standard C++ stop_source can request the batch to stop.
 stop.request_stop();
-try
+const auto outcome = work.wait_result();
+if (const auto* failure = outcome.error_if())
 {
-    work.wait();
-}
-catch (const atlas::jobs::job_error&)
-{
-    // Inspect work.exception(): cancellation is job_cancelled; other errors remain errors.
+    // Compare failure->code to atlas::jobs::job_errc::cancelled.
 }
 runtime.shutdown();
 ```
@@ -142,15 +140,15 @@ also does not implicitly share a cancellation token.
 - If the token is requested when a worker selects an otherwise runnable task, its
   callback is suppressed and its status becomes `cancelled` after cleanup.
 - A running callback checks `context.stop_requested()` or calls
-  `context.throw_if_cancelled()`. Throwing `job_cancelled` records cancellation;
+  `context.cancellation()`. Returning this failure records cancellation.
   returning normally commits callback success even if a request raced with completion.
   A parent still joins and aggregates its children's outcomes.
-  A callback can also explicitly throw `job_cancelled` when its own work is obsolete.
+  A callback can also explicitly report `job_errc::cancelled` when its own work is obsolete.
 - Built-in range admission checks cancellation between chunk submissions; chunks
   inherit the token and are checked again at dispatch. Application callbacks choose
   checkpoints inside a chunk.
 - Existing children always join before parent input/scratch release and completion,
-  including cancellation and failure. Throwing `job_cancelled` propagates a completion
+  including cancellation and failure. Returning `job_errc::cancelled` propagates a completion
   outcome; it does not request the shared token or cancel unrelated siblings.
   Cancellation is not rollback: writes and
   external side effects already performed remain visible.
@@ -163,9 +161,7 @@ also does not implicitly share a cancellation token.
   A real parent callback failure outranks inherited failures. Sanitizer ownership
   violations are real failures even if the callback cancelled.
 - `wait_result()` returns the selected [typed outcome](../libs/jobs/README.md#explicit-outcomes).
-  `wait()` preserves the existing `job_error` wrapper and source name.
-  Legacy cancellation retains the original `job_cancelled` exception. An explicit
-  cancellation has a numeric cause and no exception. Completed
+  `failure_name()` preserves the selected source name. Completed
   handles remain observable after pool destruction; late requests never rewrite
   terminal outcomes. No recovery callback is implicitly run after a failed or
   cancelled prerequisite.

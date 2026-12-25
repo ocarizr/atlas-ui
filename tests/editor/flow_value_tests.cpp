@@ -36,11 +36,11 @@ INSTANTIATE_TEST_SUITE_P(numbers, flow_value_test,
 /// @brief Stepping never wraps integral boundaries or coerces unrelated text and booleans.
 TEST(flow_value, RejectsOverflowAndInvalidScalarText)
 {
-    EXPECT_THROW((void)step_flow_number("9223372036854775807", 1), std::invalid_argument);
-    EXPECT_THROW((void)step_flow_number("-9223372036854775808", -1), std::invalid_argument);
-    EXPECT_THROW((void)parse_flow_value(mvvm::value{false}, "yes"), std::invalid_argument);
-    EXPECT_THROW((void)parse_flow_value(mvvm::value{0.0}, "nan"), std::invalid_argument);
-    EXPECT_THROW((void)parse_flow_value(mvvm::value{std::int64_t{}}, "1.5"), std::invalid_argument);
+    EXPECT_TRUE(step_flow_number("9223372036854775807", 1).empty());
+    EXPECT_TRUE(step_flow_number("-9223372036854775808", -1).empty());
+    EXPECT_FALSE(parse_flow_value(mvvm::value{false}, "yes"));
+    EXPECT_FALSE(parse_flow_value(mvvm::value{0.0}, "nan"));
+    EXPECT_FALSE(parse_flow_value(mvvm::value{std::int64_t{}}, "1.5"));
     EXPECT_EQ(step_flow_number("0", -1), "-1");
 }
 } // namespace atlas::editor::tests

@@ -54,12 +54,14 @@ class binding_session
     /// @brief Compile a data-authored field/property binding once.
     binding_handle bind(ui::element_handle target, const binding_definition& definition);
     ///< Validate type/defaults and compile the name once; duplicate target properties are errors.
-    void unbind(binding_handle token); ///< Idempotent token retirement on the owner.
+    bool unbind(binding_handle token); ///< Idempotent token retirement on the owner.
     /// @brief Defer dirty writes together on capacity pressure. Conversion and owner errors still
     /// propagate.
     [[nodiscard]] ui::command_capacity try_publish();
-    void publish(); ///< Preflight dirty live targets, then enqueue commands in an open UI frame.
-    void write_back(binding_handle token, ui::property_value value); ///< Explicit reverse demand.
+    bool publish(); ///< Preflight dirty live targets, then enqueue commands in an open UI frame.
+    bool write_back(binding_handle token, ui::property_value value); ///< Explicit reverse demand.
+    [[nodiscard]] bool valid() const noexcept; ///< Configuration and resolved sources accepted.
+
   private:
     class impl;                  ///< Weak observers prevent a model/adapter ownership cycle.
     std::unique_ptr<impl> impl_; ///< Retains model and shared PMR, borrows tree.

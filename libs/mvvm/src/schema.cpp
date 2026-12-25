@@ -6,33 +6,10 @@ namespace atlas::mvvm
 {
 namespace
 {
-/// @brief Preserve name and protocol diagnostics for the existing runtime.
-void reject_signature(schema_errc code)
-{
-    if (code == schema_errc::duplicate_name)
-    {
-        throw std::invalid_argument("duplicate MVVM name");
-    }
-
-    if (code == schema_errc::signal_limit)
-    {
-        throw std::overflow_error("MVVM signal limit exhausted");
-    }
-
-    if (code == schema_errc::parameter_limit)
-    {
-        throw std::overflow_error("MVVM parameter limit exhausted");
-    }
-
-    if (code == schema_errc::parameter_type)
-    {
-        throw std::invalid_argument("invalid MVVM parameter type");
-    }
-}
-
 /// @brief Binary search is used only while resolving authoring names to runtime slots.
-std::uint32_t lookup(const std::vector<std::pair<std::string, std::uint32_t>>& index,
-                     std::string_view name)
+std::optional<std::uint32_t>
+find_slot(const std::vector<std::pair<std::string, std::uint32_t>>& index,
+          std::string_view name) noexcept
 {
     const auto it = std::lower_bound(index.begin(), index.end(), name,
                                      [](const auto& item, auto key)
@@ -41,11 +18,12 @@ std::uint32_t lookup(const std::vector<std::pair<std::string, std::uint32_t>>& i
                                      });
     if (it == index.end() || it->first != name)
     {
-        throw std::invalid_argument("unknown MVVM name: " + std::string{name});
+        return std::nullopt;
     }
 
     return it->second;
 }
+
 } // namespace
 
 /// @brief A schema copy shares immutable metadata and process-local slot identity.
@@ -53,7 +31,7 @@ schema::schema(std::shared_ptr<const detail::schema_data> data) : data_(std::mov
 {
 }
 
-/// @brief Retain runtime callers' exception categories during checked API migration.
+/// @brief Literal factories retain a non-publishable identity if their definition is invalid.
 schema compile(const definition& source, schema_limits limits,
                const diagnostics::services& destinations)
 {
@@ -63,102 +41,108 @@ schema compile(const definition& source, schema_limits limits,
         return *value;
     }
 
-    compiled.error_if()->raise();
+    return schema{std::make_shared<const detail::schema_data>()};
 }
 
-/// @brief Existing runtime and authored XML callers share semantic diagnostics.
-[[noreturn]] void schema_error::raise() const
-{
-    reject_signature(code);
-    if (code == schema_errc::limits)
-    {
-        throw std::invalid_argument("invalid MVVM schema limits");
-    }
-
-    if (code == schema_errc::field_limit)
-    {
-        throw std::overflow_error("MVVM field limit exhausted");
-    }
-
-    if (code == schema_errc::collection_limit)
-    {
-        throw std::overflow_error("MVVM collection limit exhausted");
-    }
-
-    if (code == schema_errc::item_field_limit)
-    {
-        throw std::overflow_error("MVVM item field limit exhausted");
-    }
-
-    if (code == schema_errc::item_limit || code == schema_errc::item_shape ||
-        code == schema_errc::item_type || code == schema_errc::duplicate_key)
-    {
-        detail::reject_collection(code);
-    }
-
-    detail::reject_value(code);
-}
-
-/// @brief Resolve collection names only at setup.
+/// @brief Resolve a collection or return the reserved invalid identity.
 collection_handle schema::collection(std::string_view name) const
 {
-    return {data_->id, lookup(data_->collections, name)};
+    const auto slot = find_slot(data_->collections, name);
+    if (!slot)
+    {
+        return {};
+    }
+
+    return {data_->id, *slot};
 }
 
-/// @brief Reject foreign schemas before indexing collection metadata.
-const collection_definition& schema::describe(collection_handle slot) const
+/// @brief Borrow a collection only after validating schema and bounds.
+const collection_definition* schema::describe(collection_handle slot) const
 {
     if (slot.schema != data_->id || slot.index >= data_->source.collections.size())
     {
-        throw std::invalid_argument("foreign or invalid MVVM collection slot");
+        return nullptr;
     }
 
-    return data_->source.collections[slot.index];
+    return &data_->source.collections[slot.index];
 }
 
-/// @brief Resolve an item field in its independent collection layout.
+/// @brief Validate both the collection and the field before exposing an item slot.
 item_field_handle schema::item_field(collection_handle slot, std::string_view name) const
 {
-    (void)describe(slot);
-    return {slot, lookup(data_->item_fields[slot.index], name)};
-}
-
-/// @brief Item fields never alias scalar slots or another collection.
-value_type schema::item_type(item_field_handle slot) const
-{
-    const auto& fields = describe(slot.collection).fields;
-    if (slot.index >= fields.size())
+    if (!describe(slot))
     {
-        throw std::invalid_argument("invalid MVVM item field slot");
+        return {};
     }
 
-    return type_of(fields[slot.index].initial);
+    const auto index = find_slot(data_->item_fields[slot.index], name);
+    if (!index)
+    {
+        return {};
+    }
+
+    return {slot, *index};
+}
+
+/// @brief Check layout generation before indexing an item field.
+std::optional<value_type> schema::item_type(item_field_handle slot) const
+{
+    const auto* layout = describe(slot.collection);
+    if (!layout || slot.index >= layout->fields.size())
+    {
+        return std::nullopt;
+    }
+
+    return type_of(layout->fields[slot.index].initial);
+}
+
+/// @brief Resolve an optional field in the scalar namespace.
+std::optional<field_handle> schema::find_field(std::string_view name) const noexcept
+{
+    if (const auto slot = find_slot(data_->fields, name))
+    {
+        return field_handle{data_->id, *slot};
+    }
+
+    return std::nullopt;
 }
 
 /// @brief Repeated reads use the resolved handle rather than repeating this lookup.
 field_handle schema::field(std::string_view name) const
 {
-    return {data_->id, lookup(data_->fields, name)};
+    return find_field(name).value_or(field_handle{});
 }
 
 /// @brief Actions and events have distinct namespaces and handle types.
 action_handle schema::action(std::string_view name) const
 {
-    return {data_->id, lookup(data_->actions, name)};
+    const auto slot = find_slot(data_->actions, name);
+    if (!slot)
+    {
+        return {};
+    }
+
+    return {data_->id, *slot};
 }
 
 /// @brief Resolve an authored output event once during wiring.
 event_handle schema::event(std::string_view name) const
 {
-    return {data_->id, lookup(data_->events, name)};
+    const auto slot = find_slot(data_->events, name);
+    if (!slot)
+    {
+        return {};
+    }
+
+    return {data_->id, *slot};
 }
 
 /// @brief Forged indexes cannot escape schema identity/range validation.
-value_type schema::type(field_handle slot) const
+std::optional<value_type> schema::type(field_handle slot) const
 {
     if (slot.schema != data_->id || slot.index >= data_->source.fields.size())
     {
-        throw std::invalid_argument("foreign or invalid MVVM field slot");
+        return std::nullopt;
     }
 
     return type_of(data_->source.fields[slot.index].initial);

@@ -23,9 +23,15 @@ class collection_observer final : public observer
     }
 
     /// @brief Forward the synchronous notification while its borrowed spans are valid.
-    void on_notify(const notification& event, view_model& model) override
+    bool on_notify(const notification& event, view_model& model) override
     {
+        if (!callback)
+        {
+            return false;
+        }
+
         callback(event, model);
+        return true;
     }
 };
 
@@ -64,9 +70,9 @@ TEST(mvvm_collection_dispatch, AtomicPublicationAndMixedCommandsDeliverInOwnerOr
                 EXPECT_EQ(event.collection->before.integer(item, count), 1);
                 retained.push_back(event.collection->after);
                 owner.set(ready, false);
-                EXPECT_THROW(owner.flush(), std::logic_error);
-                EXPECT_THROW(owner.reset(), std::logic_error);
-                EXPECT_THROW(owner.subscribe(slot, listener), std::logic_error);
+                EXPECT_FALSE(owner.flush());
+                EXPECT_FALSE(owner.reset());
+                EXPECT_EQ(owner.subscribe(slot, listener).sequence, 0U);
             }
         });
     model.subscribe(slot, listener);
@@ -79,7 +85,7 @@ TEST(mvvm_collection_dispatch, AtomicPublicationAndMixedCommandsDeliverInOwnerOr
     model.flush();
     EXPECT_EQ(order, (std::vector{notification_kind::changed, notification_kind::collection,
                                   notification_kind::changed}));
-    EXPECT_FALSE(model.boolean(ready));
+    EXPECT_EQ(model.boolean(ready), false);
     ASSERT_EQ(retained.size(), 1);
     EXPECT_EQ(retained[0].size(), 2);
 }
@@ -138,11 +144,7 @@ TEST(mvvm_collection_dispatch, FailureRetainsCommittedTransactionAndDiscardsLate
     view_model model{schema};
     const auto item = model.capture(slot).item(0);
     int healthy = 0;
-    auto bad = std::make_shared<collection_observer>(
-        [](const notification&, view_model&)
-        {
-            throw std::runtime_error("observer failed");
-        });
+    auto bad = std::make_shared<collection_observer>(nullptr);
     const auto token = model.subscribe(slot, bad);
     model.subscribe(slot, std::make_shared<collection_observer>(
                               [&](const notification&, view_model&)
@@ -154,11 +156,11 @@ TEST(mvvm_collection_dispatch, FailureRetainsCommittedTransactionAndDiscardsLate
     model.submit(slot, edits);
     const std::vector later{collection_edit::remove(item)};
     model.submit(slot, later);
-    EXPECT_THROW(model.flush(), std::runtime_error);
+    EXPECT_FALSE(model.flush());
     EXPECT_TRUE(model.inspect().failed);
     EXPECT_EQ(healthy, 1);
     EXPECT_EQ(model.capture(slot).integer(item, count), 9);
-    EXPECT_THROW(model.submit(slot, later), std::logic_error);
+    EXPECT_FALSE(model.submit(slot, later));
     model.unsubscribe(token);
     model.reset();
     model.begin_frame(2);
@@ -208,7 +210,7 @@ TEST(mvvm_collection_dispatch, CapturesOutliveOwnerAndPermitWorkerReads)
     {
         std::jthread worker{[&]
                             {
-                                EXPECT_THROW(model->capture(slot), std::logic_error);
+                                EXPECT_FALSE(model->capture(slot).valid());
                                 EXPECT_EQ(snapshot.integer(snapshot.item(0), count), 1);
                             }};
     }
@@ -234,13 +236,19 @@ TEST(mvvm_collection_dispatch, CallbackFeedbackIsIterativeBoundedAndDiagnosed)
                         [&](const notification&, view_model& owner)
                         {
                             const auto value = owner.capture(slot).integer(item, count);
-                            const std::array next{collection_edit::set(item, count, value + 1)};
+                            if (!value)
+                            {
+                                FAIL();
+                                return;
+                            }
+
+                            const std::array next{collection_edit::set(item, count, *value + 1)};
                             owner.submit(slot, next);
                         }));
     model.begin_frame(1);
     const std::array edits{collection_edit::set(item, count, std::int64_t{2})};
     model.submit(slot, edits);
-    EXPECT_THROW(model.flush(), std::overflow_error);
+    EXPECT_FALSE(model.flush());
     EXPECT_TRUE(model.inspect().failed);
     EXPECT_EQ(model.inspect().callbacks, 2);
     EXPECT_EQ(model.capture(slot).integer(item, count), 4);

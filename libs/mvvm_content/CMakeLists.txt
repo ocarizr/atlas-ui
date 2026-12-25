@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_mvvm_content STATIC src/definition.cpp src/scalars.cpp src/xml_validation.cpp src/xml_read.cpp src/xml_reader.cpp
     src/xml_write.cpp src/codegen.cpp src/prepared.cpp)
 add_library(atlas::mvvm_content ALIAS atlas_mvvm_content)

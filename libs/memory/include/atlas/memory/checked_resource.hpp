@@ -87,6 +87,7 @@ class checked_resource final
   private:
     friend class allocation;
     friend class memory_resource;
+    friend class runtime_resource;
     /// @brief Account for successful allocations through either entry point.
     void record_allocation(std::size_t bytes) noexcept;
     /// @brief Account for a matching release through either entry point.

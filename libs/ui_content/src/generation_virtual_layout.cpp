@@ -17,21 +17,42 @@ ui::element_handle stage_generation_canvas(generation_candidate& candidate,
 
     const auto& state = *host.virtualized;
     const auto viewport = edit.staged(host.target);
-    auto content =
-        state.content.generation ? edit.staged(state.content) : edit.tree().create(viewport);
-    if (!state.content.generation)
+    if (!viewport.generation || !candidate.geometry || !candidate.geometry->valid())
     {
-        edit.tree().set_panel(content, ui::canvas_layout{});
-        edit.bind(viewport, generation_navigation_handler(state.navigation), {true, true, true});
-        edit.manage_scroll_anchor(viewport);
+        return {};
+    }
+
+    auto panel = edit.tree().try_panel(viewport);
+    auto* scroll = panel ? std::get_if<ui::scroll_layout>(&*panel) : nullptr;
+    if (!scroll)
+    {
+        return {};
+    }
+
+    const auto content =
+        state.content.generation ? edit.staged(state.content) : edit.tree().create(viewport);
+    if (!content.generation)
+    {
+        return {};
+    }
+
+    if (!state.content.generation &&
+        (!edit.tree().set_panel(content, ui::canvas_layout{}) ||
+         !edit.bind(viewport, generation_navigation_handler(state.navigation),
+                    {true, true, true}) ||
+         !edit.manage_scroll_anchor(viewport)))
+    {
+        return {};
     }
 
     auto style = edit.tree().layout(content);
     style.intrinsic.height = candidate.geometry->extent();
-    edit.tree().set_layout(content, style);
-    auto scroll = std::get<ui::scroll_layout>(edit.tree().panel(viewport));
-    scroll.offset.y = candidate.offset;
-    edit.tree().set_panel(viewport, scroll);
+    scroll->offset.y = candidate.offset;
+    if (!edit.tree().set_layout(content, style) || !edit.tree().set_panel(viewport, *scroll))
+    {
+        return {};
+    }
+
     candidate.content = edit.published(content);
     return content;
 }
@@ -44,21 +65,38 @@ ui::element_handle stage_generation_cell(generation_candidate& candidate,
     const auto root = retained->cell.generation
                           ? edit.staged(retained->cell)
                           : edit.tree().create(edit.staged(candidate.content));
+    if (!root.generation || !candidate.geometry || index >= candidate.geometry->count())
+    {
+        return {};
+    }
+
     const auto item = candidate.geometry->item(index);
     auto style = edit.tree().layout(root);
     style.margin = {};
     style.constraints.minimum.height = item.height;
     style.constraints.maximum.height = item.height;
     style.intrinsic.height = item.height;
-    edit.tree().set_layout(root, style);
+    if (!edit.tree().set_layout(root, style))
+    {
+        return {};
+    }
+
     auto paint = edit.tree().paint(root);
     paint.clip = true;
-    edit.tree().set_paint(root, paint);
+    if (!edit.tree().set_paint(root, paint))
+    {
+        return {};
+    }
+
     ui::canvas_slot slot;
     slot.horizontal.anchor_max = 1;
     slot.horizontal.sizing = ui::canvas_sizing::stretch;
     slot.vertical.offset_min = item.offset;
-    edit.tree().set_canvas_slot(root, slot);
+    if (!edit.tree().set_canvas_slot(root, slot))
+    {
+        return {};
+    }
+
     return root;
 }
 

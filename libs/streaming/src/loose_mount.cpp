@@ -1,6 +1,6 @@
 /** @file @brief Resolve trusted source-root configuration at the storage boundary. */
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/streaming/catalog_streamer.hpp>
 #include <map>
 #include <set>
@@ -11,19 +11,22 @@ namespace atlas::streaming
 namespace
 {
 /// @brief Validate and canonicalize configured roots independently of process working directory.
-auto authorized_roots(std::span<const source_root> roots)
+using root_map = std::map<std::string, std::filesystem::path, std::less<>>;
+
+/// @brief Reject invalid roots before resolving any files.
+std::optional<root_map> authorized_roots(std::span<const source_root> roots)
 {
-    std::map<std::string, std::filesystem::path, std::less<>> directories;
+    root_map directories;
     if (roots.size() > 64)
     {
-        throw std::invalid_argument("Asset mount root limit exceeded");
+        return {};
     }
 
     for (const auto& root : roots)
     {
         if (root.key.empty() || root.key.size() > 64 || !root.directory.is_absolute())
         {
-            throw std::invalid_argument("Invalid authorized asset root: " + root.key);
+            return {};
         }
 
         std::error_code error;
@@ -31,7 +34,7 @@ auto authorized_roots(std::span<const source_root> roots)
         if (error || !std::filesystem::is_directory(directory, error) || error ||
             !directories.emplace(root.key, std::move(directory)).second)
         {
-            throw std::invalid_argument("Missing or duplicate authorized asset root: " + root.key);
+            return {};
         }
     }
 
@@ -48,9 +51,7 @@ std::filesystem::path resolve_loose(const std::filesystem::path& root,
     if (error || parent != root.end() || child == path.end() ||
         !std::filesystem::is_regular_file(path, error) || error)
     {
-        throw std::invalid_argument("Missing or unauthorized loose asset " +
-                                    assets::format_id(record.reference.id) + ": " +
-                                    record.source.path);
+        return {};
     }
 
     return path;
@@ -58,12 +59,19 @@ std::filesystem::path resolve_loose(const std::filesystem::path& root,
 } // namespace
 
 /// @brief Build a complete private mount candidate before touching the native I/O worker.
-storage_mount prepare_loose_mount(const assets::catalog& catalog,
-                                  std::span<const source_root> roots,
-                                  const diagnostics::services& sinks)
+std::optional<storage_mount> prepare_loose_mount(const assets::catalog& catalog,
+                                                 std::span<const source_root> roots,
+                                                 const diagnostics::services& sinks)
 {
-    const diagnostics::operation_scope scope{sinks, {"catalog.prepare_loose", "streaming.setup"}};
-    const auto directories = authorized_roots(roots);
+    diagnostics::operation_measurement scope{sinks, {"catalog.prepare_loose", "streaming.setup"}};
+    const auto authorized = authorized_roots(roots);
+    if (!authorized)
+    {
+        scope.fail();
+        return std::nullopt;
+    }
+
+    const auto& directories = *authorized;
     std::set<std::filesystem::path> files;
     storage_mount result;
     const auto& records = catalog.document().records;
@@ -75,21 +83,22 @@ storage_mount prepare_loose_mount(const assets::catalog& catalog,
         const auto key = assets::format_id(record.reference.id);
         if (root == directories.end())
         {
-            throw std::invalid_argument("Unauthorized asset root " + record.source.root + " for " +
-                                        key);
+            scope.fail();
+            return {};
         }
 
         auto path = resolve_loose(root->second, record);
-        if (!files.insert(path).second)
+        if (path.empty() || !files.insert(path).second)
         {
-            throw std::invalid_argument(
-                "Multiple catalog entries resolve to the same loose source: " + key);
+            scope.fail();
+            return {};
         }
 
         file_snapshot snapshot{path};
-        if (snapshot.size() != record.byte_size)
+        if (!snapshot.valid() || snapshot.size() != record.byte_size)
         {
-            throw std::invalid_argument("Loose asset length differs from catalog metadata: " + key);
+            scope.fail();
+            return {};
         }
 
         result.sources.emplace(key, std::move(snapshot));

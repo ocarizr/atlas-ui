@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_ui_material_benchmark material_benchmark.cpp material_workload.cpp)
 target_link_libraries(atlas_ui_material_benchmark PRIVATE atlas::ui_renderer)
 target_compile_definitions(atlas_ui_material_benchmark PRIVATE ATLAS_MATERIAL_BUILD="$<CONFIG>"

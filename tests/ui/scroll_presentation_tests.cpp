@@ -48,7 +48,7 @@ TEST_F(scroll_fixture, OwnerPaintIsNotScrolledAndOldRevisionCannotBeReused)
     tree.set_paint(viewport, style);
     const auto old = calculate();
     offset({0, 120});
-    EXPECT_THROW(paint.calculate(tree.snapshot(), old), std::invalid_argument);
+    EXPECT_EQ(paint.calculate(tree.snapshot(), old).status().code, frame_errc::invalid_request);
     const auto result = capture();
     ASSERT_EQ(result.quads().size(), 2U);
     EXPECT_EQ(result.quads()[0].bounds, (layout_rect{0, 0, 100, 80}));

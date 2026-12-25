@@ -26,6 +26,6 @@ TEST(ui_script_domains, RoutesToSelectedInstanceAndRejectsRetiredHandle)
     model->flush();
     EXPECT_EQ(model->integer(model->description().field("count")), 1);
     runtime->remove(instance);
-    EXPECT_THROW(handler.on_event(event, commands), std::invalid_argument);
+    EXPECT_TRUE(handler.on_event(event, commands).rejected);
 }
 } // namespace atlas::ui_scripting::tests

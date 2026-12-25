@@ -40,8 +40,15 @@ TEST(flow_presentation, RoundTripsTypedGraphAndPreparedPayload)
     const auto graph = typed_graph();
     const auto xml = write_flow_xml(graph);
     EXPECT_NE(xml.find("version=\"2\""), std::string::npos);
-    EXPECT_EQ(write_flow_xml(parse_flow_xml({xml})), xml);
-    EXPECT_EQ(parse_flow_xml({xml}).regions.back().host, "content");
+    const auto parsed = parse_flow_xml({xml});
+    if (!parsed)
+    {
+        FAIL() << "Invalid Flow";
+        return;
+    }
+
+    EXPECT_EQ(write_flow_xml(*parsed), xml);
+    EXPECT_EQ(parsed->regions.back().host, "content");
     const assets::asset_ref flow{{graph.screens.front().asset.id.space, 6},
                                  assets::asset_type::flow};
     prepared_flow prepared{{flow, 1}, graph, {}};
@@ -50,7 +57,21 @@ TEST(flow_presentation, RoundTripsTypedGraphAndPreparedPayload)
         prepared.screens.push_back({screen.asset, {{screen.asset, 1}}});
     }
 
-    EXPECT_EQ(write_flow_xml(decode_prepared_flow(encode_prepared(prepared)).graph), xml);
+    const auto encoded = try_encode_prepared(prepared);
+    if (!encoded)
+    {
+        FAIL() << "Missing encoded";
+        return;
+    }
+
+    const auto decoded = try_decode_prepared_flow(*encoded);
+    if (!decoded)
+    {
+        FAIL() << "Missing decoded";
+        return;
+    }
+
+    EXPECT_EQ(write_flow_xml(decoded->graph), xml);
 }
 
 /// @brief A reusable widget is not a destination and a submenu requires an owned panel host.
@@ -58,13 +79,13 @@ TEST(flow_presentation, RejectsIncompatibleRolesAndMissingRegionHosts)
 {
     auto graph = typed_graph();
     graph.screens.front().asset.type = assets::asset_type::widget;
-    EXPECT_THROW(validate_flow(graph), std::invalid_argument);
+    EXPECT_FALSE(validate_flow(graph));
     graph = typed_graph();
     graph.regions.back().host.clear();
-    EXPECT_THROW(validate_flow(graph), std::invalid_argument);
+    EXPECT_FALSE(validate_flow(graph));
     graph = typed_graph();
     graph.screens.at(2).asset.type = assets::asset_type::menu;
-    EXPECT_THROW(validate_flow(graph), std::invalid_argument);
+    EXPECT_FALSE(validate_flow(graph));
 }
 
 /// @brief Explicit popups cannot replace the region's baseline or open as ordinary menus.
@@ -72,10 +93,10 @@ TEST(flow_presentation, RejectsPopupAsInitialOrRegularPush)
 {
     auto graph = typed_graph();
     graph.regions.front().initial = "dialog";
-    EXPECT_THROW(validate_flow(graph), std::invalid_argument);
+    EXPECT_FALSE(validate_flow(graph));
     graph = typed_graph();
     graph.transitions.at(2).operation = flow_operation::push;
-    EXPECT_THROW(validate_flow(graph), std::invalid_argument);
+    EXPECT_FALSE(validate_flow(graph));
 }
 
 /// @brief An explicit false override is distinct from inheriting a true asset default.

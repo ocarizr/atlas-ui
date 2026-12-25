@@ -6,6 +6,7 @@
 #include <atlas/jobs/job_system.hpp>
 #include <chrono>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <vector>
 
@@ -26,8 +27,13 @@ struct layout_sample
 };
 
 /// @brief Preserve exactly one output; geometry comparison and report formatting are untimed.
-layout_sample frame(layout_probe& probe, std::size_t iteration)
+std::optional<layout_sample> frame(layout_probe& probe, std::size_t iteration)
 {
+    if (!probe.ready)
+    {
+        return std::nullopt;
+    }
+
     const auto start = clock::now();
     if (!probe.unchanged)
     {
@@ -35,7 +41,10 @@ layout_sample frame(layout_probe& probe, std::size_t iteration)
         {
             auto style = probe.tree.layout(target);
             style.intrinsic.width = static_cast<float>(20 + iteration % 2);
-            probe.tree.set_layout(target, style);
+            if (!probe.tree.set_layout(target, style))
+            {
+                return std::nullopt;
+            }
         }
     }
 
@@ -48,7 +57,11 @@ layout_sample frame(layout_probe& probe, std::size_t iteration)
         calculate = clock::now();
         const auto result = probe.engine.calculate(input);
         publish = clock::now();
-        probe.tree.publish_layout(result);
+        if (!result.status() || !probe.tree.publish_layout(result))
+        {
+            return std::nullopt;
+        }
+
         published = clock::now();
         probe.last = result;
     }
@@ -58,12 +71,12 @@ layout_sample frame(layout_probe& probe, std::size_t iteration)
     {
         return std::chrono::duration<double, std::micro>{duration}.count();
     };
-    return {us(end - start), us(calculate - capture), us(publish - calculate),
-            us(published - publish), us(end - published)};
+    return layout_sample{us(end - start), us(calculate - capture), us(publish - calculate),
+                         us(published - publish), us(end - published)};
 }
 
 /// @brief Sessions differ, so compare corresponding numeric geometry rather than handle bytes.
-void equivalent(const layout_probe& reference, const layout_probe& candidate)
+bool equivalent(const layout_probe& reference, const layout_probe& candidate)
 {
     const auto first = reference.last.items();
     const auto second = candidate.last.items();
@@ -73,8 +86,11 @@ void equivalent(const layout_probe& reference, const layout_probe& candidate)
                                                          return left.geometry == right.geometry;
                                                      }))
     {
-        throw std::runtime_error("layout benchmark geometry differs across policies");
+        std::cerr << "layout benchmark geometry differs across policies" << "\n";
+        return false;
     }
+
+    return true;
 }
 
 /// @brief Retain all samples and select the lower discrete percentile without dropping outliers.
@@ -93,7 +109,7 @@ double percentile(const std::vector<layout_sample>& samples, std::size_t percent
 }
 
 /// @brief Allocation counting is untimed and excludes pool/tree/engine startup and report output.
-void report(layout_probe& probe, jobs::job_system& pool, std::string_view name,
+bool report(layout_probe& probe, jobs::job_system& pool, std::string_view name,
             const std::vector<layout_sample>& samples)
 {
     const auto retained = probe.memory->live.load();
@@ -101,18 +117,14 @@ void report(layout_probe& probe, jobs::job_system& pool, std::string_view name,
     const auto census_iteration =
         probe.tree.layout(probe.changed).intrinsic.width == 20 ? 101U : 100U;
     jobs::workloads::begin_allocation_counting();
-    try
+    const auto sampled = frame(probe, census_iteration);
+    const auto idle = pool.try_wait_idle();
+    const auto allocations = jobs::workloads::end_allocation_counting();
+    if (!sampled || !idle.has_value())
     {
-        frame(probe, census_iteration);
-        pool.wait_idle();
-    }
-    catch (...)
-    {
-        (void)jobs::workloads::end_allocation_counting();
-        throw;
+        return false;
     }
 
-    const auto allocations = jobs::workloads::end_allocation_counting();
     const auto stats = probe.engine.statistics();
     const auto task_bound = stats.admitted_jobs == 0
                                 ? 0
@@ -143,24 +155,101 @@ void report(layout_probe& probe, jobs::job_system& pool, std::string_view name,
     }
 
     std::cout << "    </policy>\n";
+    return true;
 }
 
 /// @brief Emit each case before clearing capture; setup events never consume the measured budget.
-void report_trace(const std::shared_ptr<diagnostics::profiler>& capture)
+bool report_trace(const std::shared_ptr<diagnostics::profiler>& capture)
 {
     if (!capture)
     {
-        return;
+        return true;
     }
 
     std::ostringstream trace;
     const auto stats = capture->statistics();
     if (stats.dropped != 0 || stats.errors != 0 || !capture->write_chrome_trace(trace))
     {
-        throw std::runtime_error("layout benchmark profiling capture is incomplete");
+        std::cerr << "layout benchmark profiling capture is incomplete" << "\n";
+        return false;
     }
 
     std::cout << "    <trace><![CDATA[" << trace.str() << "]]></trace>\n";
+    return true;
+}
+
+/// @brief Compare the same sequence across independently cached policies.
+bool run_layout_case(layout_case scenario, jobs::job_system& pool, bool smoke,
+                     const std::shared_ptr<diagnostics::profiler>& capture)
+{
+    const diagnostics::services services{{}, capture};
+    const std::array policies{layout_limits{65536, 1, 1, 1}, layout_limits{},
+                              layout_limits{65536, 4096, 16, 1024}, layout_limits{65536, 1, 64, 1}};
+    const std::array names{"serial", "default", "bounded", "panel_fine"};
+    std::array<std::unique_ptr<layout_probe>, 4> probes;
+    std::array<std::vector<layout_sample>, 4> samples;
+    for (std::size_t policy = 0; policy < probes.size(); ++policy)
+    {
+        probes[policy] =
+            std::make_unique<layout_probe>(pool.dispatcher(), scenario, policies[policy], services);
+    }
+
+    if (capture)
+    {
+        capture->clear();
+    }
+
+    for (std::size_t policy = 0; policy < probes.size(); ++policy)
+    {
+        for (std::size_t warmup = 0; warmup < 3; ++warmup)
+        {
+            if (!frame(*probes[policy], warmup))
+            {
+                return false;
+            }
+        }
+    }
+
+    for (std::size_t iteration = 0; iteration < (smoke ? 1U : 20U); ++iteration)
+    {
+        for (std::size_t offset = 0; offset < probes.size(); ++offset)
+        {
+            const auto policy = (iteration + offset) % probes.size();
+            const auto sample = frame(*probes[policy], iteration + 3);
+            if (!sample)
+            {
+                return false;
+            }
+
+            samples[policy].push_back(*sample);
+        }
+
+        for (std::size_t policy = 1; policy < probes.size(); ++policy)
+        {
+            if (!equivalent(*probes[0], *probes[policy]))
+            {
+                return false;
+            }
+        }
+    }
+
+    std::cout << "  <case name=\"" << scenario.name << "\" nodes=\"" << probes[0]->tree.size()
+              << "\">\n";
+    for (std::size_t policy = 0; policy < probes.size(); ++policy)
+    {
+        if (!report(*probes[policy], pool, names[policy], samples[policy]))
+        {
+            return false;
+        }
+    }
+
+    if (!report_trace(capture))
+    {
+        return false;
+    }
+
+    std::cout << "  </case>\n";
+    return true;
 }
 } // namespace
 
@@ -171,15 +260,25 @@ int run_layout_benchmark(bool smoke, bool profile)
     {
         if (profile)
         {
-            throw std::invalid_argument("layout profiling requires ATLAS_PROFILING=on or a "
-                                        "profiling-enabled configuration");
+            std::cerr << "layout profiling requires ATLAS_PROFILING=on or a "
+                         "profiling-enabled configuration"
+                      << "\n";
+            return 1;
         }
     }
 
-    jobs::workloads::verify_allocation_counter();
+    if (!jobs::workloads::verify_allocation_counter())
+    {
+        return 1;
+    }
+
     jobs::job_system pool{4};
+    if (!pool.initialization().has_value())
+    {
+        return 1;
+    }
+
     const auto capture = profile ? std::make_shared<diagnostics::profiler>() : nullptr;
-    const diagnostics::services services{{}, capture};
     const std::array cases{layout_case{"small", 8, 8},
                            layout_case{"wide", 32, 256},
                            layout_case{"large", 32, 1024},
@@ -187,9 +286,6 @@ int run_layout_benchmark(bool smoke, bool profile)
                            layout_case{"deep_narrow", 1, 16, 4096},
                            layout_case{"many_roots", 4, 256, 0, 8},
                            layout_case{"cached", 16, 64, 0, 1, false, true}};
-    const std::array policies{layout_limits{65536, 1, 1, 1}, layout_limits{},
-                              layout_limits{65536, 4096, 16, 1024}, layout_limits{65536, 1, 64, 1}};
-    const std::array names{"serial", "default", "bounded", "panel_fine"};
     std::cout << "<ui_layout_benchmark workers=\"4\" hardware_threads=\""
               << std::thread::hardware_concurrency() << "\" samples=\"" << (smoke ? 1 : 20)
               << "\" profiling_compiled=\"" << diagnostics::instrumentation_enabled
@@ -209,50 +305,10 @@ int run_layout_benchmark(bool smoke, bool profile)
             continue;
         }
 
-        std::array<std::unique_ptr<layout_probe>, 4> probes;
-        std::array<std::vector<layout_sample>, 4> samples;
-        for (std::size_t policy = 0; policy < probes.size(); ++policy)
+        if (!run_layout_case(scenario, pool, smoke, capture))
         {
-            probes[policy] = std::make_unique<layout_probe>(pool.dispatcher(), scenario,
-                                                            policies[policy], services);
+            return 1;
         }
-
-        if (capture)
-        {
-            capture->clear();
-        }
-
-        for (std::size_t policy = 0; policy < probes.size(); ++policy)
-        {
-            for (std::size_t warmup = 0; warmup < 3; ++warmup)
-            {
-                frame(*probes[policy], warmup);
-            }
-        }
-
-        for (std::size_t iteration = 0; iteration < (smoke ? 1U : 20U); ++iteration)
-        {
-            for (std::size_t offset = 0; offset < probes.size(); ++offset)
-            {
-                const auto policy = (iteration + offset) % probes.size();
-                samples[policy].push_back(frame(*probes[policy], iteration + 3));
-            }
-
-            for (std::size_t policy = 1; policy < probes.size(); ++policy)
-            {
-                equivalent(*probes[0], *probes[policy]);
-            }
-        }
-
-        std::cout << "  <case name=\"" << scenario.name << "\" nodes=\"" << probes[0]->tree.size()
-                  << "\">\n";
-        for (std::size_t policy = 0; policy < probes.size(); ++policy)
-        {
-            report(*probes[policy], pool, names[policy], samples[policy]);
-        }
-
-        report_trace(capture);
-        std::cout << "  </case>\n";
     }
 
     std::cout << "</ui_layout_benchmark>\n";

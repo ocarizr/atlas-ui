@@ -6,7 +6,7 @@
 #include <atlas/result/result.hpp>
 #include <atomic>
 #include <cstdint>
-#include <exception>
+#include <functional>
 #include <span>
 
 namespace atlas::renderer
@@ -17,8 +17,13 @@ struct recording_options
     std::uint32_t min_draws_per_batch = 4096; ///< Minimum average draws before adding a batch.
     std::uint32_t max_batches = 4;            ///< Also limited by the renderer's capacity.
     bool allow_software_parallel =
-        false;             ///< Opt in after measuring software rasterizer CPU contention.
-    void validate() const; ///< Reject zero grain or unsupported concurrency limits.
+        false; ///< Opt in after measuring software rasterizer CPU contention.
+
+    /// @brief Validate positive grain and bounded command concurrency before admission.
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return min_draws_per_batch != 0 && max_batches > 0 && max_batches <= 64;
+    }
 };
 
 /// @brief Observational result for the last successfully submitted frame.
@@ -43,9 +48,18 @@ struct gpu_timing_statistics
 /// @brief CPU recording outcomes independent of submission and GPU completion.
 enum class recording_errc : std::uint8_t
 {
-    incomplete,      ///< No terminal publication yet.
-    already_started, ///< Only the first caller may record.
-    failed           ///< The exclusive recording operation failed.
+    incomplete,        ///< No terminal publication yet.
+    already_started,   ///< Only the first caller may record.
+    failed,            ///< The exclusive recording operation failed.
+    invalid_task,      ///< Missing recording callback.
+    invalid_policy,    ///< A grain, assignment or batch limit was invalid.
+    wrong_thread,      ///< A join was attempted outside the coordinator.
+    cancelled,         ///< The injected scheduler cancelled the operation.
+    capacity_exceeded, ///< The scheduler or renderer could not reserve the requested work.
+    stopped,           ///< Scheduler admission has ended.
+    recording,         ///< A callback attempted to reenter submission.
+    rejected_frame,    ///< Frame validation failed.
+    backend_failed     ///< Initialization or command submission failed.
 };
 using recording_result = result<void, recording_errc>; ///< One CPU task outcome.
 
@@ -56,10 +70,8 @@ class recording_task
     virtual ~recording_task() = default; ///< Release only after every accepted task has joined.
     recording_result try_run() noexcept; ///< Publish one terminal outcome.
     recording_result outcome() const noexcept; ///< Observe without waiting or retrying.
-    void run();          ///< Run exactly once and publish failures for coordinator verification.
-    void verify() const; ///< Rethrow failure or reject an omitted task.
   protected:
-    virtual void record() = 0; ///< Record into this task's exclusive native context.
+    virtual bool record() = 0; ///< Record into this task's exclusive native context.
   private:
     /// @brief The terminal states publish all writes from record().
     enum class phase : std::uint8_t
@@ -70,8 +82,7 @@ class recording_task
         failed     ///< Failure published.
     };
     std::atomic<phase> state_{
-        phase::pending};         ///< Pending, recording, succeeded or failed publication.
-    std::exception_ptr failure_; ///< Published before the failed terminal state.
+        phase::pending}; ///< Pending, recording, succeeded or failed publication.
 };
 
 /// @brief Synchronous join boundary over an application's existing worker scheduler.
@@ -79,8 +90,7 @@ class recording_executor
 {
   public:
     virtual ~recording_executor() = default; ///< Owns no renderer or device.
-    virtual void execute(
-        std::span<recording_task* const> tasks) = 0; ///< On success run each task once; always join
-                                                     ///< accepted work before return or throw.
+    /// @brief Join all accepted work before returning, including on cancellation and failure.
+    virtual recording_result execute(std::span<recording_task* const> tasks) = 0;
 };
 } // namespace atlas::renderer

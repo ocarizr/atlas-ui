@@ -7,23 +7,28 @@ namespace atlas::mvvm::detail
 {
 
 /// @brief Validate a complete record before copying it into a candidate snapshot.
-void validate_record(const collection_definition& layout, std::span<const value> fields,
+bool validate_record(const collection_definition& layout, std::span<const value> fields,
                      std::size_t max_text)
 {
     if (fields.size() != layout.fields.size())
     {
-        throw std::invalid_argument("MVVM item field count mismatch");
+        return false;
     }
 
     for (std::size_t i = 0; i < fields.size(); ++i)
     {
         if (type_of(fields[i]) != type_of(layout.fields[i].initial))
         {
-            throw std::invalid_argument("MVVM item field type mismatch");
+            return false;
         }
 
-        detail::validate_value(fields[i], max_text);
+        if (detail::check_value(fields[i], max_text))
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 
 /// @brief Mutable candidate lookup never accepts a retired or foreign insertion generation.
@@ -34,27 +39,22 @@ std::size_t locate(const detail::collection_data& data, item_handle item)
                                  {
                                      return row == item;
                                  });
-    if (it == data.rows.end())
-    {
-        throw std::invalid_argument("foreign or stale MVVM item identity");
-    }
-
     return static_cast<std::size_t>(it - data.rows.begin());
 }
 
 /// @brief Validate insertion identity, payload and size before extending a candidate.
-void insert(detail::collection_data& data, const collection_edit& edit, std::uint64_t instance,
+bool insert(detail::collection_data& data, const collection_edit& edit, std::uint64_t instance,
             std::uint64_t& sequence, std::pmr::vector<collection_change>& changes,
             const schema_limits& limits)
 {
     auto& rows = data.rows;
-    const auto& layout = data.description.describe(data.slot);
+    const auto& layout = *data.description.describe(data.slot);
     const auto absent = std::numeric_limits<std::size_t>::max();
     if (rows.size() == limits.max_collection_items ||
         (!layout.fields.empty() &&
          rows.size() >= limits.max_collection_values / layout.fields.size()))
     {
-        throw std::overflow_error("MVVM collection item/value limit exhausted");
+        return false;
     }
 
     if (!edit.record.key || edit.position > rows.size() ||
@@ -64,13 +64,17 @@ void insert(detail::collection_data& data, const collection_edit& edit, std::uin
                                 return row.key == edit.record.key;
                             }))
     {
-        throw std::invalid_argument("invalid or duplicate MVVM insertion key/position");
+        return false;
     }
 
-    validate_record(layout, edit.record.fields, limits.max_text_bytes);
+    if (!validate_record(layout, edit.record.fields, limits.max_text_bytes))
+    {
+        return false;
+    }
+
     if (sequence == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("MVVM item generations exhausted");
+        return false;
     }
 
     const item_handle identity{instance, data.slot, edit.record.key, ++sequence};
@@ -79,24 +83,29 @@ void insert(detail::collection_data& data, const collection_edit& edit, std::uin
                            static_cast<std::ptrdiff_t>(edit.position * layout.fields.size()),
                        edit.record.fields.begin(), edit.record.fields.end());
     changes.push_back({edit.kind, identity, absent, edit.position});
+    return true;
 }
 
 /// @brief Candidate edits never mutate published captures or previously admitted work.
-void apply_collection_edit(detail::collection_data& data, const collection_edit& edit,
+bool apply_collection_edit(detail::collection_data& data, const collection_edit& edit,
                            std::uint64_t instance, std::uint64_t& sequence,
                            std::pmr::vector<collection_change>& changes,
                            const schema_limits& limits)
 {
     auto& rows = data.rows;
-    const auto& layout = data.description.describe(data.slot);
+    const auto& layout = *data.description.describe(data.slot);
     const auto absent = std::numeric_limits<std::size_t>::max();
     if (edit.kind == collection_change_kind::inserted)
     {
-        insert(data, edit, instance, sequence, changes, limits);
-        return;
+        return insert(data, edit, instance, sequence, changes, limits);
     }
 
     const auto position = locate(data, edit.item);
+    if (position >= rows.size())
+    {
+        return false;
+    }
+
     const auto width = layout.fields.size();
     auto first = data.values.begin() + static_cast<std::ptrdiff_t>(position * width);
     auto last = first + static_cast<std::ptrdiff_t>(width);
@@ -111,7 +120,7 @@ void apply_collection_edit(detail::collection_data& data, const collection_edit&
         {
             if (edit.position >= rows.size())
             {
-                throw std::invalid_argument("invalid MVVM move position");
+                return false;
             }
 
             if (edit.position == position)
@@ -140,7 +149,10 @@ void apply_collection_edit(detail::collection_data& data, const collection_edit&
             break;
         }
         case collection_change_kind::replaced:
-            validate_record(layout, edit.record.fields, limits.max_text_bytes);
+            if (!validate_record(layout, edit.record.fields, limits.max_text_bytes))
+            {
+                return false;
+            }
             if (!std::equal(first, last, edit.record.fields.begin()))
             {
                 std::copy(edit.record.fields.begin(), edit.record.fields.end(), first);
@@ -151,9 +163,12 @@ void apply_collection_edit(detail::collection_data& data, const collection_edit&
             if (edit.field.collection != data.slot || edit.record.fields.size() != 1 ||
                 data.description.item_type(edit.field) != type_of(edit.record.fields.front()))
             {
-                throw std::invalid_argument("MVVM item field type/identity mismatch");
+                return false;
             }
-            detail::validate_value(edit.record.fields.front(), limits.max_text_bytes);
+            if (detail::check_value(edit.record.fields.front(), limits.max_text_bytes))
+            {
+                return false;
+            }
             if (data.values[position * width + edit.field.index] != edit.record.fields.front())
             {
                 data.values[position * width + edit.field.index] = edit.record.fields.front();
@@ -161,7 +176,9 @@ void apply_collection_edit(detail::collection_data& data, const collection_edit&
             }
             break;
         default:
-            throw std::invalid_argument("invalid MVVM collection edit kind");
+            return false;
     }
+
+    return true;
 }
 } // namespace atlas::mvvm::detail

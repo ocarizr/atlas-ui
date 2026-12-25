@@ -5,7 +5,7 @@ add_executable(atlas_streaming_tests memory_read_tests.cpp file_read_tests.cpp l
     bundle_compression_tests.cpp bootstrap_tests.cpp)
 target_link_libraries(atlas_streaming_tests PRIVATE atlas::streaming atlas::audio_dependencies
     GTest::gtest_main)
-atlas_configure_test(atlas_streaming_tests)
+atlas_configure_test(atlas_streaming_tests NO_EXCEPTIONS)
 target_include_directories(atlas_streaming_tests PRIVATE ${PROJECT_SOURCE_DIR}/libs/streaming/src)
 if(ATLAS_TARGET_PLATFORM STREQUAL "windows" AND ATLAS_BUILD_WINDOWS_INTEGRATION)
     # Build the native study for CTest without selecting its target in portable CI.

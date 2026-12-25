@@ -93,13 +93,14 @@ TEST_F(focus_navigation_fixture, rejects_ambiguous_mapping_and_conflicting_desti
     const auto a = button({0, 0});
     const auto b = button({20, 0});
     input.configure_navigation({.right = 10});
-    EXPECT_THROW(input.configure_navigation({.right = 20, .next = 20}), std::invalid_argument);
-    EXPECT_THROW(input.configure_navigation_scope(root, {.actions = {.next = 10}}),
-                 std::invalid_argument);
+    EXPECT_EQ(input.configure_navigation({.right = 20, .next = 20}).code,
+              frame_errc::invalid_request);
+    EXPECT_EQ(input.configure_navigation_scope(root, {.actions = {.next = 10}}).code,
+              frame_errc::invalid_request);
     focus_navigation_options options;
     options.blocked[1] = true;
     options.destinations[1] = b;
-    EXPECT_THROW(input.configure_navigation(a, options), std::invalid_argument);
+    EXPECT_EQ(input.configure_navigation(a, options).code, frame_errc::invalid_request);
     begin();
     input.focus(a);
     input.process(std::array{action(10)});
@@ -210,6 +211,6 @@ TEST_F(focus_navigation_fixture, removed_scopes_do_not_keep_action_ids_reserved)
     const auto row = group({0, 0});
     input.configure_navigation_scope(row, {.actions = {.next = 91}});
     tree.remove(row);
-    EXPECT_NO_THROW(input.configure_navigation({.next = 91}, false));
+    EXPECT_TRUE(input.configure_navigation({.next = 91}, false));
 }
 } // namespace atlas::ui::tests

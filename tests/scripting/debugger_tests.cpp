@@ -8,19 +8,15 @@ TEST(lua_development, PreservesSourceIdentityInErrors)
 {
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
     session behavior{model};
-    behavior.load("return {tick=function() error('named failure') end}",
-                  "@/project/scripts/ui/menu.lua");
+    ASSERT_TRUE(behavior.load("return {tick=function() error('named failure') end}",
+                              "@/project/scripts/ui/menu.lua"));
     model->begin_frame(1);
-    behavior.begin_frame(1);
-    try
-    {
-        behavior.call("tick");
-        FAIL() << "expected failure";
-    }
-    catch (const std::runtime_error& error)
-    {
-        EXPECT_NE(std::string{error.what()}.find("project/scripts/ui/menu.lua"), std::string::npos);
-    }
+    ASSERT_TRUE(behavior.begin_frame(1));
+    const auto failed = behavior.try_call("tick");
+    ASSERT_NE(failed.error_if(), nullptr);
+    EXPECT_EQ(failed.error_if()->code, script_error::lua);
+    EXPECT_NE(failed.error_if()->message().find("project/scripts/ui/menu.lua"),
+              std::string_view::npos);
 }
 
 /// @brief LuaPanda's pure Lua backend attaches under Lua 5.5.1 C++ while application globals stay
@@ -30,19 +26,20 @@ TEST(lua_development, RealAgentAttachesAndDetachesWithoutLeakingCapabilities)
     ASSERT_TRUE(session::debugger_available());
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
     session behavior{model};
-    behavior.load("return {tick=function() assert(debug==nil and io==nil and package==nil and "
-                  "pcall==nil) end}",
-                  "@/project/scripts/ui/menu.lua");
+    ASSERT_TRUE(
+        behavior.load("return {tick=function() assert(debug==nil and io==nil and package==nil and "
+                      "pcall==nil) end}",
+                      "@/project/scripts/ui/menu.lua"));
     auto peer = std::make_shared<debug_peer>();
     peer->messages = {
         R"({"cmd":"initSuccess","callbackId":"1","info":{"luaFileExtension":"lua","TempFilePath":"project","cwd":"/project","useCHook":"false","stopOnEntry":"false","autoPathMode":"false","logLevel":"2","adapterVersion":"3.3.0"}}|*|)",
         R"({"cmd":"continue","callbackId":"2","info":{}}|*|)"};
-    behavior.attach_debugger({agent_source(), peer, 8818});
+    ASSERT_TRUE(behavior.attach_debugger({agent_source(), peer, 8818}).has_value());
     model->begin_frame(1);
-    behavior.begin_frame(1);
-    EXPECT_NO_THROW(behavior.call("tick"));
+    ASSERT_TRUE(behavior.begin_frame(1));
+    EXPECT_TRUE(behavior.try_call("tick").has_value());
     EXPECT_FALSE(peer->sent.empty());
-    behavior.detach_debugger();
+    ASSERT_TRUE(behavior.detach_debugger().has_value());
     EXPECT_TRUE(peer->closed);
 }
 
@@ -53,13 +50,13 @@ TEST(lua_development, DebugHookCannotDisableQuota)
     session_limits limits;
     limits.max_instructions = 1000;
     session behavior{model, limits};
-    behavior.load("return {tick=function() while true do end end}");
+    ASSERT_TRUE(behavior.load("return {tick=function() while true do end end}"));
     const auto agent = "debug.sethook(function() end,'l');return {start=function() end}";
     auto peer = std::make_shared<debug_peer>();
-    behavior.attach_debugger({agent, peer, 8818});
+    ASSERT_TRUE(behavior.attach_debugger({agent, peer, 8818}).has_value());
     model->begin_frame(1);
-    behavior.begin_frame(1);
-    EXPECT_THROW(behavior.call("tick"), std::runtime_error);
+    ASSERT_TRUE(behavior.begin_frame(1));
+    EXPECT_FALSE(behavior.try_call("tick").has_value());
 }
 
 /// @brief Breakpoints expose the mapped call stack and local values in the embedded C++ runtime.
@@ -67,9 +64,9 @@ TEST(lua_development, RealAgentBreaksAndInspectsLocals)
 {
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
     session behavior{model};
-    behavior.load(
+    ASSERT_TRUE(behavior.load(
         "return {tick=function()\n local answer=41\n answer=answer+1\n return answer\nend}",
-        "@/project/scripts/ui/menu.lua");
+        "@/project/scripts/ui/menu.lua"));
     auto peer = std::make_shared<debug_peer>();
     peer->gate = 2;
     peer->messages = {
@@ -79,10 +76,10 @@ TEST(lua_development, RealAgentBreaksAndInspectsLocals)
         R"({"cmd":"getWatchedVariable","callbackId":"4","info":{"varName":"answer","stackId":"2"}}|*|)",
         R"({"cmd":"stopOnStep","callbackId":"5","info":{}}|*|)",
         R"({"cmd":"continue","callbackId":"6","info":{}}|*|)"};
-    behavior.attach_debugger({agent_source(), peer, 8818});
+    ASSERT_TRUE(behavior.attach_debugger({agent_source(), peer, 8818}).has_value());
     model->begin_frame(1);
-    behavior.begin_frame(1);
-    EXPECT_NO_THROW(behavior.call("tick"));
+    ASSERT_TRUE(behavior.begin_frame(1));
+    EXPECT_TRUE(behavior.try_call("tick").has_value());
     std::string output;
     for (const auto& message : peer->sent)
     {

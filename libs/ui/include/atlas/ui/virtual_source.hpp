@@ -24,6 +24,11 @@ struct logical_item
 class item_source
 {
   public:
+    [[nodiscard]] virtual bool valid() const noexcept
+    {
+        return true;
+    } ///< Immutable sources reject invalid policies before indexing.
+
     virtual ~item_source() = default; ///< Retain through every joined metadata operation.
     virtual std::size_t count() const noexcept = 0;         ///< Logical count, not realized count.
     virtual float extent() const noexcept = 0;              ///< Finite exact total logical height.
@@ -44,13 +49,20 @@ class fixed_item_source final : public item_source
 {
   public:
     explicit fixed_item_source(fixed_item_options options); ///< Validate numeric precision/range.
-    std::size_t count() const noexcept override;            ///< Return the configured count.
+
+    [[nodiscard]] bool valid() const noexcept override
+    {
+        return valid_;
+    } ///< Invalid inputs never expose a partial sequence.
+
+    std::size_t count() const noexcept override;         ///< Return the configured count.
     float extent() const noexcept override;              ///< Count multiplied by exact row height.
     logical_item item(std::size_t index) const override; ///< Arithmetic position and stable key.
     std::optional<std::size_t>
     find(item_key key) const override;                 ///< Constant-time identity lookup.
     std::size_t locate(float position) const override; ///< Half-open range lookup.
   private:
+    bool valid_{false};          ///< Construction completed all numeric and identity checks.
     fixed_item_options options_; ///< No allocation per logical item.
 };
 
@@ -68,13 +80,20 @@ class variable_item_source final : public item_source
   public:
     explicit variable_item_source(std::span<const item_description> items,
                                   std::shared_ptr<std::pmr::memory_resource> memory =
-                                      {});               ///< Copy a validated immutable index.
+                                      {}); ///< Copy a validated immutable index.
+
+    [[nodiscard]] bool valid() const noexcept override
+    {
+        return valid_;
+    } ///< Invalid inputs never expose a partial sequence.
+
     std::size_t count() const noexcept override;         ///< Number of logical rows.
     float extent() const noexcept override;              ///< Sum of exact supplied heights.
     logical_item item(std::size_t index) const override; ///< Checked prefix geometry lookup.
     std::optional<std::size_t> find(item_key key) const override; ///< Logarithmic key lookup.
     std::size_t locate(float position) const override; ///< Logarithmic half-open extent lookup.
   private:
+    bool valid_{false}; ///< Construction completed all numeric and identity checks.
     std::shared_ptr<std::pmr::memory_resource> memory_; ///< Outlives both PMR vectors.
     std::pmr::vector<logical_item> items_; ///< Exact prefix geometry, in logical order.
     std::pmr::vector<std::pair<item_key, std::size_t>> keys_; ///< Sorted stable identity index.

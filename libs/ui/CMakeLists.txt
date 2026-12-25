@@ -38,7 +38,7 @@ target_include_directories(atlas_ui PUBLIC
 target_link_libraries(atlas_ui PUBLIC atlas::input atlas::diagnostics atlas::jobs atlas::accessibility)
 # EnTT is header-only implementation detail; installed consumers need only the compiled UI archive.
 target_link_libraries(atlas_ui PRIVATE $<BUILD_INTERFACE:EnTT::EnTT>)
-atlas_configure_target(atlas_ui)
+atlas_configure_target(atlas_ui NO_EXCEPTIONS)
 atlas_export_library(atlas_ui ui ui)
 
 target_sources(atlas_ui PRIVATE src/input_scroll_navigation.cpp)

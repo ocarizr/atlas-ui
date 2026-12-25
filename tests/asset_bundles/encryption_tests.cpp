@@ -70,7 +70,9 @@ struct encrypted_package : testing::Test
     /// @brief Run the production writer over the selected closure.
     [[nodiscard]] package build() const
     {
-        return write(catalog, roots, inputs, profile);
+        auto candidate = write(catalog, roots, inputs, profile);
+        EXPECT_TRUE(candidate.has_value());
+        return candidate.has_value() ? std::move(*candidate.value_if()) : package{};
     }
 
     /// @brief Place the candidate's files inside the test directory.
@@ -99,7 +101,7 @@ TEST_F(encrypted_package, decrypts_a_range_spanning_two_independent_compressed_c
     const auto data = build();
     ASSERT_NE(data, build());
     EXPECT_EQ(data.manifest[24], std::byte{3});
-    ASSERT_NO_THROW(validate(data, catalog, roots, inputs, profile));
+    ASSERT_TRUE(validate(data, catalog, roots, inputs, profile).has_value());
     ASSERT_NO_FATAL_FAILURE(publish(data));
 
     streaming::catalog_streamer mount{workers, config()};
@@ -124,12 +126,12 @@ TEST_F(encrypted_package, rejects_modified_manifest_and_truncated_member_before_
     auto damaged = data;
     damaged.manifest.back() ^= std::byte{1};
     ASSERT_NO_FATAL_FAILURE(publish(damaged));
-    EXPECT_THROW((streaming::catalog_streamer{workers, config()}), std::invalid_argument);
+    EXPECT_FALSE((streaming::catalog_streamer{workers, config()}).valid());
 
     damaged = data;
     damaged.members.front().bytes.pop_back();
     ASSERT_NO_FATAL_FAILURE(publish(damaged));
-    EXPECT_THROW((streaming::catalog_streamer{workers, config()}), std::invalid_argument);
+    EXPECT_FALSE((streaming::catalog_streamer{workers, config()}).valid());
 }
 
 /// @brief A valid manifest cannot authorize bytes opened with the wrong payload credential.

@@ -2,7 +2,6 @@
 #include "session_state.hpp"
 #include <algorithm>
 #include <cstring>
-#include <stdexcept>
 
 static_assert(LUA_VERSION_RELEASE_NUM == 50501, "Review the pinned Lua ABI before upgrading");
 static_assert(std::is_same_v<lua_Number, double> && sizeof(lua_Integer) == sizeof(std::int64_t),
@@ -23,31 +22,26 @@ void* lua_vm::allocate(void* context, void* pointer, std::size_t old_size,
 {
     auto& memory = *static_cast<lua_memory*>(context);
     const auto previous = pointer ? old_size : 0;
-    if (new_size > memory.limit - (memory.used - previous))
+    if (new_size > memory.limit - (memory.used - previous) ||
+        (new_size && memory.admit && !memory.admit(new_size)))
     {
         return nullptr;
     }
 
     void* replacement = nullptr;
-    try
-    {
-        if (new_size)
-        {
-            replacement = memory.resource->allocate(new_size, alignof(std::max_align_t));
-            if (pointer)
-            {
-                std::memcpy(replacement, pointer, std::min(old_size, new_size));
-            }
-        }
 
+    if (new_size)
+    {
+        replacement = memory.resource->allocate(new_size, alignof(std::max_align_t));
         if (pointer)
         {
-            memory.resource->deallocate(pointer, old_size, alignof(std::max_align_t));
+            std::memcpy(replacement, pointer, std::min(old_size, new_size));
         }
     }
-    catch (...)
+
+    if (pointer)
     {
-        return nullptr;
+        memory.resource->deallocate(pointer, old_size, alignof(std::max_align_t));
     }
 
     memory.used = memory.used - previous + new_size;
@@ -61,30 +55,36 @@ lua_vm::lua_vm(std::shared_ptr<mvvm::view_model> source, session_limits policy,
                std::shared_ptr<lua_host> shared,
                std::shared_ptr<const execution_bindings> capabilities,
                std::unique_ptr<authored_diagnostics> diagnostics, failure_slot failure)
-    : model(std::move(source)), limits(policy),
+    : model(std::move(source)), limits(std::move(policy)),
       host(shared ? std::move(shared)
-                  : std::make_shared<lua_host>(policy, std::move(resource), failure)),
+                  : std::make_shared<lua_host>(limits, std::move(resource), failure)),
       bindings(std::move(capabilities)), memory(host->memory), commands(host->commands),
       requests(host->requests), listeners(host->listeners), authored(std::move(diagnostics))
 {
     commands.reserve(limits.max_commands);
     requests.reserve(limits.max_pending_work);
     state = host->state;
+    if (!state)
+    {
+        if (failure)
+        {
+            failure->emplace(script_failure{script_error::memory});
+        }
 
-    try
-    {
-        protect(failure);
+        return;
     }
-    catch (...)
-    {
-        release_environment();
-        throw;
-    }
+
+    protect(failure);
 }
 
 /// @brief Release every Lua allocation before releasing the retained PMR resource.
 lua_vm::~lua_vm()
 {
+    if (!state)
+    {
+        return;
+    }
+
     detach();
     release_environment();
 }
@@ -127,7 +127,8 @@ void lua_vm::protect(failure_slot failure)
 {
     if (host->executing || host->owner != std::this_thread::get_id())
     {
-        throw std::logic_error("shared Lua interpreter is busy or foreign");
+        detail::reject(failure, "shared Lua interpreter is busy or foreign");
+        return;
     }
 
     const busy_guard execution{host->executing};
@@ -138,15 +139,15 @@ void lua_vm::protect(failure_slot failure)
     struct stack_guard
     {
         lua_State* state; ///< Borrowed protected owner stack.
-        int top;          ///< Restore even if copying an error message throws.
-        lua_vm& vm;       ///< Borrowed inputs and legacy exceptions expire with this entry.
+        int top;          ///< Restore on all protected outcomes.
+        lua_vm& vm;       ///< Borrowed inputs expire with this entry.
 
         ~stack_guard()
         {
             lua_sethook(state, nullptr, 0, 0);
             lua_settop(state, top);
             *static_cast<lua_vm**>(lua_getextraspace(state)) = nullptr;
-            vm.host_error = {};
+            vm.imports_.clear();
             vm.arguments_ = {};
             vm.text_ = {};
             vm.name_ = {};
@@ -159,7 +160,7 @@ void lua_vm::protect(failure_slot failure)
     } restore{state, top, *this};
 
     remaining = limits.max_instructions;
-    checked_ = failure != nullptr;
+
     fault.reset();
     if (environment_ != LUA_NOREF)
     {
@@ -170,26 +171,22 @@ void lua_vm::protect(failure_slot failure)
     lua_pushcfunction(state, enter);
     const auto status = lua_pcall(state, 0, 0, 0);
     lua_sethook(state, nullptr, 0, 0);
-    if (status != LUA_OK || fault || host_error)
+    if (status != LUA_OK || fault)
     {
         if (failure)
         {
-            const auto origin = host_error             ? script_error::host
-                                : status == LUA_ERRMEM ? script_error::memory
-                                                       : script_error::lua;
+            const auto origin = status == LUA_ERRMEM ? script_error::memory : script_error::lua;
             *failure = fault.value_or(script_failure{origin});
+            if ((*failure)->message().empty() && status != LUA_OK &&
+                lua_type(state, -1) == LUA_TSTRING)
+            {
+                std::size_t size = 0;
+                const auto* bytes = lua_tolstring(state, -1, &size);
+                (*failure)->describe({bytes, size});
+            }
+
             return;
         }
-
-        if (host_error)
-        {
-            std::rethrow_exception(host_error);
-        }
-
-        const auto* error = status != LUA_OK && lua_type(state, -1) == LUA_TSTRING
-                                ? lua_tostring(state, -1)
-                                : "non-text Lua failure";
-        throw std::runtime_error(error);
     }
 }
 
@@ -211,34 +208,48 @@ int lua_vm::callback_code() const
     return static_cast<int>(lua_tointeger(state, lua_upvalueindex(1)));
 }
 
-/// @brief Catch standard binding errors only. The vendor unwind must reach its own pcall.
+/// @brief Record an error without initiating Lua control transfer across owned temporaries.
+int lua_vm::reject(std::string_view reason)
+{
+    if (!fault)
+    {
+        fault.emplace().describe(reason);
+    }
+
+    return -1;
+}
+
+/// @brief Raise only after the callback has returned and released all local C++ resources.
 int lua_vm::invoke_callback(lua_State* state, int (*callback)(lua_vm&), const char* message)
 {
     auto& self = context(state);
-    try
+    if (!self.fault)
     {
-        if (!self.fault && !self.host_error)
+        const auto count = callback(self);
+        if (count >= 0 && !self.fault)
         {
-            const auto count = callback(self);
-            if (count >= 0)
-            {
-                return count;
-            }
-        }
-    }
-    catch (const std::exception&)
-    {
-        if (!self.fault)
-        {
-            self.fault = script_failure{script_error::host};
-            if (!self.checked_)
-            {
-                self.host_error = std::current_exception();
-            }
+            return count;
         }
     }
 
     return luaL_error(state, "%s", message);
+}
+
+/// @brief Copy only admitted scalar results before returning to the callback trampoline.
+static bool collect_results(lua_vm& vm, std::vector<mvvm::value>& output)
+{
+    for (int i = 2; i <= lua_gettop(vm.state); ++i)
+    {
+        auto value = vm.read(i);
+        if (!value)
+        {
+            return false;
+        }
+
+        output.push_back(std::move(*value));
+    }
+
+    return validate_values(output, vm.limits.max_text_bytes);
 }
 
 /// @brief Run the selected protected VM operation without exposing its Lua state.
@@ -308,12 +319,19 @@ int lua_vm::execute()
     const bool registered = self.bindings && self.bindings->registry;
     if (registered)
     {
-        push_callable_context();
+        if (!push_callable_context())
+        {
+            return reject("Callable invocation requires a scoped context");
+        }
     }
 
     for (const auto& argument : self.arguments_)
     {
         self.push(argument);
+        if (fault)
+        {
+            return -1;
+        }
     }
 
     lua_call(state, static_cast<int>(self.arguments_.size()) + (registered ? 3 : 2), LUA_MULTRET);
@@ -322,13 +340,7 @@ int lua_vm::execute()
         return luaL_error(state, "behavior result limit exhausted");
     }
 
-    for (int i = 2; i <= lua_gettop(state); ++i)
-    {
-        self.results_.push_back(self.read(i));
-    }
-
-    validate_values(self.results_, self.limits.max_text_bytes);
-    return 0;
+    return collect_results(self, self.results_) ? 0 : reject("invalid script result values");
 }
 
 /// @brief Accept text-only source that returns the session handler table.
@@ -348,8 +360,9 @@ bool lua_vm::has(std::string_view name)
 {
     operation_ = operation::has;
     name_ = name;
-    protect();
-    return found_;
+    std::optional<script_failure> failure;
+    protect(&failure);
+    return !failure && found_;
 }
 
 /// @brief Clear prior staging before calling an optional handler and copying scalar results.

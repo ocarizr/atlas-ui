@@ -19,8 +19,8 @@ TEST(editor_theme, LightSelectionKeepsLabelContrast)
     {
         return 0.2126F * color[0] + 0.7152F * color[1] + 0.0722F * color[2];
     };
-    const auto text = luminance(palette->color(palette->find("text")));
-    const auto accent = luminance(palette->color(palette->find("accent")));
+    const auto text = luminance(*palette->try_color(*palette->try_find("text")));
+    const auto accent = luminance(*palette->try_color(*palette->try_find("accent")));
     EXPECT_GE((accent + 0.05F) / (text + 0.05F), 4.5F);
 }
 
@@ -34,10 +34,11 @@ TEST(editor_theme, DuplicateNativeOverridesDoNotPersistOrPublish)
         [&](std::string_view)
         {
             ++saves;
+            return true;
         });
     const theme_preferences duplicate{"dark", {{"accent", "#000000FF"}, {"accent", "#FFFFFFFF"}}};
-    EXPECT_THROW(theme.configure(duplicate), std::invalid_argument);
-    EXPECT_THROW((void)write_theme_preferences(duplicate), std::invalid_argument);
+    EXPECT_FALSE(theme.configure(duplicate));
+    EXPECT_TRUE(write_theme_preferences(duplicate).empty());
     EXPECT_EQ(saves, 0);
     EXPECT_EQ(theme.context()->snapshot(), before);
     EXPECT_TRUE(theme.preferences().overrides.empty());
@@ -50,8 +51,13 @@ TEST(editor_theme, CanonicalPreferencesDoNotDependOnOverrideOrder)
     const theme_preferences second{"light", {{"accent", "#123456FF"}, {"text", "#010203FF"}}};
     EXPECT_EQ(write_theme_preferences(first), write_theme_preferences(second));
     const auto restored = parse_theme_preferences(write_theme_preferences(first));
-    ASSERT_EQ(restored.overrides.size(), 2);
-    EXPECT_EQ(restored.overrides.front().key, "accent");
+    if (!restored)
+    {
+        FAIL() << "Expected restored";
+    }
+
+    ASSERT_EQ(restored->overrides.size(), 2);
+    EXPECT_EQ(restored->overrides.front().key, "accent");
 }
 
 /// @brief Semantic source edits preserve literal data, undo history and failure atomicity.
@@ -68,8 +74,8 @@ TEST(editor_theme, AuthoredColorReferenceUsesOneValidatedUndoTransaction)
     EXPECT_TRUE(session.set_color_key("accent"));
     EXPECT_EQ(session.document().elements.back().color_key, "accent");
     const auto revision = session.revision_id();
-    EXPECT_THROW((void)session.set_color_key("missing"), std::out_of_range);
-    EXPECT_THROW((void)session.set_color_key("accent", true), std::invalid_argument);
+    EXPECT_FALSE(session.set_color_key("missing"));
+    EXPECT_FALSE(session.set_color_key("accent", true));
     EXPECT_EQ(session.revision_id(), revision);
     EXPECT_TRUE(session.undo());
     EXPECT_TRUE(session.document().elements.back().color_key.empty());
@@ -85,13 +91,27 @@ TEST(editor_theme, RoundTripsCustomSwatchesAndReset)
     chrome.configure({"light", {{"accent", "#123456FF"}}});
     const auto yaml = write_theme_preferences(chrome.preferences());
     editor_theme restored;
-    restored.configure(parse_theme_preferences(yaml));
-    const auto slot = chrome.context()->snapshot()->find("accent");
-    EXPECT_EQ(restored.context()->snapshot()->color(slot), ui_content::parse_color("#123456FF"));
-    EXPECT_NE(preview.context()->snapshot()->color(slot),
-              restored.context()->snapshot()->color(slot));
+    const auto parsed = parse_theme_preferences(yaml);
+    if (!parsed)
+    {
+        FAIL() << "Expected parsed";
+    }
+
+    ASSERT_TRUE(restored.configure(*parsed));
+    const auto key = chrome.context()->snapshot()->try_find("accent");
+    if (!key)
+    {
+        FAIL() << "Expected key";
+    }
+
+    const auto slot = *key;
+    EXPECT_EQ(*restored.context()->snapshot()->try_color(slot),
+              ui_content::parse_color("#123456FF"));
+    EXPECT_NE(*preview.context()->snapshot()->try_color(slot),
+              *restored.context()->snapshot()->try_color(slot));
     chrome.configure({"light", {}});
-    EXPECT_EQ(chrome.context()->snapshot()->color(slot), editor_preset("light")->color(slot));
+    EXPECT_EQ(*chrome.context()->snapshot()->try_color(slot),
+              *editor_preset("light")->try_color(slot));
 }
 
 /// @brief A persistence failure must not change colors, selected preset or accepted preferences.
@@ -102,12 +122,12 @@ TEST(editor_theme, FailedSavePreservesSelectionAndOverrides)
     theme.persist(
         [](std::string_view)
         {
-            throw std::runtime_error("disk full");
+            return false;
         });
-    EXPECT_THROW(theme.configure({"light", {}}), std::runtime_error);
+    EXPECT_FALSE(theme.configure({"light", {}}));
     EXPECT_EQ(theme.context()->snapshot(), before);
     EXPECT_EQ(theme.preferences().preset, "dark");
-    EXPECT_THROW(theme.configure({"dark", {{"unknown", "#000000FF"}}}), std::out_of_range);
+    EXPECT_FALSE(theme.configure({"dark", {{"unknown", "#000000FF"}}}));
     EXPECT_EQ(theme.context()->snapshot(), before);
 }
 
@@ -119,7 +139,7 @@ class theme_yaml_failure : public testing::TestWithParam<const char*>
 /// @brief Reject malformed preferences rather than accepting a partially applied theme.
 TEST_P(theme_yaml_failure, RejectsInvalidPreferences)
 {
-    EXPECT_THROW((void)parse_theme_preferences(GetParam()), std::invalid_argument);
+    EXPECT_FALSE(parse_theme_preferences(GetParam()));
 }
 
 INSTANTIATE_TEST_SUITE_P(

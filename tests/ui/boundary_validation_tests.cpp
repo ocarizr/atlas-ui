@@ -17,7 +17,7 @@ TEST_F(boundary_test, rejects_direct_indirect_and_cross_axis_cycles_atomically)
     const auto revision = tree.snapshot().revision();
     for (const auto source : {a, b, c})
     {
-        EXPECT_THROW(tree.set_boundaries(a, after(source)), std::invalid_argument);
+        EXPECT_EQ(tree.set_boundaries(a, after(source)).code, frame_errc::invalid_request);
         EXPECT_EQ(tree.snapshot().revision(), revision);
         EXPECT_EQ(tree.boundaries(a), layout_boundaries{});
         EXPECT_TRUE(tree.computed(a));
@@ -39,14 +39,14 @@ TEST_F(boundary_test, rejects_unsupported_scope_and_content_sized_domains)
     for (const auto bad :
          {root, target, descendant, foreign_sibling, foreign.create(), element_handle{}})
     {
-        EXPECT_THROW(tree.set_boundaries(target, after(bad)), std::invalid_argument);
+        EXPECT_EQ(tree.set_boundaries(target, after(bad)).code, frame_errc::invalid_request);
     }
 
-    EXPECT_THROW(tree.set_boundaries(root, after(source)), std::invalid_argument);
+    EXPECT_EQ(tree.set_boundaries(root, after(source)).code, frame_errc::invalid_request);
     tree.set_panel(root, canvas_layout{canvas_measure::absolute_children});
-    EXPECT_THROW(tree.set_boundaries(target, after(source)), std::invalid_argument);
+    EXPECT_EQ(tree.set_boundaries(target, after(source)).code, frame_errc::invalid_request);
     tree.set_panel(root, overlay_layout{});
-    EXPECT_THROW(tree.set_boundaries(target, after(source)), std::invalid_argument);
+    EXPECT_EQ(tree.set_boundaries(target, after(source)).code, frame_errc::invalid_request);
     EXPECT_TRUE(tree.snapshot().boundaries().empty());
 }
 
@@ -60,34 +60,35 @@ TEST_F(boundary_test, rejects_invalid_values_and_conflicting_canvas_axes)
     for (const auto gap :
          {-1.f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
     {
-        EXPECT_THROW(
-            tree.set_boundaries(target, {{}, boundary_relation{source, boundary_side::after, gap}}),
-            std::invalid_argument);
+        EXPECT_EQ(
+            tree.set_boundaries(target, {{}, boundary_relation{source, boundary_side::after, gap}})
+                .code,
+            frame_errc::invalid_request);
     }
 
     auto relation = boundary_relation{source};
     // NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange) -- Deliberate malformed API inputs.
     relation.side = static_cast<boundary_side>(255);
-    EXPECT_THROW(tree.set_boundaries(target, {{}, relation}), std::invalid_argument);
+    EXPECT_EQ(tree.set_boundaries(target, {{}, relation}).code, frame_errc::invalid_request);
     relation = {source};
     relation.sizing = static_cast<boundary_sizing>(255);
-    EXPECT_THROW(tree.set_boundaries(target, {{}, relation}), std::invalid_argument);
+    EXPECT_EQ(tree.set_boundaries(target, {{}, relation}).code, frame_errc::invalid_request);
     relation = {source};
     relation.overflow = static_cast<boundary_overflow>(255);
-    EXPECT_THROW(tree.set_boundaries(target, {{}, relation}), std::invalid_argument);
+    EXPECT_EQ(tree.set_boundaries(target, {{}, relation}).code, frame_errc::invalid_request);
     // NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
     EXPECT_EQ(tree.snapshot().revision(), revision);
 
     canvas_slot slot;
     slot.vertical.anchor_min = slot.vertical.anchor_max = 0.5f;
     tree.set_canvas_slot(target, slot);
-    EXPECT_THROW(tree.set_boundaries(target, after(source)), std::invalid_argument);
+    EXPECT_EQ(tree.set_boundaries(target, after(source)).code, frame_errc::invalid_request);
     tree.reset_canvas_slot(target);
     tree.set_boundaries(target, after(source));
-    EXPECT_THROW(tree.set_canvas_slot(target, slot), std::invalid_argument);
+    EXPECT_EQ(tree.set_canvas_slot(target, slot).code, frame_errc::invalid_request);
     slot.vertical = {};
     slot.horizontal.anchor_min = slot.horizontal.anchor_max = 1;
-    EXPECT_NO_THROW(tree.set_canvas_slot(target, slot));
+    EXPECT_TRUE(tree.set_canvas_slot(target, slot));
     EXPECT_EQ(tree.boundaries(target), after(source));
 }
 
@@ -99,11 +100,11 @@ TEST_F(boundary_test, source_lifetime_and_structural_domain_edits_require_explic
     const auto target = tree.create(root);
     tree.set_boundaries(target, after(source));
     const auto revision = tree.snapshot().revision();
-    EXPECT_THROW(tree.remove(source), std::invalid_argument);
-    EXPECT_THROW(tree.reparent(source), std::invalid_argument);
-    EXPECT_THROW(tree.set_panel(root, overlay_layout{}), std::invalid_argument);
-    EXPECT_THROW(tree.set_panel(root, canvas_layout{canvas_measure::absolute_children}),
-                 std::invalid_argument);
+    EXPECT_EQ(tree.remove(source).code, frame_errc::invalid_request);
+    EXPECT_EQ(tree.reparent(source).code, frame_errc::invalid_request);
+    EXPECT_EQ(tree.set_panel(root, overlay_layout{}).code, frame_errc::invalid_request);
+    EXPECT_EQ(tree.set_panel(root, canvas_layout{canvas_measure::absolute_children}).code,
+              frame_errc::invalid_request);
     EXPECT_EQ(tree.snapshot().revision(), revision);
     EXPECT_EQ(tree.parent(source), root);
     tree.reparent(target, root);
@@ -115,9 +116,9 @@ TEST_F(boundary_test, source_lifetime_and_structural_domain_edits_require_explic
     EXPECT_EQ(recycled.index, source.index);
     EXPECT_NE(recycled.generation, source.generation);
     tree.reparent(target, root);
-    EXPECT_THROW(tree.set_boundaries(target, after(source)), std::invalid_argument);
+    EXPECT_EQ(tree.set_boundaries(target, after(source)).code, frame_errc::invalid_request);
     tree.set_boundaries(target, after(recycled));
-    EXPECT_NO_THROW(tree.remove(root));
+    EXPECT_TRUE(tree.remove(root));
     EXPECT_EQ(tree.size(), 0U);
 }
 } // namespace atlas::ui::tests

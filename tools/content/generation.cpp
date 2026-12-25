@@ -4,7 +4,6 @@
 #include <atlas/application/project_descriptor.hpp>
 #include <chrono>
 #include <fstream>
-#include <stdexcept>
 
 namespace atlas::content_tools
 {
@@ -13,23 +12,40 @@ namespace fs = std::filesystem;
 namespace
 {
 /// @brief Compare a complete existing directory, rejecting unexpected files and aliases.
-void require_same(const fs::path& directory, std::span<const generation_file> files)
+bool same_generation(const fs::path& directory, std::span<const generation_file> files)
 {
-    if (fs::symlink_status(directory).type() != fs::file_type::directory ||
-        fs::canonical(directory) != directory ||
-        std::distance(fs::directory_iterator{directory}, fs::directory_iterator{}) !=
-            static_cast<std::ptrdiff_t>(files.size()))
+    std::error_code error;
+    if (fs::symlink_status(directory, error).type() != fs::file_type::directory ||
+        fs::canonical(directory, error) != directory || error)
     {
-        throw std::invalid_argument("Output exists and is not the same content generation");
+        return false;
+    }
+
+    std::size_t count = 0;
+    for (fs::directory_iterator it{directory, error}; !error && it != fs::directory_iterator{};
+         it.increment(error))
+    {
+        if (++count > files.size())
+        {
+            return false;
+        }
+    }
+
+    if (error || count != files.size())
+    {
+        return false;
     }
 
     for (const auto& file : files)
     {
-        if (!std::ranges::equal(read_file(directory, file.name, file.bytes.size()), file.bytes))
+        const auto original = read_file(directory, file.name, file.bytes.size());
+        if (!original || !std::ranges::equal(*original, file.bytes))
         {
-            throw std::invalid_argument("Output exists with different contents: " + file.name);
+            return false;
         }
     }
+
+    return true;
 }
 
 /// @brief Own only a newly created private sibling, and remove only its intended files on exit.
@@ -45,13 +61,14 @@ class staging_directory
         {
             path =
                 parent / (".atlas_stage_" + std::to_string(tick) + "_" + std::to_string(attempt));
-            if (fs::create_directory(path))
+            std::error_code error;
+            if (fs::create_directory(path, error))
             {
                 return;
             }
         }
 
-        throw std::runtime_error("Cannot reserve a staging directory");
+        path.clear();
     }
 
     /// @brief Retire unpublished output after a failed build or a concurrent identical publish.
@@ -89,7 +106,8 @@ std::string_view as_text(std::span<const std::byte> bytes)
 /// @brief Use the ordinal suffix so the name is portable across filesystems.
 std::string payload_name(assets::asset_id id)
 {
-    return assets::format_id(id).substr(33) + ".asset";
+    const auto formatted = assets::try_format_id(id);
+    return formatted.has_value() ? formatted.value_if()->substr(33) + ".asset" : std::string{};
 }
 
 /// @brief Map supported compiler outputs to the writer's explicit representation.
@@ -102,26 +120,26 @@ asset_bundles::representation cooked_form(assets::asset_type type)
 }
 
 /// @brief Read the observed extent exactly and reject growth, truncation and path aliases.
-asset_bundles::buffer read_file(const fs::path& directory, const fs::path& name, std::size_t limit)
+std::optional<asset_bundles::buffer> read_file(const fs::path& directory, const fs::path& name,
+                                               std::size_t limit)
 {
-    const auto utf8 = name.u8string();
-    const std::string label{utf8.begin(), utf8.end()};
+    std::error_code error;
     const auto path = application::authorize_project_path(directory, directory / name);
-    if (fs::symlink_status(path).type() != fs::file_type::regular)
+    if (!path || fs::symlink_status(*path, error).type() != fs::file_type::regular || error)
     {
-        throw std::invalid_argument("Expected a regular generation file: " + label);
+        return std::nullopt;
     }
 
-    std::ifstream input{path, std::ios::binary | std::ios::ate};
+    std::ifstream input{*path, std::ios::binary | std::ios::ate};
     const std::streamoff extent = input.tellg();
     if (extent < 0 || !input.seekg(0))
     {
-        throw std::runtime_error("Cannot open generation file: " + label);
+        return std::nullopt;
     }
 
     if (static_cast<std::uintmax_t>(extent) > limit)
     {
-        throw std::length_error("Generation file exceeds its byte budget: " + label);
+        return std::nullopt;
     }
 
     asset_bundles::buffer bytes;
@@ -130,25 +148,50 @@ asset_bundles::buffer read_file(const fs::path& directory, const fs::path& name,
                                        static_cast<std::streamsize>(bytes.size()))) ||
         input.peek() != std::ifstream::traits_type::eof() || input.bad())
     {
-        throw std::runtime_error("Cannot read complete generation file: " + label);
+        return std::nullopt;
     }
 
     return bytes;
 }
 
 /// @brief Write to a fresh sibling and publish the entire directory in one filesystem rename.
-void publish(const fs::path& destination, std::span<const generation_file> files)
+bool publish(const fs::path& destination, std::span<const generation_file> files)
 {
-    const auto absolute = fs::absolute(destination);
-    const auto parent = fs::canonical(absolute.parent_path());
-    const auto output = application::authorize_project_path(parent, parent / absolute.filename());
-    if (fs::exists(output))
+    std::error_code error;
+    const auto absolute = fs::absolute(destination, error);
+    if (error)
     {
-        require_same(output, files);
-        return;
+        return false;
+    }
+
+    const auto parent = fs::canonical(absolute.parent_path(), error);
+    if (error)
+    {
+        return false;
+    }
+
+    const auto output = application::authorize_project_path(parent, parent / absolute.filename());
+    if (!output)
+    {
+        return false;
+    }
+
+    if (fs::exists(*output, error))
+    {
+        return same_generation(*output, files);
+    }
+
+    if (error)
+    {
+        return false;
     }
 
     staging_directory staged{parent, files};
+    if (staged.path.empty())
+    {
+        return false;
+    }
+
     for (const auto& file : files)
     {
         std::ofstream stream{staged.path / file.name, std::ios::binary};
@@ -161,23 +204,17 @@ void publish(const fs::path& destination, std::span<const generation_file> files
         stream.close();
         if (!stream)
         {
-            throw std::runtime_error("Cannot write generation file: " + file.name);
+            return false;
         }
     }
 
-    std::error_code failure;
-    fs::rename(staged.path, output, failure);
-    if (failure)
+    fs::rename(staged.path, *output, error);
+    if (error)
     {
-        if (!fs::exists(output))
-        {
-            throw fs::filesystem_error("Cannot publish content generation", output, failure);
-        }
-
-        require_same(output, files);
-        return;
+        return same_generation(*output, files);
     }
 
     staged.path.clear();
+    return true;
 }
 } // namespace atlas::content_tools

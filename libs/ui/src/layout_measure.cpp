@@ -10,7 +10,7 @@ namespace atlas::ui::detail
 namespace
 {
 /// @brief Container aggregation is independent from common requested-size/constraint clamping.
-std::pair<double, double> content_size(const measured_branch& result, std::size_t index,
+std::pair<double, double> content_size(measured_branch& result, std::size_t index,
                                        const std::stop_token& stop)
 {
     const auto& nodes = result.source->nodes;
@@ -30,7 +30,7 @@ std::pair<double, double> content_size(const measured_branch& result, std::size_
     {
         if (stop.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return {};
         }
 
         const auto desired = result.desired[child];
@@ -38,7 +38,7 @@ std::pair<double, double> content_size(const measured_branch& result, std::size_
         {
             if (canvas->measure == canvas_measure::absolute_children)
             {
-                const auto extent = measure_canvas_child(nodes[child], desired,
+                const auto extent = measure_canvas_child(result.geometry, nodes[child], desired,
                                                          placement(*result.source, nodes[child]));
                 width = std::max(width, static_cast<double>(extent.width));
                 height = std::max(height, static_cast<double>(extent.height));
@@ -79,7 +79,7 @@ void measure_node(measured_branch& result, std::size_t index, const std::stop_to
 {
     if (stop.stop_requested())
     {
-        throw jobs::job_cancelled{};
+        return;
     }
 
     const auto& value = result.source->nodes[index];
@@ -95,7 +95,7 @@ void measure_node(measured_branch& result, std::size_t index, const std::stop_to
     height = std::clamp(value.height_fixed ? value.height : height,
                         static_cast<double>(limits.minimum.height),
                         static_cast<double>(limits.maximum.height));
-    result.desired[index] = {layout_float(width), layout_float(height)};
+    result.desired[index] = {result.geometry.narrow(width), result.geometry.narrow(height)};
 }
 
 /// @brief Parent sizing reads only children that already completed in reverse preorder.
@@ -122,7 +122,11 @@ void measure_roots(const phase_range<measure_input, measure_output>& range)
 {
     for (std::size_t index = 0; index < range.inputs.size(); ++index)
     {
-        range.throw_if_cancelled();
+        if (range.cancelled())
+        {
+            return;
+        }
+
         range.outputs[index] = measure_layout(range.inputs[index], range.cancellation);
     }
 }

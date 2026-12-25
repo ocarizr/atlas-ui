@@ -7,6 +7,7 @@ namespace atlas::scripting::detail
 /// @brief Private debugger capabilities never replace the application's restricted globals.
 struct lua_vm::debug_state
 {
+    debug_message incoming{}; ///< Own received bytes until Lua has copied the response.
     debugger_options options; ///< Verified source and retained local transport.
     int globals = LUA_NOREF, loaded = LUA_NOREF,
         environment = LUA_NOREF;                            ///< Saved registry references.

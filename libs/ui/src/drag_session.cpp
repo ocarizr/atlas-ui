@@ -1,6 +1,6 @@
 /** @file @brief Window-scoped admission, weak leases and explicit transfer confirmation. */
 #include "drag_state.hpp"
-#include <exception>
+#include "preparation_limit.hpp"
 #include <limits>
 
 namespace atlas::ui
@@ -12,23 +12,20 @@ drag_drop_session::impl::impl(drag_limits policy,
     : limits(policy), memory(std::move(resource)), sinks(std::move(services)),
       views(0, memory.get())
 {
-    if (!limits.max_views || limits.max_views > 1024 || !limits.max_queries ||
-        limits.max_queries > 16777216)
-    {
-        throw std::invalid_argument("invalid drag domain limits");
-    }
-
     views.reserve(limits.max_views);
 }
 
 /// @brief Check thread affinity and non-reentrant frame admission before mutable access.
-void drag_drop_session::impl::check(bool require_open) const
+frame_status drag_drop_session::impl::check(bool require_open) const noexcept
 {
-    jobs::require_coordinator_thread();
-    if (owner != std::this_thread::get_id() || busy || (require_open && !open))
+    if (!jobs::is_coordinator_thread() || owner != std::this_thread::get_id() || busy ||
+        (require_open && !open))
     {
-        throw std::logic_error("drag domain requires its non-reentrant open owner");
+        return {owner == std::this_thread::get_id() ? frame_errc::invalid_state
+                                                    : frame_errc::wrong_thread};
     }
+
+    return {};
 }
 
 /// @brief Own one window interaction domain without a private pool or native dependencies.
@@ -36,12 +33,24 @@ drag_drop_session::drag_drop_session(drag_limits limits,
                                      std::shared_ptr<std::pmr::memory_resource> memory,
                                      diagnostics::services sinks)
 {
-    jobs::require_coordinator_thread();
+    if (!jobs::is_coordinator_thread() || !limits.max_views || limits.max_views > 1024 ||
+        !limits.max_queries || limits.max_queries > 16777216)
+    {
+        initialization_ = {frame_errc::invalid_request};
+        return;
+    }
+
     if (!memory)
     {
         memory = {std::pmr::new_delete_resource(), [](auto*)
                   {
                   }};
+    }
+
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        initialization_ = {frame_errc::storage_exhausted};
+        return;
     }
 
     impl_ = std::make_unique<impl>(limits, std::move(memory), std::move(sinks));
@@ -50,9 +59,9 @@ drag_drop_session::drag_drop_session(drag_limits limits,
 /// @brief Own one window interaction domain without a private pool or native dependencies.
 drag_drop_session::~drag_drop_session()
 {
-    if (impl_->owner != std::this_thread::get_id() || impl_->busy)
+    if (!impl_ || !impl_->check(false))
     {
-        std::terminate();
+        return;
     }
 
     if (auto lease = impl_->source.lifetime.lock(); lease && lease->owner)
@@ -69,12 +78,16 @@ drag_drop_session::~drag_drop_session()
 }
 
 /// @brief Validate unambiguous semantic bindings at an idle boundary.
-void drag_drop_session::configure(drag_actions actions, bool keyboard)
+frame_status drag_drop_session::configure(drag_actions actions, bool keyboard)
 {
-    impl_->check(false);
+    if (const auto status = impl_ ? impl_->check(false) : initialization_; !status)
+    {
+        return status;
+    }
+
     if (impl_->open || impl_->feedback.phase != drag_phase::idle)
     {
-        throw std::logic_error("configure drag controls between idle frames");
+        return {frame_errc::invalid_state};
     }
 
     const std::array ids{actions.lift,     actions.confirm, actions.cancel, actions.next,
@@ -85,43 +98,53 @@ void drag_drop_session::configure(drag_actions actions, bool keyboard)
         {
             if (ids[i] && ids[i] == ids[j])
             {
-                throw std::invalid_argument("duplicate drag action");
+                return {frame_errc::invalid_request};
             }
         }
     }
 
     impl_->actions = actions;
     impl_->keys = keyboard;
+    return {};
 }
 
 /// @brief Lease matching open input phases in explicit back-to-front window order.
-void drag_drop_session::begin_frame(std::uint64_t frame, std::span<input_session* const> views)
+frame_status drag_drop_session::begin_frame(std::uint64_t frame,
+                                            std::span<input_session* const> views)
 {
-    impl_->check(false);
+    if (const auto status = impl_ ? impl_->check(false) : initialization_; !status)
+    {
+        return status;
+    }
+
     if (impl_->open || !frame || frame <= impl_->frame || views.size() > impl_->limits.max_views)
     {
-        throw std::invalid_argument("invalid drag domain frame");
+        return {frame_errc::invalid_request};
     }
 
     for (std::size_t i = 0; i < views.size(); ++i)
     {
-        if (!views[i])
+        if (!views[i] || !views[i]->impl_)
         {
-            throw std::invalid_argument("null drag view");
+            return {frame_errc::invalid_request};
         }
 
         auto& state = *views[i]->impl_;
-        state.open();
+        if (const auto status = state.open(); !status)
+        {
+            return status;
+        }
+
         if (state.stage != 2 || state.drag_frame)
         {
-            throw std::logic_error("drag view must be in its unborrowed input phase");
+            return {frame_errc::invalid_state};
         }
 
         for (std::size_t j = 0; j < i; ++j)
         {
             if (views[j] == views[i])
             {
-                throw std::invalid_argument("duplicate drag view");
+                return {frame_errc::invalid_request};
             }
         }
     }
@@ -135,7 +158,12 @@ void drag_drop_session::begin_frame(std::uint64_t frame, std::span<input_session
     impl_->frame = frame;
     impl_->queries = impl_->packets = 0;
     impl_->open = true;
-    impl_->run(
+    if (!impl_)
+    {
+        return initialization_;
+    }
+
+    return impl_->run(
         [&]
         {
             if (impl_->feedback.phase != drag_phase::idle && !impl_->valid_source())
@@ -172,52 +200,86 @@ void drag_drop_session::impl::release_views() noexcept
 }
 
 /// @brief Release every view lease before participants advance their system stages.
-void drag_drop_session::end_frame()
+frame_status drag_drop_session::end_frame()
 {
-    impl_->check();
+    if (const auto status = impl_ ? impl_->check() : initialization_; !status)
+    {
+        return status;
+    }
+
     impl_->release_views();
+    return {};
 }
 
 /// @brief Validate and route one replayable packet through the window drag state machine.
 bool drag_drop_session::process(const input_event& event)
 {
-    return impl_->run(
+    if (!impl_)
+    {
+        return false;
+    }
+
+    bool consumed = false;
+    const auto status = impl_->run(
         [&]
         {
-            validate_input_events(std::span{&event, 1});
-            return impl_->process(event);
+            if (!validate_input_events(std::span{&event, 1}))
+            {
+                impl_->reject(frame_errc::invalid_request);
+                return;
+            }
+
+            consumed = impl_->process(event);
         });
+    return status && consumed;
 }
 
 /// @brief Lift a configured source through keyboard or application semantic input.
 bool drag_drop_session::lift(input_session& owner, element_handle source, drag_operation preferred)
 {
-    return impl_->run(
+    if (!impl_)
+    {
+        return false;
+    }
+
+    bool consumed = false;
+    const auto status = impl_->run(
         [&]
         {
-            return impl_->start(impl_->capture(owner, source), preferred, true);
+            consumed = impl_->start(impl_->capture(owner, source), preferred, true);
         });
+    return status && consumed;
 }
 
 /// @brief Visit eligible destinations in deterministic presented order.
-void drag_drop_session::next_target(bool previous)
+frame_status drag_drop_session::next_target(bool previous)
 {
-    impl_->run(
+    if (!impl_)
+    {
+        return initialization_;
+    }
+
+    return impl_->run(
         [&]
         {
             impl_->next(previous);
         });
 }
 
-/// @brief Attempt every terminal cleanup while preserving the first callback exception.
-void drag_drop_session::cancel(drag_cancel_reason reason)
+/// @brief Attempt every terminal cleanup while preserving the first callback failure.
+frame_status drag_drop_session::cancel(drag_cancel_reason reason)
 {
     if (reason <= drag_cancel_reason::none || reason > drag_cancel_reason::callback_failure)
     {
-        throw std::invalid_argument("invalid drag cancellation reason");
+        return {frame_errc::invalid_request};
     }
 
-    impl_->run(
+    if (!impl_)
+    {
+        return initialization_;
+    }
+
+    return impl_->run(
         [&]
         {
             impl_->cancel(reason);
@@ -227,7 +289,11 @@ void drag_drop_session::cancel(drag_cancel_reason reason)
 /// @brief Return retained transfer values only while a confirmation ticket is pending.
 std::optional<drop_request> drag_drop_session::pending_drop() const
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        return {};
+    }
+
     if (impl_->feedback.phase != drag_phase::pending)
     {
         return {};
@@ -240,20 +306,33 @@ std::optional<drop_request> drag_drop_session::pending_drop() const
 /// @brief Check the exact pending ticket before beginning an atomic application transaction.
 bool drag_drop_session::can_commit(std::uint64_t transfer) const
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        return {};
+    }
+
     return impl_->preflight(transfer);
 }
 
 /// @brief Record the application outcome before terminal callbacks can fail.
-void drag_drop_session::resolve(std::uint64_t transfer, bool committed)
+frame_status drag_drop_session::resolve(std::uint64_t transfer, bool committed)
 {
-    impl_->check();
-    if (!transfer || impl_->feedback.phase != drag_phase::pending || transfer != impl_->ticket)
+    if (const auto status = impl_ ? impl_->check() : initialization_; !status)
     {
-        throw std::invalid_argument("stale drag transfer ticket");
+        return status;
     }
 
-    impl_->run(
+    if (!transfer || impl_->feedback.phase != drag_phase::pending || transfer != impl_->ticket)
+    {
+        return {frame_errc::invalid_request};
+    }
+
+    if (!impl_)
+    {
+        return initialization_;
+    }
+
+    return impl_->run(
         [&]
         {
             if (!committed)
@@ -264,62 +343,54 @@ void drag_drop_session::resolve(std::uint64_t transfer, bool committed)
 
             // The app already committed after preflight. Completion errors cannot undo user data.
             impl_->completion = {transfer, true, drag_cancel_reason::none};
-            std::exception_ptr failed;
-            const auto attempt = [&](auto&& callback)
-            {
-                try
-                {
-                    callback();
-                }
-                catch (...)
-                {
-                    if (!failed)
-                    {
-                        failed = std::current_exception();
-                    }
-                }
-            };
-            attempt(
-                [&]
-                {
-                    impl_->clear_capture();
-                });
-            attempt(
-                [&]
-                {
-                    (void)impl_->emit(impl_->target, event_kind::drag_completed);
-                });
-            attempt(
-                [&]
-                {
-                    (void)impl_->emit(impl_->source, event_kind::drag_completed);
-                });
+            impl_->clear_capture();
+            (void)impl_->emit(impl_->target, event_kind::drag_completed);
+            (void)impl_->emit(impl_->source, event_kind::drag_completed);
             impl_->reset();
-            if (failed)
-            {
-                std::rethrow_exception(failed);
-            }
         });
 }
 
 /// @brief Observe lightweight render feedback on the owning thread.
 drag_feedback drag_drop_session::feedback() const
 {
-    impl_->check(false);
+    if (!impl_ || !impl_->check(false))
+    {
+        return {};
+    }
+
     return impl_->feedback;
 }
 
 /// @brief Return a retained immutable payload for owner-side preview and validation messages.
 drag_payload drag_drop_session::offered_payload() const
 {
-    impl_->check(false);
+    if (!impl_ || !impl_->check(false))
+    {
+        return {};
+    }
+
     return impl_->payload;
 }
 
 /// @brief Observe the last terminal outcome without retaining payload memory.
 drag_completion drag_drop_session::completion() const
 {
-    impl_->check(false);
+    if (!impl_ || !impl_->check(false))
+    {
+        return {};
+    }
+
     return impl_->completion;
+}
+
+/// @brief Query only from the owner while no drag callback is executing.
+frame_status drag_drop_session::status() const noexcept
+{
+    if (const auto permitted = impl_ ? impl_->check(false) : initialization_; !permitted)
+    {
+        return permitted;
+    }
+
+    return impl_->last;
 }
 } // namespace atlas::ui

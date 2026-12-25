@@ -10,14 +10,14 @@ TEST_F(input_fixture, RoutedChunksBroadcastProcessInputOnlyOnce)
     input.bind(node, handler);
     begin();
     const input_event event{input_kind::pointer_move, {2, 2}};
-    EXPECT_THROW(input.process_more({&event, 1}), std::logic_error);
+    EXPECT_EQ(input.process_more({&event, 1}).code, frame_errc::invalid_state);
     input.process({});
     input.process_more({&event, 1});
     input.process_more({&event, 1});
     EXPECT_EQ(count(event_kind::process_input), 1U);
     EXPECT_EQ(input.statistics().events, 2U);
     input.tick();
-    EXPECT_THROW(input.process_more({&event, 1}), std::logic_error);
+    EXPECT_EQ(input.process_more({&event, 1}).code, frame_errc::invalid_state);
     input.late_tick();
     input.end_frame();
     tree.apply(tree.commands().seal());
@@ -31,7 +31,7 @@ TEST_F(input_fixture, RoutedChunksShareEventBudgetAndRejectInvalidPacketsBeforeC
     begin();
     std::vector<input_event> events(256);
     input.process(events);
-    EXPECT_THROW(input.process_more(std::span{events}.first(1)), std::overflow_error);
+    EXPECT_EQ(input.process_more(std::span{events}.first(1)).code, frame_errc::capacity_exceeded);
     EXPECT_EQ(input.statistics().events, 256U);
     finish();
     begin(2);
@@ -39,7 +39,7 @@ TEST_F(input_fixture, RoutedChunksShareEventBudgetAndRejectInvalidPacketsBeforeC
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) -- Deliberate corrupt replay.
     events.front().kind = static_cast<input_kind>(255);
     const auto before = handler->events.size();
-    EXPECT_THROW(input.process_more(std::span{events}.first(1)), std::invalid_argument);
+    EXPECT_EQ(input.process_more(std::span{events}.first(1)).code, frame_errc::invalid_request);
     EXPECT_EQ(handler->events.size(), before);
     finish();
 }

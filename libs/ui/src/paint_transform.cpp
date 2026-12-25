@@ -5,7 +5,6 @@
 #include <atlas/ui/root_presentation.hpp>
 #include <cmath>
 #include <numbers>
-#include <stdexcept>
 
 namespace atlas::ui::detail
 {
@@ -73,29 +72,36 @@ bool paint_transform::translation_only() const noexcept
 /// @brief Reject nonfinite or unrepresentable coordinates before publishing a packet.
 layout_point paint_transform::project(layout_point point) const
 {
-    return {layout_float(xx * point.x + xy * point.y + x),
-            layout_float(yx * point.x + yy * point.y + y)};
+    geometry_check check;
+    return project(point, check);
+}
+
+/// @brief Validate every corner before scheduling any tessellation.
+layout_point paint_transform::project(layout_point point, geometry_check& check) const
+{
+    return {check.narrow(xx * point.x + xy * point.y + x),
+            check.narrow(yx * point.x + yy * point.y + y)};
 }
 
 /// @brief Preserve dimensions for translation-only geometry, including large logical coordinates.
-layout_rect paint_transform::bounds(layout_rect border) const
+layout_rect paint_transform::bounds(layout_rect border, geometry_check& check) const
 {
     if (translation_only())
     {
-        const auto at = project({border.x, border.y});
+        const auto at = project({border.x, border.y}, check);
         return {at.x, at.y, border.width, border.height};
     }
 
-    const auto end_x = layout_float(static_cast<double>(border.x) + border.width);
-    const auto end_y = layout_float(static_cast<double>(border.y) + border.height);
-    const auto a = project({border.x, border.y});
-    const auto b = project({end_x, border.y});
-    const auto c = project({border.x, end_y});
-    const auto d = project({end_x, end_y});
+    const auto end_x = check.narrow(static_cast<double>(border.x) + border.width);
+    const auto end_y = check.narrow(static_cast<double>(border.y) + border.height);
+    const auto a = project({border.x, border.y}, check);
+    const auto b = project({end_x, border.y}, check);
+    const auto c = project({border.x, end_y}, check);
+    const auto d = project({end_x, end_y}, check);
     const auto [left, right] = std::minmax({a.x, b.x, c.x, d.x});
     const auto [top, bottom] = std::minmax({a.y, b.y, c.y, d.y});
-    return {left, top, layout_float(static_cast<double>(right) - left),
-            layout_float(static_cast<double>(bottom) - top)};
+    return {left, top, check.narrow(static_cast<double>(right) - left),
+            check.narrow(static_cast<double>(bottom) - top)};
 }
 
 /// @brief A collapsed transform has no meaningful local coordinates.
@@ -106,15 +112,28 @@ bool paint_transform::invertible() const noexcept
 }
 
 /// @brief A retained capture on a collapsed border receives a neutral local position.
-layout_point paint_transform::local(layout_rect border, layout_point point) const
+std::optional<layout_point> paint_transform::try_local(layout_rect border, layout_point point) const
 {
     if (!invertible())
     {
-        return {};
+        return layout_point{};
     }
 
     const auto [local_x, local_y] = inverse(*this, border, point);
-    return {layout_float(local_x), layout_float(local_y)};
+    geometry_check check;
+    const layout_point value{check.narrow(local_x), check.narrow(local_y)};
+    if (!check.status())
+    {
+        return std::nullopt;
+    }
+
+    return value;
+}
+
+/// @brief Collapsed geometry maps to a neutral local position.
+layout_point paint_transform::local(layout_rect border, layout_point point) const
+{
+    return try_local(border, point).value_or(layout_point{});
 }
 
 /// @brief Test the true border in local space even when its viewport hull is much larger.
@@ -131,7 +150,7 @@ bool paint_transform::hit(layout_rect border, layout_point point) const noexcept
 
 /// @brief Compose around the original layout pivot without changing layout inputs.
 paint_transform compose(const paint_transform& parent, layout_rect border,
-                        const element_record& node)
+                        const element_record& node, geometry_check& check)
 {
     const auto& style = node.paint;
     if (style.scale == layout_point{1, 1} && style.rotation == 0)
@@ -139,8 +158,8 @@ paint_transform compose(const paint_transform& parent, layout_rect border,
         auto result = parent;
         if (parent.translation_only())
         {
-            result.x = layout_float(parent.x + style.translation.x);
-            result.y = layout_float(parent.y + style.translation.y);
+            result.x = check.narrow(parent.x + style.translation.x);
+            result.y = check.narrow(parent.y + style.translation.y);
         }
         else
         {
@@ -176,14 +195,14 @@ root_border(const element_snapshot& source, const layout_snapshot& geometry, ele
     if (source.session() != geometry.session() || source.revision() != geometry.revision() ||
         source.viewport() != geometry.viewport())
     {
-        throw std::invalid_argument("Root presentation requires matching source/layout snapshots");
+        return {};
     }
 
     const auto node = std::ranges::find(source.elements(), root, &element_record::target);
     const auto bounds = geometry.find(root);
     if (node == source.elements().end() || node->parent.generation || !bounds)
     {
-        throw std::invalid_argument("Root presentation requires a live forest root");
+        return {};
     }
 
     return {&*node, bounds->bounds};
@@ -191,11 +210,31 @@ root_border(const element_snapshot& source, const layout_snapshot& geometry, ele
 } // namespace
 
 /// @brief Share exact paint math, including translation, scale, rotation and transform origin.
+std::optional<layout_rect> try_root_visual_bounds(const element_snapshot& source,
+                                                  const layout_snapshot& geometry,
+                                                  element_handle root)
+{
+    const auto [node, border] = root_border(source, geometry, root);
+    if (!node)
+    {
+        return std::nullopt;
+    }
+
+    detail::geometry_check check;
+    const auto bounds = detail::compose({}, border, *node, check).bounds(border, check);
+    if (!check.status() || !detail::validate_viewport(bounds))
+    {
+        return std::nullopt;
+    }
+
+    return bounds;
+}
+
+/// @brief Screen-space placement falls back to an empty rectangle on refusal.
 layout_rect root_visual_bounds(const element_snapshot& source, const layout_snapshot& geometry,
                                element_handle root)
 {
-    const auto [node, border] = root_border(source, geometry, root);
-    return detail::compose({}, border, *node).bounds(border);
+    return try_root_visual_bounds(source, geometry, root).value_or(layout_rect{});
 }
 
 /// @brief Use inverse visual mapping instead of an axis-aligned approximation for popup admission.
@@ -204,10 +243,17 @@ bool root_visual_contains(const element_snapshot& source, const layout_snapshot&
 {
     if (!std::isfinite(point.x) || !std::isfinite(point.y))
     {
-        throw std::invalid_argument("Root presentation requires finite pointer coordinates");
+        return {};
     }
 
     const auto [node, border] = root_border(source, geometry, root);
-    return detail::compose({}, border, *node).hit(border, point);
+    if (!node)
+    {
+        return false;
+    }
+
+    detail::geometry_check check;
+    const auto transform = detail::compose({}, border, *node, check);
+    return check.status() && transform.hit(border, point);
 }
 } // namespace atlas::ui

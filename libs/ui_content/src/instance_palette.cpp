@@ -1,11 +1,11 @@
 /** @file @brief Sparse semantic tint dependencies resolved once and applied on the UI owner. */
 #include "instance_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui_content
 {
 /// @brief Resolve every binding before mutating the private candidate's initial appearance.
-void instance::impl::bind_palette(const document& source,
+bool instance::impl::bind_palette(const document& source,
                                   std::shared_ptr<ui::palette_context> context)
 {
     palette = std::move(context);
@@ -19,29 +19,44 @@ void instance::impl::bind_palette(const document& source,
 
         if (!selected)
         {
-            throw std::invalid_argument("Semantic colors require a palette context");
+            return false;
         }
 
-        palette_binding binding{elements.at(node.id), {}, {}};
+        const auto target = elements.find(node.id);
+        if (target == elements.end())
+        {
+            return false;
+        }
+
+        palette_binding binding{target->second, {}, {}};
         if (!node.color_key.empty())
         {
-            binding.paint = selected->find(node.color_key);
+            binding.paint = selected->try_find(node.color_key);
+            if (!binding.paint)
+            {
+                return false;
+            }
         }
 
         if (!node.material_color_key.empty())
         {
             if (!tree.material(binding.target))
             {
-                throw std::invalid_argument("Material palette color requires a material");
+                return false;
             }
 
-            binding.material = selected->find(node.material_color_key);
+            binding.material = selected->try_find(node.material_color_key);
+            if (!binding.material)
+            {
+                return false;
+            }
         }
 
         palette_bindings.push_back(binding);
     }
 
     synchronize_palette();
+    return true;
 }
 
 /// @brief A theme changes the underlying tint, while active animation channels keep their output.
@@ -87,12 +102,12 @@ void instance::impl::synchronize_palette()
     }
 
     const auto selected = palette->snapshot();
-    if (selected == palette_snapshot)
+    if (!selected || selected == palette_snapshot)
     {
         return;
     }
 
-    const diagnostics::operation_scope scope{diagnostics, {"ui.palette.apply", "ui.paint"}};
+    diagnostics::operation_measurement scope{diagnostics, {"ui.palette.apply", "ui.paint"}};
     for (const auto& binding : palette_bindings)
     {
         if (!tree.contains(binding.target))
@@ -100,17 +115,18 @@ void instance::impl::synchronize_palette()
             continue;
         }
 
-        if (binding.paint && (!palette_snapshot || selected->color(*binding.paint) !=
-                                                       palette_snapshot->color(*binding.paint)))
+        if (binding.paint &&
+            (!palette_snapshot ||
+             *selected->try_color(*binding.paint) != *palette_snapshot->try_color(*binding.paint)))
         {
             auto style = tree.paint(binding.target);
-            style.color = selected->color(*binding.paint);
+            style.color = *selected->try_color(*binding.paint);
             tree.set_paint(binding.target, style);
         }
 
         if (binding.material &&
-            (!palette_snapshot ||
-             selected->color(*binding.material) != palette_snapshot->color(*binding.material)))
+            (!palette_snapshot || *selected->try_color(*binding.material) !=
+                                      *palette_snapshot->try_color(*binding.material)))
         {
             auto style = tree.material(binding.target);
             if (!style)
@@ -118,7 +134,7 @@ void instance::impl::synchronize_palette()
                 continue;
             }
 
-            const auto& tint = selected->color(*binding.material);
+            const auto& tint = *selected->try_color(*binding.material);
             for (std::size_t i = 0; i < tint.size(); ++i)
             {
                 const auto field = static_cast<ui::property>(

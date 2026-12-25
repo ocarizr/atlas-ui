@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/ui_text/text_layout.hpp>
+#include <memory>
 #include <span>
 
 namespace atlas::ui_text
@@ -33,14 +34,16 @@ struct atlas_page
 class glyph_atlas
 {
   public:
+    using packed =
+        result<std::shared_ptr<const glyph_atlas>, text_error>; ///< Complete immutable pack.
+    using placements =
+        result<std::span<const atlas_glyph>, text_error>; ///< Borrowed placement list.
     /// @brief Pack in input order, deduplicate masks, and fail atomically at the page budget.
-    [[nodiscard]] static glyph_atlas pack(std::span<const text_layout> labels,
-                                          atlas_limits limits = {},
-                                          const diagnostics::services& sinks = {});
+    [[nodiscard]] static packed pack(std::span<const text_layout> labels, atlas_limits limits = {},
+                                     const diagnostics::services& sinks = {}) noexcept;
     [[nodiscard]] std::uint32_t side() const noexcept;                ///< Shared square page size.
     [[nodiscard]] std::span<const atlas_page> pages() const noexcept; ///< Borrow immutable pixels.
-    [[nodiscard]] std::span<const atlas_glyph>
-    label(std::size_t index) const; ///< Borrow one label.
+    [[nodiscard]] placements label(std::size_t index) const noexcept; ///< Borrow one label.
   private:
     std::uint32_t side_ = 0;                       ///< Square extent of every page.
     std::vector<atlas_page> pages_;                ///< Owning transparent RGBA pages.

@@ -10,11 +10,11 @@ TEST(script_capabilities, DefaultLibraryRejectsDebugger)
     EXPECT_FALSE(session::debugger_available());
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
     session behavior{model};
-    behavior.load("return {tick=function() assert(debug==nil) end}");
-    EXPECT_THROW(behavior.attach_debugger({"return {}", {}}), std::logic_error);
+    ASSERT_TRUE(behavior.load("return {tick=function() assert(debug==nil) end}"));
+    EXPECT_FALSE(behavior.attach_debugger({"return {}", {}}).has_value());
     EXPECT_FALSE(behavior.inspect().failed);
     model->begin_frame(1);
-    behavior.begin_frame(1);
-    EXPECT_NO_THROW(behavior.call("tick"));
+    ASSERT_TRUE(behavior.begin_frame(1));
+    EXPECT_TRUE(behavior.try_call("tick").has_value());
 }
 } // namespace atlas::scripting::tests

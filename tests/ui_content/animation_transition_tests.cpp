@@ -1,5 +1,6 @@
 /** @file @brief Exercise interrupted and concurrent playback at the tree command boundary. */
 #include "composition_fixture.hpp"
+#include "xml_support.hpp"
 #include <atlas/ui/layout_engine.hpp>
 
 namespace atlas::ui_content::tests
@@ -21,7 +22,7 @@ void publish(instance& view, std::uint64_t frame)
 /// @brief Direction changes preserve the exact drawer pose while a delayed fade runs separately.
 TEST_F(composition_fixture, DrawerReversesWhileIndependentClipContinues)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     const auto target = view->find("sibling");
     const auto drawer = view->start_animation(
         {100ms, {{"sibling", ui::property::translate_x, {{0ms, -80.f}, {100ms, 0.f}}}}});
@@ -48,26 +49,26 @@ TEST_F(composition_fixture, DrawerReversesWhileIndependentClipContinues)
 /// @brief Retargeting starts from the last visible pose and an old handle cannot stop it.
 TEST_F(composition_fixture, RetargetsFromCurrentPoseAndRejectsStaleHandles)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     const auto target = view->find("sibling");
     const auto first = view->tween_animation("sibling", ui::property::opacity, 0.f, 100ms);
     view->advance_animation(40ms);
     publish(*view, 2);
     const auto next = view->tween_animation("sibling", ui::property::opacity, 1.f, 100ms);
-    EXPECT_THROW(view->cancel_animation(first), std::invalid_argument);
+    EXPECT_FALSE(view->cancel_animation(first));
     publish(*view, 3);
     EXPECT_FLOAT_EQ(view->tree().requested(target).opacity, 0.6f);
     view->advance_animation(50ms);
     publish(*view, 4);
     EXPECT_FLOAT_EQ(view->tree().requested(target).opacity, 0.8f);
     view->cancel_animation(next);
-    EXPECT_THROW(view->pause_animation(next, true), std::invalid_argument);
+    EXPECT_FALSE(view->pause_animation(next, true));
 }
 
 /// @brief Markers cross in deterministic traversal order and scrubbing stays silent.
 TEST_F(composition_fixture, PingPongMarkersAndSilentSeek)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     const animation_clip clip{100ms,
                               {{"sibling", ui::property::opacity, {{0ms, 0.f}, {100ms, 1.f}}}},
                               {{25ms, 1}, {25ms, 2}, {75ms, 3}}};
@@ -91,7 +92,7 @@ TEST_F(composition_fixture, PingPongMarkersAndSilentSeek)
 /// @brief Higher priority samples blend deterministically and restore to the surviving layer.
 TEST_F(composition_fixture, LayerWeightAndCancellationRestoreUnderlyingPose)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     const auto target = view->find("sibling");
     view->register_animation("focus", {100ms, {{"sibling", ui::property::opacity, {{0ms, 0.8f}}}}});
     const auto lower = view->start_named_animation("focus");
@@ -112,14 +113,14 @@ TEST_F(composition_fixture, LayerWeightAndCancellationRestoreUnderlyingPose)
 /// @brief Sequential group delays are relative to preceding clips and failed groups roll back.
 TEST_F(composition_fixture, StaggeredGroupAndReducedMotion)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     const auto target = view->find("sibling");
     const animation_clip slide{100ms,
                                {{"sibling", ui::property::translate_x, {{0ms, 0}, {100ms, 40}}}}};
     const animation_clip fade{100ms, {{"sibling", ui::property::opacity, {{0ms, 1}, {100ms, 0}}}}};
     const animation_clip broken{100ms, {}};
     const std::array invalid{animation_group_entry{slide}, animation_group_entry{broken}};
-    EXPECT_THROW((void)view->start_animation_group(invalid), std::invalid_argument);
+    EXPECT_TRUE(view->start_animation_group(invalid).empty());
     EXPECT_TRUE(view->take_animation_events().empty());
     publish(*view, 2);
     EXPECT_FLOAT_EQ(view->tree().paint(target).translation.x, 0);
@@ -146,10 +147,10 @@ TEST_F(composition_fixture, StaggeredGroupAndReducedMotion)
 /// @brief Input routes and Lua can invoke the same model action and reuse a clip.
 TEST_F(composition_fixture, ModelActionStartsAReusableClip)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     view->bind_animation_action(
         {"hud", "gain"}, {100ms, {{"sibling", ui::property::opacity, {{0ms, 0.f}, {100ms, 1.f}}}}});
-    auto& model = view->model("hud");
+    auto& model = *view->try_model("hud");
     view->begin_models(2);
     const std::array args{mvvm::value{std::int64_t{2}}};
     model.invoke(model.description().action("gain"), args);
@@ -164,13 +165,13 @@ TEST_F(composition_fixture, ModelActionStartsAReusableClip)
 /// @brief A failed owner advance rolls back both earlier clocks and its event prefix.
 TEST_F(composition_fixture, ExcessiveMarkerDeliveryRollsBackAllClocks)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     (void)view->start_animation(
         {100ms, {{"sibling", ui::property::opacity, {{0ms, 0.f}, {100ms, 1.f}}}}});
     (void)view->start_animation(
         {2ns, {{"sibling", ui::property::translate_x, {{0ns, 0.f}}}}, {{1ns, 1}}},
         {.repeat = animation_repeat::loop});
-    EXPECT_THROW(view->advance_animation(1s), std::overflow_error);
+    EXPECT_FALSE(view->advance_animation(1s));
     EXPECT_TRUE(view->take_animation_events().empty());
     view->advance_animation(1ns);
     const auto events = view->take_animation_events();
@@ -183,7 +184,7 @@ TEST_F(composition_fixture, ExcessiveMarkerDeliveryRollsBackAllClocks)
 /// @brief Additive signed channels use an offset from the first key and retire with the target.
 TEST_F(composition_fixture, AdditiveLayersAndRemovedTarget)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     const auto original = view->find("sibling");
     (void)view->start_animation({100ms, {{"sibling", ui::property::translate_x, {{0ms, 10.f}}}}});
     (void)view->start_animation(
@@ -202,7 +203,7 @@ TEST_F(composition_fixture, AdditiveLayersAndRemovedTarget)
 /// @brief Named state changes reverse from the presented pose while a second channel advances.
 TEST_F(composition_fixture, DeclarativeStatesRetargetAndBlendIndependently)
 {
-    auto document = load(ui_asset, {*storage});
+    auto document = loaded_document(ui_asset, {*storage});
     auto& button = document.elements.at(1);
     button.interaction = ui::interaction_options{.focusable = true};
     auto& route = button.actions.front().binding;
@@ -257,7 +258,7 @@ TEST_F(composition_fixture, DeclarativeStatesRetargetAndBlendIndependently)
 /// @brief The spring reaches exact endpoints and gives the same intermediate pose after replay.
 TEST_F(composition_fixture, BoundedSpringSamplingIsRepeatable)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     const auto target = view->find("sibling");
     const auto clip =
         view->start_animation({100ms,
@@ -284,33 +285,32 @@ TEST_F(composition_fixture, BoundedSpringSamplingIsRepeatable)
 /// @brief Reject overlapping state owners and retain ownership after a completed blend.
 TEST_F(composition_fixture, StateOwnershipAndReducedMotionAreExplicit)
 {
-    auto view = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto view = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     const auto target = view->find("sibling");
     const std::vector<animation_channel> channels{{"sibling", ui::property::opacity}};
     const std::vector<animation_pose> poses{{"visible", {1}}, {"dimmed", {0.2f}}};
     view->register_animation_states("focus", channels, poses, {.duration = 100ms});
-    EXPECT_THROW(view->register_animation_states("duplicate", channels, poses, {.duration = 100ms}),
-                 std::invalid_argument);
-    EXPECT_THROW(view->set_animation_state({"focus", "missing"}), std::out_of_range);
+    EXPECT_FALSE(
+        view->register_animation_states("duplicate", channels, poses, {.duration = 100ms}));
+    EXPECT_FALSE(view->set_animation_state({"focus", "missing"}));
     view->set_animation_state({"focus", "dimmed"});
     view->set_reduced_motion(true);
     view->advance_animation(1ms);
     publish(*view, 2);
     EXPECT_FLOAT_EQ(view->tree().requested(target).opacity, 0.2f);
-    EXPECT_THROW(
-        (void)view->start_animation({100ms, {{"sibling", ui::property::opacity, {{0ms, 0.6f}}}}}),
-        std::invalid_argument);
+    EXPECT_EQ(
+        view->start_animation({100ms, {{"sibling", ui::property::opacity, {{0ms, 0.6f}}}}}).value,
+        0U);
 }
 
 /// @brief A bound value remains model-owned even if a pose targets it explicitly.
 TEST_F(composition_fixture, StateGroupsDoNotClaimBoundProperties)
 {
-    auto document = load(ui_asset, {*storage});
+    auto document = loaded_document(ui_asset, {*storage});
     document.elements.back().properties.push_back({"hud", {"health", ui::property::opacity}});
     auto view = instance::build(document, {*storage});
-    EXPECT_THROW(view->register_animation_states("focus", {{"sibling", ui::property::opacity}},
-                                                 {{"on", {1}}, {"off", {0}}}, {.duration = 100ms}),
-                 std::invalid_argument);
-    EXPECT_THROW(view->set_animation_state({"focus", "on"}), std::out_of_range);
+    EXPECT_FALSE(view->register_animation_states("focus", {{"sibling", ui::property::opacity}},
+                                                 {{"on", {1}}, {"off", {0}}}, {.duration = 100ms}));
+    EXPECT_FALSE(view->set_animation_state({"focus", "on"}));
 }
 } // namespace atlas::ui_content::tests
