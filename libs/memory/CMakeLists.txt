@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_memory STATIC src/memory_resource.cpp)
 add_library(atlas::memory ALIAS atlas_memory)
 target_include_directories(atlas_memory PUBLIC

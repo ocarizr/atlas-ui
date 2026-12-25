@@ -10,7 +10,7 @@ native_surface::native_surface(std::shared_ptr<native_device> graphics,
     : context(std::move(graphics)), target(std::move(window)), options(policy),
       frames(context->memory.get())
 {
-    const auto state = target->state();
+    const auto state = target ? target->state() : window::window_state{};
     if (state.close_requested || state.width == 0 || state.height == 0)
     {
         throw std::invalid_argument("presentation requires an open, nonzero window");

@@ -65,8 +65,11 @@ TEST(callback_validation_tests, null_callbacks_and_empty_labels_are_rejected)
                            });
     /// @brief Local type alias for function.
     using function = void (*)(job_context&, const task_handle&);
-    EXPECT_THROW(jobs.callbacks().on_complete(source, "null", static_cast<function>(nullptr)),
-                 std::invalid_argument);
+    const auto null_task =
+        jobs.callbacks().on_complete(source, "null", static_cast<function>(nullptr));
+    const auto null_result = null_task.outcome();
+    ASSERT_NE(null_result.error_if(), nullptr);
+    EXPECT_EQ(null_result.error_if()->code, job_errc::invalid_callback);
     EXPECT_THROW(jobs.callbacks().on_complete(source, "",
                                               [](job_context&, const task_handle&)
                                               {
@@ -158,11 +161,13 @@ TEST(callback_validation_tests, invalid_events_and_registration_after_shutdown_a
     // Deliberately construct invalid event input to exercise the public guard.
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     const auto invalid = static_cast<completion_event>(5);
-    EXPECT_THROW(jobs.callbacks().on(invalid, source, "invalid event",
-                                     [](job_context&, const task_handle&)
-                                     {
-                                     }),
-                 std::invalid_argument);
+    const auto event_task = jobs.callbacks().on(invalid, source, "invalid event",
+                                                [](job_context&, const task_handle&)
+                                                {
+                                                });
+    const auto event_result = event_task.outcome();
+    ASSERT_NE(event_result.error_if(), nullptr);
+    EXPECT_EQ(event_result.error_if()->code, job_errc::invalid_event);
     runtime.shutdown();
     EXPECT_THROW(jobs.callbacks().on_complete(source, "late",
                                               [](job_context&, const task_handle&)

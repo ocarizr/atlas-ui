@@ -12,6 +12,27 @@
 
 namespace atlas::jobs
 {
+/// @brief Direct/graph execution states; only terminal publication makes results immutable.
+enum class job_status : std::uint8_t
+{
+    /// @brief Admitted work whose prerequisites have not yet made it eligible.
+    pending,
+    /// @brief Eligible work waiting for a worker or its origin-thread notification turn.
+    ready,
+    /// @brief Callback execution has started on its assigned thread.
+    running,
+    /// @brief Successful terminal result after descendants and scoped cleanup finish.
+    succeeded,
+    /// @brief Terminal real failure retaining its original cause.
+    failed,
+    /// @brief Body suppressed because its source/prerequisite outcome did not allow execution.
+    skipped,
+    /// @brief Body has returned while descendants or scoped cleanup still contribute to completion.
+    joining,
+    /// @brief Terminal cooperative cancellation, distinct from a real callback failure.
+    cancelled
+};
+
 /// @brief Scheduler failure categories, distinct from terminal execution status.
 enum class job_errc : std::uint8_t
 {
@@ -22,7 +43,10 @@ enum class job_errc : std::uint8_t
     capacity_exceeded,   ///< Insufficient scheduler capacity.
     legacy_exception,    ///< An exception crossed a legacy callback boundary.
     invalid_handle,      ///< No such execution.
-    not_ready            ///< Completion has not yet been published.
+    not_ready,           ///< Completion has not yet been published.
+    invalid_callback,    ///< Null function or callback rejected before admission.
+    invalid_event,       ///< Unsupported completion event filter.
+    invalid_range        ///< A range policy requires a positive grain and a known mode.
 };
 
 /// @brief Numeric cause copied without allocating or retaining a callback.

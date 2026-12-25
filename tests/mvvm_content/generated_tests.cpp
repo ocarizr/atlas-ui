@@ -41,9 +41,19 @@ TEST(mvvm_codegen, CompiledFactoryMatchesInterpretedModelAndSharesItsSchema)
     std::ifstream stream{ATLAS_MVVM_XML_FIXTURE, std::ios::binary};
     ASSERT_TRUE(stream);
     const std::string xml{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
-    mvvm::view_model interpreted{mvvm::compile(parse_xml(xml))};
-    const auto prepared_bytes = encode_prepared(parse_xml(xml));
-    mvvm::view_model prepared{decode_prepared(prepared_bytes)};
+    const auto source_result = try_parse_xml(xml);
+    ASSERT_NE(source_result.value_if(), nullptr);
+    const auto& source = *source_result.value_if();
+    const auto compiled = mvvm::try_compile(source);
+    ASSERT_NE(compiled.value_if(), nullptr);
+    mvvm::view_model interpreted{*compiled.value_if()};
+    const auto prepared_bytes_result = try_encode_prepared(source);
+    ASSERT_NE(prepared_bytes_result.value_if(), nullptr);
+    const auto& prepared_bytes = *prepared_bytes_result.value_if();
+    const auto decoded_result = try_decode_prepared(prepared_bytes);
+    ASSERT_NE(decoded_result.value_if(), nullptr);
+    const auto& decoded = *decoded_result.value_if();
+    mvvm::view_model prepared{decoded};
     auto generated = atlas::generated::make_fixture();
     std::shared_ptr<mvvm::view_model> another = atlas::generated::make_fixture();
     for (const auto& field : interpreted.description().describe().fields)
@@ -65,8 +75,13 @@ TEST(mvvm_codegen, CompiledFactoryMatchesInterpretedModelAndSharesItsSchema)
     }
 
     EXPECT_EQ(generated->description().identity(), another->description().identity());
-    EXPECT_EQ(write_xml(interpreted.description().describe()),
-              write_xml(prepared.description().describe()));
+    const auto interpreted_xml_result = try_write_xml(interpreted.description().describe());
+    ASSERT_NE(interpreted_xml_result.value_if(), nullptr);
+    const auto& interpreted_xml = *interpreted_xml_result.value_if();
+    const auto prepared_xml_result = try_write_xml(prepared.description().describe());
+    ASSERT_NE(prepared_xml_result.value_if(), nullptr);
+    const auto& prepared_xml = *prepared_xml_result.value_if();
+    EXPECT_EQ(interpreted_xml, prepared_xml);
     EXPECT_EQ(std::bit_cast<std::uint64_t>(
                   generated->number(generated->description().field("negative_zero"))),
               std::bit_cast<std::uint64_t>(-0.0));
@@ -79,19 +94,47 @@ TEST(mvvm_codegen, CompiledFactoryMatchesInterpretedModelAndSharesItsSchema)
 /// @brief A corrupted or foreign prepared version cannot publish a schema.
 TEST(mvvm_prepared, RejectsInvalidEnvelope)
 {
-    const auto bytes = encode_prepared({"hud"});
+    const auto bytes_result = try_encode_prepared({"hud"});
+    ASSERT_NE(bytes_result.value_if(), nullptr);
+    const auto& bytes = *bytes_result.value_if();
     auto corrupted = bytes;
     corrupted.back() ^= std::byte{1};
-    EXPECT_THROW((void)decode_prepared(corrupted), std::invalid_argument);
+    const auto damaged = try_decode_prepared(corrupted);
+    ASSERT_NE(damaged.error_if(), nullptr);
+    const auto* checksum = std::get_if<prepared_error>(damaged.error_if());
+    ASSERT_NE(checksum, nullptr);
+    EXPECT_EQ(checksum->code, prepared_errc::checksum);
+    EXPECT_EQ(damaged.value_if(), nullptr);
     corrupted = bytes;
     corrupted.at(4) = std::byte{255};
-    EXPECT_THROW((void)decode_prepared(corrupted), std::invalid_argument);
+    const auto unsupported = try_decode_prepared(corrupted);
+    ASSERT_NE(unsupported.error_if(), nullptr);
+    const auto* version = std::get_if<prepared_error>(unsupported.error_if());
+    ASSERT_NE(version, nullptr);
+    EXPECT_EQ(version->code, prepared_errc::version);
+    EXPECT_EQ(unsupported.value_if(), nullptr);
+}
+
+/// @brief Both encoding and decoding expose semantic failures separately from wire failures.
+TEST(mvvm_prepared, RejectsInvalidSchemaBeforeEncoding)
+{
+    const auto rejected = try_encode_prepared({"bad name"});
+    ASSERT_NE(rejected.error_if(), nullptr);
+    const auto* failure = std::get_if<mvvm::schema_error>(rejected.error_if());
+    ASSERT_NE(failure, nullptr);
+    EXPECT_EQ(failure->code, mvvm::schema_errc::identifier);
+    EXPECT_EQ(rejected.value_if(), nullptr);
 }
 
 /// @brief Source escaping and function identifiers cannot inject executable statements.
 TEST(mvvm_codegen, RejectsSourceInjectionThroughFactoryNames)
 {
-    EXPECT_THROW(generate_factory_cpp({"hud"}, "make_x();evil()"), std::invalid_argument);
-    EXPECT_THROW(generate_factory_cpp({"hud"}, "make__reserved"), std::invalid_argument);
+    for (const auto name : {"make_x();evil()", "make__reserved"})
+    {
+        const auto generated = try_generate_factory_cpp({"hud"}, name);
+        ASSERT_NE(generated.error_if(), nullptr);
+        EXPECT_EQ(generated.error_if()->code, content_errc::factory_name);
+        EXPECT_EQ(generated.value_if(), nullptr);
+    }
 }
 } // namespace atlas::mvvm_content::tests

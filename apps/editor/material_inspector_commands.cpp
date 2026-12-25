@@ -1,4 +1,5 @@
 /** @file @brief Inspector input and staged material property commands. */
+#include "editor_text_field.hpp"
 #include "material_inspector.hpp"
 #include <algorithm>
 #include <charconv>
@@ -84,7 +85,7 @@ void material_inspector::edit(std::string_view command, jobs::job_system& jobs,
         picker_ = command == "shader"    ? picker::shader
                   : command == "texture" ? picker::texture
                                          : picker::none;
-        query_.begin({});
+        query_.clear();
         replacement_.reset();
         field_.reset();
         page_ = 0;
@@ -162,7 +163,11 @@ void material_inspector::edit(std::string_view command, jobs::job_system& jobs,
         }
 
         auto values = state.current.resolved();
-        scalar_.begin(std::to_string(ui::material_value(values, field)));
+        if (!admit_field(scalar_.begin(std::to_string(ui::material_value(values, field))), status_))
+        {
+            return;
+        }
+
         scalar_.select_all();
         field_ = field;
     }

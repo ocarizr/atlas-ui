@@ -234,7 +234,7 @@ TEST(localization_diagnostics, records_injected_operations_and_parse_failures)
     (void)source.resolve(source.key("title"));
     EXPECT_THROW((void)parse_xml("<wrong/>", sinks), std::invalid_argument);
     std::ostringstream trace;
-    sinks.profile->write_chrome_trace(trace);
+    EXPECT_TRUE(sinks.profile->write_chrome_trace(trace));
     for (const char* name : {"localization.parse", "localization.construct", "localization.publish",
                              "localization.resolve"})
     {

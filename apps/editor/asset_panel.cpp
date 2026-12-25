@@ -103,7 +103,7 @@ bool asset_panel::search_input(std::span<const input::event> events, std::string
                     return true;
                 }
 
-                entry.begin({});
+                entry.clear();
                 changed = true;
             }
         }

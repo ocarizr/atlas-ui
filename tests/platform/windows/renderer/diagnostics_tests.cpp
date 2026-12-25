@@ -30,7 +30,7 @@ TEST(renderer_diagnostics_tests, captures_frames_and_validation_failures)
         surface.present(resources, pass.color.target);
     }
     std::ostringstream trace;
-    capture->write_chrome_trace(trace);
+    EXPECT_TRUE(capture->write_chrome_trace(trace));
     EXPECT_EQ(trace.str().find("surface.frame") != std::string::npos,
               diagnostics::instrumentation_enabled);
     EXPECT_EQ(trace.str().find("surface.shutdown") != std::string::npos,

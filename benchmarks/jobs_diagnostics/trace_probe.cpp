@@ -7,7 +7,7 @@
 namespace atlas::jobs_diagnostics::benchmarks
 {
 /// @brief Repeated local IDs in two runtimes must remain distinct after native Chrome import.
-void causal_study(std::ostream& output)
+bool causal_study(std::ostream& output)
 {
     std::array<jobs::job_trace_report, 2> reports{};
     for (auto& report : reports)
@@ -39,6 +39,6 @@ void causal_study(std::ostream& output)
 
     const std::array captures{causal_capture{reports.front(), 1},
                               causal_capture{reports.back(), 2}};
-    write_causal_trace(output, captures);
+    return write_causal_trace(output, captures) == trace_status::success;
 }
 } // namespace atlas::jobs_diagnostics::benchmarks

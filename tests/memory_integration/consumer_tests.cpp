@@ -4,10 +4,35 @@
 #include <atlas/jobs/job_system.hpp>
 #include <atlas/memory/memory_resource.hpp>
 #include <atlas/streaming/asset_streamer.hpp>
+#include <cstdint>
 #include <gtest/gtest.h>
 
 namespace atlas::memory::tests
 {
+/// @brief PMR and checked callers share one accounting policy and preserve independent ownership.
+TEST(memory_consumer_tests, pmr_and_checked_allocations_balance_the_same_resource)
+{
+    memory_resource resource{{true}};
+    const memory_resource other{{true}};
+    EXPECT_TRUE(resource.is_equal(resource));
+    EXPECT_FALSE(resource.is_equal(other));
+
+    {
+        auto block = resource.try_allocate(32, 16);
+        ASSERT_TRUE(block.has_value());
+        auto* empty = resource.allocate(0, 64);
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(empty) % 64, 0U);
+        EXPECT_EQ(resource.statistics().allocation_calls, 2U);
+        EXPECT_EQ(resource.statistics().live_requested_bytes, 32U);
+        resource.deallocate(empty, 0, 64);
+        EXPECT_EQ(resource.statistics().deallocation_calls, 1U);
+        EXPECT_EQ(resource.statistics().live_requested_bytes, 32U);
+    }
+    EXPECT_EQ(resource.statistics().deallocation_calls, 2U);
+    EXPECT_EQ(resource.statistics().live_requested_bytes, 0U);
+    EXPECT_EQ(other.statistics().allocation_calls, 0U);
+}
+
 /// @brief Job scratch uses the injected allocator and releases blocks after task completion.
 TEST(memory_consumer_tests, job_scopes_return_upstream_blocks)
 {

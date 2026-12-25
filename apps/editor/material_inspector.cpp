@@ -139,7 +139,7 @@ void material_inspector::begin(std::string destination)
 {
     close();
     creation_.emplace(creation_state{.folder = std::move(destination)});
-    query_.begin({});
+    query_.clear();
 }
 
 /// @brief Reopen the selected asset revision and retain any matching local edits.

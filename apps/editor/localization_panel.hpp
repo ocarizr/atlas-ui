@@ -133,11 +133,12 @@ class localization_panel
     cell selection_;                          ///< Current entry, independent of filtering.
     /// @brief Explicit authored and resolved plural form.
     localization::plural_category category_ = localization::plural_category::other;
-    std::optional<field> field_;    ///< Unapplied editor value, retained on validation failure.
-    input::text_entry search_{256}; ///< Live key and source-text filter.
-    std::string status_;            ///< Collection or validation feedback.
-    std::string reference_;         ///< Selected element ID in the current widget.
-    std::optional<control_action> focus_; ///< One-shot logical focus request.
+    std::optional<field> field_; ///< Unapplied editor value, retained on validation failure.
+    input::text_entry search_ =
+        input::text_entry::bounded<256>(); ///< Live key and source-text filter.
+    std::string status_;                   ///< Collection or validation feedback.
+    std::string reference_;                ///< Selected element ID in the current widget.
+    std::optional<control_action> focus_;  ///< One-shot logical focus request.
     bool missing_only_ = false, control_ = false, shift_ = false; ///< Local input and view state.
     bool compact_context_ = false; ///< Show context in the Inspector on shorter viewports.
     /// @brief Explicit direction for the pending language.

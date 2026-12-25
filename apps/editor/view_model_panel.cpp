@@ -2,6 +2,7 @@
 #include "view_model_panel.hpp"
 #include "asset_files.hpp"
 #include "document_file.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 #include <atlas/mvvm_content/document.hpp>
 #include <atlas/ui_mvvm/item_binding.hpp>
@@ -90,7 +91,11 @@ void view_model_panel::field(panel_plan& plan, ui::layout_rect row, std::string 
     command(plan, row, std::move(label), id,
             [this, field_id = std::string{id}, value = std::move(value), apply = std::move(apply)]
             {
-                text_.begin(value);
+                if (!admit_field(text_.begin(value), status_))
+                {
+                    return;
+                }
+
                 text_.select_all();
                 editing_ = field_id;
                 apply_ = apply;

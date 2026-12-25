@@ -90,15 +90,8 @@ HRESULT provider::Navigate(NavigateDirection direction, IRawElementProviderFragm
         return S_OK;
     }
 
-    try
-    {
-        *output = new provider{endpoint_, selected};
-        return S_OK;
-    }
-    catch (...)
-    {
-        return E_OUTOFMEMORY;
-    }
+    *output = new (std::nothrow) provider{endpoint_, selected};
+    return *output ? S_OK : E_OUTOFMEMORY;
 }
 
 /// @brief No foreign HWND fragments are embedded in this provider.
@@ -127,15 +120,8 @@ HRESULT provider::get_FragmentRoot(IRawElementProviderFragmentRoot** output)
         return UIA_E_ELEMENTNOTAVAILABLE;
     }
 
-    try
-    {
-        *output = new provider{endpoint_};
-        return S_OK;
-    }
-    catch (...)
-    {
-        return E_OUTOFMEMORY;
-    }
+    *output = new (std::nothrow) provider{endpoint_};
+    return *output ? S_OK : E_OUTOFMEMORY;
 }
 
 /// @brief Last matching semantic entry is the deepest exposed descendant in publication order.
@@ -168,15 +154,8 @@ HRESULT provider::ElementProviderFromPoint(double x, double y, IRawElementProvid
         }
     }
 
-    try
-    {
-        *output = new provider{endpoint_, selected};
-        return S_OK;
-    }
-    catch (...)
-    {
-        return E_OUTOFMEMORY;
-    }
+    *output = new (std::nothrow) provider{endpoint_, selected};
+    return *output ? S_OK : E_OUTOFMEMORY;
 }
 
 /// @brief Focus reflects the latest committed owner publication, not request admission.
@@ -201,15 +180,8 @@ HRESULT provider::GetFocus(IRawElementProviderFragment** output)
             continue;
         }
 
-        try
-        {
-            *output = new provider{endpoint_, item.id};
-            return S_OK;
-        }
-        catch (...)
-        {
-            return E_OUTOFMEMORY;
-        }
+        *output = new (std::nothrow) provider{endpoint_, item.id};
+        return *output ? S_OK : E_OUTOFMEMORY;
     }
 
     return S_OK;

@@ -2,7 +2,7 @@
 #include <atlas/mvvm_content/document.hpp>
 #include <cstdio>
 #include <fstream>
-#include <iterator>
+#include <string>
 
 namespace
 {
@@ -22,34 +22,43 @@ int main(int argc, char** argv)
         return reject("expected XML input and generated C++ output");
     }
 
-    try
+    std::ifstream input{argv[1], std::ios::binary};
+    if (!input)
     {
-        std::ifstream input{argv[1], std::ios::binary};
-        if (!input)
-        {
-            return reject("cannot read XML fixture");
-        }
+        return reject("cannot read XML fixture");
+    }
 
-        const std::string xml{std::istreambuf_iterator<char>{input},
-                              std::istreambuf_iterator<char>{}};
-        const auto source = atlas::mvvm_content::generate_factory_cpp(
-            atlas::mvvm_content::parse_xml(xml), argc == 4 ? argv[3] : "make_fixture");
-        std::ofstream output{argv[2], std::ios::binary};
-        output << source;
-        output.close();
-        if (!output)
-        {
-            return reject("cannot write generated fixture");
-        }
+    // Read one additional byte to detect an oversized input without buffering the whole file.
+    const atlas::mvvm_content::content_limits limits;
+    std::string xml(limits.max_bytes + 1, '\0');
+    input.read(xml.data(), static_cast<std::streamsize>(xml.size()));
+    if (input.bad() || (input.fail() && !input.eof()))
+    {
+        return reject("cannot read XML fixture");
+    }
 
-        return 0;
-    }
-    catch (const std::exception& error)
+    xml.resize(static_cast<std::size_t>(input.gcount()));
+    const auto parsed = atlas::mvvm_content::try_parse_xml(xml, limits);
+    if (const auto* error = parsed.error_if())
     {
-        return reject(error.what());
+        std::fprintf(stderr, "XML fixture at byte %zu: %s\n", error->offset, error->message);
+        return 1;
     }
-    catch (...)
+
+    const auto source = atlas::mvvm_content::try_generate_factory_cpp(
+        *parsed.value_if(), argc == 4 ? argv[3] : "make_fixture", limits);
+    if (const auto* error = source.error_if())
     {
-        return reject("cannot generate XML fixture");
+        return reject(error->message);
     }
+
+    std::ofstream output{argv[2], std::ios::binary};
+    output << *source.value_if();
+    output.close();
+    if (!output)
+    {
+        return reject("cannot write generated fixture");
+    }
+
+    return 0;
 }

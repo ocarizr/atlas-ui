@@ -1,8 +1,5 @@
 /** @file @brief Bounded identifiers, finite scalars and canonical UTF-8 input validation. */
 #include "schema_state.hpp"
-#include <atomic>
-#include <cmath>
-#include <limits>
 
 namespace atlas::mvvm
 {
@@ -74,7 +71,10 @@ void validate_text(std::string_view text, std::size_t max_bytes)
         throw std::overflow_error("MVVM text byte limit exhausted");
     }
 
-    detail::validate_utf8(text);
+    if (invalid_text_byte(text))
+    {
+        detail::reject_value(schema_errc::invalid_text);
+    }
 }
 
 /// @brief Variant order is the public scalar type order.
@@ -85,74 +85,72 @@ value_type type_of(const value& data) noexcept
 
 namespace detail
 {
-/// @brief Cold-path identity generation must never wrap to a stale live handle.
+/// @brief Allocate a runtime instance identity.
 std::uint64_t next_identity()
 {
-    static std::atomic<std::uint64_t> next{1};
-    auto current = next.load();
-    do
+    const auto id = try_next_identity();
+    if (!id)
     {
-        if (current == std::numeric_limits<std::uint64_t>::max())
-        {
-            throw std::overflow_error("MVVM identities exhausted");
-        }
-    } while (!next.compare_exchange_weak(current, current + 1));
+        reject_value(schema_errc::identity_limit);
+    }
 
-    return current;
+    return *id;
 }
 
-/// @brief Identifiers are stable across XML, generated C++ and future editor references.
-void validate_name(std::string_view name)
+[[noreturn]] void reject_scalar(schema_errc code); ///< Runtime scalar diagnostics.
+
+/// @brief Report checked validation errors to legacy consumers.
+[[noreturn]] void reject_value(schema_errc code)
 {
-    const auto letter = [](unsigned char c)
+    if (code == schema_errc::identity_limit)
     {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
-    };
-    if (name.empty() || name.size() > 128 || !letter(static_cast<unsigned char>(name.front())))
+        throw std::overflow_error("MVVM identities exhausted");
+    }
+
+    if (code == schema_errc::name_length)
     {
         throw std::invalid_argument("MVVM name requires 1..128 identifier bytes");
     }
 
-    for (const unsigned char c : name)
+    if (code == schema_errc::identifier)
     {
-        if (!letter(c) && !(c >= '0' && c <= '9') && c != '.' && c != '-')
-        {
-            throw std::invalid_argument("invalid MVVM identifier");
-        }
+        throw std::invalid_argument("invalid MVVM identifier");
     }
-}
 
-/// @brief Reject any encoding or scalar outside the shared UTF-8/XML contract.
-void validate_utf8(std::string_view text)
-{
-    if (invalid_text_byte(text))
+    if (code == schema_errc::invalid_text)
     {
         throw std::invalid_argument("invalid MVVM UTF-8");
     }
+
+    reject_scalar(code);
 }
 
-/// @brief Boundary values never carry nonfinite doubles or unbounded malformed text.
+/// @brief Validate runtime command values at the existing public boundary.
 void validate_value(const value& data, std::size_t max_text)
 {
-    if (data.valueless_by_exception())
+    if (const auto error = check_value(data, max_text))
+    {
+        reject_value(error->code);
+    }
+}
+
+/// @brief Preserve runtime scalar failures.
+[[noreturn]] void reject_scalar(schema_errc code)
+{
+    if (code == schema_errc::invalid_value)
     {
         throw std::invalid_argument("invalid MVVM value");
     }
 
-    if (const auto* number = std::get_if<double>(&data); number && !std::isfinite(*number))
+    if (code == schema_errc::nonfinite)
     {
         throw std::invalid_argument("MVVM numbers must be finite");
     }
-
-    if (const auto* text = std::get_if<std::string>(&data))
+    else
     {
-        if (text->size() > max_text)
-        {
-            throw std::overflow_error("MVVM text limit exhausted");
-        }
-
-        validate_utf8(*text);
+        throw std::overflow_error("MVVM text limit exhausted");
     }
 }
+
 } // namespace detail
 } // namespace atlas::mvvm

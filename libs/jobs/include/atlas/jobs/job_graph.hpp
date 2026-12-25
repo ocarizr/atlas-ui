@@ -49,27 +49,6 @@ class job_id
     std::size_t index_{0};
 };
 
-/// @brief Direct/graph execution states; only terminal publication makes results immutable.
-enum class job_status : std::uint8_t
-{
-    /// @brief Admitted work whose prerequisites have not yet made it eligible.
-    pending,
-    /// @brief Eligible work waiting for a worker or its origin-thread notification turn.
-    ready,
-    /// @brief Callback execution has started on its assigned thread.
-    running,
-    /// @brief Successful terminal result after descendants and scoped cleanup finish.
-    succeeded,
-    /// @brief Terminal real failure retaining its original cause.
-    failed,
-    /// @brief Body suppressed because its source/prerequisite outcome did not allow execution.
-    skipped,
-    /// @brief Body has returned while descendants or scoped cleanup still contribute to completion.
-    joining,
-    /// @brief Terminal cooperative cancellation, distinct from a real callback failure.
-    cancelled
-};
-
 /// @brief Named execution failure retaining the original exception as its cause.
 class graph_error : public std::runtime_error
 {

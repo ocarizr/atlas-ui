@@ -83,7 +83,7 @@ struct scheduler : std::enable_shared_from_this<scheduler>
                             std::shared_ptr<callback_mailbox> target = {});
     /// @brief Publish bounded groups of ready children, committing a prepared prefix before
     /// failure.
-    void submit_ready_batch(std::span<ready_task> requests,
+    void submit_ready_batch(std::size_t size, const std::function<ready_task()>& next,
                             const std::shared_ptr<task_state>& parent);
     /// @brief Mark and enqueue eligible work; the caller groups shared-ready notification counts.
     /// @pre The calling thread owns mutex.

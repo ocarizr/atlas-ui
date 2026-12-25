@@ -20,7 +20,10 @@ pool.shutdown();
 const auto costs = pool.profile_report();
 const auto tasks = pool.trace_report();
 const std::array captures{atlas::jobs_diagnostics::causal_capture{tasks, 42}};
-atlas::jobs_diagnostics::write_causal_trace(output_stream, captures);
+const auto status = atlas::jobs_diagnostics::write_causal_trace(output_stream, captures);
+if (status != atlas::jobs_diagnostics::trace_status::success) {
+    report_export_failure(status);
+}
 ```
 
 Include `atlas/jobs_diagnostics/causal_trace.hpp`. The caller owns the snapshots,
@@ -48,8 +51,10 @@ known edges whose endpoints are absent. Missing endpoints are never synthesized.
 Even zero missing edges does not imply completeness when records were dropped or
 remain pending. Snapshots retain terminal tasks only: an in-progress callback has
 no invented body end. Malformed UTF-8, nonterminal records, duplicate task IDs,
-invalid timing and backward known dependencies are rejected. Output failures
-propagate without modifying the source snapshots.
+invalid timing and backward known dependencies are rejected. Check the returned `trace_status` for a specific validation or delivery failure.
+Use a stream with its exception mask cleared. A stream configured to throw is
+rejected before any bytes are written. A failed write can leave a partial document
+in the stream. The source snapshots remain unchanged.
 
 This is a captured causal graph, not an exact scheduler critical-path solver.
 Histogram-only mutex observations do not retain lock-owner dependency edges, and

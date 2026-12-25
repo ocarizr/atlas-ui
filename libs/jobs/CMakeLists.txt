@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(atlas_jobs VERSION 1.1.0 LANGUAGES CXX)
+    project(atlas_jobs VERSION 2.0.0 LANGUAGES CXX)
 endif()
 
 add_library(atlas_jobs STATIC src/job_system.cpp src/job_graph.cpp src/graph_state.cpp
@@ -53,7 +53,7 @@ configure_package_config_file(cmake/atlas_jobs_config.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/atlas_jobsConfig.cmake"
     INSTALL_DESTINATION share/atlas_jobs)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/atlas_jobsConfigVersion.cmake"
-    VERSION 1.1.0 COMPATIBILITY SameMajorVersion)
+    VERSION 2.0.0 COMPATIBILITY SameMajorVersion)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/atlas_jobsConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/atlas_jobsConfigVersion.cmake" DESTINATION share/atlas_jobs)
 

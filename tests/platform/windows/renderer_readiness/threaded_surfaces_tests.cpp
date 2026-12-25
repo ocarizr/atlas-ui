@@ -88,9 +88,9 @@ class surface_drain
 
     void pump()
     {
-        first_.poll_events();
-        second_.poll_events();
-        first_.wait_for_events(1);
+        EXPECT_TRUE(first_.poll_events().error.ok());
+        EXPECT_TRUE(second_.poll_events().error.ok());
+        EXPECT_TRUE(first_.wait_for_events(1).ok());
     } ///< Keep both snapshot channels current.
 
     bool until(const std::function<bool()>& condition)
@@ -122,6 +122,8 @@ class surface_drain
 TEST(renderer_readiness, threaded_multi_surface_lifecycle_soak)
 {
     window::window primary{{"Primary", 240, 180, false}}, secondary{{"Secondary", 240, 180, false}};
+    ASSERT_TRUE(primary.valid());
+    ASSERT_TRUE(secondary.valid());
     const auto first = primary.share_presentation(), second = secondary.share_presentation();
     auto capture = std::make_shared<diagnostics::profiler>();
     surface_observations results;
@@ -136,13 +138,15 @@ TEST(renderer_readiness, threaded_multi_surface_lifecycle_soak)
     surface_drain cleanup{loop, primary, secondary};
     for (std::uint64_t frame = 1; frame <= 32; ++frame)
     {
-        primary.resize(240 + static_cast<std::uint32_t>(frame % 4) * 16,
-                       180 + static_cast<std::uint32_t>(frame % 3) * 8);
+        ASSERT_TRUE(primary
+                        .resize(240 + static_cast<std::uint32_t>(frame % 4) * 16,
+                                180 + static_cast<std::uint32_t>(frame % 3) * 8)
+                        .ok());
         auto state = primary.poll_events();
         state.minimized = frame % 5 == 0;
         if (frame == 16)
         {
-            secondary.request_close();
+            ASSERT_TRUE(secondary.request_close().ok());
         }
 
         ASSERT_TRUE(loop.try_submit({frame, state}));
@@ -171,7 +175,7 @@ TEST(renderer_readiness, threaded_multi_surface_lifecycle_soak)
     EXPECT_EQ(results.primary.back(), frame_result::presented);
     EXPECT_EQ(results.secondary.back(), frame_result::surface_closed);
     std::ostringstream trace;
-    capture->write_chrome_trace(trace);
+    EXPECT_TRUE(capture->write_chrome_trace(trace));
     EXPECT_EQ(trace.str().find("render_host.frame") != std::string::npos,
               diagnostics::instrumentation_enabled);
     EXPECT_EQ(capture->statistics().errors, 0U);
@@ -260,6 +264,7 @@ class threaded_device_loss : public ::testing::TestWithParam<render_host::loop_p
 TEST_P(threaded_device_loss, joins_and_releases_the_window_after_device_removal)
 {
     auto target = std::make_unique<window::window>(window::window_options{"Loss", 96, 64, false});
+    ASSERT_TRUE(target->valid());
     removal_record record{GetParam()};
     render_host::render_loop loop{[lease = target->share_presentation(), &record]
                                   {
@@ -274,8 +279,8 @@ TEST_P(threaded_device_loss, joins_and_releases_the_window_after_device_removal)
     const auto result = loop.try_stop_and_join(
         [&]
         {
-            target->poll_events();
-            target->wait_for_events(1);
+            EXPECT_TRUE(target->poll_events().error.ok());
+            EXPECT_TRUE(target->wait_for_events(1).ok());
         });
     target.reset();
     EXPECT_TRUE(loop.finished());

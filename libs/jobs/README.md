@@ -1,5 +1,27 @@
 # Atlas Jobs
 
+## Migrating to version 2
+
+Rebuild dispatchers and observers together. Completion events expose
+`failure` with the scheduler code, detail and source identity. The observer
+does not receive a retained exception. Existing throwing callbacks remain
+observable from the coordinator through their original handles.
+
+A null callback, an invalid completion filter or an invalid range policy
+returns a rejected handle before the scheduler reserves storage. Inspect
+`outcome()` immediately or use `wait_result()` on the coordinator. The
+corresponding codes are `invalid_callback`, `invalid_event` and `invalid_range`.
+These rejections have zero origin and no scheduled work. A default handle
+continues to report `invalid_handle`. Only use identity, timing, status and
+dependency operations on admitted handles.
+
+The public dispatch templates can be included by an exception-disabled
+consumer. The scheduler implementation still relies on unwinding for
+capacity exhaustion, invalid contexts and legacy callbacks. The installed
+consumer test exercises the checked range rejection path in both modes.
+
+## Execution
+
 Adapters that admit borrowed work and then wait for it can call
 `jobs::require_coordinator_thread()` from `<atlas/jobs/execution.hpp>` **before**
 admission. It rejects worker, executing-callback and terminal-observer contexts,
@@ -50,7 +72,7 @@ events outside scheduler locks. `wait_idle()` and `shutdown()` drain these deliv
 source handles may become observable before delivery finishes. Observer callbacks
 are noexcept and cannot wait, reuse saved contexts or perform external I/O. The
 [diagnostics adapter](../jobs_diagnostics/README.md) integrates logging and Chrome
-traces without adding spdlog to jobs. Rebuild matching clients after this layout change.
+traces without adding a logging dependency to jobs. Rebuild matching clients after this layout change.
 
 ## Three explicit dispatch relationships
 
@@ -314,7 +336,7 @@ cmake --install build/jobs --config Debug --prefix build/jobs-install
 In the consuming project's CMake:
 
 ```cmake
-find_package(atlas_jobs 1.1.0 CONFIG REQUIRED)
+find_package(atlas_jobs 2.0.0 CONFIG REQUIRED)
 target_link_libraries(my_application PRIVATE atlas::jobs)
 ```
 

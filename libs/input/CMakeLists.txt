@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_input STATIC src/input_system.cpp src/event_queue.cpp src/processors.cpp
     src/action_mapping.cpp src/device_state.cpp src/action_aggregation.cpp src/action_transitions.cpp src/input_dispatch.cpp)
 add_library(atlas::input ALIAS atlas_input)
@@ -12,4 +13,8 @@ if(ATLAS_TARGET_PLATFORM STREQUAL "windows" AND ATLAS_BUILD_WINDOWS_INTEGRATION)
     target_link_libraries(atlas_input PRIVATE user32)
 endif()
 atlas_configure_target(atlas_input)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    # The MSVC chrono header instantiates exception handlers in this translation unit.
+    target_compile_definitions(atlas_input PRIVATE _HAS_EXCEPTIONS=0)
+endif()
 atlas_export_library(atlas_input input input)

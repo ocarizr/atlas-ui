@@ -1,120 +1,168 @@
-/**
- * @file
- * @brief Serialized injected outputs, delegated archive rotation and contained output failures.
- */
-
+/** @file @brief Serialized injected outputs and checked storage rotation. */
 #include "logging_state.hpp"
 
-#include <iostream>
-#include <stdexcept>
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <functional>
+#include <limits>
+#include <new>
+#include <thread>
 
 namespace atlas::diagnostics
 {
-/// @brief Delegate rotation/retention to the output; the base implementation rejects unsupported
-/// rotation.
-void log_output::rotate(std::size_t)
+/// @brief Nonrotating destinations explicitly refuse archive requests.
+bool log_output::rotate(std::size_t) noexcept
 {
-    throw std::logic_error{"Output cannot rotate"};
+    return false;
 }
 
-namespace detail
-{
 namespace
 {
-/// @brief Default stream output for an explicitly constructed logger; no file paths are opened.
-class console_output final : public log_output
+/// @brief Space for the formatted timestamp, producer, severity and delimiters.
+constexpr std::size_t prefix_capacity = 128;
+
+/// @brief Prevent recursive output from corrupting the current record or deadlocking admission.
+struct output_scope
 {
-    /// @brief Write a formatted record to the console stream and report stream failure.
-    void append(std::string_view text) override
+    /// @brief Record the current backend while permitting cleanup of independent workers.
+    explicit output_scope(const void* owner) noexcept : backend{owner}, previous{current}
     {
-        std::clog.write(text.data(), static_cast<std::streamsize>(text.size()));
-        if (!std::clog)
-        {
-            throw std::runtime_error{"Console write failed"};
-        }
+        current = this;
     }
 
-    /// @brief Flush the console stream and report output failure.
-    void flush() override
+    /// @brief Restore the prior callback when nested cleanup returns.
+    ~output_scope()
     {
-        std::clog.flush();
-        if (!std::clog)
-        {
-            throw std::runtime_error{"Console flush failed"};
-        }
+        current = previous;
     }
+
+    const void* backend;          ///< Opaque owner identity, never dereferenced.
+    const output_scope* previous; ///< Prior synchronous callback on this thread.
+    inline static thread_local const output_scope* current{}; ///< Innermost active callback.
 };
 } // namespace
 
-/// @brief Bind serialized output and validate delegated rotation support before accepting messages.
-output_sink::output_sink(std::shared_ptr<log_output> output, std::shared_ptr<logging_counts> counts,
-                         logging_options options)
-    : output_{output ? std::move(output) : std::make_shared<console_output>()},
-      counts_{std::move(counts)}, options_{std::move(options)}
+/// @brief Nested cleanup cannot reenter any output already on the call stack.
+bool detail::inside_output(const void* backend) noexcept
 {
-    if (options_.rotation_bytes && !output_->supports_rotation())
+    for (auto* scope = output_scope::current; scope; scope = scope->previous)
     {
-        throw std::invalid_argument{"Rotation needs a storage-backed rotating output"};
+        if (!backend || scope->backend == backend)
+        {
+            return true;
+        }
     }
 
-    set_pattern("[%Y-%m-%d %H:%M:%S.%e] [thread %t] [%l] [%n] %v");
+    return false;
 }
 
-/// @brief Format and deliver a record under the sink lock, containing all output exceptions.
-void output_sink::sink_it_(const spdlog::details::log_msg& message)
+/// @brief Store the structured fields as slices of one allocation, preserving embedded nulls.
+bool detail::message::assign(log_level level, std::string_view category,
+                             std::string_view text) noexcept
 {
-    output_scope guard;
-    try
+    const auto now = std::chrono::system_clock::now();
+    const auto producer = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    constexpr std::string_view ending = "\n";
+    const auto overhead = prefix_capacity + category.size() + 2 + ending.size();
+    if (text.size() > std::numeric_limits<std::ptrdiff_t>::max() - overhead)
     {
-        spdlog::memory_buf_t formatted;
-        formatter_->format(message, formatted);
-        const std::string_view text{formatted.data(), formatted.size()};
-        if (options_.rotation_bytes && bytes_ &&
-            (text.size() > options_.rotation_bytes ||
-             bytes_ > options_.rotation_bytes - text.size()))
+        return false;
+    }
+
+    const auto size = overhead + text.size();
+    bytes.reset(new (std::nothrow) char[size]);
+    if (!bytes)
+    {
+        return false;
+    }
+
+    auto* name = bytes.get() + prefix_capacity;
+    auto* next = std::copy(category.begin(), category.end(), name);
+    *next++ = ']';
+    *next++ = ' ';
+    auto* line_end = std::copy(text.begin(), text.end(), next);
+    std::copy(ending.begin(), ending.end(), line_end);
+    entry = {level,   {name, category.size()}, {next, text.size()}, {bytes.get(), size}, now,
+             producer};
+    return true;
+}
+
+/// @brief Prepend metadata after dequeuing, so overwritten messages never need formatting.
+bool detail::message::format() noexcept
+{
+    using namespace std::chrono;
+    static constexpr std::array names{"trace", "debug", "info", "warning", "error", "critical"};
+    const auto now = entry.timestamp;
+    const auto date = floor<days>(now);
+    const year_month_day calendar{date};
+    const hh_mm_ss time{floor<milliseconds>(now - date)};
+    char prefix[prefix_capacity];
+    const int length = std::snprintf(
+        prefix, sizeof(prefix), "[%04d-%02u-%02u %02d:%02d:%02d.%03d] [thread %zu] [%s] [",
+        static_cast<int>(calendar.year()), static_cast<unsigned>(calendar.month()),
+        static_cast<unsigned>(calendar.day()), static_cast<int>(time.hours().count()),
+        static_cast<int>(time.minutes().count()), static_cast<int>(time.seconds().count()),
+        static_cast<int>(time.subseconds().count()), static_cast<std::size_t>(entry.thread_id),
+        names[static_cast<std::size_t>(entry.level)]);
+    if (length < 0 || static_cast<std::size_t>(length) >= sizeof(prefix))
+    {
+        return false;
+    }
+
+    const auto offset = prefix_capacity - static_cast<std::size_t>(length);
+    std::copy_n(prefix, length, bytes.get() + offset);
+    entry.formatted.remove_prefix(offset);
+    return true;
+}
+
+/// @brief Rotate only after a successful flush. A failed operation leaves the record uncounted.
+void logger::impl::deliver(detail::message& message) noexcept
+{
+    output_scope guard{this};
+    if (!message.format())
+    {
+        ++errors;
+        return;
+    }
+
+    const auto& record = message.entry;
+    const auto text = record.formatted;
+    if (options.rotation_bytes && bytes &&
+        (text.size() > options.rotation_bytes || bytes > options.rotation_bytes - text.size()))
+    {
+        if (!output->flush() || !output->rotate(options.retained_files))
         {
-            output_->flush();
-            output_->rotate(options_.retained_files);
-            bytes_ = 0;
+            ++errors;
+            return;
         }
 
-        output_->record({static_cast<log_level>(message.level),
-                         {message.logger_name.data(), message.logger_name.size()},
-                         {message.payload.data(), message.payload.size()},
-                         text,
-                         message.time,
-                         message.thread_id});
-        if (options_.rotation_bytes)
-        {
-            bytes_ += text.size();
-        }
+        bytes = 0;
+    }
 
-        ++counts_->written;
-    }
-    catch (...)
+    const bool accepted = output ? output->record(record)
+                                 : std::fwrite(text.data(), 1, text.size(), stderr) == text.size();
+    if (!accepted)
     {
-        ++counts_->errors;
+        ++errors;
+        return;
     }
+
+    if (options.rotation_bytes)
+    {
+        bytes += text.size();
+    }
+
+    ++written;
 }
 
-/// @brief Flush the injected output and always acknowledge completion, including output failures.
-void output_sink::flush_()
+/// @brief Flush failure is reported to the barrier without trying to log another message.
+void logger::impl::flush_output() noexcept
 {
-    output_scope guard;
-    try
+    output_scope guard{this};
+    if (output ? !output->flush() : std::fflush(stderr) != 0)
     {
-        output_->flush();
+        ++errors;
     }
-    catch (...)
-    {
-        ++counts_->errors;
-    }
-
-    {
-        const std::lock_guard lock{counts_->mutex};
-        ++counts_->flush_count;
-    }
-    counts_->flushed.notify_all();
 }
-} // namespace detail
 } // namespace atlas::diagnostics

@@ -110,6 +110,8 @@ class asset_panel
     bool shader_creation_command(std::string_view command);
     /// @brief Reparse the query and rewind the results page.
     void change_content_query();
+    void
+    replace_content_query(std::string_view value); ///< Admit a generated filter before applying it.
     void prepare_document_images(
         std::vector<std::pair<assets::asset_ref, std::uint64_t>> revisions, jobs::job_system& jobs,
         const diagnostics::services& sinks); ///< Replace the active document's image requests.
@@ -132,7 +134,8 @@ class asset_panel
     std::chrono::steady_clock::time_point shader_click_{}; ///< Prior shader row release.
     std::size_t page_ = 0;                                 ///< Bounded list page.
     std::string query_;                                    ///< ASCII path search.
-    input::text_entry dock_query_{512};                    ///< Focused committed-Unicode search.
+    input::text_entry dock_query_ =
+        input::text_entry::bounded<512>(); ///< Focused committed-Unicode search.
     content_query content_query_;          ///< Parsed predicates and type selection.
     std::string folder_;                   ///< Relative to the writable workspace.
     std::optional<content_listing> files_; ///< Bounded scan for the displayed folder.

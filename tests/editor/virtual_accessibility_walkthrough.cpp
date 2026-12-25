@@ -43,13 +43,33 @@ class virtual_walkthrough
         }
 
         atlas::window::window window{{"Atlas Virtual List Walkthrough", 720, 540}};
+        if (!window.valid())
+        {
+            std::cerr << "Cannot open the walkthrough window.\n";
+            return 1;
+        }
+
         const auto channel = std::make_shared<atlas::accessibility::channel>(sinks);
         atlas::accessibility_host::adapter host{window, channel, sinks};
-        bool closed = false;
-        while (!window.poll_events().close_requested && !closed)
+        bool failed = host.status() != atlas::accessibility_host::adapter_status::ready;
+        bool closed = failed;
+        while (!closed)
         {
+            const auto state = window.poll_events();
+            if (state.close_requested)
+            {
+                failed = !state.error.ok();
+                break;
+            }
+
             const auto input = window.take_input();
-            for (const auto& event : input.values())
+            if (!input.has_value())
+            {
+                failed = true;
+                break;
+            }
+
+            for (const auto& event : input.value_if()->values())
             {
                 if (event.kind == atlas::input::event_kind::control_changed &&
                     event.device.kind == atlas::input::device_kind::keyboard && event.value.x == 0)
@@ -58,15 +78,31 @@ class virtual_walkthrough
                 }
             }
 
-            publish(*channel, host.coordinates());
-            host.notify();
-            window.wait_for_events(16);
+            const auto coordinates = host.coordinates();
+            if (!coordinates.has_value())
+            {
+                failed = true;
+                break;
+            }
+
+            publish(*channel, *coordinates.value_if());
+            if (host.notify() != atlas::accessibility_host::adapter_status::ready)
+            {
+                failed = true;
+                break;
+            }
+
+            if (!window.wait_for_events(16).ok())
+            {
+                failed = true;
+                break;
+            }
         }
 
         const auto disconnected = channel->close();
         if (disconnected.has_value())
         {
-            host.notify();
+            failed = host.notify() != atlas::accessibility_host::adapter_status::ready || failed;
         }
         else
         {
@@ -76,7 +112,7 @@ class virtual_walkthrough
         list_->detach();
         input_.shutdown(++frame_);
         tree_.apply(tree_.commands().seal());
-        return disconnected.has_value() ? 0 : 1;
+        return disconnected.has_value() && !failed ? 0 : 1;
     }
 
   private:

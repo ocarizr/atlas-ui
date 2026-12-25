@@ -73,7 +73,7 @@ void editor_view::impl::execute_layout_command(std::string_view target)
     else if (target == "layout-save")
     {
         layout_popup = layout_menu::save;
-        layout_name.begin({});
+        layout_name.clear();
         restored_focus = control_action{ribbon_command, "layout-name"};
     }
     else if (layout_popup == layout_menu::load)

@@ -11,6 +11,7 @@ struct tool_input_result
 {
     std::vector<control_action> commands; ///< Editor commands produced by Lua.
     bool changed = false;                 ///< A layout or paint property was updated.
+    input::input_status status{input::input_status::ok}; ///< Rejected batches never enter a phase.
 };
 
 /// @brief Retain a private runtime instance for one authored tool.

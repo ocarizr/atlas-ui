@@ -25,11 +25,12 @@ class panel_scene
                 const diagnostics::services& sinks, std::optional<control_action> focus = {});
     /// @brief Borrow the immutable presentation packet.
     [[nodiscard]] const std::shared_ptr<const editor_frame>& packet() const noexcept;
-    /// @brief Return actions after all routing for the input batch has finished.
-    [[nodiscard]] std::vector<control_action> dispatch(std::span<const input::event> events);
+    /// @brief Return actions after complete routing or nullopt on bridge overflow.
+    [[nodiscard]] std::optional<std::vector<control_action>>
+    dispatch(std::span<const input::event> events);
 
-    std::span<const ui::input_event>
-    begin_input(std::span<const input::event> events); ///< Open for shared-window routing.
+    [[nodiscard]] std::optional<std::span<const ui::input_event>>
+    begin_input(std::span<const input::event> events); ///< Overflow leaves the session unopened.
     std::vector<control_action> finish_input(); ///< Close after the drag domain releases its lease.
     ui::input_session& input() noexcept; ///< Checked domain participation, no ownership transfer.
     control_action destination(ui::element_handle target) const; ///< Resolve a native drop target.

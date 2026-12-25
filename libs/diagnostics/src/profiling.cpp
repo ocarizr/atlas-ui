@@ -5,33 +5,57 @@
 
 #include "profiling_state.hpp"
 
+#include <algorithm>
 #include <cmath>
-#include <stdexcept>
+#include <limits>
+#include <new>
 
 namespace atlas::diagnostics
 {
 /// @brief Reject invalid configuration, handles or descriptors before mutating execution state.
-void validate(const profiling_options& options)
+bool validate(const profiling_options& options) noexcept
 {
-    if (!options.max_events || !options.max_string_bytes || !options.process_id)
-    {
-        throw std::invalid_argument{"Profiling capacities and process ID must be positive"};
-    }
+    constexpr auto maximum = std::numeric_limits<std::ptrdiff_t>::max();
+    return options.max_events && options.max_events <= maximum / sizeof(detail::captured_event) &&
+           options.max_string_bytes &&
+           options.max_string_bytes <= static_cast<std::size_t>(maximum) && options.process_id;
 }
 
-/// @brief Validate capture limits and reserve event capacity only when capture is enabled.
+/// @brief Reserve both budgets once so producer admission requires no heap operations.
 profiler::impl::impl(profiling_options configuration) : options{configuration}
 {
-    validate(options);
     if (options.enabled)
     {
-        events.reserve(options.max_events);
+        events.reset(new (std::nothrow) detail::captured_event[options.max_events]);
+        labels.reset(new (std::nothrow) char[options.max_string_bytes]);
     }
 }
 
-/// @brief Create an empty bounded steady-clock event capture with explicit configuration.
-profiler::profiler(profiling_options options) : impl_{std::make_unique<impl>(options)}
+/// @brief Publish only a complete capture or an intentionally disabled instance.
+profiler::profiler(profiling_options options)
+    : impl_{validate(options) ? new(std::nothrow) impl{options} : nullptr}
 {
+    if (impl_ && options.enabled && (!impl_->events || !impl_->labels))
+    {
+        impl_.reset();
+    }
+}
+
+/// @brief Distinguish an invalid configuration or failed reservation from disabled capture.
+bool profiler::valid() const noexcept
+{
+    return impl_ != nullptr;
+}
+
+/// @brief Rebind the four event views into the previously checked byte range.
+void detail::captured_event::copy_labels(char*& next) noexcept
+{
+    for (auto* label : {&name, &category, &result, &origin})
+    {
+        const auto* begin = next;
+        next = std::copy(label->begin(), label->end(), next);
+        *label = {begin, label->size()};
+    }
 }
 
 /// @brief Release profiler resources and complete its scoped cleanup.
@@ -40,7 +64,7 @@ profiler::~profiler() = default;
 /// @brief Read immutable enablement before starting optional work at the producer.
 bool profiler::enabled() const noexcept
 {
-    return impl_->options.enabled;
+    return valid() && impl_->options.enabled;
 }
 
 /// @brief Validate one borrowed profiling request and contain allocation/capture failures.
@@ -49,11 +73,6 @@ bool profiler::impl::record(std::string_view name, std::string_view category,
                             std::thread::id thread, detail::event_phase phase,
                             double value) noexcept
 {
-    if (!options.enabled)
-    {
-        return false;
-    }
-
     const std::lock_guard lock{mutex};
     if (name.empty() || start < epoch || end < start || !std::isfinite(value) ||
         !detail::valid_utf8(name) || !detail::valid_utf8(category) ||
@@ -71,7 +90,7 @@ bool profiler::impl::record(std::string_view name, std::string_view category,
     }
 
     const auto remaining = options.max_string_bytes - counts.string_bytes;
-    if (events.size() == options.max_events || name.size() > remaining ||
+    if (counts.recorded == options.max_events || name.size() > remaining ||
         category.size() > remaining - name.size() ||
         context.result.size() > remaining - name.size() - category.size() ||
         context.origin.size() > remaining - name.size() - category.size() - context.result.size())
@@ -80,45 +99,13 @@ bool profiler::impl::record(std::string_view name, std::string_view category,
         return false;
     }
 
-    try
-    {
-        return append({name, category, start, end, context, thread, phase, value});
-    }
-    catch (...)
-    {
-        ++counts.errors;
-        return false;
-    }
+    return append({name, category, start, end, context, thread, phase, value});
 }
 
 /// @brief Copy a validated event into bounded owned capture storage under its mutex.
 bool profiler::impl::append(const detail::capture_request& request)
 {
     const auto& [name, category, start, end, context, thread, phase, value] = request;
-    const auto identify = [&](auto& registry, const auto& identity) -> std::uint64_t
-    {
-        auto found = registry.find(identity);
-        if (found != registry.end())
-        {
-            return found->second;
-        }
-
-        const auto count = threads.size() + devices.size();
-        if (count == options.max_events)
-        {
-            return 0;
-        }
-
-        return registry.emplace(identity, count + 1).first->second;
-    };
-    const auto track =
-        context.device_track ? identify(devices, context.device_track) : identify(threads, thread);
-    if (!track)
-    {
-        ++counts.dropped;
-        return false;
-    }
-
     detail::captured_event event;
     event.name = name;
     event.category = category;
@@ -127,7 +114,7 @@ bool profiler::impl::append(const detail::capture_request& request)
     event.phase = static_cast<char>(phase);
     event.timestamp = std::chrono::duration_cast<std::chrono::nanoseconds>(start - epoch).count();
     event.duration = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
-    event.thread = track;
+    event.producer = thread;
     event.device_track = context.device_track;
     event.id = context.id;
     event.parent_id = context.parent_id;
@@ -137,7 +124,9 @@ bool profiler::impl::append(const detail::capture_request& request)
     event.queue_wait = context.queue_wait;
     event.join = context.join;
     event.total = context.total;
-    events.push_back(std::move(event));
+    auto* next = labels.get() + counts.string_bytes;
+    event.copy_labels(next);
+    events[counts.recorded] = event;
     counts.string_bytes +=
         name.size() + category.size() + context.result.size() + context.origin.size();
     ++counts.recorded;
@@ -149,8 +138,8 @@ bool profiler::duration(std::string_view name, std::string_view category, clock:
                         clock::time_point end, event_context context,
                         std::thread::id thread) noexcept
 {
-    return impl_->record(name, category, start, end, context, thread, detail::event_phase::duration,
-                         0);
+    return enabled() && impl_->record(name, category, start, end, context, thread,
+                                      detail::event_phase::duration, 0);
 }
 
 /// @brief Record a point-in-time observation without implying an execution interval.
@@ -195,15 +184,20 @@ bool profiler::flow(std::string_view name, std::string_view category, clock::tim
         return false;
     }
 
-    return impl_->record(name, category, at, at, context, thread,
-                         phase == flow_phase::begin ? detail::event_phase::flow_begin
-                                                    : detail::event_phase::flow_end,
-                         0);
+    return enabled() && impl_->record(name, category, at, at, context, thread,
+                                      phase == flow_phase::begin ? detail::event_phase::flow_begin
+                                                                 : detail::event_phase::flow_end,
+                                      0);
 }
 
 /// @brief Return an observational snapshot of this instance's counters without resetting them.
 profile_statistics profiler::statistics() const
 {
+    if (!valid())
+    {
+        return {0, 0, 1, 0};
+    }
+
     const std::lock_guard lock{impl_->mutex};
     return impl_->counts;
 }
@@ -211,10 +205,12 @@ profile_statistics profiler::statistics() const
 /// @brief Discard collected profiling events and reset capture accounting for a new capture window.
 void profiler::clear()
 {
+    if (!valid())
+    {
+        return;
+    }
+
     const std::lock_guard lock{impl_->mutex};
-    impl_->events.clear();
-    impl_->threads.clear();
-    impl_->devices.clear();
     impl_->counts = {};
 }
 
@@ -230,14 +226,22 @@ profile_scope::profile_scope(profiler& capture, std::string_view name,
     }
 
     start_ = profiler::clock::now();
-    try
+    constexpr auto maximum = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
+    if (category.size() <= maximum && name.size() <= maximum - category.size())
     {
-        labels_.emplace(name, category);
+        labels_.reset(new (std::nothrow) char[name.size() + category.size()]);
     }
-    catch (...)
+
+    if (!labels_)
     {
         (void)capture_.instant({}, {});
+        return;
     }
+
+    auto* second = std::copy(name.begin(), name.end(), labels_.get());
+    std::copy(category.begin(), category.end(), second);
+    name_ = {labels_.get(), name.size()};
+    category_ = {second, category.size()};
 }
 
 /// @brief Record the elapsed interval only if owned scope-label initialization succeeded.
@@ -245,7 +249,7 @@ profile_scope::~profile_scope()
 {
     if (labels_)
     {
-        (void)capture_.duration(labels_->first, labels_->second, start_, profiler::clock::now());
+        (void)capture_.duration(name_, category_, start_, profiler::clock::now());
     }
 }
 } // namespace atlas::diagnostics

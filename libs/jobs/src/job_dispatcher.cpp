@@ -71,6 +71,11 @@ task_handle job_dispatcher::submit(job_label label, detail::task_body body,
                                    std::span<const task_handle> prerequisites,
                                    const std::shared_ptr<detail::task_state>& parent) const
 {
+    if (!body)
+    {
+        return task_handle{job_errc::invalid_callback};
+    }
+
     auto scheduler = scheduler_.lock();
     if (!scheduler)
     {

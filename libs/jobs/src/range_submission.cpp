@@ -1,5 +1,6 @@
 /** @file @brief Bounded stack preparation and prefix-preserving ready-child publication. */
 #include "scheduler_state.hpp"
+#include <algorithm>
 
 namespace atlas::jobs::detail
 {
@@ -47,7 +48,8 @@ std::pair<std::string_view, std::string_view> range_access::label(const job_cont
 }
 
 /// @brief Validate the active scope once per group; the executor retains the runtime through join.
-void range_access::submit(const job_context& context, std::span<ready_task> requests)
+void range_access::submit(const job_context& context, std::size_t count,
+                          const std::function<ready_task()>& next)
 {
     const auto parent = context.active_task();
     auto runtime = context.scheduler_.lock();
@@ -56,14 +58,19 @@ void range_access::submit(const job_context& context, std::span<ready_task> requ
         throw std::logic_error{"The job runtime is no longer available"};
     }
 
-    runtime->submit_ready_batch(requests, parent);
+    while (count)
+    {
+        const auto size = std::min(count, ready_batch_capacity);
+        runtime->submit_ready_batch(size, next, parent);
+        count -= size;
+    }
 }
 
 /// @brief Prepare outside the mutex, then publish the accepted prefix in original chunk order.
-void scheduler::submit_ready_batch(std::span<ready_task> requests,
+void scheduler::submit_ready_batch(std::size_t size, const std::function<ready_task()>& next,
                                    const std::shared_ptr<task_state>& parent)
 {
-    if (!parent || requests.size() > ready_batch_capacity)
+    if (!parent || size > ready_batch_capacity || !next)
     {
         throw std::logic_error{"Invalid ready-child publication group"};
     }
@@ -74,8 +81,11 @@ void scheduler::submit_ready_batch(std::span<ready_task> requests,
     std::exception_ptr failure;
     try
     {
-        for (auto& request : requests)
+        // Label and callable construction share the same failure boundary as admission.
+        // A failure publishes only the fully prepared prefix and never retries a child.
+        while (count < size)
         {
+            auto request = next();
             prepare_ready_child(*this, prepared[count], request, parent);
             ++count;
         }

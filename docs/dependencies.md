@@ -31,7 +31,7 @@ which calls need exception handling and how to exercise their failure paths.
 | Capability | Dependency / CMake target |
 | --- | --- |
 | ECS | EnTT / `EnTT::EnTT` |
-| Logging and formatting | spdlog, transitive fmt / `spdlog::spdlog` |
+| Diagnostics configuration | libyaml / `yaml` |
 | CPU allocation | mimalloc / the `atlas::memory` PMR adapter |
 | XML content | pugixml / `pugixml::pugixml` |
 | YAML configuration | yaml-cpp / `yaml-cpp::yaml-cpp` |

@@ -64,23 +64,10 @@ struct range_access
 {
     /// @brief Borrow immutable labels while the active callback and its descendants live.
     static std::pair<std::string_view, std::string_view> label(const job_context& context);
-    /// @brief Prepare/publish at most eight ready children, joining every admitted prefix.
-    static void submit(const job_context& context, std::span<ready_task> requests);
+    /// @brief Prepare children in bounded groups with a synchronously borrowed producer.
+    static void submit(const job_context& context, std::size_t count,
+                       const std::function<ready_task()>& next);
 };
-
-/// @brief Reject null callback pointers before any work is admitted.
-///
-/// @param function Capture-free callback invoked with an executor-created context.
-template <typename Function> void require_function(const Function& function)
-{
-    if constexpr (std::is_pointer_v<Function>)
-    {
-        if (!function)
-        {
-            throw std::invalid_argument{"A job function must not be null"};
-        }
-    }
-}
 
 /// @brief Retain explicit input with its capture-free function until scoped execution cleanup.
 ///
@@ -89,7 +76,10 @@ template <typename Function> void require_function(const Function& function)
 /// @param function Capture-free callback invoked with an executor-created context.
 template <typename Data, typename Function> task_body bind_job(Data data, Function function)
 {
-    require_function(function);
+    if (!supplied(function))
+    {
+        return {};
+    }
 
     // Borrowed/scalar payloads need no separately shared stable storage. Keep
     // nontrivial ownership and large/overaligned data on the existing path.
@@ -132,7 +122,11 @@ template <typename Data, typename Function> task_body bind_job(Data data, Functi
 /// @param function Capture-free callback invoked with an executor-created context.
 template <context_function Function> task_body bind_context(Function function)
 {
-    require_function(function);
+    if (!supplied(function))
+    {
+        return {};
+    }
+
     return [function = std::move(function)](job_context& context) mutable
     {
         return invoke_job(function, context);

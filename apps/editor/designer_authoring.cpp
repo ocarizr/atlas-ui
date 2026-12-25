@@ -1,6 +1,7 @@
 /** @file @brief Designer session state and authoring command dispatch. */
 #include "designer_authoring.hpp"
 #include "designer_hierarchy.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 #include <utility>
 
@@ -185,12 +186,16 @@ void designer_authoring::execute_command(std::string_view target, document_sessi
     }
     else if (target.starts_with("field:"))
     {
-        begin_field(session, target.substr(6));
+        begin_field(session, target.substr(6), status);
     }
     else if (target == "search")
     {
+        if (!admit_field(draft_.begin(search_), status))
+        {
+            return;
+        }
+
         editing_ = "search";
-        draft_.begin(search_);
         draft_.select_all();
     }
     else if (target == "up" || target == "down")

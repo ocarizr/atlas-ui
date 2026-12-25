@@ -77,9 +77,9 @@ class material_inspector
     /// @brief Hold a material name and shader before publishing the source.
     struct creation_state
     {
-        std::string folder;                        ///< Authorized relative destination.
-        input::text_entry name{240};               ///< New asset name.
-        std::optional<assets::asset_ref> shader{}; ///< Explicitly chosen shader.
+        std::string folder; ///< Authorized relative destination.
+        input::text_entry name = input::text_entry::bounded<240>(); ///< New asset name.
+        std::optional<assets::asset_ref> shader{};                  ///< Explicitly chosen shader.
     };
     enum class picker : std::uint8_t
     {
@@ -130,13 +130,14 @@ class material_inspector
     std::optional<assets::asset_ref> selected_;              ///< Owns one visible Inspector.
     std::optional<creation_state> creation_;                 ///< Explicit create dialog.
     std::optional<edit_state> replacement_; ///< Shader replacement pending confirmation.
-    input::text_entry query_{128};          ///< Bounded shader or texture name filter.
-    input::text_entry scalar_{64};          ///< Staged scalar field text.
-    std::optional<ui::property> field_;     ///< Active scalar or color component.
-    picker picker_ = picker::none;          ///< Shared modal area.
-    std::size_t page_ = 0;                  ///< Picker or field page.
-    std::string title_;                     ///< Current shared asset's caption.
-    std::string status_; ///< Validation, stale preview and persistence diagnostics.
+    input::text_entry query_ =
+        input::text_entry::bounded<128>(); ///< Bounded shader or texture name filter.
+    input::text_entry scalar_ = input::text_entry::bounded<64>(); ///< Staged scalar field text.
+    std::optional<ui::property> field_; ///< Active scalar or color component.
+    picker picker_ = picker::none;      ///< Shared modal area.
+    std::size_t page_ = 0;              ///< Picker or field page.
+    std::string title_;                 ///< Current shared asset's caption.
+    std::string status_;                ///< Validation, stale preview and persistence diagnostics.
     std::unique_ptr<streaming::asset_streamer> image_source_; ///< Outlives the cache acquisition.
     std::unique_ptr<ui_images::image_cache> image_cache_;     ///< One ready-job image preview.
     std::optional<std::pair<assets::asset_ref, std::uint64_t>>

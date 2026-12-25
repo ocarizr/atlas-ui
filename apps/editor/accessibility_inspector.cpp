@@ -1,5 +1,6 @@
 /** @file @brief Dedicated semantic inspector controls and single-revision Apply. */
 #include "accessibility_inspector.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 #include <charconv>
 
@@ -199,8 +200,11 @@ bool accessibility_inspector::execute(std::string_view command, document_session
     }
     else if (command.starts_with("field:"))
     {
-        field_ = command.substr(6);
-        text_.begin(value(field_));
+        const auto field = command.substr(6);
+        if (admit_field(text_.begin(value(field)), status_))
+        {
+            field_ = field;
+        }
     }
     else if (command == "apply")
     {

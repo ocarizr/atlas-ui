@@ -48,7 +48,7 @@ TEST_F(drag_fixture, DomainMotionReusesBoundedStorageAndCapturesOptionalScopes)
     }
     EXPECT_EQ(memory->live_bytes, 0);
     std::ostringstream trace;
-    profiler->write_chrome_trace(trace);
+    EXPECT_TRUE(profiler->write_chrome_trace(trace));
     for (const auto* name : {"ui.drag.dispatch", "ui.drag.callback"})
     {
         EXPECT_EQ(trace.str().find(name) != std::string::npos,

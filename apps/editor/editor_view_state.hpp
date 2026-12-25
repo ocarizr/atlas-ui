@@ -31,8 +31,10 @@ enum class layout_menu : std::uint8_t
 /// @brief Transient inputs owned by a single in-editor project prompt.
 struct project_prompt_state
 {
-    input::text_entry name{1020};               ///< Encoded project folder component.
-    input::text_entry location{131072};         ///< Editable parent path, including Unicode.
+    input::text_entry name =
+        input::text_entry::bounded<1020>(); ///< Encoded project folder component.
+    input::text_entry location =
+        input::text_entry::bounded<131072>();   ///< Editable parent path, including Unicode.
     std::filesystem::path destination;          ///< Last checked destination.
     std::string validation;                     ///< Destination validation.
     std::string message;                        ///< Latest clipboard or creation error.
@@ -53,12 +55,13 @@ struct project_settings_state
 {
     project_settings_data data; ///< Loaded settings and stable graph choices.
     std::array<input::text_entry, 5> fields{
-        input::text_entry{1020}, input::text_entry{128}, input::text_entry{131072},
-        input::text_entry{131072}, input::text_entry{131072}}; ///< Name, version and paths.
-    std::array<std::string, 5> captions; ///< Owned display text for the panel plan.
-    std::string message;                 ///< Action result.
-    std::size_t row = 0;                 ///< First visible row on short viewports.
-    bool shift = false, control = false; ///< Held text modifiers.
+        input::text_entry::bounded<1020>(), input::text_entry::bounded<128>(),
+        input::text_entry::bounded<131072>(), input::text_entry::bounded<131072>(),
+        input::text_entry::bounded<131072>()}; ///< Name, version and paths.
+    std::array<std::string, 5> captions;       ///< Owned display text for the panel plan.
+    std::string message;                       ///< Action result.
+    std::size_t row = 0;                       ///< First visible row on short viewports.
+    bool shift = false, control = false;       ///< Held text modifiers.
 };
 
 /// @brief Build mode and the one asynchronous operation admitted by this Ribbon.
@@ -297,8 +300,9 @@ class editor_view::impl
     std::size_t document_page = 0;                  ///< Page in the document tab strip.
     bool dock_sizing_open = false;                  ///< Expanded keyboard sizing controls in View.
     layout_menu layout_popup = layout_menu::closed; ///< View-owned transient interaction.
-    input::text_entry layout_name{layout_name_bytes}; ///< Uncommitted UTF-8 name.
-    std::size_t layout_offset = 0;                    ///< First visible preset in the dropdown.
+    input::text_entry layout_name =
+        input::text_entry::bounded<layout_name_bytes>(); ///< Uncommitted UTF-8 name.
+    std::size_t layout_offset = 0;                       ///< First visible preset in the dropdown.
     std::size_t layout_rows = 1; ///< Presets that fit in the currently arranged dropdown.
     std::uint64_t tab_owner = 0; ///< Scroll the active tab into view after owner changes.
 };

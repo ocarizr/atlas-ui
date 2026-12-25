@@ -10,11 +10,8 @@
 #include <cstdint>
 #include <iosfwd>
 #include <memory>
-#include <optional>
-#include <string>
 #include <string_view>
 #include <thread>
-#include <utility>
 
 namespace atlas::diagnostics
 {
@@ -79,7 +76,7 @@ enum class flow_phase : std::uint8_t
 /// @brief Require positive event/string budgets and process identity.
 ///
 /// @param options Explicit validated configuration/policy for this instance.
-void validate(const profiling_options& options);
+[[nodiscard]] bool validate(const profiling_options& options) noexcept;
 
 /// @brief Explicit bounded steady-clock capture whose owning snapshots serialize to Chrome Trace
 /// Event JSON.
@@ -97,6 +94,8 @@ class profiler
     explicit profiler(profiling_options options = {});
     /// @brief Release retained capture storage.
     ~profiler();
+    /// @brief Whether initialization succeeded, including intentionally disabled configurations.
+    [[nodiscard]] bool valid() const noexcept;
     /// @brief Captures cannot be copied.
     profiler(const profiler&) = delete;
     /// @brief Captures cannot be reassigned.
@@ -138,7 +137,9 @@ class profiler
     /// @brief Clear events/tracks and counts while retaining the epoch and event capacity.
     void clear();
     /// Takes an owning snapshot before writing. Storage and stream lifetime belong to the caller.
-    void write_chrome_trace(std::ostream& output) const;
+    /// Return false for invalid captures, failed writes or a nonempty stream exception mask.
+    /// Custom stream buffers must report write failures via their return values.
+    [[nodiscard]] bool write_chrome_trace(std::ostream& output) const;
 
   private:
     /// @brief Private implementation state; callers interact through the enclosing public API.
@@ -164,8 +165,8 @@ class profile_scope
   private:
     /// @brief Borrowed profiler; the enclosing duration scope must be destroyed first.
     profiler& capture_;
-    /// @brief Owned (name, category), constructed only when capture is enabled.
-    std::optional<std::pair<std::string, std::string>> labels_;
+    std::unique_ptr<char[]> labels_;   ///< Contiguous label storage for enabled scopes.
+    std::string_view name_, category_; ///< Views of the owned labels.
     /// @brief Scope's steady-clock start captured before its measured body.
     profiler::clock::time_point start_;
 };

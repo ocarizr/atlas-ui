@@ -88,61 +88,30 @@ job_result run_ranges(job_context& context, range_payload<T, Function>& payload)
     }
 
     const auto label = range_access::label(context);
-    std::array<ready_task, ready_batch_capacity> requests;
-    std::size_t prepared = 0;
-    try
-    {
-        for (std::size_t start = 0; start < payload.values.size();)
+    const auto grain = payload.policy.grain;
+    const auto chunks = 1 + (payload.values.size() - 1) / grain;
+    std::size_t start = 0;
+    range_access::submit(
+        context, chunks,
+        [&]
         {
-            context.throw_if_cancelled();
-            const auto count = std::min(payload.policy.grain, payload.values.size() - start);
+            const auto count = std::min(grain, payload.values.size() - start);
             range_chunk<T, Function> chunk{payload.values.subspan(start, count), payload.function};
-            requests[prepared] = {
+            ready_task request{
                 job_label{std::string{label.first} + " [" + std::to_string(start) + "]",
                           std::string{label.second}},
                 bind_job(std::move(chunk), &run_chunk<T, Function>)};
-            ++prepared;
             start += count;
-            if (prepared == requests.size())
-            {
-                range_access::submit(context,
-                                     std::span{requests}.first(std::exchange(prepared, 0)));
-            }
-        }
-    }
-    catch (...)
-    {
-        // A later label/callable failure cannot discard earlier buffered children.
-        // Clear the count before publication: a failed partial admission must not retry them.
-        if (prepared)
-        {
-            range_access::submit(context, std::span{requests}.first(std::exchange(prepared, 0)));
-        }
-
-        throw;
-    }
-
-    if (prepared)
-    {
-        range_access::submit(context, std::span{requests}.first(prepared));
-    }
-
+            return request;
+        });
     return job_result::success();
 }
 
 /// @brief Reject invalid policies before scheduler admission, including for empty input.
-inline void require_range_policy(range_policy policy)
+inline bool valid_range_policy(range_policy policy) noexcept
 {
-    if (policy.grain == 0)
-    {
-        throw std::invalid_argument{"ParallelFor grain must be positive"};
-    }
-
-    if (policy.execution != range_execution::chunks &&
-        policy.execution != range_execution::single_task)
-    {
-        throw std::invalid_argument{"ParallelFor execution policy is invalid"};
-    }
+    return policy.grain && (policy.execution == range_execution::chunks ||
+                            policy.execution == range_execution::single_task);
 }
 } // namespace atlas::jobs::detail
 
@@ -192,9 +161,17 @@ template <typename T, typename Function>
 task_handle job_dispatcher::parallel_for(job_label label, std::span<T> values, range_policy policy,
                                          Function function) const
 {
-    detail::require_range_policy(policy);
+    if (!detail::valid_range_policy(policy))
+    {
+        return task_handle{job_errc::invalid_range};
+    }
+
+    if (!detail::supplied(function))
+    {
+        return task_handle{job_errc::invalid_callback};
+    }
+
     detail::range_payload<T, Function> payload{values, policy, std::move(function)};
-    detail::require_function(payload.function);
     return submit(std::move(label),
                   detail::bind_job(std::move(payload), &detail::run_ranges<T, Function>), {});
 }
@@ -205,9 +182,17 @@ template <typename T, typename Function>
 task_handle job_context::parallel_for(job_label label, std::span<T> values, range_policy policy,
                                       Function function) const
 {
-    detail::require_range_policy(policy);
+    if (!detail::valid_range_policy(policy))
+    {
+        return task_handle{job_errc::invalid_range};
+    }
+
+    if (!detail::supplied(function))
+    {
+        return task_handle{job_errc::invalid_callback};
+    }
+
     detail::range_payload<T, Function> payload{values, policy, std::move(function)};
-    detail::require_function(payload.function);
     return submit(std::move(label),
                   detail::bind_job(std::move(payload), &detail::run_ranges<T, Function>), {});
 }

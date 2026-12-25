@@ -6,7 +6,6 @@
 #include <locale>
 #include <map>
 #include <sstream>
-#include <stdexcept>
 
 namespace atlas::jobs_diagnostics
 {
@@ -117,11 +116,16 @@ class writer
 };
 
 /// @brief Index captured endpoints and export only real causal edges whose endpoints are present.
-std::size_t append(writer& out, const causal_capture& capture)
+trace_status append(writer& out, const causal_capture& capture, std::size_t& missing)
 {
     std::map<std::uint64_t, const jobs::task_trace*> tasks;
     for (const auto& task : capture.report.tasks)
     {
+        if (!detail::valid_utf8(task.name) || !detail::valid_utf8(task.category))
+        {
+            return trace_status::invalid_label;
+        }
+
         if (!task.id || !tasks.emplace(task.id, &task).second || task.submitted.count() < 0 ||
             task.submitted > task.queued || task.queued > task.started ||
             task.started > task.body_finished || task.body_finished > task.completed ||
@@ -129,11 +133,10 @@ std::size_t append(writer& out, const causal_capture& capture)
              task.status != jobs::job_status::failed && task.status != jobs::job_status::skipped &&
              task.status != jobs::job_status::cancelled))
         {
-            throw std::invalid_argument{"Invalid causal task identity or timing"};
+            return trace_status::invalid_task;
         }
     }
 
-    std::size_t missing = 0;
     for (const auto& task : capture.report.tasks)
     {
         const auto logical = writer::track(capture, task);
@@ -170,8 +173,7 @@ std::size_t append(writer& out, const causal_capture& capture)
             {
                 if (prerequisite == task.id || found->second->completed > task.queued)
                 {
-                    throw std::invalid_argument{
-                        "Causal dependency completed after ready publication"};
+                    return trace_status::invalid_dependency;
                 }
 
                 out.edge(capture, "jobs.dependency", *found->second, found->second->completed, task,
@@ -191,7 +193,7 @@ std::size_t append(writer& out, const causal_capture& capture)
                     task.submitted > parent->second->body_finished ||
                     task.completed > parent->second->completed)
                 {
-                    throw std::invalid_argument{"Causal child lies outside its parent scope"};
+                    return trace_status::invalid_parent;
                 }
 
                 out.edge(capture, "jobs.spawn", *parent->second, task.submitted, task,
@@ -206,17 +208,17 @@ std::size_t append(writer& out, const causal_capture& capture)
         }
     }
 
-    return missing;
+    return trace_status::success;
 }
 } // namespace
 
 /// @brief Validate distinct runtimes, align epochs and preserve loss evidence beside causal flows.
-void write_causal_trace(std::ostream& output, std::span<const causal_capture> captures,
-                        std::uint32_t process_id)
+trace_status write_causal_trace(std::ostream& output, std::span<const causal_capture> captures,
+                                std::uint32_t process_id)
 {
     if (!process_id)
     {
-        throw std::invalid_argument{"Causal trace process identity must be positive"};
+        return trace_status::invalid_process;
     }
 
     auto epoch = std::chrono::steady_clock::time_point::max();
@@ -226,8 +228,7 @@ void write_causal_trace(std::ostream& output, std::span<const causal_capture> ca
         if (!capture.report.runtime_id ||
             !identities.emplace(capture.report.runtime_id, true).second)
         {
-            throw std::invalid_argument{
-                "Causal snapshots need distinct nonzero runtime identities"};
+            return trace_status::invalid_runtime;
         }
 
         epoch = std::min(epoch, capture.report.epoch);
@@ -237,7 +238,11 @@ void write_causal_trace(std::ostream& output, std::span<const causal_capture> ca
     std::size_t missing = 0;
     for (const auto& capture : captures)
     {
-        missing += append(document, capture);
+        const auto status = append(document, capture, missing);
+        if (status != trace_status::success)
+        {
+            return status;
+        }
     }
 
     document.output
@@ -260,10 +265,12 @@ void write_causal_trace(std::ostream& output, std::span<const causal_capture> ca
     }
 
     document.output << "]}}";
-    output << document.output.str();
-    if (!output)
+    if (!document.output || output.exceptions() != std::ios::goodbit)
     {
-        throw std::runtime_error{"Causal trace output failed"};
+        return trace_status::output_failed;
     }
+
+    output << document.output.view();
+    return output ? trace_status::success : trace_status::output_failed;
 }
 } // namespace atlas::jobs_diagnostics

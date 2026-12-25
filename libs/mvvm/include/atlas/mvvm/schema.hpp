@@ -3,6 +3,7 @@
  * @brief Editable ViewModel definitions and immutable validated runtime schemas. */
 #pragma once
 #include <atlas/diagnostics/services.hpp>
+#include <atlas/result/result.hpp>
 #include <cstdint>
 #include <memory_resource>
 #include <optional>
@@ -160,6 +161,44 @@ class schema
     explicit schema(std::shared_ptr<const detail::schema_data> data); ///< Publish validated data.
     std::shared_ptr<const detail::schema_data> data_; ///< Immutable schema lifetime.
 };
+
+/// @brief Semantic rejection during compilation, independent of any wire representation.
+enum class schema_errc : std::uint8_t
+{
+    limits,           ///< Invalid schema budgets.
+    name_length,      ///< Missing, oversized or invalid first name byte.
+    identifier,       ///< Invalid name spelling.
+    duplicate_name,   ///< Duplicate in one name index.
+    signal_limit,     ///< Too many signals in a namespace.
+    parameter_limit,  ///< Too many parameters in one signature.
+    parameter_type,   ///< Unsupported scalar type.
+    field_limit,      ///< Too many scalar fields.
+    invalid_value,    ///< Missing scalar.
+    nonfinite,        ///< Nonfinite number.
+    text_limit,       ///< Text exceeds the configured limit.
+    invalid_text,     ///< Invalid UTF-8 or forbidden XML scalar.
+    collection_limit, ///< Too many collections.
+    item_field_limit, ///< Too many scalar and item fields combined.
+    item_limit,       ///< Too many initial items or values.
+    item_shape,       ///< Zero key or wrong field count.
+    item_type,        ///< Field type differs from the declaration.
+    duplicate_key,    ///< Repeated item identity.
+    identity_limit    ///< All process-local identities have been assigned.
+};
+
+/// @brief A checked semantic failure with stable static diagnostic text.
+struct schema_error
+{
+    schema_errc code;                ///< Domain cause.
+    const char* message;             ///< ASCII diagnostic with static storage.
+    [[noreturn]] void raise() const; ///< Preserve the legacy validation contract.
+};
+
+using compilation = result<schema, schema_error>; ///< Only complete metadata can be published.
+
+/// @brief Compile without unwinding for definition errors or exhausted schema budgets.
+[[nodiscard]] compilation try_compile(const definition& source, schema_limits limits = {},
+                                      const diagnostics::services& destinations = {});
 
 /// @brief Copy and validate authored/generated definitions into immutable metadata.
 schema compile(const definition& source, schema_limits limits = {},

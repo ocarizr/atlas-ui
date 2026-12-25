@@ -5,22 +5,26 @@ The current backend is Windows Direct3D 12. It depends on `atlas::window` and `a
 private native dependencies on D3D12, DXGI, pinned DXC and D3D12 Memory Allocator. It has no UI, jobs,
 streamer, editor or gameplay dependency.
 
-Installed consumers must load the `atlas_diagnostics` package before importing the
+Installed consumers must load the `atlas_diagnostics` and `atlas::result` dependencies before importing the
 window/renderer target exports, and load native DXC/D3D12MemoryAllocator packages for Windows builds; build-tree consumers receive these prerequisites
 through their declared CMake component dependencies.
 
 ```cpp
 atlas::window::window target{{"Example", 960, 540, true}};
+if (!target.valid()) return 1;
 atlas::renderer::device graphics;
 atlas::renderer::presentation_surface surface{graphics, target};
 while (true) {
     const auto state = target.poll_events();
+    if (!state.error.ok()) return 1;
     if (state.close_requested) break;
     surface.resize({state.width, state.height});
     const auto result = surface.render_frame();
     if (result == atlas::renderer::frame_result::surface_closed) break;
     if (result == atlas::renderer::frame_result::suspended ||
-        result == atlas::renderer::frame_result::occluded) target.wait_for_events();
+        result == atlas::renderer::frame_result::occluded) {
+        if (!target.wait_for_events().ok()) return 1;
+    }
 }
 ```
 

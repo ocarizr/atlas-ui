@@ -206,7 +206,12 @@ bool designer_authoring::binding_command(std::string_view target, document_sessi
                 }
                 else
                 {
-                    draft_.begin(flow_value(session.preview_value(*route)));
+                    if (!admit_field(draft_.begin(flow_value(session.preview_value(*route))),
+                                     status))
+                    {
+                        return true;
+                    }
+
                     draft_.select_all();
                     editing_ = "preview-value";
                     edit_target_ = session.selected();

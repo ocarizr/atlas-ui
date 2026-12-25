@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 include(fixture_generator.cmake)
 set(fixture "${CMAKE_CURRENT_SOURCE_DIR}/data/hud.xml")
 set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>/fixture.cpp")

@@ -47,22 +47,11 @@ class project_flow_view
             return {};
         }
 
-        input_.clear();
         const float density = state.dpi_scale;
-        for (auto event : events)
+        input_status_ = input_.collect(events, density);
+        if (input_status_ != input::input_status::ok)
         {
-            if (event.device.kind == input::device_kind::pointer)
-            {
-                event.position.x /= density;
-                event.position.y /= density;
-                if (event.kind == input::event_kind::pointer_motion)
-                {
-                    event.value.x /= density;
-                    event.value.y /= density;
-                }
-            }
-
-            input_.on_input(event);
+            return {};
         }
 
         const auto now = std::chrono::steady_clock::now();
@@ -80,7 +69,14 @@ class project_flow_view
         flow_->shutdown(++frame_);
     } ///< Retire input before releasing the mount.
 
+    /// @brief Distinguish rejected input from a pending presentation.
+    [[nodiscard]] input::input_status input_failure() const noexcept
+    {
+        return input_status_;
+    }
+
   private:
+    input::input_status input_status_{input::input_status::ok}; ///< Latest physical batch outcome.
     std::unique_ptr<ui_content::flow_manager> flow_; ///< Own active and pending compositions.
     ui::layout_engine layout_;                       ///< Shared layout policy.
     ui::paint_engine paint_;                         ///< Shared paint policy.

@@ -112,7 +112,7 @@ TEST(renderer_jobs_integration_tests, prepares_with_attached_jobs_and_uploads_on
     pool.shutdown();
     EXPECT_EQ(graphics.debug_error_count(), 0U);
     std::ostringstream trace;
-    profile->write_chrome_trace(trace);
+    EXPECT_TRUE(profile->write_chrome_trace(trace));
     EXPECT_EQ(trace.str().find("resource.upload") != std::string::npos,
               diagnostics::instrumentation_enabled);
 }

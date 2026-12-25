@@ -88,8 +88,8 @@ TEST_F(presentation_test, resizes_suspends_and_restores)
     EXPECT_EQ(surface.render_frame(), frame_result::suspended);
     EXPECT_EQ(surface.submitted_frames(), 1U);
     EXPECT_THROW(surface.readback_last_frame(), std::logic_error);
-    target.resize(173, 97);
-    target.poll_events();
+    ASSERT_TRUE(target.resize(173, 97).ok());
+    ASSERT_TRUE(target.poll_events().error.ok());
     surface.resize({173, 97});
     surface.render_frame();
     const auto image = surface.readback_last_frame();
@@ -107,7 +107,8 @@ TEST_F(presentation_test, rejects_invalid_input_and_foreign_threads)
                               [this]
                               {
                                   EXPECT_THROW(surface.render_frame(), std::logic_error);
-                                  EXPECT_THROW(target.poll_events(), std::logic_error);
+                                  EXPECT_EQ(target.poll_events().error.code,
+                                            window::window_errc::wrong_thread);
                                   EXPECT_THROW(graphics.wait_idle(), std::logic_error);
                               });
     foreign.get();
@@ -118,7 +119,8 @@ TEST_F(presentation_test, rejects_invalid_input_and_foreign_threads)
 TEST_F(presentation_test, closing_surface_preserves_other_windows)
 {
     window::window other{{"Other", 80, 60, false}};
-    target.request_close();
+    ASSERT_TRUE(other.valid());
+    ASSERT_TRUE(target.request_close().ok());
     EXPECT_EQ(surface.render_frame(), frame_result::surface_closed);
     EXPECT_FALSE(other.poll_events().close_requested);
     EXPECT_EQ(surface.submitted_frames(), 0U);

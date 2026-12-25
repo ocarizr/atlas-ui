@@ -36,6 +36,12 @@ class project_view
                                                              ui::accessibility_frame* semantics)
     {
         const float density = window.dpi_scale;
+        input_status_ = routed_.collect(events, density);
+        if (input_status_ != input::input_status::ok)
+        {
+            return {};
+        }
+
         const ui::layout_rect viewport{0, 0, static_cast<float>(window.width) / density,
                                        static_cast<float>(window.height) / density};
         auto& tree = content_->tree();
@@ -56,22 +62,6 @@ class project_view
                           std::chrono::duration<float>(elapsed).count());
         content_->restore_generated_focus();
         content_->synchronize();
-        routed_.clear();
-        for (auto event : events)
-        {
-            if (event.device.kind == input::device_kind::pointer)
-            {
-                event.position.x /= density;
-                event.position.y /= density;
-                if (event.kind == input::event_kind::pointer_motion)
-                {
-                    event.value.x /= density;
-                    event.value.y /= density;
-                }
-            }
-
-            routed_.on_input(event);
-        }
 
         input.process(routed_.values());
         semantics->route(input);
@@ -99,7 +89,14 @@ class project_view
         tree.apply(tree.commands().seal());
     }
 
+    /// @brief Distinguish rejected input from a pending presentation.
+    [[nodiscard]] input::input_status input_failure() const noexcept
+    {
+        return input_status_;
+    }
+
   private:
+    input::input_status input_status_{input::input_status::ok}; ///< Latest physical batch outcome.
     ui::layout_engine layout_; ///< Calculate viewport geometry on the coordinator.
     ui::paint_engine paint_;   ///< Create immutable render packets.
     ui_input_batch routed_;    ///< Reusable input adapter buffer.

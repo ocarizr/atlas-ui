@@ -9,7 +9,7 @@
 namespace atlas::jobs_diagnostics::benchmarks
 {
 /// @brief Intrusive native capture is collected separately from uninstrumented performance runs.
-void workload_trace(std::ostream& output)
+bool workload_trace(std::ostream& output)
 {
     using jobs::workloads::range_detail::element;
     using jobs::workloads::range_detail::reference;
@@ -101,6 +101,6 @@ void workload_trace(std::ostream& output)
     }
 
     const std::array captures{causal_capture{report, 1}};
-    write_causal_trace(output, captures);
+    return write_causal_trace(output, captures) == trace_status::success;
 }
 } // namespace atlas::jobs_diagnostics::benchmarks

@@ -26,7 +26,7 @@ TEST(profiling_tests, exports_cross_track_flow_and_accounts_for_missing_endpoint
     EXPECT_FALSE(capture.flow("lost", "renderer", now, flow_phase::begin, context));
     EXPECT_EQ(capture.statistics().dropped, 1U);
     std::ostringstream output;
-    capture.write_chrome_trace(output);
+    ASSERT_TRUE(capture.write_chrome_trace(output));
     EXPECT_NE(output.str().find("\"ph\":\"s\""), std::string::npos);
     EXPECT_NE(output.str().find("\"ph\":\"f\""), std::string::npos);
     EXPECT_NE(output.str().find("\"id\":1"), std::string::npos);
@@ -66,7 +66,7 @@ TEST(profiling_tests, orders_deferred_flows_and_namespaces_numeric_ids)
     context.origin = "second";
     EXPECT_TRUE(capture.flow("flow", "test", now, flow_phase::begin, context));
     std::ostringstream output;
-    capture.write_chrome_trace(output);
+    ASSERT_TRUE(capture.write_chrome_trace(output));
     const auto trace = output.str();
     EXPECT_LT(trace.find("\"ph\":\"X\""), trace.find("\"ph\":\"s\""));
     EXPECT_LT(trace.find("\"ph\":\"s\""), trace.find("\"ph\":\"f\""));
@@ -86,7 +86,7 @@ TEST(profiling_tests, device_tracks_preserve_correlation_and_capture_limits)
     EXPECT_FALSE(capture.duration("lost", "renderer.gpu", now, now, context));
     EXPECT_EQ(capture.statistics().dropped, 1U);
     std::ostringstream output;
-    capture.write_chrome_trace(output);
+    ASSERT_TRUE(capture.write_chrome_trace(output));
     EXPECT_NE(output.str().find("\"device_track\":7"), std::string::npos);
     EXPECT_NE(output.str().find("\"tid\":1"), std::string::npos);
     EXPECT_NE(output.str().find("\"tid\":2"), std::string::npos);
@@ -94,7 +94,7 @@ TEST(profiling_tests, device_tracks_preserve_correlation_and_capture_limits)
     capture.clear();
     EXPECT_TRUE(capture.duration("after", "test", now, now));
     std::ostringstream cleared;
-    capture.write_chrome_trace(cleared);
+    ASSERT_TRUE(capture.write_chrome_trace(cleared));
     EXPECT_EQ(cleared.str().find("Device queue"), std::string::npos);
     EXPECT_NE(cleared.str().find("\"tid\":1"), std::string::npos);
 }
@@ -111,7 +111,7 @@ TEST(profiling_tests, durations_and_scopes_export_chrome_events_with_escaped_tex
     }
     EXPECT_EQ(capture.statistics().recorded, 2U);
     std::ostringstream output;
-    capture.write_chrome_trace(output);
+    ASSERT_TRUE(capture.write_chrome_trace(output));
     EXPECT_NE(output.str().find("\"traceEvents\":["), std::string::npos);
     EXPECT_NE(output.str().find("quote\\\"\\n"), std::string::npos);
     EXPECT_NE(output.str().find("\"dur\":1.500"), std::string::npos);

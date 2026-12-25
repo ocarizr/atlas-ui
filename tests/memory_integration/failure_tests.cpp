@@ -143,7 +143,7 @@ TEST(memory_failure_tests, defers_profiling_and_counts_rejected_events)
     EXPECT_EQ(log.statistics().sink_failures, 1U);
     EXPECT_EQ(trace.capture.statistics().dropped, 1U);
     std::ostringstream stream;
-    trace.capture.write_chrome_trace(stream);
+    EXPECT_TRUE(trace.capture.write_chrome_trace(stream));
     EXPECT_NE(stream.str().find("refused_bytes"), std::string::npos);
     EXPECT_NE(stream.str().find("\"value\":64"), std::string::npos);
 }

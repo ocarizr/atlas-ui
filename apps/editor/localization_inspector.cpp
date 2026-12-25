@@ -219,7 +219,7 @@ void localization_panel::inspector_entry(panel_plan& plan, ui::layout_rect area)
                     [this, multiple](std::string_view key)
                     {
                         current()->document.add_key(key, multiple);
-                        search_.begin({});
+                        search_.clear();
                         missing_only_ = false;
                         selection_ = {std::string{key}, current()->document.source().fallback};
                         reference_.clear();

@@ -96,6 +96,7 @@ class flow_panel
     /// @brief Add one validated immediate inspector edit.
     void operation(std::vector<control>& rows, std::string title, const std::string& key,
                    field_writer apply);
+    void step_field(int direction);        ///< Adjust the active numeric draft.
     void edit_field(std::string_view key); ///< Start a deferred text edit.
     void commit_field(); ///< Parse/validate before mutation; errors keep the original document.
     /// @brief Outgoing ordered AND groups and negation.
@@ -146,9 +147,10 @@ class flow_panel
     scripting::domain registry_;         ///< Discovery has no application mutation capabilities.
     std::vector<scripting::callable_descriptor> descriptors_; ///< Cached generation metadata.
     std::map<std::string, std::pair<std::string, field_writer>>
-        fields_;                      ///< Current inspector rows.
-    std::string editing_;             ///< Active field key, empty outside text entry.
-    input::text_entry text_{4096};    ///< Uncommitted bounded Unicode draft.
+        fields_;          ///< Current inspector rows.
+    std::string editing_; ///< Active field key, empty outside text entry.
+    input::text_entry text_ =
+        input::text_entry::bounded<4096>(); ///< Uncommitted bounded Unicode draft.
     std::string status_;              ///< Visible validation/storage error or successful operation.
     std::string region_ = "viewport"; ///< Destination region for node creation.
     std::string asset_query_;         ///< Last committed typed asset filter for the selected node.

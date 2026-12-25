@@ -1,5 +1,6 @@
 /** @file @brief Customize semantic chrome colors without editing the preview document. */
 #include "theme_panel.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 
 namespace atlas::editor
@@ -63,7 +64,11 @@ void theme_panel::execute(std::string_view action, editor_theme& theme)
     }
     else if (action == "edit")
     {
-        draft_.begin(ui_content::format_color(color.value));
+        if (!admit_field(draft_.begin(ui_content::format_color(color.value)), status_))
+        {
+            return;
+        }
+
         editing_ = true;
     }
     else if (action == "preset")

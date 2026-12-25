@@ -6,6 +6,23 @@
 
 namespace atlas::editor::tests
 {
+/// @brief Reject an incomplete physical batch before opening an editor input frame.
+TEST(editor_input, bridge_overflow_preserves_the_next_dispatch)
+{
+    application::ui_input_batch batch{nullptr};
+    const std::vector<input::event> oversized(4097,
+                                              input::event{.kind = input::event_kind::focus_lost});
+    EXPECT_EQ(batch.collect(oversized, 1.F), input::input_status::callback_capacity);
+    EXPECT_TRUE(batch.values().empty());
+    const std::array motion{input::event{.kind = input::event_kind::pointer_motion,
+                                         .device = {1, input::device_kind::pointer},
+                                         .value = {12, 16}}};
+    ASSERT_EQ(batch.collect(motion, 2.F), input::input_status::ok);
+    ASSERT_EQ(batch.values().size(), 1);
+    EXPECT_EQ(batch.values()[0].position.x, 6.F);
+    EXPECT_EQ(batch.values()[0].position.y, 8.F);
+}
+
 /// @brief Native editor controls expose meaningful names and semantic activation.
 TEST(editor_accessibility, ChromeExposesNamedSemanticControls)
 {
@@ -18,7 +35,10 @@ TEST(editor_accessibility, ChromeExposesNamedSemanticControls)
     plan.preview = {0, 40, 200, 100};
     plan.controls.push_back({{0, 0, 80, 30}, {1, 1, 1, 1}, "Save", {control_kind::save, {}}});
     panel_scene chrome{plan, preview, {0, 0, 200, 140}, 1, layout, paint, {}};
-    (void)chrome.begin_input({});
+    const std::vector<input::event> oversized(4097,
+                                              input::event{.kind = input::event_kind::focus_lost});
+    EXPECT_FALSE(chrome.begin_input(oversized));
+    ASSERT_TRUE(chrome.begin_input({}));
     const auto nodes = chrome.input().accessibility_nodes();
     ASSERT_EQ(nodes.size(), 1);
     EXPECT_EQ(nodes.front().name, "Save");

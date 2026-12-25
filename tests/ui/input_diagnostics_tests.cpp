@@ -29,13 +29,15 @@ TEST_F(input_fixture, CollectsOptionalScopesAndLogsFailedDispatch)
     EXPECT_THROW(observed.tick(), std::runtime_error);
     EXPECT_GE(log->statistics().written, 1);
     std::ostringstream trace;
-    capture->write_chrome_trace(trace);
+    EXPECT_TRUE(capture->write_chrome_trace(trace));
     for (const auto name : {"ui.input.prepare", "ui.input.process", "ui.input.callback"})
     {
         EXPECT_EQ(trace.str().find(name) != std::string::npos,
                   diagnostics::instrumentation_enabled);
     }
 
+    EXPECT_EQ(trace.str().find("\"result\":\"failed\"") != std::string::npos,
+              diagnostics::instrumentation_enabled);
     EXPECT_EQ(capture->statistics().errors, 0);
 }
 } // namespace atlas::ui::tests

@@ -181,21 +181,10 @@ ui::paint_snapshot tool_panel::paint(ui::layout_rect bounds, ui::layout_engine& 
 /// @brief Install startup subscriptions before routing the first pointer event.
 tool_input_result tool_panel::dispatch(std::span<const input::event> events, float density)
 {
-    bridge_.clear();
-    for (auto event : events)
+    const auto status = bridge_.collect(events, density);
+    if (status != input::input_status::ok)
     {
-        if (event.device.kind == input::device_kind::pointer)
-        {
-            event.position.x /= density;
-            event.position.y /= density;
-            if (event.kind == input::event_kind::pointer_motion)
-            {
-                event.value.x /= density;
-                event.value.y /= density;
-            }
-        }
-
-        bridge_.on_input(event);
+        return {{}, false, status};
     }
 
     ui::validate_input_events(bridge_.values());

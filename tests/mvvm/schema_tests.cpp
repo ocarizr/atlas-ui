@@ -7,6 +7,23 @@
 
 namespace atlas::mvvm::tests
 {
+/// @brief Checked compilation preserves the first cause and publishes only complete layouts.
+TEST(mvvm_schema, CheckedCompilationSeparatesDefinitionErrorsFromCapacity)
+{
+    const auto duplicate = try_compile({"model", {{"x", false}, {"x", true}}});
+    ASSERT_NE(duplicate.error_if(), nullptr);
+    EXPECT_EQ(duplicate.error_if()->code, schema_errc::duplicate_name);
+    EXPECT_EQ(duplicate.value_if(), nullptr);
+    const auto limited =
+        try_compile({"model", {{"x", std::string{"long"}}}}, {.max_text_bytes = 3});
+    ASSERT_NE(limited.error_if(), nullptr);
+    EXPECT_EQ(limited.error_if()->code, schema_errc::text_limit);
+    EXPECT_EQ(limited.value_if(), nullptr);
+    const auto valid = try_compile({"model", {{"x", false}}});
+    ASSERT_NE(valid.value_if(), nullptr);
+    EXPECT_EQ(valid.value_if()->describe().fields.size(), 1U);
+}
+
 /// @brief Schema handles can be reused across instances while mutable columns remain isolated.
 TEST(mvvm_schema, TypedDefaultsAndSharedSlotsKeepInstancesIndependent)
 {

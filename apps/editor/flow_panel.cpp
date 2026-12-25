@@ -1,5 +1,6 @@
 /** @file @brief Graph controls and platform-independent input on the editor coordinator. */
 #include "flow_panel.hpp"
+#include "editor_text_field.hpp"
 #include "flow_values.hpp"
 #include <algorithm>
 #include <atlas/diagnostics/instrumentation.hpp>
@@ -117,7 +118,13 @@ void flow_panel::edit_field(std::string_view key)
         throw std::invalid_argument("Inspector changed; select the field again");
     }
 
-    text_.begin(found->second.first);
+    if (!admit_field(text_.begin(found->second.first), status_))
+    {
+        diagnostics_open_ = true;
+        diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow", status_);
+        return;
+    }
+
     text_.select_all();
     editing_ = key;
 }
@@ -133,6 +140,16 @@ void flow_panel::commit_field()
 
     found->second.second(std::string{text_.value()});
     editing_.clear();
+}
+
+/// @brief Keep the last admitted number if the next step no longer fits.
+void flow_panel::step_field(int direction)
+{
+    if (!admit_field(text_.begin(step_flow_number(text_.value(), direction)), status_))
+    {
+        diagnostics_open_ = true;
+        diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow", status_);
+    }
 }
 
 /// @brief Stage bounded field text and modifier changes without entering Atlas callbacks.
@@ -219,8 +236,7 @@ bool flow_panel::key_input(std::uint32_t key, bool pressed)
             {
                 if (editing_ != "asset_search")
                 {
-                    text_.begin(step_flow_number(
-                        text_.value(), key == static_cast<unsigned>(input::key::up) ? 1 : -1));
+                    step_field(key == static_cast<unsigned>(input::key::up) ? 1 : -1);
                 }
             }
         }
@@ -366,7 +382,13 @@ bool flow_panel::input(std::span<const input::event> events, float scale)
 
         if (editing_.empty() || event.device.kind != input::device_kind::pointer)
         {
-            bridge_.on_input(event);
+            if (bridge_.on_input(event) != input::input_status::ok)
+            {
+                bridge_.clear();
+                status_ = "Flow input batch capacity exceeded";
+                diagnostics_open_ = true;
+                return true;
+            }
         }
     }
 

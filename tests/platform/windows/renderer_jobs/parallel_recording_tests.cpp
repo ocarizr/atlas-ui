@@ -114,7 +114,7 @@ TEST_F(parallel_recording_test, matches_sequential_pixels_and_reuses_completed_c
     }
 
     std::ostringstream trace;
-    profile->write_chrome_trace(trace);
+    EXPECT_TRUE(profile->write_chrome_trace(trace));
     EXPECT_EQ(trace.str().find("renderer.record.batch") != std::string::npos,
               diagnostics::instrumentation_enabled);
     EXPECT_EQ(trace.str().find("renderer.record.join") != std::string::npos,
@@ -261,7 +261,7 @@ TEST_F(parallel_recording_test, failure_before_join_preserves_gpu_and_resource_s
     EXPECT_EQ(renderer.gpu_timing().dropped_intervals,
               diagnostics::instrumentation_enabled ? 2U : 0U);
     std::ostringstream rejected;
-    profile->write_chrome_trace(rejected);
+    EXPECT_TRUE(profile->write_chrome_trace(rejected));
     EXPECT_EQ(rejected.str().find("renderer.queue.submit"), std::string::npos);
     EXPECT_EQ(rejected.str().find("renderer.gpu.frame"), std::string::npos);
     EXPECT_NO_THROW(resources.wait(renderer.submit(renderer::frame_plan{passes})));

@@ -246,7 +246,7 @@ TEST(mvvm_collection_dispatch, CallbackFeedbackIsIterativeBoundedAndDiagnosed)
     EXPECT_EQ(model.capture(slot).integer(item, count), 4);
     EXPECT_GE(log->statistics().written, 1);
     std::ostringstream trace;
-    profile->write_chrome_trace(trace);
+    EXPECT_TRUE(profile->write_chrome_trace(trace));
     for (const auto name : {"mvvm.collection.admit", "mvvm.callback", "mvvm.flush"})
     {
         EXPECT_EQ(trace.str().find(name) != std::string::npos,

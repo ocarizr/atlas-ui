@@ -62,12 +62,14 @@ INSTANTIATE_TEST_SUITE_P(boundaries, range_task_tests,
 TEST_F(job_system_fixture, invalid_grains_are_rejected_before_dispatch)
 {
     std::vector<int> values(8);
-    EXPECT_THROW(system.dispatcher().parallel_for("invalid", std::span{values}, 0,
-                                                  [](job_context&, std::span<int>)
-                                                  {
-                                                      FAIL();
-                                                  }),
-                 std::invalid_argument);
+    const auto grain_task = system.dispatcher().parallel_for("invalid", std::span{values}, 0,
+                                                             [](job_context&, std::span<int>)
+                                                             {
+                                                                 FAIL();
+                                                             });
+    const auto grain_result = grain_task.outcome();
+    ASSERT_NE(grain_result.error_if(), nullptr);
+    EXPECT_EQ(grain_result.error_if()->code, job_errc::invalid_range);
     EXPECT_EQ(system.statistics().submitted, 0U);
 }
 
@@ -171,8 +173,10 @@ INSTANTIATE_TEST_SUITE_P(assignments, range_owner_tests,
 TEST_F(job_system_fixture, null_range_functions_are_rejected_even_for_empty_ranges)
 {
     void (*function)(job_context&, std::span<int>&) = nullptr;
-    EXPECT_THROW(system.dispatcher().parallel_for("null", std::span<int>{}, 8, function),
-                 std::invalid_argument);
+    const auto null_task = system.dispatcher().parallel_for("null", std::span<int>{}, 8, function);
+    const auto null_result = null_task.outcome();
+    ASSERT_NE(null_result.error_if(), nullptr);
+    EXPECT_EQ(null_result.error_if()->code, job_errc::invalid_callback);
     system.wait_idle();
     EXPECT_EQ(system.statistics().submitted, 0U);
 }

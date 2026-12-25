@@ -143,7 +143,7 @@ TEST_F(loader_test, captures_decode_and_prepare_with_optional_failure_events)
     auto shader = observed.read_shader({"pixel", 0, 4});
     EXPECT_EQ(shader.get().size(), 4U);
     std::ostringstream trace;
-    capture->write_chrome_trace(trace);
+    EXPECT_TRUE(capture->write_chrome_trace(trace));
     for (const auto* name :
          {"content.image.request", "content.image.decode", "content.shader.prepare"})
     {

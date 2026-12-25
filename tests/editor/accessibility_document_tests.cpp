@@ -114,6 +114,36 @@ TEST_F(accessibility_document_test, InspectorStagesUnicodeUntilApply)
     EXPECT_FALSE(session.dirty());
 }
 
+/// @brief A rejected field cannot claim another field's active draft.
+TEST_F(accessibility_document_test, OversizedFieldDoesNotRetargetThePreviousDraft)
+{
+    const std::string description(1025, 'x');
+    ASSERT_TRUE(session.set_accessibility(
+        ui::accessible_element{.name = "Old", .description = description}, false));
+    session.mark_saved();
+    accessibility_inspector inspector;
+    ASSERT_TRUE(inspector.execute("field:name", session));
+    ASSERT_TRUE(inspector.execute("field:description", session));
+    const std::array events{input::event{.kind = input::event_kind::text_input,
+                                         .device = {1, input::device_kind::keyboard},
+                                         .control = 'X'},
+                            input::event{.device = {1, input::device_kind::keyboard},
+                                         .control = static_cast<unsigned>(input::key::enter),
+                                         .value = {1, 0}}};
+    ASSERT_TRUE(inspector.input(events, session));
+    EXPECT_FALSE(session.dirty());
+    ASSERT_TRUE(inspector.execute("apply", session));
+    const auto& descriptor = session.document().elements.front().accessible;
+    if (!descriptor.has_value())
+    {
+        ADD_FAILURE() << "Applied accessibility descriptor is missing";
+        return;
+    }
+
+    EXPECT_EQ(descriptor->name, "OldX");
+    EXPECT_EQ(descriptor->description, description);
+}
+
 /// @brief Cancelled or stale text drafts never change a different selected widget.
 TEST_F(accessibility_document_test, InspectorCancelsOnSelectionAndEscape)
 {

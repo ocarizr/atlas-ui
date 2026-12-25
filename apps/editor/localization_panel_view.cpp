@@ -351,7 +351,7 @@ void localization_panel::matrix(panel_plan& plan, ui::layout_rect area)
                 "search-clear",
                 [this]
                 {
-                    search_.begin({});
+                    search_.clear();
                     ensure_visible_ = true;
                     focus_ = control_action{control_kind::localization, "search"};
                 });

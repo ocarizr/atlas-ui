@@ -60,8 +60,7 @@ class task_handle
     /// @brief Pump coordinator notifications until completion and return the stable result.
     /// Empty handles report invalid_handle. Waiting from a worker or callback is a contract error.
     [[nodiscard]] job_result wait_result() const;
-    /// @brief Poll without blocking. Empty and unfinished handles report invalid_handle and
-    /// not_ready.
+    /// @brief Poll without blocking. Pre-admission rejections retain their specific cause.
     [[nodiscard]] job_result outcome() const noexcept;
     /// @brief Report whether the task has published a terminal outcome without waiting.
     [[nodiscard]] bool ready() const;
@@ -87,6 +86,14 @@ class task_handle
     friend struct detail::scheduler;
     friend class job_context;
     friend class completion_callbacks;
+    friend class job_dispatcher;
+
+    /// @brief Rejections carry a reason without reserving an identity or allocating task state.
+    explicit task_handle(job_errc rejection) noexcept : rejection_(rejection)
+    {
+    }
+
+    job_errc rejection_ = job_errc::invalid_handle; ///< Used only when no state was admitted.
     /// @brief Create an empty handle or retain a direct task's execution result.
     explicit task_handle(std::shared_ptr<detail::task_state> state);
     /// @brief Reject an empty handle before reading task metadata or waiting.

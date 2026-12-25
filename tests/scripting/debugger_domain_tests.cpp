@@ -107,12 +107,12 @@ TEST(lua_debugger_domain, AuthoredScopesExcludeDebuggerPauses)
     script.begin_frame(1);
     EXPECT_EQ(script.call("tick"), (std::vector<mvvm::value>{std::int64_t{42}}));
     std::ostringstream paused;
-    profile->write_chrome_trace(paused);
+    EXPECT_TRUE(profile->write_chrome_trace(paused));
     EXPECT_EQ(paused.str().find("authored_region"), std::string::npos);
     script.detach_debugger();
     script.call("tick");
     std::ostringstream normal;
-    profile->write_chrome_trace(normal);
+    EXPECT_TRUE(profile->write_chrome_trace(normal));
     EXPECT_EQ(normal.str().find("authored_region") != std::string::npos,
               diagnostics::instrumentation_enabled);
 }

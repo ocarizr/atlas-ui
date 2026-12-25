@@ -16,13 +16,25 @@ class ui_demo
             std::shared_ptr<std::pmr::memory_resource> memory, diagnostics::services destinations,
             ui_images::image_cache& images, std::uint64_t key)
         : images_(images), key_(key), tree_({}, memory, destinations),
-          actions_({}, memory, destinations),
+          action_storage_(input::input_system::storage_bytes(),
+                          memory ? memory.get() : std::pmr::new_delete_resource()),
+          actions_({}, action_storage_, destinations),
           input_(tree_, {.max_events = 4096}, memory, destinations), routed_(memory.get()),
           layout_(dispatcher, {}, memory, destinations),
           paint_(dispatcher, {}, std::move(memory), std::move(destinations))
     {
-        actions_.define_action({1, "confirm"});
-        actions_.define_action({2, "cancel"});
+        input_status_ = actions_.define_action({1, "confirm"});
+        if (input_status_ != input::input_status::ok)
+        {
+            return;
+        }
+
+        input_status_ = actions_.define_action({2, "cancel"});
+        if (input_status_ != input::input_status::ok)
+        {
+            return;
+        }
+
         const std::array bindings{
             input::binding{
                 1, {input::device_kind::keyboard, static_cast<std::uint32_t>(input::key::enter)}},
@@ -30,8 +42,13 @@ class ui_demo
                 1, {input::device_kind::keyboard, static_cast<std::uint32_t>(input::key::space)}},
             input::binding{
                 2, {input::device_kind::keyboard, static_cast<std::uint32_t>(input::key::escape)}}};
-        actions_.define_context(
+        input_status_ = actions_.define_context(
             {1, "viewport", 0, true, input::activation_policy::require_neutral, bindings});
+        if (input_status_ != input::input_status::ok)
+        {
+            return;
+        }
+
         const auto canvas = tree_.create();
         tree_.set_panel(canvas, ui::canvas_layout{});
         for (unsigned column = 0; column < 3; ++column)
@@ -95,6 +112,11 @@ class ui_demo
     snapshot(const window::window_state& window, std::span<const input::event> events,
              ui::accessibility_frame* accessible = nullptr)
     {
+        if (input_status_ != input::input_status::ok)
+        {
+            return {};
+        }
+
         const ui::layout_rect viewport{0, 0, static_cast<float>(window.width),
                                        static_cast<float>(window.height)};
         images_.poll();
@@ -127,10 +149,15 @@ class ui_demo
         const auto now = std::chrono::steady_clock::now();
         const auto delta = std::chrono::duration<float>(now - previous_tick_).count();
         previous_tick_ = now;
-        input_.begin_frame(++frame_, source_, geometry_, delta);
         input_time_ += delta;
         routed_.clear();
-        actions_.dispatch(frame_, input_time_, events, routed_);
+        input_status_ = actions_.dispatch(++frame_, input_time_, events, routed_);
+        if (input_status_ != input::input_status::ok)
+        {
+            return {};
+        }
+
+        input_.begin_frame(frame_, source_, geometry_, delta);
         input_.process(routed_.values());
         if (accessible)
         {
@@ -159,6 +186,12 @@ class ui_demo
         return last_;
     } ///< Main owns authoring; render receives only retained immutable CPU values.
 
+    /// @brief Failed action admission prevents publication of a partial semantics frame.
+    [[nodiscard]] input::input_status input_failure() const noexcept
+    {
+        return input_status_;
+    }
+
     void shutdown()
     {
         tree_.commands().discard_pending();
@@ -170,10 +203,12 @@ class ui_demo
     std::uint64_t key_;              ///< One shared image identity used by all thumbnail widgets.
     std::vector<ui::element_handle> image_handles_; ///< Bound leaf elements, not resource owners.
     ui_images::image_status last_status_ =
-        ui_images::image_status::pending; ///< Last published state.
-    ui::element_tree tree_;               ///< Main-thread authoring state.
-    input::input_system actions_;         ///< Independent semantic action mapping owner.
-    double input_time_ = 0;               ///< Caller clock for nonwaiting trigger recognition.
+        ui_images::image_status::pending;                       ///< Last published state.
+    ui::element_tree tree_;                                     ///< Main-thread authoring state.
+    std::pmr::vector<std::byte> action_storage_;                ///< Exclusive mapper reservation.
+    input::input_status input_status_{input::input_status::ok}; ///< Observe before publication.
+    input::input_system actions_;  ///< Independent semantic action mapping owner.
+    double input_time_ = 0;        ///< Caller clock for nonwaiting trigger recognition.
     ui::input_session input_;      ///< Serial routing; never dispatch from recording workers.
     ui_input_batch routed_;        ///< PMR scratch reused across owner frames.
     ui::element_snapshot source_;  ///< Current immutable presentation inputs.

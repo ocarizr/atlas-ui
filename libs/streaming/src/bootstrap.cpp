@@ -98,7 +98,11 @@ result<void, storage_errc> export_profile(const std::filesystem::path& path,
     }
 
     std::ostringstream trace;
-    profile.write_chrome_trace(trace);
+    if (!profile.write_chrome_trace(trace))
+    {
+        return write::failure(storage_errc::io_error);
+    }
+
     if (cancellation.stop_requested())
     {
         return write::failure(storage_errc::cancelled);

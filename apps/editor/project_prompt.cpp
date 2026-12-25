@@ -71,9 +71,14 @@ void editor_view::impl::project_prompt_command(std::string_view target)
 {
     if (target == "project-new" && projects.create && !project_prompt)
     {
-        auto& draft = project_prompt.emplace();
-        draft.location.begin(caption(default_project_location()));
+        project_prompt_state draft;
+        if (!admit_field(draft.location.begin(caption(default_project_location())), status))
+        {
+            return;
+        }
+
         validate(draft);
+        project_prompt.emplace(std::move(draft));
         restored_focus = control_action{command, "prompt-name"};
         return;
     }
@@ -88,9 +93,11 @@ void editor_view::impl::project_prompt_command(std::string_view target)
     {
         if (const auto chosen = browse_project_location(field_path(draft.location.value())))
         {
-            draft.message.clear();
-            draft.location.begin(caption(*chosen));
-            validate(draft);
+            if (admit_field(draft.location.begin(caption(*chosen)), draft.message))
+            {
+                draft.message.clear();
+                validate(draft);
+            }
         }
 
         restored_focus = control_action{command, "prompt-location"};

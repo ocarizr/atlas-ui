@@ -8,7 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
+#include <new>
 
 namespace atlas::diagnostics
 {
@@ -27,22 +27,26 @@ bool valid_text(std::string_view text, std::size_t limit, bool allow_empty)
 } // namespace
 
 /// @brief Reject invalid configuration, handles or descriptors before mutating execution state.
-void validate(const metrics_options& options)
+bool validate(const metrics_options& options) noexcept
 {
-    if (!options.max_series || !options.max_text_bytes)
-    {
-        throw std::invalid_argument{"Metrics series and text limits must be positive"};
-    }
+    return options.max_series && options.max_text_bytes;
 }
 
 /// @brief Create an empty bounded numeric registry; observations and reporting are explicit caller
 /// operations.
-metrics::metrics(metrics_options options) : impl_{std::make_unique<impl>(options)}
+metrics::metrics(metrics_options options)
+    : impl_{validate(options) ? new(std::nothrow) impl{options} : nullptr}
 {
 }
 
 /// @brief Release metrics resources and complete its scoped cleanup.
 metrics::~metrics() = default;
+
+/// @brief Invalid configuration never creates a working collection.
+bool metrics::valid() const noexcept
+{
+    return impl_ != nullptr;
+}
 
 /// @brief Validate and canonicalize one numeric observation before applying a bounded registry
 /// update.
@@ -54,45 +58,37 @@ bool metrics::impl::record(std::string_view name, double number,
         return false;
     }
 
-    try
-    {
-        if (!std::isfinite(number) || (kind == metric_kind::counter && number < 0) ||
-            !valid_text(name, options.max_text_bytes, false) ||
-            attributes.size() > options.max_attributes)
-        {
-            ++rejected;
-            return false;
-        }
-
-        for (const auto& [attribute, text] : attributes)
-        {
-            if (!valid_text(attribute, options.max_text_bytes, false) ||
-                !valid_text(text, options.max_text_bytes, true))
-            {
-                ++rejected;
-                return false;
-            }
-        }
-
-        key identity{std::string{name}, attributes};
-        std::sort(identity.second.begin(), identity.second.end());
-        if (std::adjacent_find(identity.second.begin(), identity.second.end(),
-                               [](const auto& left, const auto& right)
-                               {
-                                   return left.first == right.first;
-                               }) != identity.second.end())
-        {
-            ++rejected;
-            return false;
-        }
-
-        return update(std::move(identity), number, kind);
-    }
-    catch (...)
+    if (!std::isfinite(number) || (kind == metric_kind::counter && number < 0) ||
+        !valid_text(name, options.max_text_bytes, false) ||
+        attributes.size() > options.max_attributes)
     {
         ++rejected;
         return false;
     }
+
+    for (const auto& [attribute, text] : attributes)
+    {
+        if (!valid_text(attribute, options.max_text_bytes, false) ||
+            !valid_text(text, options.max_text_bytes, true))
+        {
+            ++rejected;
+            return false;
+        }
+    }
+
+    key identity{std::string{name}, attributes};
+    std::sort(identity.second.begin(), identity.second.end());
+    if (std::adjacent_find(identity.second.begin(), identity.second.end(),
+                           [](const auto& left, const auto& right)
+                           {
+                               return left.first == right.first;
+                           }) != identity.second.end())
+    {
+        ++rejected;
+        return false;
+    }
+
+    return update(std::move(identity), number, kind);
 }
 
 /// @brief Apply one canonical metric update under the registry lock, enforcing type and series
@@ -139,18 +135,23 @@ bool metrics::impl::update(key identity, double number, metric_kind kind)
 bool metrics::increment(std::string_view name, double amount,
                         const metric_attributes& attributes) noexcept
 {
-    return impl_->record(name, amount, attributes, metric_kind::counter);
+    return valid() && impl_->record(name, amount, attributes, metric_kind::counter);
 }
 
 /// @brief Replace a gauge with a finite value while preserving stable instrument kind per name.
 bool metrics::set(std::string_view name, double value, const metric_attributes& attributes) noexcept
 {
-    return impl_->record(name, value, attributes, metric_kind::gauge);
+    return valid() && impl_->record(name, value, attributes, metric_kind::gauge);
 }
 
 /// @brief Copy a consistent owning cumulative registry view without resetting counters or gauges.
 metric_snapshot metrics::snapshot() const
 {
+    if (!valid())
+    {
+        return {};
+    }
+
     const std::lock_guard lock{impl_->mutex};
     metric_snapshot result;
     result.started = impl_->started;
@@ -167,6 +168,11 @@ metric_snapshot metrics::snapshot() const
 /// @brief Return an observational snapshot of this instance's counters without resetting them.
 metrics_statistics metrics::statistics() const
 {
+    if (!valid())
+    {
+        return {};
+    }
+
     const std::lock_guard lock{impl_->mutex};
     return {impl_->values.size(),  impl_->accepted.load(), impl_->rejected.load(),
             impl_->dropped.load(), impl_->exported.load(), impl_->export_errors.load()};
@@ -176,22 +182,18 @@ metrics_statistics metrics::statistics() const
 /// never consume values.
 bool metrics::report(metrics_output& output) noexcept
 {
-    if (!impl_->options.enabled)
+    if (!valid() || !impl_->options.enabled)
     {
         return false;
     }
 
-    try
-    {
-        const auto batch = snapshot();
-        output.publish(batch);
-        ++impl_->exported;
-        return true;
-    }
-    catch (...)
+    if (!output.publish(snapshot()))
     {
         ++impl_->export_errors;
         return false;
     }
+
+    ++impl_->exported;
+    return true;
 }
 } // namespace atlas::diagnostics

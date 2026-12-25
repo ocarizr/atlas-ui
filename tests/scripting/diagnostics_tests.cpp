@@ -22,7 +22,7 @@ TEST(script_diagnostics, CapturesOwnerPhasesAndLogsProtectedFailures)
     EXPECT_THROW(script.call("tick"), std::runtime_error);
     EXPECT_GE(log->statistics().written, 1);
     std::ostringstream trace;
-    profile->write_chrome_trace(trace);
+    EXPECT_TRUE(profile->write_chrome_trace(trace));
     for (const auto name : {"script.load", "script.call", "script.results"})
     {
         EXPECT_EQ(trace.str().find(name) != std::string::npos, diagnostics::instrumentation_enabled)

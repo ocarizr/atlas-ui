@@ -1,5 +1,6 @@
 /** @file @brief Content Browser folder selection and staged import commands. */
 #include "asset_panel.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 #include <initializer_list>
 #include <utility>
@@ -164,8 +165,17 @@ bool asset_panel::shader_creation_command(std::string_view command)
 
     menu_ = content_menu::closed;
     status_.clear();
-    shader_name_.emplace(255 - std::string_view{".hlsl"}.size());
+    shader_name_ = input::text_entry::bounded<255 - std::string_view{".hlsl"}.size()>();
     return true;
+}
+
+/// @brief Keep the prior filter in effect when a generated query exceeds the field limit.
+void asset_panel::replace_content_query(std::string_view value)
+{
+    if (admit_field(dock_query_.begin(value), status_))
+    {
+        change_content_query();
+    }
 }
 
 /// @brief Dispatch navigation, filter changes, and staged import actions.
@@ -196,9 +206,8 @@ void asset_panel::content_command(std::string_view command)
     }
     else if (command == "clear-query" || command == "clear-names")
     {
-        dock_query_.begin(command == "clear-query" ? std::string{}
-                                                   : content_query_.without_names());
-        change_content_query();
+        replace_content_query(command == "clear-query" ? std::string{}
+                                                       : content_query_.without_names());
     }
     else if (command.starts_with("folder:"))
     {
@@ -224,8 +233,7 @@ void asset_panel::content_command(std::string_view command)
     else if (command.starts_with("type:"))
     {
         const auto type = assets::parse_type(command.substr(5));
-        dock_query_.begin(content_query_.with_type_toggled(type));
-        change_content_query();
+        replace_content_query(content_query_.with_type_toggled(type));
     }
     else if (command == "pick-import")
     {

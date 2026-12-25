@@ -77,13 +77,12 @@ void validate_docks(const dock_preferences& layout)
 /// @brief Reuse the input field's single-line UTF-8 contract for persisted names.
 void validate_layout_name(std::string_view name)
 {
-    if (name.empty() || name.front() == ' ' || name.back() == ' ')
+    auto text = input::text_entry::bounded<layout_name_bytes>();
+    if (name.empty() || name.front() == ' ' || name.back() == ' ' ||
+        text.begin(name) != input::text_status::ok)
     {
         throw std::invalid_argument("Expected a nonempty, trimmed layout name");
     }
-
-    input::text_entry text{layout_name_bytes};
-    text.begin(name);
 }
 
 /// @brief Reject invalid workspace IDs, layouts and preset names.

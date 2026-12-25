@@ -198,7 +198,7 @@ void localization_panel::reload()
 void localization_panel::reset_selection()
 {
     hidden_.clear();
-    search_.begin({});
+    search_.clear();
     missing_only_ = false;
     compact_context_ = false;
     locale_page_ = first_row_ = first_target_ = 0;

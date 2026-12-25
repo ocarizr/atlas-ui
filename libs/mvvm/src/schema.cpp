@@ -1,76 +1,33 @@
 /** @file @brief Compile editor/generated definitions into immutable typed slot metadata. */
 #include "schema_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
 
 namespace atlas::mvvm
 {
-namespace detail
-{
-/// @brief Only completed schema compilation can publish private immutable metadata.
-struct schema_builder
-{
-    static schema publish(std::shared_ptr<const schema_data> data)
-    {
-        return schema{std::move(data)};
-    } ///< Construct only after the full definition and indexes have been validated.
-};
-} // namespace detail
-
 namespace
 {
-/// @brief Build deterministic lookup tables without changing authored declaration order.
-template <class T> auto names(const std::vector<T>& values)
+/// @brief Preserve name and protocol diagnostics for the existing runtime.
+void reject_signature(schema_errc code)
 {
-    std::vector<std::pair<std::string, std::uint32_t>> result;
-    result.reserve(values.size());
-    for (std::size_t i = 0; i < values.size(); ++i)
-    {
-        detail::validate_name(values[i].name);
-        result.emplace_back(values[i].name, static_cast<std::uint32_t>(i));
-    }
-
-    std::sort(result.begin(), result.end());
-    if (std::adjacent_find(result.begin(), result.end(),
-                           [](const auto& a, const auto& b)
-                           {
-                               return a.first == b.first;
-                           }) != result.end())
+    if (code == schema_errc::duplicate_name)
     {
         throw std::invalid_argument("duplicate MVVM name");
     }
 
-    return result;
-}
-
-/// @brief Signal signatures are bounded and validated before copying a schema.
-std::size_t validate_signals(const std::vector<signal_definition>& signals, schema_limits limits)
-{
-    if (signals.size() > limits.max_signals)
+    if (code == schema_errc::signal_limit)
     {
         throw std::overflow_error("MVVM signal limit exhausted");
     }
 
-    std::size_t maximum = 0;
-    for (const auto& signal : signals)
+    if (code == schema_errc::parameter_limit)
     {
-        if (signal.parameters.size() > limits.max_parameters)
-        {
-            throw std::overflow_error("MVVM parameter limit exhausted");
-        }
-
-        maximum = std::max(maximum, signal.parameters.size());
-        (void)names(signal.parameters);
-        for (const auto& parameter : signal.parameters)
-        {
-            if (parameter.type > value_type::text)
-            {
-                throw std::invalid_argument("invalid MVVM parameter type");
-            }
-        }
+        throw std::overflow_error("MVVM parameter limit exhausted");
     }
 
-    return maximum;
+    if (code == schema_errc::parameter_type)
+    {
+        throw std::invalid_argument("invalid MVVM parameter type");
+    }
 }
 
 /// @brief Binary search is used only while resolving authoring names to runtime slots.
@@ -96,75 +53,50 @@ schema::schema(std::shared_ptr<const detail::schema_data> data) : data_(std::mov
 {
 }
 
-/// @brief Compilation is independent of UI, files and a concrete application class.
+/// @brief Retain runtime callers' exception categories during checked API migration.
 schema compile(const definition& source, schema_limits limits,
                const diagnostics::services& destinations)
 {
-    const diagnostics::operation_scope scope{destinations, {"mvvm.compile", "mvvm.cpu"}};
-    if (!limits.max_fields || limits.max_fields > 65536 || !limits.max_signals ||
-        limits.max_signals > 4096 || !limits.max_parameters || limits.max_parameters > 256 ||
-        !limits.max_collections || limits.max_collections > 4096 || !limits.max_collection_items ||
-        limits.max_collection_items > 65536 || !limits.max_collection_values ||
-        limits.max_collection_values > 1048576 || !limits.max_text_bytes ||
-        limits.max_text_bytes > 1048576)
+    const auto compiled = try_compile(source, limits, destinations);
+    if (const auto* value = compiled.value_if())
+    {
+        return *value;
+    }
+
+    compiled.error_if()->raise();
+}
+
+/// @brief Existing runtime and authored XML callers share semantic diagnostics.
+[[noreturn]] void schema_error::raise() const
+{
+    reject_signature(code);
+    if (code == schema_errc::limits)
     {
         throw std::invalid_argument("invalid MVVM schema limits");
     }
 
-    detail::validate_name(source.name);
-    if (source.fields.size() > limits.max_fields)
+    if (code == schema_errc::field_limit)
     {
         throw std::overflow_error("MVVM field limit exhausted");
     }
 
-    const auto maximum_arguments =
-        std::max(validate_signals(source.actions, limits), validate_signals(source.events, limits));
-    auto fields = names(source.fields);
-    auto actions = names(source.actions);
-    auto events = names(source.events);
-    for (const auto& field : source.fields)
-    {
-        detail::validate_value(field.initial, limits.max_text_bytes);
-    }
-
-    if (source.collections.size() > limits.max_collections)
+    if (code == schema_errc::collection_limit)
     {
         throw std::overflow_error("MVVM collection limit exhausted");
     }
 
-    auto collections = names(source.collections);
-    std::vector<std::vector<std::pair<std::string, std::uint32_t>>> item_fields;
-    std::size_t total_fields = source.fields.size();
-    for (const auto& collection : source.collections)
+    if (code == schema_errc::item_field_limit)
     {
-        if (collection.fields.size() > limits.max_fields - total_fields)
-        {
-            throw std::overflow_error("MVVM item field limit exhausted");
-        }
-
-        total_fields += collection.fields.size();
-        item_fields.push_back(names(collection.fields));
-        detail::validate_collection(collection, limits);
+        throw std::overflow_error("MVVM item field limit exhausted");
     }
 
-    auto data = std::make_shared<detail::schema_data>();
-    data->collections = std::move(collections);
-    data->item_fields = std::move(item_fields);
-    data->source = source;
-    data->limits = limits;
-    data->max_arguments = maximum_arguments;
-    data->id = detail::next_identity();
-    data->fields = std::move(fields);
-    data->actions = std::move(actions);
-    data->events = std::move(events);
-    data->offsets.reserve(source.fields.size());
-    for (const auto& field : source.fields)
+    if (code == schema_errc::item_limit || code == schema_errc::item_shape ||
+        code == schema_errc::item_type || code == schema_errc::duplicate_key)
     {
-        data->offsets.push_back(static_cast<std::uint32_t>(
-            data->counts[static_cast<std::size_t>(type_of(field.initial))]++));
+        detail::reject_collection(code);
     }
 
-    return detail::schema_builder::publish(std::move(data));
+    detail::reject_value(code);
 }
 
 /// @brief Resolve collection names only at setup.

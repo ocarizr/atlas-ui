@@ -1,4 +1,5 @@
 /** @file @brief Ready-job failures log through injected destinations without implicit storage. */
+#include "../diagnostics/recorded_text.hpp"
 #include <atlas/renderer_content/loader.hpp>
 #include <gtest/gtest.h>
 
@@ -8,16 +9,17 @@ namespace atlas::renderer_content::tests
 class memory_output final : public diagnostics::log_output
 {
   public:
-    void append(std::string_view text) override
+    bool append(std::string_view text) noexcept override
     {
-        content.append(text);
+        return content.append(text);
     } ///< Append serialized logs.
 
-    void flush() override
+    bool flush() noexcept override
     {
+        return true;
     } ///< No external backend to flush.
 
-    std::string content; ///< Isolated captured messages.
+    test_support::recorded_text content; ///< Isolated captured messages.
 };
 
 /// @brief Deterministic failure distinguishes codec failure logging from acquisition failure.
@@ -44,7 +46,7 @@ TEST(content_diagnostics, logs_decode_failure_with_injected_output)
     auto request = loader.read_image({"image", 0, 1});
     EXPECT_THROW(request.get(), std::invalid_argument);
     log->flush();
-    EXPECT_NE(output->content.find("content.image.decode"), std::string::npos);
-    EXPECT_NE(output->content.find("Content loader initialized"), std::string::npos);
+    EXPECT_NE(output->content.view().find("content.image.decode"), std::string::npos);
+    EXPECT_NE(output->content.view().find("Content loader initialized"), std::string::npos);
 }
 } // namespace atlas::renderer_content::tests

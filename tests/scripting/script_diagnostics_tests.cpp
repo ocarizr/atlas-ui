@@ -1,4 +1,5 @@
 /** @file @brief Authored observations use injected sinks and the normal protected Lua boundary. */
+#include "../diagnostics/recorded_text.hpp"
 #include <atlas/scripting/domain.hpp>
 #include <gtest/gtest.h>
 #include <sstream>
@@ -11,25 +12,28 @@ namespace
 class log_sink final : public diagnostics::log_output
 {
   public:
-    std::string message, category;     ///< Latest authored record.
-    diagnostics::log_level severity{}; ///< Severity selected by the script.
+    test_support::recorded_text message, category; ///< Latest authored record.
+    diagnostics::log_level severity{};             ///< Severity selected by the script.
 
-    void append(std::string_view) override
+    bool append(std::string_view) noexcept override
     {
+        return true;
     } ///< Structured capture uses record.
 
-    void flush() override
+    bool flush() noexcept override
     {
+        return true;
     } ///< The fixture uses synchronous logging.
 
-    void record(const diagnostics::log_record& item) override
+    bool record(const diagnostics::log_record& item) noexcept override
     {
         if (item.category.starts_with("lua."))
         {
-            message = item.message;
-            category = item.category;
             severity = item.level;
+            return message.assign(item.message) && category.assign(item.category);
         }
+
+        return true;
     } ///< Retain only script-authored records.
 };
 
@@ -37,7 +41,7 @@ class log_sink final : public diagnostics::log_output
 std::string trace_text(const diagnostics::profiler& profile)
 {
     std::ostringstream output;
-    profile.write_chrome_trace(output);
+    EXPECT_TRUE(profile.write_chrome_trace(output));
     return output.str();
 }
 
@@ -75,10 +79,10 @@ TEST(authored_diagnostics, UsesInjectedDestinations)
     ui.begin_frame(3);
     const auto result = ui.call(menu, "tick");
     EXPECT_EQ(result, (std::vector<mvvm::value>{std::int64_t{7}, std::string{"done"}}));
-    EXPECT_EQ(sink->category, "lua.menu");
+    EXPECT_EQ(sink->category.view(), "lua.menu");
     EXPECT_EQ(sink->severity, diagnostics::log_level::warning);
-    EXPECT_NE(sink->message.find("source=@project/menu.lua"), std::string::npos);
-    EXPECT_NE(sink->message.find("frame=3"), std::string::npos);
+    EXPECT_NE(sink->message.view().find("source=@project/menu.lua"), std::string::npos);
+    EXPECT_NE(sink->message.view().find("frame=3"), std::string::npos);
     const auto points = metrics->snapshot().points;
     ASSERT_EQ(points.size(), 2U);
     EXPECT_EQ(points[0].name, "lua.items");

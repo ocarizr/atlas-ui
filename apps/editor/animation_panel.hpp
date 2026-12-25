@@ -118,10 +118,11 @@ class animation_panel
     ui::layout_rect list_{};                       ///< Clip list scrolling bounds.
     std::chrono::steady_clock::time_point tick_{}; ///< Last visible preview tick.
     std::optional<input::device_identity> scrubbing_; ///< Pointer captured by the ruler.
-    input::text_entry draft_{128};                    ///< Current committed-text buffer.
-    std::string field_;                               ///< Draft destination in the selected pane.
-    std::string error_;                               ///< Rejected draft diagnostic.
-    std::vector<material_reflection> reflections_;    ///< Aliases for resident shader revisions.
+    input::text_entry draft_ =
+        input::text_entry::bounded<128>();         ///< Current committed-text buffer.
+    std::string field_;                            ///< Draft destination in the selected pane.
+    std::string error_;                            ///< Rejected draft diagnostic.
+    std::vector<material_reflection> reflections_; ///< Aliases for resident shader revisions.
     std::string reflection_error_; ///< Compile or reflection message for the picker.
     bool control_ = false;         ///< Held clipboard/navigation modifier.
     bool shift_ = false;           ///< Held selection modifier.

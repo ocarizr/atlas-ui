@@ -65,7 +65,7 @@ TEST(gpu_timing, publishes_fenced_duration_only_with_capture_enabled)
     EXPECT_EQ(passes.gpu_timing().completed_frames, diagnostics::instrumentation_enabled ? 1U : 0U);
     EXPECT_GE(passes.gpu_timing().last_duration_us, 0);
     std::ostringstream trace;
-    capture->write_chrome_trace(trace);
+    EXPECT_TRUE(capture->write_chrome_trace(trace));
     EXPECT_EQ(trace.str().find("renderer.gpu.duration_us") != std::string::npos,
               diagnostics::instrumentation_enabled);
     EXPECT_EQ(trace.str().find("renderer.gpu.pass") != std::string::npos,

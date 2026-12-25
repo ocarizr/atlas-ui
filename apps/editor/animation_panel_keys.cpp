@@ -1,5 +1,6 @@
 /** @file @brief Scalar keys, interpolation and event editing for the animation dock. */
 #include "animation_panel.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 #include <charconv>
 
@@ -256,7 +257,11 @@ void animation_panel::edit_field(std::string_view field, document_session& sessi
                                        : std::to_string(key.time.count());
     }
 
-    draft_.begin(value);
+    if (!admit_field(draft_.begin(value), error_))
+    {
+        return;
+    }
+
     draft_.select_all();
     field_ = field;
     view.playing = false;

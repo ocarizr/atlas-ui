@@ -198,18 +198,16 @@ must pass the same compile checks. The supported Clang presets use clang-cl.
 
 ### Exception handling
 
-The following targets compile with exception handling disabled.
+The configured inventory reports the policy on every target. Compiler
+enforcement covers the checked memory core, diagnostics, job diagnostics,
+input, windows, accessibility and the earlier result, catalog and asset
+crypto work. It also covers the converted tests, checked memory and MVVM
+benchmarks, accessibility walkthrough and shared XML fixture generator.
 
-- Catalog validation, [asset crypto](asset_bundle_encryption.md#c-consumer-migration)
-  and the [accessibility channel](accessibility.md#ownership-and-frame-integration).
-- Tests for result, Windows API compatibility, asset crypto, accessibility,
-  accessibility host, memory, vendor dependencies and IPC.
-- The [checked memory allocation benchmark](../libs/memory/README.md).
-
-The memory library still implements the standard throwing PMR interface.
-The interactive accessibility walkthrough, native adapter, XML fixture
-generator and benchmarks calling throwing APIs retain their failure handlers.
-Generated protocol sources keep their upstream compiler settings.
+The [memory adapter](../libs/memory/README.md) preserves the standard PMR
+contract for callers with exception handling. The scheduler and upstream
+parsers still have legacy failure paths. Generated protocol sources keep
+their upstream compiler settings.
 
 In a leaf directory containing only converted Atlas targets, call
 `atlas_exception_free_directory()` before configuring the targets. This
@@ -241,9 +239,8 @@ ctest --test-dir build/strict -C Debug --no-tests=error --output-on-failure
 ```
 
 MSVC's GoogleTest message formatting and chrono headers instantiate
-handlers that trigger C4530 without unwinding. The converted MSVC test
-harnesses, accessibility library and memory benchmark set `_HAS_EXCEPTIONS=0`
-privately. Generated IPC, vendor packages and installed consumers retain
+handlers that trigger C4530 without unwinding. Affected targets set
+`_HAS_EXCEPTIONS=0` privately. Generated IPC, vendor packages and installed consumers retain
 their own STL settings. Check [dependency compatibility](dependency_compatibility.md)
 before extending this policy.
 

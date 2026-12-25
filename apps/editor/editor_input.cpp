@@ -303,6 +303,13 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
 {
     const diagnostics::operation_scope scope{sinks, {"editor.input", "editor"}};
     const auto packets = chrome->begin_input(events);
+    if (!packets)
+    {
+        status = "Editor input batch capacity exceeded";
+        diagnostics::write(sinks, diagnostics::log_level::warning, "editor.input", status);
+        return true;
+    }
+
     const auto previous_focus = workspace_shell ? chrome->focused_action() : std::nullopt;
     std::vector<ui::input_session*> views{&chrome->input()};
     std::vector<std::unique_ptr<tool_panel>*> panels;
@@ -341,7 +348,7 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
 
     // Native chrome is the topmost control layer over authored tools.
     std::rotate(views.begin(), views.begin() + 1, views.end());
-    const auto routed = route_packets(packets, views, accessibility);
+    const auto routed = route_packets(*packets, views, accessibility);
     changed |= routed.value_or(true);
 
     std::vector<control_action> commands;

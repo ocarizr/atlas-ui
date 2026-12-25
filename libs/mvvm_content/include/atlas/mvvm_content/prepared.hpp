@@ -39,6 +39,16 @@ using prepared_read = result<mvvm::definition, prepared_error>; ///< Only comple
 /// @brief Read a complete definition without publishing a schema. Allocation may still fail.
 [[nodiscard]] prepared_read try_read_prepared(std::span<const std::byte> bytes);
 
+/// @brief Distinguish wire damage from semantic rejection of a complete definition.
+using codec_error = std::variant<prepared_error, mvvm::schema_error>;
+using encoded_definition = result<std::vector<std::byte>, codec_error>; ///< Sealed AVMP.
+using decoded_schema = result<mvvm::schema, codec_error>; ///< Valid immutable metadata.
+
+/// @brief Validate before sealing. No prefix is published on a failed write.
+[[nodiscard]] encoded_definition try_encode_prepared(const mvvm::definition& source);
+/// @brief Compile only after the complete envelope and payload pass admission.
+[[nodiscard]] decoded_schema try_decode_prepared(std::span<const std::byte> bytes);
+
 /// @brief Validate and write a bounded prepared ViewModel definition.
 [[nodiscard]] std::vector<std::byte> encode_prepared(const mvvm::definition& source);
 /// @brief Decode and compile immutable ViewModel schema metadata without XML parsing.

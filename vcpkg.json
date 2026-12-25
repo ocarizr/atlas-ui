@@ -10,6 +10,7 @@
     "grpc",
     "gtest",
     "libwebm",
+    "libyaml",
     { "name": "lua", "features": ["cpp"] },
     "mimalloc",
     "openssl",
@@ -17,7 +18,6 @@
     "protobuf",
     "pugixml",
     "re2",
-    "spdlog",
     "yaml-cpp",
     "zstd"
   ]

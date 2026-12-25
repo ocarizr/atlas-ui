@@ -110,21 +110,25 @@ TEST(range_policy_validation_tests, invalid_options_do_not_submit)
     {
         FAIL();
     };
-    EXPECT_THROW(system.dispatcher().parallel_for("zero", std::span<int>{},
-                                                  range_policy{0, range_execution::single_task},
-                                                  callback),
-                 std::invalid_argument);
+    const auto grain_task = system.dispatcher().parallel_for(
+        "zero", std::span<int>{}, range_policy{0, range_execution::single_task}, callback);
+    const auto grain_result = grain_task.outcome();
+    ASSERT_NE(grain_result.error_if(), nullptr);
+    EXPECT_EQ(grain_result.error_if()->code, job_errc::invalid_range);
     // Deliberately supply an invalid external policy value to verify submission validation.
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     const auto invalid = static_cast<range_execution>(255);
-    EXPECT_THROW(system.dispatcher().parallel_for("mode", std::span<int>{},
-                                                  range_policy{1, invalid}, callback),
-                 std::invalid_argument);
+    const auto mode_task = system.dispatcher().parallel_for("mode", std::span<int>{},
+                                                            range_policy{1, invalid}, callback);
+    const auto mode_result = mode_task.outcome();
+    ASSERT_NE(mode_result.error_if(), nullptr);
+    EXPECT_EQ(mode_result.error_if()->code, job_errc::invalid_range);
     void (*null_callback)(job_context&, std::span<int>) = nullptr;
-    EXPECT_THROW(system.dispatcher().parallel_for("null", std::span<int>{},
-                                                  range_policy{1, range_execution::single_task},
-                                                  null_callback),
-                 std::invalid_argument);
+    const auto null_task = system.dispatcher().parallel_for(
+        "null", std::span<int>{}, range_policy{1, range_execution::single_task}, null_callback);
+    const auto null_result = null_task.outcome();
+    ASSERT_NE(null_result.error_if(), nullptr);
+    EXPECT_EQ(null_result.error_if()->code, job_errc::invalid_callback);
     EXPECT_EQ(system.statistics().submitted, 0U);
 }
 

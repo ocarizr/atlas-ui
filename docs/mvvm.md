@@ -5,7 +5,7 @@ property-binding and widget Event-to-Lua workflow. Delivery owners are linked in
 [UX design index](editor_ux.md); the runtime contracts below remain authoritative.
 
 `atlas::mvvm` owns reusable observable state and action/event protocols. It links
-diagnostics and has no UI, input, renderer, scheduler, editor or storage dependency.
+the diagnostics and result libraries. It has no UI, input, renderer, scheduler, editor or storage dependency.
 `atlas::mvvm_content` adds XML authoring and C++ factory generation. `atlas::ui_mvvm`
 adapts an independent model to UI properties and routed events. Consumers can use
 the runtime and installed headers without either adapter. The
@@ -43,13 +43,20 @@ traversal. Current scalar types are boolean, signed 64-bit integer, finite doubl
 and UTF-8 text. Typed collections use those same scalar field types. Nested models,
 computed properties and nullable types are not implemented.
 
-`parse_xml` consumes borrowed UTF-8 bytes provided by the streamer/caller. It never
-opens a path. `write_xml` returns canonical UTF-8 for an editor persistence service;
-the current streamer remains read-only. Parsing rejects unsupported versions,
+`try_parse_xml` consumes borrowed UTF-8 bytes provided by the streamer/caller. It never
+opens a path. `try_write_xml` returns canonical UTF-8 for an editor persistence service.
+The current streamer remains read-only. Parsing rejects unsupported versions,
 unknown/duplicate attributes or groups, unexpected text/elements, DTDs, processing
 instructions, malformed Unicode, invalid scalar spellings and exceeded bounds.
 Canonical writing preserves declaration order, integer extremes, text escapes and
 finite double values, including negative-zero default bits.
+
+Checked calls publish only complete values. The returned `content_error` identifies
+the failure phase, retains a byte offset for malformed input and carries the
+underlying `schema_error` for semantic failures. `mvvm::try_compile` validates
+the same budgets and names before publishing immutable metadata. Existing
+`parse_xml`, `write_xml` and `compile` callers still use the throwing interfaces
+shown below. Process-wide allocation failure is outside these checked contracts.
 
 ```cpp
 const auto authored = atlas::mvvm_content::parse_xml(xml_bytes);
@@ -286,7 +293,12 @@ Runtime instances built from the same decoded schema share its metadata and own 
 state. The prepared UI format embeds these definitions and checks their typed
 asset IDs and revisions through the runtime catalog.
 
-`generate_factory_cpp(definition, "make_hud")` returns C++20 source defining
+`try_encode_prepared` and `try_decode_prepared` distinguish `prepared_error`
+from `mvvm::schema_error`. The former retains the absolute byte offset and
+field bound. The latter reports a complete definition rejected by compilation.
+
+`try_generate_factory_cpp(definition, "make_hud")` returns a checked result
+containing C++20 source defining
 `atlas::generated::make_hud(runtime_limits, shared_memory, diagnostics)`. Compiling
 it produces a function returning an owning `std::unique_ptr<view_model>`. The
 instance is never copied or moved; callers can promote ownership to `shared_ptr`

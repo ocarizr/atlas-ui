@@ -28,12 +28,14 @@ using detail::tasks_per_producer;        ///< Fixed logical work per producer.
 class sink final : public diagnostics::log_output
 {
   public:
-    void append(std::string_view) override
+    bool append(std::string_view) noexcept override
     {
+        return true;
     } ///< Logger serialization is included; no external I/O.
 
-    void flush() override
+    bool flush() noexcept override
     {
+        return true;
     } ///< No buffered data remains in this counting-free destination.
 };
 

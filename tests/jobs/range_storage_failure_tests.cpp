@@ -181,7 +181,11 @@ TEST(range_storage_ownership_tests, failed_preparation_keeps_charge_through_payl
                 const allocation_fault fault{2}; // State and marker succeed; the ready node fails.
                 try
                 {
-                    detail::range_access::submit(context, std::span{&request, 1});
+                    detail::range_access::submit(context, 1,
+                                                 [&]
+                                                 {
+                                                     return std::move(request);
+                                                 });
                 }
                 catch (const std::bad_alloc&)
                 {

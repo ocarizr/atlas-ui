@@ -43,17 +43,6 @@ enum class completion_event : std::uint8_t
 
 namespace detail
 {
-/// @brief Reject completion-event values outside the supported filter set.
-///
-/// @param event Terminal outcome filter; notification failures never replace source outcomes.
-inline void require_event(completion_event event)
-{
-    if (event > completion_event::skipped)
-    {
-        throw std::invalid_argument{"Invalid completion event"};
-    }
-}
-
 /// @brief Type-erased notification body retained until origin-affine delivery/cleanup.
 using callback_body = std::function<job_result(job_context&)>;
 /// @brief Determine whether a terminal source outcome satisfies this notification filter.
@@ -79,17 +68,16 @@ template <typename Function, typename Data>
 concept completion_data_function =
     empty_callable<Function> && job_invocable<Function, job_context&, const task_handle&, Data&>;
 
-/// @brief Reject null completion callback pointers before registration.
-///
-/// @param function Capture-free callback invoked with an executor-created context.
-template <typename Function> void require_callback(const Function& function)
+/// @brief Capture-free objects are always present. Free function pointers can be null.
+template <typename Function> constexpr bool supplied(const Function& function) noexcept
 {
     if constexpr (std::is_pointer_v<Function>)
     {
-        if (!function)
-        {
-            throw std::invalid_argument{"A completion callback must not be null"};
-        }
+        return function != nullptr;
+    }
+    else
+    {
+        return true;
     }
 }
 
@@ -102,7 +90,6 @@ template <typename Function> void require_callback(const Function& function)
 template <completion_function Function>
 callback_body bind_callback(completion_event event, task_handle source, Function function)
 {
-    require_callback(function);
     return [event, source = std::move(source),
             function = std::move(function)](job_context& context) mutable
     {
@@ -128,7 +115,6 @@ template <typename Data, typename Function>
 callback_body bind_callback(completion_event event, task_handle source, Data data,
                             Function function)
 {
-    require_callback(function);
 
     if constexpr (std::is_trivially_copyable_v<Data> && std::is_copy_constructible_v<Data> &&
                   std::is_trivially_copyable_v<Function> &&
@@ -193,7 +179,16 @@ class completion_callbacks
     task_handle on(completion_event event, const task_handle& source, job_label label,
                    Function function) const
     {
-        detail::require_event(event);
+        if (event > completion_event::skipped)
+        {
+            return task_handle{job_errc::invalid_event};
+        }
+
+        if (!detail::supplied(function))
+        {
+            return task_handle{job_errc::invalid_callback};
+        }
+
         return subscribe(source, std::move(label),
                          detail::bind_callback(event, source, std::move(function)));
     }
@@ -211,7 +206,16 @@ class completion_callbacks
     task_handle on(completion_event event, const task_handle& source, job_label label, Data data,
                    Function function) const
     {
-        detail::require_event(event);
+        if (event > completion_event::skipped)
+        {
+            return task_handle{job_errc::invalid_event};
+        }
+
+        if (!detail::supplied(function))
+        {
+            return task_handle{job_errc::invalid_callback};
+        }
+
         return subscribe(
             source, std::move(label),
             detail::bind_callback(event, source, std::move(data), std::move(function)));

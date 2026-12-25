@@ -153,14 +153,13 @@ void report_trace(const std::shared_ptr<diagnostics::profiler>& capture)
         return;
     }
 
+    std::ostringstream trace;
     const auto stats = capture->statistics();
-    if (stats.dropped != 0 || stats.errors != 0)
+    if (stats.dropped != 0 || stats.errors != 0 || !capture->write_chrome_trace(trace))
     {
         throw std::runtime_error("layout benchmark profiling capture is incomplete");
     }
 
-    std::ostringstream trace;
-    capture->write_chrome_trace(trace);
     std::cout << "    <trace><![CDATA[" << trace.str() << "]]></trace>\n";
 }
 } // namespace

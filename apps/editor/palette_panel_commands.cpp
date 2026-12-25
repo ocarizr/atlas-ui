@@ -1,4 +1,5 @@
 /** @file @brief Validated palette draft editing and explicit save/selection commands. */
+#include "editor_text_field.hpp"
 #include "palette_panel.hpp"
 #include <algorithm>
 
@@ -124,7 +125,11 @@ void palette_panel::edit(std::string_view command)
             throw std::invalid_argument("Unknown palette field");
         }
 
-        text_.begin(value);
+        if (!admit_field(text_.begin(value), status_))
+        {
+            return;
+        }
+
         editing_ = field;
         return;
     }

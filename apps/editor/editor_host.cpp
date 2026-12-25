@@ -22,16 +22,46 @@ namespace atlas::editor
 {
 namespace
 {
+/// @brief Keep hidden-window accessibility publication in step with editor snapshots.
+void submit_editor_frame(editor_view& view, editor_frames::loop& loop,
+                         const window::window_state& state, const input::event_batch& input,
+                         application::accessibility_window& accessible, std::uint64_t& frame)
+{
+    view.accessibility_coordinates(accessible.coordinates());
+    bool published = true;
+    if (!state.minimized && state.width != 0 && state.height != 0)
+    {
+        if (loop.try_submit({frame, state, view.snapshot(state, input.values())}))
+        {
+            ++frame;
+        }
+    }
+    else if (const auto previous = accessible.source()->read();
+             !previous || !previous->nodes().empty())
+    {
+        // Hiding a window replaces its publication without draining owner input.
+        published = accessible.source()->publish({}).has_value();
+    }
+
+    if (published)
+    {
+        accessible.notify();
+    }
+}
+
 /// @brief Keep pumping native messages during rendering and shutdown.
-void render_frames(window::window& window, editor_view& view, editor_frames::loop& loop,
+bool render_frames(window::window& window, editor_view& view, editor_frames::loop& loop,
                    const std::atomic<std::uint64_t>& presented, bool smoke,
                    const diagnostics::services& sinks,
                    application::accessibility_window& accessible)
 {
+    bool failed = false;
     const auto pump = [&]
     {
-        window.poll_events();
-        window.wait_for_events(1);
+        if (!window.poll_events().error.ok() || !window.wait_for_events(1).ok())
+        {
+            failed = true;
+        }
     };
     try
     {
@@ -43,6 +73,12 @@ void render_frames(window::window& window, editor_view& view, editor_frames::loo
         while (!loop.finished())
         {
             const auto state = window.poll_events();
+            if (!state.error.ok())
+            {
+                failed = true;
+                break;
+            }
+
             const auto now = std::chrono::steady_clock::now();
             view.autosave(now);
             pending_close |= state.close_requested;
@@ -56,32 +92,27 @@ void render_frames(window::window& window, editor_view& view, editor_frames::loo
                 }
 
                 close_retry = now + std::chrono::seconds{1};
-                window.cancel_close();
+                if (!window.cancel_close().ok())
+                {
+                    failed = true;
+                    break;
+                }
             }
 
             const auto input = window.take_input();
-            view.accessibility_coordinates(accessible.coordinates());
-            bool published = true;
-            if (!state.minimized && state.width != 0 && state.height != 0)
+            if (!input.has_value())
             {
-                if (loop.try_submit({frame, state, view.snapshot(state, input.values())}))
-                {
-                    ++frame;
-                }
-            }
-            else if (const auto previous = accessible.source()->read();
-                     !previous || !previous->nodes().empty())
-            {
-                // Hiding a window replaces its publication without draining owner input.
-                published = accessible.source()->publish({}).has_value();
+                failed = true;
+                break;
             }
 
-            if (published)
+            submit_editor_frame(view, loop, state, *input.value_if(), accessible, frame);
+            if (!window.wait_for_events(state.minimized ? 16U : 1U).ok())
             {
-                accessible.notify();
+                failed = true;
+                break;
             }
 
-            window.wait_for_events(state.minimized ? 16U : 1U);
             if (smoke && watchdog.expired(std::chrono::steady_clock::now(),
                                           presented.load(std::memory_order_relaxed)))
             {
@@ -112,11 +143,17 @@ void render_frames(window::window& window, editor_view& view, editor_frames::loo
         std::rethrow_exception(error);
     }
 
+    if (failed && !smoke)
+    {
+        (void)view.preserve();
+    }
+
     loop.stop_and_join(pump);
+    return !failed;
 }
 
 /// @brief Keep native window and render-loop lifetimes inside one joined presentation scope.
-void present_editor(editor_view& view, jobs::job_system& workers, const launch_options& options,
+bool present_editor(editor_view& view, jobs::job_system& workers, const launch_options& options,
                     const diagnostics::services& sinks)
 {
     std::string title = ATLAS_RUNTIME_LITERAL("Atlas Editor");
@@ -128,6 +165,11 @@ void present_editor(editor_view& view, jobs::job_system& workers, const launch_o
     }
 
     window::window window{{title, 960, 540, !options.smoke}};
+    if (!window.valid())
+    {
+        return false;
+    }
+
     application::accessibility_window accessible{window, sinks};
     view.bind_accessibility(accessible.source());
     const auto target = window.share_presentation();
@@ -140,7 +182,7 @@ void present_editor(editor_view& view, jobs::job_system& workers, const launch_o
                              },
                              {},
                              sinks};
-    render_frames(window, view, loop, presented, options.smoke, sinks, accessible);
+    return render_frames(window, view, loop, presented, options.smoke, sinks, accessible);
 }
 
 /// @brief Own the editor's typed repository and preview mount through launch.
@@ -289,7 +331,7 @@ void open_workspace_preferences(editor_view& view, const launch_options& options
 }
 
 /// @brief Mount the editor's preview catalog and compose one application-owned worker pool.
-void run(const launch_options& options, const application::project_descriptor* project,
+bool run(const launch_options& options, const application::project_descriptor* project,
          const diagnostics::services& sinks)
 {
     const auto memory = memory::make_resource();
@@ -350,7 +392,7 @@ void run(const launch_options& options, const application::project_descriptor* p
         make_project_actions({project, repository.get(), flow.get(), workspace, asset_root, workers,
                               sinks, options.warp}));
     open_workspace_preferences(view, options, workers, sinks);
-    present_editor(view, workers, options, sinks);
+    return present_editor(view, workers, options, sinks);
 }
 } // namespace
 
@@ -393,7 +435,14 @@ int run_editor(int argc, char** argv)
         }
 
         resolve_launch_paths(options, project ? &*project : nullptr);
-        run(options, project ? &*project : nullptr, {log, {}});
+        if (!run(options, project ? &*project : nullptr, {log, {}}))
+        {
+            (void)log->write(
+                diagnostics::log_level::error, "editor",
+                ATLAS_RUNTIME_LITERAL("Editor window creation or event processing failed"));
+            return 1;
+        }
+
         return 0;
     }
     catch (const std::exception& error)

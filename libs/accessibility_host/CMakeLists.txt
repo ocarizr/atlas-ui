@@ -1,4 +1,8 @@
+atlas_exception_free_directory()
 add_library(atlas_accessibility_host STATIC)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    target_compile_definitions(atlas_accessibility_host PRIVATE _HAS_EXCEPTIONS=0)
+endif()
 add_library(atlas::accessibility_host ALIAS atlas_accessibility_host)
 target_include_directories(atlas_accessibility_host PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 target_compile_features(atlas_accessibility_host PUBLIC cxx_std_20)

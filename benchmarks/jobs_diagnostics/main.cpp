@@ -29,7 +29,7 @@ int main(int argc, char** argv)
 #ifdef ATLAS_OVERHEAD_BASELINE
             throw std::invalid_argument{"Workload trace is unavailable in the legacy baseline"};
 #else
-            atlas::jobs_diagnostics::benchmarks::workload_trace(std::cout);
+            return atlas::jobs_diagnostics::benchmarks::workload_trace(std::cout) ? 0 : 1;
 #endif
         }
         else if (trace)
@@ -37,7 +37,7 @@ int main(int argc, char** argv)
 #ifdef ATLAS_OVERHEAD_BASELINE
             throw std::invalid_argument{"Causal export is unavailable in the baseline"};
 #else
-            atlas::jobs_diagnostics::benchmarks::causal_study(std::cout);
+            return atlas::jobs_diagnostics::benchmarks::causal_study(std::cout) ? 0 : 1;
 #endif
         }
         else if (allocation)

@@ -91,7 +91,7 @@ job_result task_handle::wait_result() const
     detail::require_coordinator();
     if (!state_)
     {
-        return job_result::failure(job_failure{job_errc::invalid_handle});
+        return job_result::failure(job_failure{rejection_});
     }
 
     return wait_until_ready()->outcome.result();
@@ -102,7 +102,7 @@ job_result task_handle::outcome() const noexcept
 {
     if (!state_)
     {
-        return job_result::failure(job_failure{job_errc::invalid_handle});
+        return job_result::failure(job_failure{rejection_});
     }
 
     if (!detail::terminal(state_->status.load(std::memory_order_acquire)))

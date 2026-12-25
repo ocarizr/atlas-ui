@@ -182,20 +182,12 @@ bool flow_panel::pump_preview(std::span<const input::event> events, float densit
     }
 
     application::ui_input_batch input{nullptr};
-    for (auto event : events)
+    if (input.collect(events, density) != input::input_status::ok)
     {
-        if (event.device.kind == input::device_kind::pointer)
-        {
-            event.position.x /= density;
-            event.position.y /= density;
-            if (event.kind == input::event_kind::pointer_motion)
-            {
-                event.value.x /= density;
-                event.value.y /= density;
-            }
-        }
-
-        input.on_input(event);
+        status_ = "Preview input batch capacity exceeded";
+        diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow.preview", status_);
+        preview_->cancel();
+        return true;
     }
 
     try

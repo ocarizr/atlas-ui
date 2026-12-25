@@ -1,9 +1,15 @@
 # Atlas Diagnostics
 
 A reusable C++20 library for structured logging, bounded profiling and numeric metrics.
-Public headers expose standard C++ types only. spdlog and yaml-cpp are private
-implementation dependencies; no Atlas application, jobs, storage or Windows SDK
-dependency is required.
+Public headers expose standard C++ types only. The library uses libyaml privately
+and requires C11 threads for checked worker startup. It has no Atlas application,
+jobs, storage or Windows SDK dependency.
+
+Version 0.3 changes the output interfaces, settings parser, and capture layout.
+Rebuild all clients. Check `valid()` after constructing a logger, profiler or metrics
+registry. A disabled collector can be valid. Invalid options, unavailable capture
+or queue storage, unsupported rotation and worker startup failure leave the affected
+instance inactive. Use `validate(options)` to check configuration alone.
 
 ## Reporting a checked operation
 
@@ -87,7 +93,7 @@ names that include units where useful, such as `cpu.percent` or `io.bytes`.
 name/key/value (256) by default. Zero attributes is allowed; series/text limits
 must be positive. New series beyond capacity return false and increment `dropped`;
 existing series remain writable. Invalid values/identities, type mismatches and
-allocation failures increment `rejected`. `accepted` counts applied observations.
+duplicate attributes increment `rejected`. `accepted` counts applied observations.
 Statistics counters are observational and are not transactional export receipts.
 
 Concurrent recording/snapshots are synchronized. Snapshots own a consistent copy
@@ -111,9 +117,10 @@ an application telemetry transport, platform analytics SDK or test recorder:
 class memory_metrics_output final : public atlas::diagnostics::metrics_output
 {
   public:
-    void publish(const atlas::diagnostics::metric_snapshot& snapshot) override
+    bool publish(const atlas::diagnostics::metric_snapshot& snapshot) noexcept override
     {
         saved = snapshot; // Copy if the adapter needs the data after this call.
+        return true;
     }
     atlas::diagnostics::metric_snapshot saved;
 };
@@ -123,12 +130,14 @@ collection.report(output); // Explicit, synchronous, on this calling thread.
 ```
 
 `report` snapshots first, releases the collection lock, then calls the output once.
-Output failure (including nonstandard exceptions) returns false, increments
+An output reports failure by returning false. This makes `report` return false, increments
 `export_errors` and preserves the cumulative data. Successful return increments
 `exported`; it means the adapter returned, not that a remote server persisted data.
 There are no automatic retries, delta temporality, network connections or background
 delivery. Disabled instances reject recording/reporting without invoking outputs.
-Direct `snapshot()` may throw on allocation failure; `report()` contains such failures.
+Registry updates, snapshots, YAML option storage and trace export use ordinary
+heap allocations. Process-wide heap exhaustion is outside these APIs' recovery
+contract. Use the fixed-storage emergency log when handling allocation failures.
 Adapters must interpret counters as cumulative, not add every snapshot as a new
 increment. Delta translation, source identity and restart detection belong to the
 adapter/application contract.
@@ -146,9 +155,6 @@ counter is not an analytics event stream. No Unity Analytics, Grafana/Prometheus
 other vendor integration is provided or configured here. Histograms, exporter formats
 and platform adapters require their own contracts and validation when needed.
 
-Version 0.2 adds metrics and extends `diagnostics_settings`. Rebuild matching clients
-and use the matching jobs-diagnostics 0.2 package; do not mix compiled 0.1 interfaces.
-
 ## Logging
 
 ```cpp
@@ -161,9 +167,10 @@ log.write(atlas::diagnostics::log_level::info, "application", "Ready");
 log.flush();
 ```
 
-The default output is the console. Each logger owns its backend and, by default,
-one persistent async thread; it does not use spdlog's global logger registry or
-global thread pool. Share one logger at the process composition root.
+The default output is standard error. Each logger owns its backend and, by default,
+one persistent async thread. Share one logger at the process composition root.
+Formatted timestamps use UTC. The producer identifier is a hash of the original
+thread ID, intended for diagnostic correlation within this process.
 
 Levels are trace/debug/info/warning/error/critical/off. Exact category overrides
 replace the default info threshold. Outputs receive a structured `log_record`
@@ -179,18 +186,20 @@ message construction; queries do not increment write statistics. Calls into an
 output are serialized within one logger. Sharing an output across logger instances
 requires synchronization in that output.
 Message bytes are limited to 16,384, category names to 256, and dynamically created
-categories to 64 plus the reserved internal control logger. Invalid/oversized
+categories to 64 plus the reserved `diagnostics` category. Invalid/oversized
 requests and exhausted category capacity return false and increment errors.
 
 `flush()` is an administrative barrier for earlier admitted messages, except those
 already lost to overflow. Producers arriving during a flush return false and add
 to dropped counts rather than waiting for backend I/O. The barrier bypasses the
-overflow policy for its control message. `shutdown()` stops admission, flushes and
+overflow policy by signalling the worker separately. `shutdown()` stops admission, flushes and
 joins; it is idempotent. Stop producers before destroying their logger.
 
-Output failures become error statistics instead of exceptions in job callbacks.
-Output methods must finish, must not reenter any logger, and must not destroy their
-logger. Reentrant writes/flushes are rejected; reentrant statistics throw.
+Implement `append`, `record`, `flush` and `rotate` as applicable with a `bool`
+result and `noexcept`. Return false on failure. Each refused delivery increments
+the error count once. Output methods must finish and must never destroy their
+logger. Recursive writes and flushes are rejected. Reading the atomic statistics
+during output is safe.
 Synchronous logging is available but performs output work on the producer: do not
 select it for CPU jobs or real-time callbacks. Async logging still uses short
 mutex-protected operations and allocation; it is not hard-real-time safe.
@@ -244,8 +253,9 @@ Export orders events by timestamp, placing complete slices before same-time flow
 endpoints so importers can bind connections. Device track names are export metadata
 in addition to the bounded recorded-event payload.
 
-Capture is thread-safe and bounded by event count (default 65,536) and captured
-string bytes (default 8 MiB). Track count is bounded by event capacity. These are
+Capture is thread-safe. Enabled profilers reserve both the event count (default
+65,536) and label bytes (default 8 MiB) during initialization. Event recording
+uses those arenas. An enabled `profile_scope` separately owns its labels. Track count is bounded by event capacity. These are
 logical capture limits, not process RSS or temporary export-copy budgets. Invalid
 UTF-8, intervals or counters increment errors; exhausted capacity increments
 dropped. Recording errors do not throw into the application. Check statistics.
@@ -253,16 +263,21 @@ Disabled captures do not reserve their event array or take the recording mutex.
 Their scope/instant/counter producers skip optional clocks; disabled scopes construct
 no owned labels, including with checked STL iterators.
 
-Export copies a snapshot before writing to the injected stream and reports output
-failure by exception. Export does not consume the capture. `clear()` resets records,
+Export copies a snapshot before writing to the injected stream. Check the boolean
+result of `write_chrome_trace` for serialization and output failures. Streams must
+have an empty exception mask and buffers that report errors by return value.
+A short write can leave partial bytes at the destination. Export preserves the
+capture for retry. `clear()` resets records,
 tracks and counters while retaining the epoch; quiesce scopes before clearing when
 a strict session boundary is required. Capture is instrumented tracing, not sampled
 CPU profiling, exact critical-path reconstruction or hardware utilization.
 
 ## YAML configuration
 
-`parse_settings(bytes)` parses already loaded YAML and rejects unknown/duplicate
-keys, invalid types/levels and invalid limits. It does not read a configuration file
+`parse_settings(bytes)` returns optional settings from the first YAML document.
+Unknown or duplicate keys, invalid types or levels, malformed input and invalid
+limits yield an empty result. Use `parse_settings(bytes, error)` to distinguish
+parser allocation failure, malformed YAML and invalid options via `settings_error`. It does not read a configuration file
 or install global settings. Reconfiguration creates a new explicitly owned instance;
 hot reload and settings precedence are separate application contracts.
 
@@ -296,8 +311,8 @@ cmake --build build/diagnostics --config Debug
 cmake --install build/diagnostics --config Debug --prefix build/diagnostics-install
 ```
 
-Consumers use `find_package(atlas_diagnostics 0.2.0 CONFIG REQUIRED)` and link
-`atlas::diagnostics`. Provide spdlog 1.17+, yaml-cpp 0.9+ compatible packages and matching
+Consumers use `find_package(atlas_diagnostics 0.3.0 CONFIG REQUIRED)` and link
+`atlas::diagnostics`. Provide libyaml 0.2.5 and a matching
 compiler/CRT/configuration. Validation uses the repository's pinned versions.
 Package compatibility follows the same minor version while the API is 0.x.
 See the [integration and repository strategy](../../docs/diagnostics.md).

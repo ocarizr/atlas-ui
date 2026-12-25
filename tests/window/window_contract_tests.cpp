@@ -1,8 +1,8 @@
 /** @file @brief Platform-neutral window configuration invariants. */
 #include "presentation_endpoint.hpp"
 #include <atlas/window/window.hpp>
-#include <future>
 #include <gtest/gtest.h>
+#include <thread>
 
 namespace atlas::window::tests
 {
@@ -51,14 +51,11 @@ TEST(window_contract_tests, handoff_keeps_last_release_on_owner)
     window_state updated{};
     updated.width = 42;
     endpoint->publish(updated);
-    auto read = std::async(std::launch::async,
-                           [lease = endpoint]() mutable
-                           {
-                               const auto snapshot = lease->state();
-                               lease.reset();
-                               return snapshot;
-                           });
-    EXPECT_EQ(read.get().width, 42U);
+    std::jthread read{[lease = endpoint]
+                      {
+                          EXPECT_EQ(lease->state().width, 42U);
+                      }};
+    read.join();
     EXPECT_EQ(released, std::thread::id{});
     endpoint.reset();
     EXPECT_EQ(released, std::this_thread::get_id());
@@ -74,8 +71,24 @@ TEST_P(invalid_window_test, rejects_invalid_initial_size)
 {
     window_options options;
     options.width = GetParam();
-    EXPECT_THROW(options.validate(), std::invalid_argument);
-    EXPECT_THROW(window{options}, std::invalid_argument);
+    EXPECT_EQ(options.validate().code, window_errc::invalid_extent);
+    window target{options};
+    ASSERT_FALSE(target.valid());
+    EXPECT_EQ(target.error().code, window_errc::invalid_extent);
+    EXPECT_EQ(target.resize(32, 32).code, window_errc::invalid_extent);
+    EXPECT_EQ(target.poll_events().error.code, window_errc::invalid_extent);
+    EXPECT_TRUE(target.state().close_requested);
+    EXPECT_EQ(target.request_close().code, window_errc::invalid_extent);
+    EXPECT_EQ(target.cancel_close().code, window_errc::invalid_extent);
+    EXPECT_EQ(target.wait_for_events(0).code, window_errc::invalid_extent);
+    const auto batch = target.take_input();
+    ASSERT_NE(batch.error_if(), nullptr);
+    EXPECT_EQ(batch.error_if()->code, window_errc::invalid_extent);
+    const auto lease = target.share_presentation();
+    EXPECT_FALSE(lease.valid());
+    EXPECT_EQ(lease.state().error.code, window_errc::invalid_extent);
+    EXPECT_FALSE(detail::window_access::retain(target));
+    EXPECT_FALSE(detail::window_access::retain(lease));
 }
 
 INSTANTIATE_TEST_SUITE_P(bounds, invalid_window_test, ::testing::Values(0U, 0xffffffffU));
@@ -85,16 +98,20 @@ TEST(window_contract_tests, rejects_ambiguous_title)
 {
     window_options options;
     options.title = std::string{"Atlas\0hidden", 12};
-    EXPECT_THROW(options.validate(), std::invalid_argument);
+    EXPECT_EQ(options.validate().code, window_errc::invalid_title);
+    options.title.clear();
+    EXPECT_EQ(window{options}.error().code, window_errc::invalid_title);
 }
 
 /// @brief Valid configuration is independent of whether a native backend was selected.
 TEST(window_contract_tests, accepts_default_configuration)
 {
-    EXPECT_NO_THROW(window_options{}.validate());
+    EXPECT_TRUE(window_options{}.validate().ok());
     if (!backend_available())
     {
-        EXPECT_THROW(window{}, std::runtime_error);
+        window target;
+        ASSERT_FALSE(target.valid());
+        EXPECT_EQ(target.error().code, window_errc::backend_unavailable);
     }
 }
 } // namespace atlas::window::tests

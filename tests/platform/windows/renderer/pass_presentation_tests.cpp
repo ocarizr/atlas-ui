@@ -63,7 +63,7 @@ TEST_F(pass_test, presentation_skips_suspended_and_closed_surface)
         std::static_pointer_cast<detail::native_device>(detail::device_access::retain(graphics));
     const auto before = native->next_fence;
     EXPECT_EQ(surface.present(resources, target), frame_result::suspended);
-    window.request_close();
+    ASSERT_TRUE(window.request_close().ok());
     EXPECT_EQ(surface.present(resources, target), frame_result::surface_closed);
     EXPECT_EQ(surface.submitted_frames(), 0U);
     EXPECT_EQ(native->next_fence, before);

@@ -68,7 +68,7 @@ TEST(gpu_causal_trace, correlates_joined_jobs_submission_and_ordered_passes)
     EXPECT_EQ(graphics.debug_error_count(), 0U);
     EXPECT_EQ(capture->statistics().errors, 0U);
     std::ostringstream output;
-    capture->write_chrome_trace(output);
+    EXPECT_TRUE(capture->write_chrome_trace(output));
     const auto trace = output.str();
     if (!diagnostics::instrumentation_enabled)
     {

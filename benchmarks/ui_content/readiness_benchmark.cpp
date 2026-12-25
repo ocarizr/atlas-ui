@@ -311,7 +311,7 @@ int main(int argc, char** argv)
                 return 1;
             }
 
-            capture->write_chrome_trace(std::cout);
+            return capture->write_chrome_trace(std::cout) ? 0 : 1;
         }
 
         return 0;

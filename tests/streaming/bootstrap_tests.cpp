@@ -103,7 +103,7 @@ TEST(profile_export, returns_only_after_the_complete_trace_is_readable)
     diagnostics::profiler profile;
     ASSERT_TRUE(profile.instant("snapshot", "test"));
     std::ostringstream expected;
-    profile.write_chrome_trace(expected);
+    EXPECT_TRUE(profile.write_chrome_trace(expected));
     ASSERT_TRUE(export_profile(files.path(), profile).has_value());
     const auto bytes = read_bootstrap(files.path(), expected.str().size());
     ASSERT_TRUE(bytes.has_value());

@@ -160,18 +160,26 @@ mount_runtime_project(const renderer_options& launch, jobs::job_system& workers,
         streaming::streamer_limits{}, memory, sinks);
 }
 
+/// @brief Publish only a complete owner snapshot after successful input processing.
+bool submit_runtime_frame(auto& ui, game_frames::loop& loop, std::uint64_t& next_id,
+                          const window::window_state& state, const input::event_batch& input,
+                          accessibility_window& accessible, std::uint64_t& focus_owner);
+
 /// @brief Keep dispatching window messages during full queues, initialization and render teardown.
 template <typename View>
-void run_frames(window::window& target, game_frames::loop& loop, bool smoke,
+bool run_frames(window::window& target, game_frames::loop& loop, bool smoke,
                 const presentation_feedback& presented, const diagnostics::services& destinations,
                 View& ui)
 {
     accessibility_window accessible{target, destinations};
     std::uint64_t focus_owner = 0;
+    bool failed = false;
     const auto pump = [&]
     {
-        target.poll_events();
-        target.wait_for_events(1);
+        if (!target.poll_events().error.ok() || !target.wait_for_events(1).ok())
+        {
+            failed = true;
+        }
     };
     try
     {
@@ -180,40 +188,43 @@ void run_frames(window::window& target, game_frames::loop& loop, bool smoke,
         while (!loop.finished())
         {
             const auto state = target.poll_events();
-            if (state.close_requested ||
+            if (!state.error.ok() || state.close_requested ||
                 (smoke && presented.presented.load(std::memory_order_relaxed) >= 3))
             {
+                failed = !state.error.ok();
                 break;
             }
 
             const auto native_input = target.take_input();
-            if (native_input.overflow)
+            if (!native_input.has_value())
+            {
+                failed = true;
+                break;
+            }
+
+            if (native_input.value_if()->overflow)
             {
                 diagnostics::write(
                     destinations, diagnostics::log_level::warning, "application.input",
                     ATLAS_RUNTIME_LITERAL("native input overflow; logical ownership reset"));
             }
 
-            ui::accessibility_frame semantics{*accessible.source(), accessible.coordinates(false),
-                                              focus_owner};
-            auto packet = ui.snapshot(state, native_input.values(), &semantics);
-            if (state.minimized)
+            if (!submit_runtime_frame(ui, loop, next_id, state, *native_input.value_if(),
+                                      accessible, focus_owner))
             {
-                semantics.clear();
-            }
-
-            semantics.publish();
-            focus_owner = semantics.focus_owner();
-            accessible.notify();
-            if (packet && loop.try_submit({next_id, state, std::move(packet)}))
-            {
-                ++next_id;
+                failed = true;
+                break;
             }
 
             const bool inactive =
                 state.minimized || presented.result.load(std::memory_order_relaxed) ==
                                        renderer::frame_result::occluded;
-            target.wait_for_events(inactive ? 16U : 1U);
+            if (!target.wait_for_events(inactive ? 16U : 1U).ok())
+            {
+                failed = true;
+                break;
+            }
+
             if (smoke && std::chrono::steady_clock::now() - started > std::chrono::seconds{10})
             {
                 throw std::runtime_error(
@@ -223,6 +234,7 @@ void run_frames(window::window& target, game_frames::loop& loop, bool smoke,
 
         loop.stop_and_join(pump);
         ui.shutdown();
+        return !failed;
     }
     catch (...)
     {
@@ -266,13 +278,19 @@ void print_graphics_help(diagnostics::logger& log)
 }
 
 /// @brief Keep the render coordinator alive for one main-thread UI owner.
-void present_runtime_view(const renderer_options& launch, jobs::job_system& workers,
+bool present_runtime_view(const renderer_options& launch, jobs::job_system& workers,
                           const std::shared_ptr<std::pmr::memory_resource>& memory,
                           const diagnostics::services& sinks, auto& ui, std::string title,
                           bool require_image)
 {
     const auto smoke = launch.smoke;
     window::window target{{std::move(title), 960, 540, !smoke}};
+    if (!target.valid())
+    {
+        ui.shutdown();
+        return false;
+    }
+
     const auto lease = target.share_presentation();
     presentation_feedback presented;
     game_frames::loop loop{[&]
@@ -283,7 +301,7 @@ void present_runtime_view(const renderer_options& launch, jobs::job_system& work
                            },
                            {},
                            sinks};
-    run_frames(target, loop, smoke, presented, sinks, ui);
+    return run_frames(target, loop, smoke, presented, sinks, ui);
 }
 
 /// @brief Presentation metadata supplied by a package or defaulted by the launcher.
@@ -369,6 +387,38 @@ void render_demo(application_kind kind, const std::filesystem::path& directory,
             true);
     streamer.shutdown();
 }
+
+/// @brief Publish only a complete owner snapshot after successful input processing.
+bool submit_runtime_frame(auto& ui, game_frames::loop& loop, std::uint64_t& next_id,
+                          const window::window_state& state, const input::event_batch& input,
+                          accessibility_window& accessible, std::uint64_t& focus_owner)
+{
+    ui::accessibility_frame semantics{*accessible.source(), accessible.coordinates(false),
+                                      focus_owner};
+    auto packet = ui.snapshot(state, input.values(), &semantics);
+    if constexpr (requires { ui.input_failure(); })
+    {
+        if (ui.input_failure() != input::input_status::ok)
+        {
+            return false;
+        }
+    }
+
+    if (state.minimized)
+    {
+        semantics.clear();
+    }
+
+    semantics.publish();
+    focus_owner = semantics.focus_owner();
+    accessible.notify();
+    if (packet && loop.try_submit({next_id, state, std::move(packet)}))
+    {
+        ++next_id;
+    }
+
+    return true;
+}
 } // namespace
 
 /// @brief Compose the single application pool and window before starting the dedicated GPU owner.
@@ -422,10 +472,17 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
         }
 
         const auto project = mount_runtime_project(launch, workers, memory, sinks);
+        int exit_code = 0;
         const auto present = [&](auto& ui, std::string title, bool require_image)
         {
-            present_runtime_view(launch, workers, memory, sinks, ui, std::move(title),
-                                 require_image);
+            if (!present_runtime_view(launch, workers, memory, sinks, ui, std::move(title),
+                                      require_image))
+            {
+                (void)log->write(
+                    diagnostics::log_level::error, "renderer",
+                    ATLAS_RUNTIME_LITERAL("Runtime window creation or event processing failed"));
+                exit_code = 1;
+            }
         };
         if (launch.flow)
         {
@@ -434,7 +491,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
                                  workers.dispatcher(), present);
             project->shutdown();
             write_profile(launch.profile, sinks);
-            return 0;
+            return exit_code;
         }
 
         if (!launch.startup.empty())
@@ -449,7 +506,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
             }
 
             project->shutdown();
-            return 0;
+            return exit_code;
         }
 
         render_demo(kind, directory, workers, memory, sinks, present);
@@ -458,7 +515,7 @@ int run_renderer_host(application_kind kind, int argc, char** argv, std::string_
             project->shutdown();
         }
 
-        return 0;
+        return exit_code;
     }
     catch (const std::exception& error)
     {

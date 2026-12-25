@@ -62,7 +62,7 @@ class designer_authoring
     /// @brief Apply typed input to the preview without publishing a document edit.
     void commit_preview_value(document_session& session, std::string& status);
     /// @brief Capture a field’s display value for editing.
-    void begin_field(const document_session& session, std::string_view field);
+    void begin_field(const document_session& session, std::string_view field, std::string& status);
     /// @brief Show the selected property binding and compatible sources.
     void append_binding_picker(panel_plan& plan, ui::layout_rect bounds,
                                const document_session& session);
@@ -116,7 +116,7 @@ class designer_authoring
     std::string binding_context_;                  ///< Chosen model context in the picker.
     std::size_t binding_page_ = 0;                 ///< Page of eligible contexts or Fields.
     /// @brief Bounded single-line field or filter draft.
-    input::text_entry draft_{256};
+    input::text_entry draft_ = input::text_entry::bounded<256>();
     /// @brief Active field identity or search command.
     std::string editing_;
     /// @brief Primary target captured before editing.

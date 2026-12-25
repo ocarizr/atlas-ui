@@ -9,98 +9,35 @@
 namespace atlas::mvvm_content::detail
 {
 /// @brief Input limits prevent parser/codegen allocation from following unbounded content.
-void check_limits(content_limits limits)
+[[noreturn]] void reject_definition(const content_error& error)
 {
-    if (!limits.max_bytes || limits.max_bytes > 16777216)
+    if (error.code == content_errc::limits)
     {
         throw std::invalid_argument("invalid MVVM content byte limit");
     }
-}
 
-/// @brief Count large text/name data before schema compilation copies it.
-void check_definition(const mvvm::definition& source, content_limits limits)
-{
-    check_limits(limits);
-    std::size_t used = 0;
-    const auto account = [&](std::string_view text)
+    if (error.semantic)
     {
-        if (text.size() > limits.max_bytes - used)
-        {
-            throw std::overflow_error("MVVM content byte limit exhausted");
-        }
-
-        used += text.size();
-    };
-    account(source.name);
-    for (const auto& field : source.fields)
-    {
-        account(field.name);
-        if (const auto* text = std::get_if<std::string>(&field.initial))
-        {
-            account(*text);
-        }
+        error.semantic->raise();
     }
-
-    for (const auto& collection : source.collections)
+    else
     {
-        account(collection.name);
-        for (const auto& field : collection.fields)
-        {
-            account(field.name);
-            if (const auto* text = std::get_if<std::string>(&field.initial))
-            {
-                account(*text);
-            }
-        }
-
-        for (const auto& item : collection.items)
-        {
-            for (const auto& field : item.fields)
-            {
-                if (const auto* text = std::get_if<std::string>(&field))
-                {
-                    account(*text);
-                }
-            }
-        }
+        throw std::overflow_error("MVVM content byte limit exhausted");
     }
-
-    for (const auto* signals : {&source.actions, &source.events})
-    {
-        for (const auto& signal : *signals)
-        {
-            account(signal.name);
-            for (const auto& parameter : signal.parameters)
-            {
-                account(parameter.name);
-            }
-        }
-    }
-
-    (void)mvvm::compile(source, limits.schema);
 }
 
 /// @brief Stable XML type vocabulary is versioned independently of C++ variant layout.
 std::string_view type_name(mvvm::value_type type)
 {
-    switch (type)
-    {
-        case mvvm::value_type::boolean:
-            return "boolean";
-        case mvvm::value_type::integer:
-            return "integer";
-        case mvvm::value_type::number:
-            return "number";
-        case mvvm::value_type::text:
-            return "text";
-    }
-
-    throw std::invalid_argument("unknown MVVM scalar type");
+    // Called only for a verified scalar variant or a checked signature parameter.
+    static constexpr std::array<std::string_view, 4> names{"boolean", "integer", "number", "text"};
+    return names[static_cast<std::size_t>(type)];
 }
 
 /// @brief Unknown types are errors, never strings by fallback.
-mvvm::value_type parse_type(std::string_view name)
+mvvm::value_type xml_reader::parse_type(pugi::xml_node node)
 {
+    const auto name = required(node, "type");
     if (name == "boolean")
     {
         return mvvm::value_type::boolean;
@@ -121,15 +58,23 @@ mvvm::value_type parse_type(std::string_view name)
         return mvvm::value_type::text;
     }
 
-    throw std::invalid_argument("unknown MVVM XML type");
+    reject(node, "unknown MVVM XML type");
+    return {};
 }
 
 /// @brief Parsing consumes the whole attribute and never depends on the current locale.
-mvvm::value parse_value(mvvm::value_type type, std::string_view text)
+mvvm::value xml_reader::parse_value(pugi::xml_node node)
 {
+    const auto type = parse_type(node);
+    auto text = required(node, "value");
+    if (error)
+    {
+        return {};
+    }
+
     if (type == mvvm::value_type::text)
     {
-        return std::string{text};
+        return text;
     }
 
     if (type == mvvm::value_type::boolean)
@@ -144,7 +89,8 @@ mvvm::value parse_value(mvvm::value_type type, std::string_view text)
             return false;
         }
 
-        throw std::invalid_argument("invalid MVVM boolean");
+        reject(node, "invalid MVVM boolean");
+        return {};
     }
 
     if (type == mvvm::value_type::integer)
@@ -153,7 +99,8 @@ mvvm::value parse_value(mvvm::value_type type, std::string_view text)
         const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
         if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
         {
-            throw std::invalid_argument("invalid MVVM integer");
+            reject(node, "invalid MVVM integer");
+            return {};
         }
 
         return result;
@@ -165,23 +112,31 @@ mvvm::value parse_value(mvvm::value_type type, std::string_view text)
     if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
         !std::isfinite(result))
     {
-        throw std::invalid_argument("invalid MVVM number");
+        reject(node, "invalid MVVM number");
+        return {};
     }
 
     return result;
 }
 
 /// @brief max_digits10 preserves every finite authored double through an XML round trip.
-std::string value_text(const mvvm::value& data)
+bool write_scalar(pugi::xml_node node, const mvvm::value& data)
 {
+    const auto type = type_name(mvvm::type_of(data));
+    if (!node.append_attribute("type").set_value(type.data(), type.size()))
+    {
+        return false;
+    }
+
+    auto value = node.append_attribute("value");
     if (const auto* text = std::get_if<std::string>(&data))
     {
-        return *text;
+        return value.set_value(text->c_str());
     }
 
     if (const auto* boolean = std::get_if<bool>(&data))
     {
-        return *boolean ? "true" : "false";
+        return value.set_value(*boolean ? "true" : "false");
     }
 
     std::array<char, 128> buffer{};
@@ -192,16 +147,34 @@ std::string value_text(const mvvm::value& data)
     }
     else
     {
+        // The validated variant has exactly four alternatives, three handled above.
         result =
-            std::to_chars(buffer.data(), buffer.data() + buffer.size(), std::get<double>(data),
+            std::to_chars(buffer.data(), buffer.data() + buffer.size(), *std::get_if<double>(&data),
                           std::chars_format::general, std::numeric_limits<double>::max_digits10);
     }
 
-    if (result.ec != std::errc{})
+    return result.ec == std::errc{} &&
+           value.set_value(buffer.data(), static_cast<std::size_t>(result.ptr - buffer.data()));
+}
+
+/// @brief Both scalar and item layouts require the same named typed fields.
+bool write_fields(pugi::xml_node fields, const std::vector<mvvm::field_definition>& source)
+{
+    if (!fields)
     {
-        throw std::overflow_error("MVVM scalar formatting failed");
+        return false;
     }
 
-    return {buffer.data(), result.ptr};
+    for (const auto& field : source)
+    {
+        auto node = fields.append_child("Field");
+        if (!node.append_attribute("name").set_value(field.name.c_str()) ||
+            !write_scalar(node, field.initial))
+        {
+            return false;
+        }
+    }
+
+    return true;
 }
 } // namespace atlas::mvvm_content::detail

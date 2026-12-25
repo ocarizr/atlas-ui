@@ -171,6 +171,12 @@ int main(int argc, char** argv)
         job_options.scratch.upstream = memory.get();
         atlas::jobs::job_system jobs{job_options};
         atlas::window::window target{{"Readiness benchmark", 240, 180, false}};
+        if (!target.valid())
+        {
+            std::fprintf(stderr, "Cannot open readiness window (%u)\n", target.error().native_code);
+            return 1;
+        }
+
         const auto lease = target.share_presentation();
         measurements results;
         atlas::render_host::render_loop loop{
@@ -180,12 +186,15 @@ int main(int argc, char** argv)
                                                           atlas::diagnostics::services{{}, capture},
                                                           results);
             }};
+        bool failed = false;
         const auto pump = [&]
         {
-            target.poll_events();
-            target.wait_for_events(1);
+            if (!target.poll_events().error.ok() || !target.wait_for_events(1).ok())
+            {
+                failed = true;
+            }
         };
-        for (std::uint64_t frame = 1; frame <= 80 && !loop.finished();)
+        for (std::uint64_t frame = 1; frame <= 80 && !loop.finished() && !failed;)
         {
             if (loop.try_submit({frame, target.poll_events()}))
             {
@@ -196,6 +205,12 @@ int main(int argc, char** argv)
         }
 
         loop.stop_and_join(pump);
+        if (failed)
+        {
+            std::fprintf(stderr, "Readiness window message processing failed\n");
+            return 1;
+        }
+
         std::cout << "adapter=" << results.adapter
                   << "; workers=4; draws=64; samples=" << results.cpu.size()
                   << "; profiling=" << atlas::diagnostics::instrumentation_enabled

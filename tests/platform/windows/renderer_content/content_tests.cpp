@@ -241,7 +241,7 @@ TEST_F(native_content_test, captures_upload_and_pipeline_cache_operations)
         EXPECT_TRUE(upload.ready());
     }
     std::ostringstream trace;
-    capture->write_chrome_trace(trace);
+    EXPECT_TRUE(capture->write_chrome_trace(trace));
     for (const auto* name : {"content.texture.upload", "content.texture.retire",
                              "content.pipeline.get", "content.pipeline.clear"})
     {

@@ -16,7 +16,7 @@ It cannot establish failure containment in a future application adapter.
 | Dependency | Atlas boundary and failure behavior | Evidence and remaining work |
 | --- | --- | --- |
 | mimalloc or system allocator | [PMR adapter](../libs/memory/src/memory_resource.cpp) uses aligned allocation or the standard new/delete resource. Allocation failure must throw. Use a [bounded reservation](../libs/memory/include/atlas/memory/reservation.hpp) for recoverable capacity limits. | `memory` covers invalid sizes, alignment, zero bytes and live balances. `memory-integration` exercises rollback and reporting. ASan selects the system backend. A refused reservation does not simulate process-wide heap failure. |
-| spdlog and fmt | [Structured logging](../libs/diagnostics/src/logging.cpp) creates categories, formats and queues records. [Output](../libs/diagnostics/src/log_output.cpp) counts destination failures. Admission does not guarantee delivery. | `diagnostics` exercises throwing outputs, reentry, overflow, flush and shutdown. Preserve the original error separately. Use [emergency reporting](../libs/diagnostics/include/atlas/diagnostics/emergency.hpp) during exhaustion. Ordinary logging and trace export can allocate. |
+| Diagnostic output | [Structured logging](../libs/diagnostics/src/logging.cpp) creates categories, formats and queues records. [Output](../libs/diagnostics/src/log_output.cpp) counts destination failures. Admission does not guarantee delivery. | `diagnostics` exercises rejected writes, reentry, overflow, flush and shutdown. Preserve the original error separately. Use [emergency reporting](../libs/diagnostics/include/atlas/diagnostics/emergency.hpp) during exhaustion. Ordinary logging and trace export can allocate. |
 | yaml-cpp | Parsing, node access and conversion can throw. Keep the exception boundary around the entire operation, including conversion after parsing. | See [YAML entry points](#yaml-entry-points). Before removing unwinding, translate failures inside the adapter while it still owns the nodes. |
 | pugixml | XML load returns a parse status. Atlas schema validation, copying and index construction can still throw. | `asset-catalog` rejects malformed XML. `localization` preserves the published catalog on rejection. Only [read-only validation](localization.md#read-only-validation) accepts an existing definition without XML parsing. |
 | EnTT | The [UI tree](../libs/ui/src/tree_state.hpp) owns the registry. Atlas checks handles and lifetimes. Registry and component storage can grow. | `compatibility-dependencies` creates and queries an entity. `ui` rejects removed accessibility targets. Check capacity and rollback before making registry mutation nonthrowing. |
@@ -36,7 +36,7 @@ It cannot establish failure containment in a future application adapter.
 | [Project descriptor](../libs/application/src/project_descriptor.cpp) | Atlas requires exactly one document after `YAML::LoadAll`. The adapter checks mapping shape, scalar fields and authorized paths. It translates YAML errors to `std::invalid_argument`. | `project_descriptor_test.RejectsInvalidSchemaAndConflictingOwnership` includes broken syntax and multiple documents and verifies no content directory appeared. |
 | [Bundle settings](../libs/application/src/bundle_settings.cpp) | A bounded read precedes `LoadAll`. Scalar conversions and required field lookup occur inside the adapter. Invalid YAML and absent fields produce distinct application diagnostics. | `atlas_content_tools.cli` runs the packager with malformed syntax and a sequence in place of the scalar version. Neither may publish output. The repaired input must package successfully. |
 | [Package launch](../apps/common/package_launch.cpp) | The reader bounds input to 8 KiB and calls `LoadAll` and `as<T>()`. YAML exceptions can reach [the game entry point](../apps/common/renderer_host.cpp). It returns failure before mounting content. | The same CLI test runs a relocated game with invalid syntax and a non-scalar boolean, then launches the valid package. Configure game and tools together with Windows integration for this branch. |
-| [Diagnostics settings](../libs/diagnostics/src/settings.cpp) | The adapter translates YAML errors before creating any backends. | `invalid_settings_tests` rejects invalid keys, types and limits. |
+| [Diagnostics settings](../libs/diagnostics/src/settings.cpp) | The adapter checks libyaml results before creating any backends. | `invalid_settings_tests` rejects invalid keys, types and limits. |
 
 ## Reproduce and interpret the checks
 
@@ -61,7 +61,7 @@ and `/D_HAS_EXCEPTIONS=0` only in the isolated probes. Omit inherited
 and import definitions as the corresponding Atlas target.
 
 The pinned headers accepted representative calls for YAML conversion,
-spdlog and fmt formatting, EnTT entity lifetime, GoogleTest registration,
+structured logging, EnTT entity lifetime, GoogleTest registration,
 generated session parsing and gRPC headers, Lua protected calls, pugixml,
 RE2, mimalloc, Zstandard and the media headers. MSVC requires `/utf-8`
 for the installed fmt configuration. These checks compile without linking.

@@ -22,6 +22,21 @@ constexpr auto captured = [value = 1](job_context&, int& data)
 static_assert(job_function<decltype(stateless), int>);
 static_assert(!job_function<decltype(captured), int>);
 
+/// @brief Null roots reject before reserving scheduler capacity and retain the original reason.
+TEST_F(job_system_fixture, missing_function_never_publishes_a_task)
+{
+    void (*missing)(job_context&) = nullptr;
+    const auto rejected = system.dispatcher().run("invalid", missing);
+    const auto outcome = rejected.outcome();
+    ASSERT_NE(outcome.error_if(), nullptr);
+    EXPECT_EQ(outcome.error_if()->code, job_errc::invalid_callback);
+    const auto waited = rejected.wait_result();
+    ASSERT_NE(waited.error_if(), nullptr);
+    EXPECT_EQ(waited.error_if()->code, job_errc::invalid_callback);
+    EXPECT_EQ(waited.error_if()->origin, 0U);
+    EXPECT_EQ(system.statistics().submitted, 0U);
+}
+
 /// @brief Verify context only jobs do not require dummy payloads.
 TEST_F(job_system_fixture, context_only_jobs_do_not_require_dummy_payloads)
 {

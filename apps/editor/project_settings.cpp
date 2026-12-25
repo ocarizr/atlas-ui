@@ -156,15 +156,20 @@ void editor_view::impl::project_settings_command(std::string_view target)
 {
     if (target == "project-settings")
     {
-        auto data = projects.settings.load();
-        auto& state = project_settings.emplace();
-        state.data = std::move(data);
+        project_settings_state state;
+        state.data = projects.settings.load();
         const auto& value = state.data.values;
-        state.fields[0].begin(value.launch.name);
-        state.fields[1].begin(value.launch.version);
-        state.fields[2].begin(caption(value.destination));
-        state.fields[3].begin(caption(value.runtime));
-        state.fields[4].begin(caption(value.icon));
+        const std::array values{value.launch.name, value.launch.version, caption(value.destination),
+                                caption(value.runtime), caption(value.icon)};
+        for (std::size_t i = 0; i < values.size(); ++i)
+        {
+            if (!admit_field(state.fields[i].begin(values[i]), status))
+            {
+                return;
+            }
+        }
+
+        project_settings.emplace(std::move(state));
         restored_focus = control_action{command, "settings-name"};
         return;
     }
@@ -194,7 +199,10 @@ void editor_view::impl::project_settings_command(std::string_view target)
                                                        : browse_project_location(path_field(text));
             if (path)
             {
-                text.begin(caption(*path));
+                if (!admit_field(text.begin(caption(*path)), state.message))
+                {
+                    return;
+                }
             }
 
             restored_focus = control_action{command, field};

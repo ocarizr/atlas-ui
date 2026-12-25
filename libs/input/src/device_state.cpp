@@ -13,12 +13,12 @@ auto control_key(const control_record& value)
 } // namespace
 
 /// @brief The same bounded kernel validates scratch and updates admitted state.
-void input_system::impl::apply_to(const event& value, std::pmr::vector<control_record>& states,
-                                  std::pmr::vector<device_record>& instances)
+input_status input_system::impl::apply_to(const event& value, input_list<control_record>& states,
+                                          input_list<device_record>& instances)
 {
     if (value.kind == event_kind::text_input)
     {
-        return;
+        return input_status::ok;
     }
 
     const auto source_matches = [&](std::uint64_t source)
@@ -27,41 +27,41 @@ void input_system::impl::apply_to(const event& value, std::pmr::vector<control_r
     };
     if (value.kind == event_kind::focus_lost || value.kind == event_kind::source_reset)
     {
-        std::erase_if(states,
-                      [&](const auto& c)
-                      {
-                          return source_matches(c.source);
-                      });
-        std::erase_if(instances,
-                      [&](const auto& d)
-                      {
-                          return source_matches(d.source);
-                      });
-        return;
+        states.erase_if(
+            [&](const auto& c)
+            {
+                return source_matches(c.source);
+            });
+        instances.erase_if(
+            [&](const auto& d)
+            {
+                return source_matches(d.source);
+            });
+        return input_status::ok;
     }
 
     if (value.kind == event_kind::device_disconnected || value.kind == event_kind::pointer_cancel)
     {
-        std::erase_if(states,
-                      [&](const auto& c)
-                      {
-                          return c.source == value.source && c.device.id == value.device.id;
-                      });
+        states.erase_if(
+            [&](const auto& c)
+            {
+                return c.source == value.source && c.device.id == value.device.id;
+            });
         if (value.kind == event_kind::device_disconnected)
         {
-            std::erase_if(instances,
-                          [&](const auto& d)
-                          {
-                              return d.source == value.source && d.device.id == value.device.id;
-                          });
+            instances.erase_if(
+                [&](const auto& d)
+                {
+                    return d.source == value.source && d.device.id == value.device.id;
+                });
         }
 
-        return;
+        return input_status::ok;
     }
 
     if (value.kind == event_kind::pointer_leave)
     {
-        return;
+        return input_status::ok;
     }
 
     auto device =
@@ -72,14 +72,14 @@ void input_system::impl::apply_to(const event& value, std::pmr::vector<control_r
                      });
     if (device != instances.end() && device->device.kind != value.device.kind)
     {
-        throw std::invalid_argument("input device identity changed family without disconnection");
+        return input_status::invalid_event;
     }
 
     if (device == instances.end())
     {
         if (instances.size() == limits.max_devices)
         {
-            throw std::overflow_error("input device capacity exhausted");
+            return input_status::device_capacity;
         }
 
         instances.push_back({value.source, value.device});
@@ -87,7 +87,7 @@ void input_system::impl::apply_to(const event& value, std::pmr::vector<control_r
 
     if (value.kind == event_kind::device_connected || value.kind == event_kind::pointer_scroll)
     {
-        return;
+        return input_status::ok;
     }
 
     control_record sample{value.source, value.device, value.control, value.value, epoch};
@@ -100,7 +100,7 @@ void input_system::impl::apply_to(const event& value, std::pmr::vector<control_r
     {
         if (states.size() == limits.max_controls)
         {
-            throw std::overflow_error("input control capacity exhausted");
+            return input_status::control_capacity;
         }
 
         states.insert(it, sample);
@@ -113,20 +113,21 @@ void input_system::impl::apply_to(const event& value, std::pmr::vector<control_r
             it->neutral = epoch;
         }
     }
+
+    return input_status::ok;
 }
 
 /// @brief Invalid metadata/capacity never reaches a raw or semantic callback.
-void input_system::impl::preflight(std::span<const event> values)
+input_status input_system::impl::preflight(std::span<const event> values)
 {
-    scratch_controls = controls;
-    scratch_devices = devices;
+    scratch_controls.copy_from(controls);
+    scratch_devices.copy_from(devices);
     for (const auto& value : values)
     {
-        validate_value(value.value);
-        validate_value(value.position);
-        if (value.kind > event_kind::text_input || value.device.kind > device_kind::gamepad)
+        if (!valid_value(value.value) || !valid_value(value.position) ||
+            value.kind > event_kind::text_input || value.device.kind > device_kind::gamepad)
         {
-            throw std::invalid_argument("invalid input event category");
+            return input_status::invalid_event;
         }
 
         if (value.kind == event_kind::text_input &&
@@ -134,43 +135,49 @@ void input_system::impl::preflight(std::span<const event> values)
              (value.control >= 0x7f && value.control <= 0x9f) || value.control > 0x10ffff ||
              (value.control >= 0xd800 && value.control <= 0xdfff)))
         {
-            throw std::invalid_argument("text input needs a committed Unicode scalar");
+            return input_status::invalid_event;
         }
 
         const bool reset =
             value.kind == event_kind::focus_lost || value.kind == event_kind::source_reset;
         if (!reset && !value.device.id)
         {
-            throw std::invalid_argument("input event needs a device identity");
+            return input_status::invalid_event;
         }
 
         if ((value.kind == event_kind::control_changed ||
              value.kind == event_kind::pointer_motion) &&
             !value.control)
         {
-            throw std::invalid_argument("input sample needs a control identity");
+            return input_status::invalid_event;
         }
 
         if ((value.kind == event_kind::pointer_motion || value.kind == event_kind::pointer_cancel ||
              value.kind == event_kind::pointer_leave || value.kind == event_kind::pointer_scroll) &&
             value.device.kind != device_kind::pointer)
         {
-            throw std::invalid_argument("pointer event needs a pointer device");
+            return input_status::invalid_event;
         }
 
         if (value.kind == event_kind::pointer_motion && value.control != pointer_control::position)
         {
-            throw std::invalid_argument("pointer motion needs the position control");
+            return input_status::invalid_event;
         }
 
-        apply_to(value, scratch_controls, scratch_devices);
+        if (const auto error = apply_to(value, scratch_controls, scratch_devices);
+            error != input_status::ok)
+        {
+            return error;
+        }
     }
+
+    return input_status::ok;
 }
 
 /// @brief Neutral epochs advance with admitted event order, never repeat-key arrival timing.
-void input_system::impl::apply(const event& value)
+input_status input_system::impl::apply(const event& value)
 {
     ++epoch;
-    apply_to(value, controls, devices);
+    return apply_to(value, controls, devices);
 }
 } // namespace atlas::input
