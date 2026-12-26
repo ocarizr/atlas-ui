@@ -3,6 +3,7 @@
 import hashlib
 import io
 import zipfile
+from urllib.error import HTTPError
 
 import pytest
 
@@ -16,6 +17,78 @@ def archive(entries):
         for name, content in entries.items():
             stream.writestr(name, content)
     return output.getvalue()
+
+
+@pytest.fixture
+def download(monkeypatch):
+    """Exercise setup with scripted responses and no network access or real backoff."""
+    payload = archive({"bin/tool.exe": "verified"})
+    pin = {
+        "url": "https://example.invalid/tool.zip",
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "version": "fixture",
+    }
+    outcomes, delays = [], []
+
+    def open_request(request, timeout):
+        """Check every attempt targets the pinned artifact with the original timeout."""
+        assert request.full_url == pin["url"]
+        assert request.get_header("User-agent") == "Atlas-Lua-Setup"
+        assert timeout == 60
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, HTTPError):
+            raise outcome
+        return io.BytesIO(outcome)
+
+    monkeypatch.setattr("scripts.dev.setup_lua.urllib.request.urlopen", open_request)
+    monkeypatch.setattr("scripts.dev.setup_lua.sleep", delays.append)
+    return pin, payload, outcomes, delays
+
+
+def test_unavailable_download_recovers_and_reuses_verified_cache(tmp_path, download):
+    """A temporary upstream outage can recover without bypassing verified installation."""
+    pin, payload, outcomes, delays = download
+    busy = HTTPError(pin["url"], 503, "Backend.max_conn reached", {}, None)
+    outcomes.extend([busy, payload])
+    install(tmp_path, "tool", pin)
+    install(tmp_path, "tool", pin)
+    assert busy.closed
+    assert delays == [1]
+    base = tmp_path / ".tools/lua_dev"
+    assert (base / "tool.download").read_bytes() == payload
+    assert (base / "tool/bin/tool.exe").read_text() == "verified"
+
+
+@pytest.mark.parametrize(
+    "status, backoff", [(503, [1, 2, 4]), (404, [])], ids=["exhausted", "permanent"]
+)
+def test_http_failure_preserves_installation(tmp_path, download, status, backoff):
+    """Surface the final HTTP error without publishing a download or replacing a tool."""
+    pin, _, outcomes, delays = download
+    base = tmp_path / ".tools/lua_dev"
+    existing = base / "tool/bin/tool.exe"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"previous")
+    outcomes.extend(
+        HTTPError(pin["url"], status, "unavailable", {}, None) for _ in range(len(backoff) + 1)
+    )
+    final = outcomes[-1]
+    with pytest.raises(HTTPError, match=str(status)) as caught:
+        install(tmp_path, "tool", pin)
+    assert caught.value is final
+    assert delays == backoff
+    assert existing.read_bytes() == b"previous"
+    assert not (base / "tool.download").exists()
+
+
+def test_retry_rejects_mismatched_download_without_caching(tmp_path, download):
+    """Recovery still authenticates the downloaded bytes before staging or caching."""
+    pin, _, outcomes, delays = download
+    outcomes.extend([HTTPError(pin["url"], 503, "busy", {}, None), b"changed"])
+    with pytest.raises(ValueError, match="Lua tool SHA-256 mismatch"):
+        install(tmp_path, "tool", pin)
+    assert delays == [1]
+    assert not any((tmp_path / ".tools/lua_dev").iterdir())
 
 
 @pytest.mark.parametrize(

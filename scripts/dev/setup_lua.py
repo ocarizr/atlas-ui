@@ -8,6 +8,8 @@ import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
+from time import sleep
+from urllib.error import HTTPError
 
 from scripts.ci.config import read_yaml
 
@@ -62,6 +64,20 @@ def adapt_debug_adapter(data):
     return output.getvalue()
 
 
+def open_download(request):
+    """Retry only HTTP 503 responses before handing the open stream to the caller."""
+    for delay in (1, 2, 4):
+        try:
+            return urllib.request.urlopen(request, timeout=60)
+        except HTTPError as error:
+            if error.code != 503:
+                raise
+            error.close()
+            print(f"Lua tool HTTP 503, retrying in {delay}s", flush=True)
+            sleep(delay)
+    return urllib.request.urlopen(request, timeout=60)
+
+
 def install(root, name, specification):
     """Cache verified archives and replace a tool only after successful staging."""
     base = root / ".tools/lua_dev"
@@ -74,7 +90,7 @@ def install(root, name, specification):
         request = urllib.request.Request(
             specification["url"], headers={"User-Agent": "Atlas-Lua-Setup"}
         )
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with open_download(request) as response:
             data = response.read(64 * 1024 * 1024 + 1)
         verify(data, specification["sha256"])
         cache.write_bytes(data)

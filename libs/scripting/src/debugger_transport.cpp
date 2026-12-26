@@ -65,7 +65,9 @@ int lua_vm::set_debug_hook()
 int lua_vm::require_debug_module()
 {
     auto& debug = *debugger;
-    const std::string_view name{luaL_checkstring(state, 1)};
+    std::size_t length = 0;
+    const auto* bytes = luaL_checklstring(state, 1, &length);
+    const std::string_view name{bytes, length};
     if (name == "socket.core")
     {
         lua_newtable(state);
@@ -81,7 +83,8 @@ int lua_vm::require_debug_module()
     }
 
     lua_rawgeti(state, LUA_REGISTRYINDEX, debug.environment);
-    lua_getfield(state, -1, name.data());
+    lua_pushvalue(state, 1);
+    lua_gettable(state, -2);
     return 1;
 }
 

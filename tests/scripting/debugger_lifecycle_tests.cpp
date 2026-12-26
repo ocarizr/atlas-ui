@@ -33,6 +33,23 @@ TEST(lua_debugger_lifecycle, FailedAttachRestoresApplication)
     EXPECT_TRUE(behavior.try_call("tick").has_value());
 }
 
+/// @brief Module authorization compares the entire Lua string, including embedded zeros.
+TEST(lua_debugger_lifecycle, RequiresExactPrivateModuleNames)
+{
+    auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
+    session behavior{model};
+    ASSERT_TRUE(behavior.load("return {tick=function() end}"));
+    auto peer = std::make_shared<debug_peer>();
+    const auto attached = behavior.attach_debugger({R"(
+        assert(require("math") == math)
+        assert(not pcall(require, "math\0extra"))
+        assert(not pcall(require, "socket.core\0extra"))
+        return {start=function() end}
+    )",
+                                                    peer});
+    EXPECT_TRUE(attached.has_value());
+}
+
 /// @brief A rejected socket write cannot masquerade as a successful agent startup.
 TEST(lua_debugger_lifecycle, RejectedWriteRollsBackTransport)
 {
