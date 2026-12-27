@@ -16,7 +16,8 @@ native windows and generic graphics resources/passes. Optional worker recording
 uses the application's existing pool. A bounded render host separates window
 messages from graphics coordination.
 
-The game host displays generic clipped panels and textured rows. The
+The game host loads [projects](docs/projects.md) and packaged UI, with a
+built-in rendering demo when no startup asset is selected. The
 [Atlas Editor](docs/editor.md) provides hierarchy selection, an inspector,
 undo/redo, XML persistence and an isolated in-process preview. The independent
 UI library owns an EnTT-backed element tree with transactional requested properties,
@@ -46,9 +47,9 @@ requests and a platform-selected Windows UI Automation adapter.
 cardinal plurals and direction-aware text refresh.
 Owner-thread Lua behavior adds protected typed model commands, lifecycle/input adapters
 and bounded native job/result mailboxes. Scripts and workers share values without sharing a VM.
-Asset cooking/bundles and media playback are not implemented. Codec/ECS/IPC
-dependencies and bootstrap contracts are available; content-tool entry points are
-placeholders. Gameplay belongs outside this reusable-technology repository.
+The [content tools](docs/assets.md#packaging-boundary) support full and incremental
+cooking and relocatable bundles. Media playback and out-of-process preview
+remain future work. Gameplay belongs outside this reusable-technology repository.
 
 | Area | Integration |
 | --- | --- |

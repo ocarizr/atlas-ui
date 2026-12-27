@@ -9,7 +9,7 @@ Common `layout_style` sizing, `panel_layout` container policy, `canvas_slot`
 parent-child placement and `visual_style` transform-origin metadata are distinct
 contracts. `horizontal_layout` and `vertical_layout` own fixed spacing; other
 panels do not carry unused gap settings. There is no universal string property bag
-or per-widget virtual allocation. Grid is not implemented. Dynamic distribution
+or per-widget virtual allocation. [Grid](ui_grid.md) has its own placement rules. Dynamic distribution
 and explicit order are available for [stack relationships](ui_stacks.md), not canvas slots.
 Directional [sibling boundaries](ui_boundaries.md) can replace individual placement
 axes under an intrinsic canvas, with validated acyclic dependencies.

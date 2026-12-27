@@ -110,12 +110,12 @@ cached description, not per frame. Failed compilation creates no cache entry.
 Capacity is explicit (default 32), and exhaustion fails instead of silently evicting
 handles retained by callers. Cached handles are borrowed: callers must not release
 them independently through `pass_renderer`. `clear()` invalidates handles and retires native state
-after its last use. The cache is process/device-local; persistent bytecode formats,
-offline compilation and bundle packaging are not implemented.
+after its last use. The cache is process/device-local. [Asset packages](assets.md#packaging-boundary)
+can carry shader source. They do not persist this device cache or its compiled bytecode.
 
 ## Demonstration and diagnostics
 
-Game and editor share a generic UI demonstration that consumes a resident streamed image. A tiny original BMP and
+The built-in UI demonstration consumes a resident streamed image. A tiny original BMP and
 HLSL source are mapped in `assets/manifest.xml`, staged beside each executable in
 `content/` and included in application packaging. CMake derives exact request sizes
 from those source files. The scene renders its background while content is pending;

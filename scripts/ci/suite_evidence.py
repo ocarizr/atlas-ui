@@ -6,12 +6,24 @@ import xml.etree.ElementTree as ET
 def required_cases(labels, preset):
     """These integration contracts must actually execute within their selected suites."""
     cases = {
-        "tools": {"atlas_content_tools.cli"},
+        "tools": {"atlas_content_tools.cli", "atlas_content_tools.runtime"},
+        "ipc": {"protocol_tests.reads_version_one_session_bytes"},
+        "editor-flow": {"preview_runtime_test.RetiredFocusExitDoesNotNavigateTheReloadedScreen"},
+        "ui-content": {"flow_runtime_test.FailedCancelledAndStaleLoadsLeaveCurrentScreen"},
         "compatibility-lua": {"lua_fixture_smoke"},
         "scripting": {"lua_behavior_suites", "lua_debug_host_version"},
     }
     if preset != "windows-portable":
-        cases["editor"] = {"editor_tools.DropsBothPanelsCommandsWhenTheProjectHandlerFails"}
+        cases["editor"] = {
+            "editor_tools.DropsBothPanelsCommandsWhenTheProjectHandlerFails",
+            "editor_tools.DeniedProjectCommandCannotReplayAfterReload",
+            "recovery_test.LockedWidgetRecoversModelAndReopensCleanly",
+            "flow_editor_preview.AppliesGraphThroughSharedStreamerAndKeepsUiAuthoringIndependent",
+        }
+        cases["game"] = {
+            "game_input_presentation.KeyboardActivationMatchesScaledPixelsAndSemantics",
+            "game_input_presentation.CloseDrainsAcceptedFramesDuringResizeAndRestore",
+        }
         cases["scripting"].update(
             {
                 "lua_debug_host_protocol",

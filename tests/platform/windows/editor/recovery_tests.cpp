@@ -1,7 +1,10 @@
 /** @file @brief Native editor checkpoint persistence and multi-document UI controls. */
 #include "../../../streaming/temporary_assets.hpp"
+#include "asset_files.hpp"
 #include "document_file.hpp"
 #include "editor_view.hpp"
+#include <Windows.h>
+#include <atlas/mvvm_content/document.hpp>
 #include <gtest/gtest.h>
 
 namespace atlas::editor::tests
@@ -64,6 +67,79 @@ TEST_F(recovery_test, CheckpointsAndRestoresThroughNativeStorage)
 
     EXPECT_EQ(ui_content::write_xml(*published),
               ui_content::write_xml(reopened.active().document()));
+}
+
+/// @brief A blocked native replace preserves both the prior source and a bound, recoverable draft.
+TEST_F(recovery_test, LockedWidgetRecoversModelAndReopensCleanly)
+{
+    const auto root = files.path().parent_path();
+    const auto path = root / "widget.xml";
+    ASSERT_TRUE(save_document(path, new_document(), {}));
+    const auto original = read_editor_source(path, jobs, {});
+    ASSERT_FALSE(original.empty());
+    std::string draft;
+    std::uint64_t first_owner{};
+    {
+        auto repository = open_asset_repository(root, jobs, {});
+        ASSERT_NE(repository, nullptr);
+        const auto xml = mvvm_content::try_write_xml({"hud", {{"shown", false}}});
+        ASSERT_NE(xml.value_if(), nullptr);
+        const auto model = save_view_model_asset(*repository, "hud.xml", *xml.value_if(), {});
+        if (!model)
+        {
+            FAIL() << "Could not publish the ViewModel";
+        }
+
+        auto mount = mount_editor_assets(*repository, root, jobs, {});
+        ASSERT_NE(mount, nullptr);
+        document_workspace workspace{{*mount}, make_document_storage(jobs, {})};
+        ASSERT_NE(workspace.open(path), 0U);
+        auto& widget = workspace.active();
+        first_owner = widget.identity();
+        ASSERT_TRUE(widget.attach_model({"hud", *model}, mount));
+        ASSERT_TRUE(widget.select("element_0"));
+        ASSERT_TRUE(widget.set_property_binding(ui::property::visible, "hud", "shown"));
+        draft = ui_content::write_xml(widget.document());
+        ASSERT_NE(draft, original);
+        const auto revision = widget.revision_id();
+        const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(handle, INVALID_HANDLE_VALUE);
+        const auto release = [](void* value)
+        {
+            (void)CloseHandle(value);
+        };
+        const std::unique_ptr<void, decltype(release)> lock{handle, release};
+        EXPECT_FALSE(workspace.save());
+        EXPECT_EQ(read_editor_source(path, jobs, {}), original);
+        EXPECT_EQ(widget.revision_id(), revision);
+        EXPECT_TRUE(widget.dirty());
+        EXPECT_TRUE(widget.can_undo());
+        EXPECT_EQ(widget.selected(), "element_0");
+        ASSERT_TRUE(workspace.checkpoint_all());
+    }
+
+    auto repository = open_asset_repository(root, jobs, {});
+    ASSERT_NE(repository, nullptr);
+    auto mount = mount_editor_assets(*repository, root, jobs, {});
+    ASSERT_NE(mount, nullptr);
+    document_workspace restored{{*mount}, make_document_storage(jobs, {})};
+    ASSERT_NE(restored.open_recovery(path), 0U);
+    auto& widget = restored.active();
+    EXPECT_NE(widget.identity(), first_owner);
+    EXPECT_EQ(read_editor_source(path, jobs, {}), original);
+    EXPECT_TRUE(widget.dirty());
+    EXPECT_EQ(ui_content::write_xml(widget.document()), draft);
+    ASSERT_TRUE(restored.save());
+    EXPECT_FALSE(document_exists(recovery_path(path)));
+    ASSERT_TRUE(restored.reopen());
+    EXPECT_EQ(ui_content::write_xml(widget.document()), draft);
+    EXPECT_FALSE(widget.dirty());
+    EXPECT_FALSE(widget.can_undo());
+    EXPECT_FALSE(widget.can_redo());
+    EXPECT_EQ(widget.selected(), widget.document().elements.front().id);
+    EXPECT_TRUE(widget.document().elements.back().requested.visible);
+    EXPECT_FALSE(widget.preview().requested(widget.preview_element("element_0")).visible);
 }
 
 /// @brief Native aliases select one owner; UI switching and closing retain independent state.

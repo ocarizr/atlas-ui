@@ -20,12 +20,17 @@ requirements.
 | `mvvm_content` | Memory-only XML authoring and equivalent native factory generation |
 | `ui_mvvm` | Compiled property/event bindings between UI and independent models |
 | `jobs` | Persistent workers, dispatch/dependencies, joins, ranges, cancellation and callbacks |
-| `memory` | Shared PMR resource policy and mimalloc/system adapters |
+| `memory` | Checked allocation, capacity reservations and runtime PMR accounting |
+| `result` | Typed values and errors at fallible C++ boundaries |
+| `input` | Device state, frame snapshots, action maps and bindings |
+| `localization` | Language contexts, string tables, plurals and direction |
 | `accessibility` | Independent semantic snapshots and bounded asynchronous assistive requests |
 | `accessibility_host` | Platform-selected native accessibility window endpoint |
 | `diagnostics` | Logging, metric snapshots and bounded trace collection/export |
 | `jobs_diagnostics` | Optional scheduler observer forwarding logs and profiling |
-| `streaming` | Catalog, exact-range reads, retained-byte/request budgets and storage adapters |
+| `asset_catalog` | Typed asset identities and validated catalog snapshots |
+| `asset_bundles` / `asset_crypto` | Offline bundle planning, storage transforms and checked cipher operations |
+| `streaming` | Loose and bundle mounts, exact-range reads, retained-byte/request budgets and storage adapters |
 | `window` | Native window lifecycle, messages and synchronized presentation leases |
 | `renderer` | Platform-neutral device, resources, passes, fences and presentation |
 | `renderer_jobs` | Joined recording through an injected dispatcher |
@@ -33,15 +38,31 @@ requirements.
 | `render_host` | Bounded immutable main/render frame handoff and lifecycle coordination |
 | `ui_images` | Nonblocking image acquisition, immutable decoded leases and bounded GPU residency |
 | `ui_renderer` | Ordered paint packets, clipping and adjacent graphics batching |
+| `ui_text` | Text measurement, shaping and glyph atlases |
 | `ui` | Element state/snapshots, immutable commands, joined phases and constrained measure/arrange |
+| `ui_content` | XML documents, prepared views, instance construction and screen transitions |
+| `editor_flow` | Flow graph authoring, validation, persistence and preview |
 | `ipc` / `protocol` | Session bootstrap and generated gRPC/Protobuf contracts |
 | `application` | Common executable bootstrap and service composition |
 
-`atlas_game` and `atlas_editor` currently share a generic rendering demonstration.
-The editor has no authoring state or preview session implementation. Existing IPC
-bootstrap linkage does not mean that isolated preview/frame transport exists.
-The [offline content tools](assets.md#packaging-boundary) prepare project
-assets and assemble relocatable plain bundles.
+## Authoring, preview and playback
+
+The [editor](editor.md) owns the document being edited, selection, undo history
+and recovery files. It can open individual XML documents or an
+[external project](projects.md). Workspace panels use the shared UI libraries.
+Installed and project Lua tools request editor commands through the host.
+
+Preview runs **in the editor process**. Applying a snapshot builds a candidate
+runtime instance. Failed replacement leaves the previous preview usable.
+The [Flow workspace](editor_flow.md) applies the same separation between graph
+edits and live navigation. A retired screen cannot direct its successor.
+Generated session messages and the gRPC stub provide a wire contract.
+Launching a separate preview process, transporting frames and recovering that
+process remain future work.
+
+`atlas_game` can resolve a project or a packaged startup document. Its built-in
+demo remains available without an authored startup asset. The player owns its
+own runtime state and uses the same layout, paint and rendering libraries.
 
 ## Native boundary
 
@@ -63,16 +84,20 @@ handoff. Graphics completion uses GPU fences, distinct from CPU job completion.
 The live UI tree and its single bound command producer are owner-affine. EnTT stores
 private node components; immutable batches carry session identities across publication
 boundaries. The [layout engine](ui_layout.md) publishes immutable geometry after joined
-measure/arrange work. Ordered painting and streamed images consume immutable values;
-interactive widgets are not implemented. Library-owned
-state cannot be mutated concurrently merely because an ECS library is available.
+measure/arrange work. [Input routing](ui_input.md) uses that geometry for hit
+testing, focus and capture. Widget handlers record commands for the owner
+to apply. Ordered paint and streamed images reach the renderer as immutable
+values with explicit lifetimes.
 
 ## Data and allocation
 
 XML is the serialized-content policy, YAML is configuration, and Protobuf is IPC.
-Tool-owned JSON/YAML formats follow their tools. The asset inventory has an actual
-XML validator; ViewModel XML/factories are implemented in `mvvm_content`; UI document schemas and cooked bundle layouts are not implemented.
-Runtime consumers request logical asset IDs and byte ranges through streaming.
+Tool-owned JSON/YAML formats follow their tools. `ui_content` reads widget
+documents and `mvvm_content` reads model definitions or generates factories.
+The [offline content tools](assets.md#packaging-boundary) prepare assets,
+reuse eligible products during incremental cooking and write a relocatable
+manifest and its members. The streamer resolves typed IDs and byte ranges
+against the selected mount before consumers see the payload.
 
 Composition roots inject a retained PMR resource into allocating consumers.
 CPU PMR, GPU D3D12MA allocation and third-party/driver heaps are separate domains.

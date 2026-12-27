@@ -116,7 +116,7 @@ Independent work belongs to later joined job phases, outside Lua/UI dispatch.
 The UI library consumes semantic action values and raw pointer/key replay packets.
 It owns focus, capture, hit testing, lifecycle and hierarchy propagation; these
 policies are not part of physical input. Semantic actions route to current focus
-with their original action ID/value/phase. The shared game/editor demonstration
+with their original action ID/value/phase. The built-in UI demo
 maps Enter/Space to confirm and Escape to cancel using the same composition.
 The shared application bridge bounds each recording to 4096 UI packets.
 Physical-only collection discards the incomplete batch on overflow and reports
@@ -132,8 +132,8 @@ passed a PMR resource should provide an exclusive writable byte span of at least
 preflight scratch and replacement bindings. It is zero for invalid limits. The
 reservation must remain alive and stationary through mapper destruction.
 
-The game/editor demo allocates that span in a PMR vector in its composition root,
-where normal PMR allocation failures are handled. The mapper never grows the
+The composition root allocates that span in a PMR vector before mapping.
+The mapper never grows the
 reservation. It separately acquires a small implementation object using nonthrowing
 allocation. A failed rebind preserves the current map. Application listeners,
 processor ownership and optional diagnostic output have separate storage costs.

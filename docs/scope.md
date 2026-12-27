@@ -32,8 +32,8 @@ delivery boundary.
   origin-affine completion callbacks.
 - Bounded exact-range reads from memory and loose assets. Windows storage uses
   IOCP and operation-specific cancellation; completions run as ready CPU jobs.
-- Explicit shared PMR allocation through the memory library, with mimalloc and
-  system backends. This does not replace every allocation in the process.
+- [Checked allocation](../libs/memory/README.md) through the selected backend
+  and accounting for runtime PMR containers using the standard runtime resource.
 - Injected logging, numeric metrics and bounded Chrome trace capture.
 - Native windows, generic graphics passes/resources, optional parallel recording,
   streamed image/shader preparation and bounded main/render handoff.
@@ -45,15 +45,12 @@ delivery boundary.
 - Owner-thread input routing, clip-aware border hit testing, pointer capture,
   focus/reveal requests and ordered start/enable/input/tick/late/end lifecycle.
 
-The game and editor executables display the same generic clipped UI panels and
-textured rows using the shared tree, layout, paint and renderer adapter. They do
-not provide an editor interface or media playback. Independent Lua behavior is
-available through opt-in libraries, without replacing the native demo. Independent scalar
-ViewModels, XML round trips, native factories and UI property/action adapters are
-available; see [MVVM](mvvm.md). The cooking and packaging tool entry points are
-placeholders; executable CPack packaging is separate from asset cooking/bundles.
-EnTT, XML, YAML and codec dependencies are integrated, but linking a dependency
-does not establish an implemented domain system.
+The [editor](editor.md) supports widget and ViewModel authoring, XML
+persistence, recovery, a [Flow workspace](editor_flow.md) and in-process
+preview. Applications can bind [ViewModels](mvvm.md) to UI and run protected
+[Lua behavior](scripting.md). The player accepts loose projects and packaged
+startup content. Asset cooking and bundling are separate from CPack distribution
+of the executables. Media playback and an isolated preview process remain open.
 
 ## Boundaries
 
@@ -66,9 +63,9 @@ advertised by the current Windows validation.
 
 The [asset catalog](assets.md) provides persistent typed IDs and validated
 snapshots for loose and prepared mounts. Temporary image and GPU handles have
-separate lifetimes. The [bundle design](asset_bundles.md) preserves these IDs
-in a packaged manifest. Bundle writing, mounting and storage transforms remain
-unimplemented.
+separate lifetimes. [Bundle manifests](asset_bundle_wire.md) preserve those
+IDs. The storage path supports [compression](asset_bundle_compression.md)
+and [encryption](asset_bundle_encryption.md) with explicit profile selection.
 
 Outstanding delivery scope and acceptance criteria live in
 [repository milestones](https://github.com/ocarizr/atlas-ui/milestones).

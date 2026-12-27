@@ -1,0 +1,27 @@
+# Keep concurrent CLI scenarios isolated even when CTest shares the build directory.
+string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef run_id)
+set(work "${CMAKE_CURRENT_BINARY_DIR}/content_tools_${run_id}")
+set(project "${work}/project")
+set(space "018d0b95cf2673c6a0d7dd8ce5d29b23")
+set(view "${space}:0000000000000001")
+set(model "${space}:0000000000000002")
+
+function(fail_scenario detail)
+    file(REMOVE_RECURSE "${work}")
+    message(FATAL_ERROR "${detail}")
+endfunction()
+
+function(run expected)
+    execute_process(COMMAND ${ARGN} RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    if(NOT "${status}" STREQUAL "${expected}")
+        fail_scenario("Expected status ${expected}, got ${status}\n${ARGN}\n${output}\n${error}")
+    endif()
+    set(command_output "${output}" PARENT_SCOPE)
+    set(command_error "${error}" PARENT_SCOPE)
+endfunction()
+
+function(require_absent path)
+    if(EXISTS "${path}")
+        fail_scenario("Unexpected published path ${path}")
+    endif()
+endfunction()

@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -314,6 +315,13 @@ def test_coverage_isolation(scripted_build, monkeypatch, behavior):
         """Capture the profile destination during each invocation."""
         if command[0] == "ctest":
             runs[command[-1]] = kwargs["env"]["LLVM_PROFILE_FILE"]
+            if command[-1] == "^(ipc)$":
+                report = Path(command[command.index("--output-junit") + 1])
+                report.write_text(
+                    '<testsuite><testcase name="protocol_tests.reads_version_one_session_bytes"/>'
+                    "</testsuite>",
+                    encoding="utf-8",
+                )
 
     monkeypatch.setattr(build_component.subprocess, "run", run)
     monkeypatch.setattr(
