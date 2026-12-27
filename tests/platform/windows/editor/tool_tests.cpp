@@ -115,7 +115,11 @@ void project_catalog(const std::filesystem::path& root, jobs::job_system& jobs,
         }
         else
         {
-            std::filesystem::copy_file(original, root / row.source.path);
+            std::error_code error;
+            ASSERT_TRUE(std::filesystem::copy_file(
+                original, root / row.source.path, std::filesystem::copy_options::overwrite_existing,
+                error))
+                << error.message();
         }
     }
 
@@ -205,6 +209,64 @@ TEST(editor_tools, DropsBothPanelsCommandsWhenTheProjectHandlerFails)
     (void)view.snapshot(state, save);
     EXPECT_TRUE(document_exists(files.path()));
     EXPECT_EQ(session.document().elements.front().requested.width, width);
+}
+
+/// @brief Reload a corrected project script after it attempted to invoke a shell-only command.
+TEST(editor_tools, DeniedProjectCommandCannotReplayAfterReload)
+{
+    streaming::tests::temporary_assets files;
+    const auto project = files.path().parent_path() / "editor_tools";
+    jobs::job_system jobs{2};
+    ui::layout_engine layout{jobs.dispatcher()};
+    ui::paint_engine paint{jobs.dispatcher()};
+    const tool_roots origins{installed_tools_root(), project};
+    const auto widen = click({20, 20});
+    project_catalog(project, jobs, R"lua(
+        local execute = model.action("execute")
+        return {
+            start = function() model.subscribe(execute, "run_command") end,
+            run_command = function(command)
+                native.call("editor.command", command)
+                native.call("editor.command", "save")
+            end,
+        }
+    )lua");
+    {
+        const tool_registry registry{origins, jobs, {}};
+        ASSERT_EQ(registry.tools().size(), 2U);
+        tool_panel rejected{registry.tools().back(), false, {}};
+        ASSERT_TRUE(rejected.valid());
+        (void)rejected.paint({0, 0, 960, 540}, layout, paint);
+        const auto denied = rejected.dispatch(widen, 1);
+        EXPECT_EQ(denied.status, input::input_status::invalid_action);
+        EXPECT_TRUE(denied.commands.empty());
+        EXPECT_TRUE(rejected.dispatch({}, 1).commands.empty());
+    }
+
+    project_catalog(project, jobs);
+    const tool_registry reloaded{origins, jobs, {}};
+    ASSERT_EQ(reloaded.tools().size(), 2U);
+    tool_panel panel{reloaded.tools().back(), false, {}};
+    ASSERT_TRUE(panel.valid());
+    (void)panel.paint({0, 0, 960, 540}, layout, paint);
+    EXPECT_TRUE(panel.dispatch({}, 1).commands.empty());
+    const auto pointer = panel.dispatch(widen, 1);
+    ASSERT_EQ(pointer.commands.size(), 1U);
+    EXPECT_EQ(pointer.commands.front().kind, control_kind::wider);
+    const auto key = [&](input::key code)
+    {
+        const auto value = static_cast<unsigned>(code);
+        const std::array keyboard{
+            input::event{
+                .device = {1, input::device_kind::keyboard}, .control = value, .value = {1, 0}},
+            input::event{.device = {1, input::device_kind::keyboard}, .control = value}};
+        return panel.dispatch(keyboard, 1);
+    };
+    EXPECT_TRUE(key(input::key::tab).commands.empty());
+    const auto activation = key(input::key::enter);
+    ASSERT_EQ(activation.commands.size(), 1U);
+    EXPECT_EQ(activation.commands.front().kind, control_kind::wider);
+    EXPECT_TRUE(panel.dispatch({}, 1).commands.empty());
 }
 
 /// @brief Exercise fallback for failures in registration and in the registered XML.

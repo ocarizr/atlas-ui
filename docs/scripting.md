@@ -124,8 +124,9 @@ tree. Bind ViewModel fields through `atlas::ui_mvvm` to publish UI changes.
 The owner chooses the schedule: dispatch lightweight events, flush model demands,
 publish UI bindings, seal/apply UI commands, then run joined layout/paint/native
 work before the next serial phase. No callback implicitly advances this schedule.
-The shared game/editor demonstration currently retains its native behavior;
-applications opt into these libraries rather than creating a hidden global VM.
+The built-in demonstration uses native behavior. Authored views can attach Lua
+behavior to a model. The [editor](editor.md) also hosts Lua tool panels and
+mediates their requests through editor commands. Each host owns its VM lifetime.
 
 ## Asynchronous native work
 

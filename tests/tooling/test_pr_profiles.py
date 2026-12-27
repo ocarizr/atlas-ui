@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -170,10 +171,21 @@ def commands(monkeypatch, tmp_path):
         calls.append(command)
         return 0
 
+    def run(command, **_):
+        """Emit the runtime result before the release benchmark phase."""
+        calls.append(command)
+        if command[0] == "ctest" and command[-1] == r"^(ui\-content)$":
+            report = Path(command[command.index("--output-junit") + 1])
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text(
+                '<testsuite><testcase name="flow_runtime_test.'
+                'FailedCancelledAndStaleLoadsLeaveCurrentScreen"/>'
+                "</testsuite>",
+                encoding="utf-8",
+            )
+
     monkeypatch.setattr(build_component, "stream", launch)
-    monkeypatch.setattr(
-        build_component.subprocess, "run", lambda command, **_: calls.append(command)
-    )
+    monkeypatch.setattr(build_component.subprocess, "run", run)
     return calls
 
 

@@ -47,7 +47,12 @@ ctest --preset windows-debug
 
 Builds live under `build/<preset>`. Local overrides use untracked `CMakeUserPresets.json`. Owned targets call `atlas_configure_target(name)` and tests use `atlas_configure_test(name)`; each library also declares public requirements and dependencies. Do not impose project warnings on third parties.
 
-Owned test targets have component CTest labels. CTest fails if a selected component has no tests. Game/editor display generic clipped UI panels and textured rows; no authoring editor service is implemented. When the MSVC toolset or SDK changes, use a new build directory or reconfigure with `cmake --fresh --preset windows-msvc` in the initialized session. The first dependency build downloads/builds Debug and Release packages. Later profiles reuse compatible archives from the binary cache.
+Owned tests have component CTest labels. CI checks both discovery and
+[required journey results](testing.md#application-journeys). When the toolset
+or SDK changes, use a new build directory or run
+`cmake --fresh --preset windows-msvc` in the initialized session.
+The first dependency build downloads and builds Debug and Release packages.
+Later profiles reuse compatible archives from the binary cache.
 
 Atlas Windows presets and the CI dependency producer use an overlay for
 `x64-windows` that selects the same MSVC and SDK versions as the initializer.
@@ -57,6 +62,29 @@ metadata from the dependency install. To reuse a local prefix offline, point
 `VCPKG_INSTALLED_DIR` at an Atlas manifest installation already produced with
 that toolchain. An older or unversioned prefix must go through manifest
 installation before offline reuse.
+
+## Run the editor and player
+
+After a full Debug build, open a document in the [editor](editor.md)
+or load an [external project](projects.md). Replace the example paths
+with your own files.
+
+```powershell
+./build/windows-msvc/Debug/atlas_editor.exe --document ./view.xml
+./build/windows-msvc/Debug/atlas_editor.exe --project ./atlas.project.yaml
+```
+
+The editor owns recovery, history and selection. Applying a preview
+creates separate runtime state in the same process. The generated IPC
+contract alone does not launch a preview process.
+
+To exercise the generic player, use the startup UI ID selected when
+[cooking the package](assets.md#packaging-boundary). Keep the manifest
+and its members together.
+
+```powershell
+./build/windows-msvc/Debug/atlas_game.exe --bundle ./package_v1/manifest.atlas --startup-ui 018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001
+```
 
 ## Style and analysis
 

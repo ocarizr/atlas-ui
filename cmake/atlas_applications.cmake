@@ -237,12 +237,14 @@ if(BUILD_TESTING AND tools IN_LIST atlas_requested_components)
     if(TARGET atlas_game AND ATLAS_BUILD_WINDOWS_INTEGRATION)
         set(atlas_tools_game_test "-Dgame=$<TARGET_FILE:atlas_game>")
     endif()
-    add_test(NAME atlas_content_tools.cli COMMAND ${CMAKE_COMMAND}
-        "-Dcook=$<TARGET_FILE:atlas_cook>" "-Dpackage=$<TARGET_FILE:atlas_package>"
-        "-Dverify=$<TARGET_FILE:atlas_content_tools_verify>"
-        ${atlas_tools_game_test}
-        -P "${PROJECT_SOURCE_DIR}/tests/content_tools/cli.cmake")
-    set_tests_properties(atlas_content_tools.cli PROPERTIES LABELS tools TIMEOUT 30)
+    foreach(scenario IN ITEMS cli runtime)
+        add_test(NAME atlas_content_tools.${scenario} COMMAND ${CMAKE_COMMAND}
+            "-Dcook=$<TARGET_FILE:atlas_cook>" "-Dpackage=$<TARGET_FILE:atlas_package>"
+            "-Dverify=$<TARGET_FILE:atlas_content_tools_verify>"
+            ${atlas_tools_game_test}
+            -P "${PROJECT_SOURCE_DIR}/tests/content_tools/${scenario}.cmake")
+        set_tests_properties(atlas_content_tools.${scenario} PROPERTIES LABELS tools TIMEOUT 30)
+    endforeach()
 endif()
 if(BUILD_TESTING AND game IN_LIST atlas_requested_components)
     add_executable(atlas_game_tests tests/game/frame_tests.cpp)
@@ -250,7 +252,8 @@ if(BUILD_TESTING AND game IN_LIST atlas_requested_components)
     target_link_libraries(atlas_game_tests PRIVATE atlas::render_host atlas::ui_images
         atlas::renderer_jobs GTest::gtest_main)
     if(ATLAS_BUILD_WINDOWS_INTEGRATION)
-        target_sources(atlas_game_tests PRIVATE tests/platform/windows/game/graphics_tests.cpp)
+        target_sources(atlas_game_tests PRIVATE tests/platform/windows/game/graphics_tests.cpp
+            tests/platform/windows/game/input_presentation_tests.cpp)
         add_custom_command(TARGET atlas_game_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_game_tests>")
     endif()

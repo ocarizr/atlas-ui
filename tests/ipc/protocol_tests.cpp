@@ -14,6 +14,10 @@
 
 namespace
 {
+// Field 1 = version 1, field 2 = 12 bytes. Keep these bytes independent of the writer.
+constexpr char session_v1[] = "\x08\x01\x12\x0c"
+                              "test-session"; ///< Session emitted with the original field numbers.
+
 /// @brief Keep the runtime alive through client destruction and join its asynchronous cleanup.
 class grpc_protocol_tests : public ::testing::Test
 {
@@ -40,23 +44,22 @@ class grpc_protocol_tests : public ::testing::Test
 };
 } // namespace
 
-/// @brief Verify round trips the versioned session envelope.
-TEST(protocol_tests, round_trips_the_versioned_session_envelope)
+/// @brief Read an existing v1 envelope independently of the current generated writer.
+TEST(protocol_tests, reads_version_one_session_bytes)
 {
-    atlas::preview::SessionInfo source;
-    source.set_protocol_version(1);
-    source.set_session_id("test-session");
     atlas::preview::SessionInfo destination;
-    ASSERT_TRUE(destination.ParseFromString(source.SerializeAsString()));
+    ASSERT_TRUE(destination.ParseFromString(session_v1));
     EXPECT_EQ(destination.protocol_version(), 1U);
     EXPECT_EQ(destination.session_id(), "test-session");
 }
 
-/// @brief Verify rejects malformed wire data.
-TEST(protocol_tests, rejects_malformed_wire_data)
+/// @brief Reject a truncated session identity even when the version is complete.
+TEST(protocol_tests, rejects_truncated_session_identity)
 {
+    std::string wire{session_v1};
+    wire.pop_back();
     atlas::preview::SessionInfo destination;
-    EXPECT_FALSE(destination.ParseFromString(std::string(1, static_cast<char>(0xFF))));
+    EXPECT_FALSE(destination.ParseFromString(wire));
 }
 
 /// @brief Verify creates the generated grpc client without sending requests.
