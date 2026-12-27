@@ -1,16 +1,17 @@
 /** @file @brief Real Atlas routing across clipped regions and popup presentation layers. */
 #include "flow_viewport_fixture.hpp"
+#include "xml_support.hpp"
 
 namespace atlas::ui_content::tests
 {
 /// @brief Wheel follows the pointer's modeless layer even while another layer owns pointer capture.
 TEST_F(flow_viewport_test, WheelRoutesUnderPointerIndependentlyFromPopupCapture)
 {
-    documents.emplace(1, parse_xml({R"(<ui version="1">
+    documents.emplace(1, parsed_document({R"(<ui version="1">
       <element id="viewport" panel="scroll"/>
       <element id="content" parent="viewport" height="200"/>
     </ui>)"}));
-    documents.emplace(2, parse_xml({R"(<ui version="1">
+    documents.emplace(2, parsed_document({R"(<ui version="1">
       <element id="root" width="20" height="20"/>
       <element id="viewport" parent="root" panel="scroll" width="10" height="20"/>
       <element id="content" parent="viewport" height="100"/>
@@ -28,13 +29,13 @@ TEST_F(flow_viewport_test, WheelRoutesUnderPointerIndependentlyFromPopupCapture)
     ui::paint_engine paint{jobs.dispatcher()};
     flow_viewport viewport{flow, layout, paint};
     const ui::input_event press{ui::input_kind::pointer_down, {15, 2}};
-    (void)viewport.frame(4, {0, 0, 80, 60}, {&press, 1});
+    ASSERT_TRUE(viewport.frame(4, {0, 0, 80, 60}, {&press, 1}).has_value());
     const auto layers = flow.presentation();
     ASSERT_EQ(layers.size(), 2U);
     EXPECT_EQ(layers.back().view->input().captured(), layers.back().view->find("bar"));
     ui::input_event wheel{ui::input_kind::pointer_scroll, {60, 50}};
     wheel.scroll.y = 1;
-    (void)viewport.frame(5, {0, 0, 80, 60}, {&wheel, 1});
+    ASSERT_TRUE(viewport.frame(5, {0, 0, 80, 60}, {&wheel, 1}).has_value());
     EXPECT_EQ(std::get<ui::scroll_layout>(
                   layers.front().view->tree().panel(layers.front().view->find("viewport")))
                   .offset.y,
@@ -52,7 +53,7 @@ TEST_F(flow_viewport_test, FramesCloseBeforeNavigationAndReplayUsesRealInput)
     flow_viewport viewport{flow, layout, paint};
     const std::array click{ui::input_event{ui::input_kind::pointer_down, {10, 10}},
                            ui::input_event{ui::input_kind::pointer_up, {10, 10}}};
-    (void)viewport.frame(3, {0, 0, 80, 60}, click);
+    ASSERT_TRUE(viewport.frame(3, {0, 0, 80, 60}, click).has_value());
     EXPECT_TRUE(flow.presentation().front().view->input().statistics().closed);
     EXPECT_EQ(flow.advance(4), flow_status::committed);
     EXPECT_EQ(flow.presentation().front().screen, "settings");
@@ -82,7 +83,7 @@ TEST_F(flow_viewport_test, OutsideDismissConsumesPressAndReleaseAcrossPublicatio
 {
     auto source = popup_graph();
     source.transitions.back().control = "button";
-    auto popup = parse_xml({screen_xml});
+    auto popup = parsed_document({screen_xml});
     popup.elements.front().layout.constraints.minimum = {20, 20};
     popup.elements.front().layout.constraints.maximum = {20, 20};
     documents.emplace(2, popup);
@@ -95,11 +96,11 @@ TEST_F(flow_viewport_test, OutsideDismissConsumesPressAndReleaseAcrossPublicatio
     ui::paint_engine paint{jobs.dispatcher()};
     flow_viewport viewport{flow, layout, paint};
     const ui::input_event down{ui::input_kind::pointer_down, {60, 50}};
-    (void)viewport.frame(4, {0, 0, 80, 60}, {&down, 1});
+    ASSERT_TRUE(viewport.frame(4, {0, 0, 80, 60}, {&down, 1}).has_value());
     EXPECT_EQ(flow.advance(5), flow_status::committed);
     ASSERT_EQ(flow.presentation().size(), 1U);
     const ui::input_event up{ui::input_kind::pointer_up, {60, 50}};
-    (void)viewport.frame(6, {0, 0, 80, 60}, {&up, 1});
+    ASSERT_TRUE(viewport.frame(6, {0, 0, 80, 60}, {&up, 1}).has_value());
     EXPECT_EQ(flow.advance(7), flow_status::idle);
 }
 
@@ -110,7 +111,7 @@ TEST_F(flow_viewport_test, ModelessOutsidePointerNavigatesLowerViewWithExclusive
     source.screens.front().focus = "button";
     source.screens.back().focus = "button";
     source.transitions.back().control = "button";
-    auto popup = parse_xml({screen_xml});
+    auto popup = parsed_document({screen_xml});
     popup.elements.front().layout.constraints.minimum = {20, 20};
     popup.elements.front().layout.constraints.maximum = {20, 20};
     documents.emplace(2, popup);
@@ -122,13 +123,13 @@ TEST_F(flow_viewport_test, ModelessOutsidePointerNavigatesLowerViewWithExclusive
     ui::layout_engine layout{jobs.dispatcher()};
     ui::paint_engine paint{jobs.dispatcher()};
     flow_viewport viewport{flow, layout, paint};
-    (void)viewport.frame(4, {0, 0, 80, 60});
+    ASSERT_TRUE(viewport.frame(4, {0, 0, 80, 60}).has_value());
     auto layers = flow.presentation();
     EXPECT_EQ(layers.front().view->input().focused(), ui::element_handle{});
     EXPECT_EQ(layers.back().view->input().focused(), layers.back().view->find("button"));
     const std::array click{ui::input_event{ui::input_kind::pointer_down, {60, 50}},
                            ui::input_event{ui::input_kind::pointer_up, {60, 50}}};
-    (void)viewport.frame(5, {0, 0, 80, 60}, click);
+    ASSERT_TRUE(viewport.frame(5, {0, 0, 80, 60}, click).has_value());
     EXPECT_EQ(layers.back().view->input().focused(), ui::element_handle{});
     EXPECT_EQ(flow.advance(6), flow_status::committed);
 }
@@ -140,7 +141,7 @@ TEST_F(flow_viewport_test, NestedRegionUsesParentHostBoundsAndClipsPaint)
     source.regions = {{"main", "home", ""}, {"tabs", "child", "home", "host"}};
     source.screens = {{"home", "main", asset(1, assets::asset_type::menu)},
                       {"child", "tabs", asset(2, assets::asset_type::submenu)}};
-    auto parent = parse_xml({R"(<ui version="1"><element id="root" panel="canvas"/>
+    auto parent = parsed_document({R"(<ui version="1"><element id="root" panel="canvas"/>
         <element id="host" parent="root"><canvas-slot x-offset-min="10" y-offset-min="5"/></element></ui>)"});
     parent.elements.back().layout.constraints.minimum = {40, 30};
     parent.elements.back().layout.constraints.maximum = {40, 30};
@@ -149,8 +150,8 @@ TEST_F(flow_viewport_test, NestedRegionUsesParentHostBoundsAndClipsPaint)
     parent.elements.front().requested.opacity = 0.5F;
     documents.emplace(1, parent);
     documents.emplace(
-        2,
-        parse_xml({R"(<ui version="1"><element id="root"><paint fill="true"/></element></ui>)"}));
+        2, parsed_document(
+               {R"(<ui version="1"><element id="root"><paint fill="true"/></element></ui>)"}));
     flow_manager flow{source, typed_loader()};
     flow.start();
     ASSERT_EQ(flow.advance(2), flow_status::committed);
@@ -158,10 +159,16 @@ TEST_F(flow_viewport_test, NestedRegionUsesParentHostBoundsAndClipsPaint)
     ui::paint_engine paint{jobs.dispatcher()};
     flow_viewport viewport{flow, layout, paint};
     const auto quads = viewport.frame(3, {0, 0, 100, 80});
-    ASSERT_EQ(quads.size(), 1U);
-    EXPECT_EQ(quads.front().clip, (ui::layout_rect{20, 10, 40, 30}));
-    EXPECT_EQ(quads.front().bounds, (ui::layout_rect{20, 10, 40, 30}));
-    EXPECT_FLOAT_EQ(quads.front().vertices.front().color[3], 0.5F);
+    if (!quads)
+    {
+        FAIL() << "Frame rejected";
+        return;
+    }
+
+    ASSERT_EQ(quads->size(), 1U);
+    EXPECT_EQ(quads->front().clip, (ui::layout_rect{20, 10, 40, 30}));
+    EXPECT_EQ(quads->front().bounds, (ui::layout_rect{20, 10, 40, 30}));
+    EXPECT_FLOAT_EQ(quads->front().vertices.front().color[3], 0.5F);
 }
 
 /// @brief Closing a modeless popup restores the lower screen's saved focus without a new click.
@@ -176,13 +183,13 @@ TEST_F(flow_viewport_test, BackClosesPopupAndRestoresFocusWithoutLeakingKey)
     ui::layout_engine layout{jobs.dispatcher()};
     ui::paint_engine paint{jobs.dispatcher()};
     flow_viewport viewport{flow, layout, paint};
-    (void)viewport.frame(3, {0, 0, 80, 60});
+    ASSERT_TRUE(viewport.frame(3, {0, 0, 80, 60}).has_value());
     ASSERT_TRUE(flow.request("open"));
     ASSERT_EQ(flow.advance(4), flow_status::committed);
     const ui::input_event back{ui::input_kind::key_down, {}, 27};
-    (void)viewport.frame(5, {0, 0, 80, 60}, {&back, 1});
+    ASSERT_TRUE(viewport.frame(5, {0, 0, 80, 60}, {&back, 1}).has_value());
     ASSERT_EQ(flow.advance(6), flow_status::committed);
-    (void)viewport.frame(7, {0, 0, 80, 60});
+    ASSERT_TRUE(viewport.frame(7, {0, 0, 80, 60}).has_value());
     auto* view = flow.presentation().front().view;
     EXPECT_EQ(view->input().focused(), view->find("button"));
     EXPECT_EQ(flow.advance(8), flow_status::idle);
@@ -202,7 +209,7 @@ TEST_F(flow_viewport_test, InvalidReplayPreflightPreventsPartialNavigation)
     const std::array events{ui::input_event{ui::input_kind::pointer_down, {5, 5}},
                             ui::input_event{ui::input_kind::pointer_up, {5, 5}},
                             ui::input_event{invalid_kind}};
-    EXPECT_THROW((void)viewport.frame(3, {0, 0, 80, 60}, events), std::invalid_argument);
+    EXPECT_FALSE(viewport.frame(3, {0, 0, 80, 60}, events));
     EXPECT_EQ(flow.advance(5), flow_status::idle);
     EXPECT_EQ(flow.presentation().front().screen, "home");
 }
@@ -215,7 +222,7 @@ TEST_F(flow_viewport_test, HiddenHostCannotReceiveSemanticActivationThroughChild
     source.screens = {{"home", "main", asset(1, assets::asset_type::menu)},
                       {"child", "tabs", asset(2, assets::asset_type::submenu), "button"}};
     source.transitions = {{"reload", "child", {}, flow_operation::reload, {}, true, "button", 7}};
-    auto parent = parse_xml({screen_xml});
+    auto parent = parsed_document({screen_xml});
     parent.elements.front().requested.visible = false;
     documents.emplace(1, parent);
     flow_manager flow{source, typed_loader()};
@@ -228,7 +235,7 @@ TEST_F(flow_viewport_test, HiddenHostCannotReceiveSemanticActivationThroughChild
         .kind = ui::input_kind::action,
         .action =
             input::action_event{.action = 7, .phase = input::action_phase::performed, .frame = 3}};
-    (void)viewport.frame(3, {0, 0, 80, 60}, {&action, 1});
+    ASSERT_TRUE(viewport.frame(3, {0, 0, 80, 60}, {&action, 1}).has_value());
     EXPECT_EQ(flow.advance(4), flow_status::idle);
     EXPECT_EQ(flow.presentation().back().view->input().focused(), ui::element_handle{});
 }
@@ -237,7 +244,7 @@ TEST_F(flow_viewport_test, HiddenHostCannotReceiveSemanticActivationThroughChild
 TEST_F(flow_viewport_test, TranslatedPopupDoesNotTreatItsVisibleBodyAsAnOutsideClick)
 {
     auto source = popup_graph();
-    auto popup = parse_xml({screen_xml});
+    auto popup = parsed_document({screen_xml});
     popup.elements.front().layout.constraints.minimum = {20, 20};
     popup.elements.front().layout.constraints.maximum = {20, 20};
     popup.elements.front().paint.translation = {30, 0};
@@ -252,11 +259,11 @@ TEST_F(flow_viewport_test, TranslatedPopupDoesNotTreatItsVisibleBodyAsAnOutsideC
     flow_viewport viewport{flow, layout, paint};
     const std::array click{ui::input_event{ui::input_kind::pointer_down, {40, 5}},
                            ui::input_event{ui::input_kind::pointer_up, {40, 5}}};
-    (void)viewport.frame(4, {0, 0, 80, 60}, click);
+    ASSERT_TRUE(viewport.frame(4, {0, 0, 80, 60}, click).has_value());
     EXPECT_EQ(flow.advance(5), flow_status::idle);
     ASSERT_EQ(flow.presentation().size(), 2U);
     const ui::input_event outside{ui::input_kind::pointer_down, {5, 5}};
-    (void)viewport.frame(6, {0, 0, 80, 60}, {&outside, 1});
+    ASSERT_TRUE(viewport.frame(6, {0, 0, 80, 60}, {&outside, 1}).has_value());
     EXPECT_EQ(flow.advance(7), flow_status::committed);
     EXPECT_EQ(flow.presentation().size(), 1U);
 }

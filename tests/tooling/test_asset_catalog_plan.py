@@ -9,8 +9,8 @@ def test_catalog_requires_no_storage_worker_or_renderer():
     """Authoring metadata can build with diagnostics and XML alone."""
     configuration = read_yaml(".ci/components.yaml")
     plan = plan_components(configuration, {"asset-catalog"})
-    assert plan["components"] == ["asset-catalog", "diagnostics"]
-    assert plan["prerequisites"]["asset-catalog"] == ["diagnostics"]
+    assert plan["components"] == ["asset-catalog", "diagnostics", "result"]
+    assert plan["prerequisites"]["asset-catalog"] == ["diagnostics", "result"]
     assert plan["groups"] == ["content", "testing"]
 
 

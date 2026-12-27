@@ -25,7 +25,7 @@ std::optional<std::filesystem::path> choose_asset_file(const std::filesystem::pa
     {
         if (CommDlgExtendedError() != 0)
         {
-            throw std::runtime_error("Editor asset file selection failed");
+            return std::filesystem::path{};
         }
 
         return {};

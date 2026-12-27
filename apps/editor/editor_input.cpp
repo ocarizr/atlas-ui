@@ -1,30 +1,22 @@
 /** @file @brief Shared-window drag coordination over independently owned editor panels. */
 #include "editor_view_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::editor
 {
 namespace
 {
-/// @brief Cleanup failures are diagnostic and cannot replace the original dispatch exception.
+/// @brief Cleanup failures are diagnostic and cannot replace the original dispatch failure.
 void cancel_drag(ui::drag_drop_session& drag, const diagnostics::services& sinks)
 {
-    try
-    {
-        drag.cancel(ui::drag_cancel_reason::callback_failure);
-    }
-    catch (...)
+    if (!drag.cancel(ui::drag_cancel_reason::callback_failure))
     {
         diagnostics::write(sinks, diagnostics::log_level::warning, "editor.drag",
                            "Drag cancellation cleanup failed");
     }
 
-    try
-    {
-        drag.end_frame();
-    }
-    catch (...)
+    if (!drag.end_frame())
     {
         diagnostics::write(sinks, diagnostics::log_level::warning, "editor.drag",
                            "Drag frame was not open during cleanup");
@@ -39,22 +31,21 @@ tool_input_result finish_panels(std::span<std::unique_ptr<tool_panel>* const> pa
     bool failed = false;
     for (auto* panel : panels)
     {
-        try
-        {
-            auto ready = (*panel)->finish_input();
-            result.changed |= ready.changed;
-            result.commands.insert(result.commands.end(),
-                                   std::make_move_iterator(ready.commands.begin()),
-                                   std::make_move_iterator(ready.commands.end()));
-        }
-        catch (const std::exception& error)
+        auto ready = (*panel)->finish_input();
+        if (ready.status != input::input_status::ok || (*panel)->input().statistics().failed)
         {
             diagnostics::write(sinks, diagnostics::log_level::warning, "editor.tools",
-                               error.what());
+                               "Tool input rejected");
             panel->reset();
             failed = true;
             result.changed = true;
+            continue;
         }
+
+        result.changed |= ready.changed;
+        result.commands.insert(result.commands.end(),
+                               std::make_move_iterator(ready.commands.begin()),
+                               std::make_move_iterator(ready.commands.end()));
     }
 
     if (failed)
@@ -99,38 +90,48 @@ bool editor_view::impl::commit_drop(const ui::drop_request& request)
     }
 
     const auto destination = chrome->destination(request.target);
-    const diagnostics::operation_scope scope{sinks, {"editor.drag.commit", "editor"}};
-    try
+    diagnostics::operation_measurement scope{sinks, {"editor.drag.commit", "editor"}};
+    if (workspace_shell && workspace_shell->active == workspace_mode::designer &&
+        (destination.kind == control_kind::select ||
+         destination.kind == control_kind::designer_drop))
     {
-        if (workspace_shell && workspace_shell->active == workspace_mode::designer &&
-            (destination.kind == control_kind::select ||
-             destination.kind == control_kind::designer_drop))
+        auto measured = designer.drop(destination, request, session(), status);
+        if (!measured)
         {
-            return designer.drop(destination, request, session(), status);
+            scope.fail();
         }
 
-        if (destination.kind == control_kind::select &&
-            request.payload.type() == "atlas.editor.element" &&
-            request.operation == ui::drag_operation::move)
+        return measured;
+    }
+
+    if (destination.kind == control_kind::select &&
+        request.payload.type() == "atlas.editor.element" &&
+        request.operation == ui::drag_operation::move)
+    {
+        auto measured = session().reparent(request.payload.text(), destination.target);
+        if (!measured)
         {
-            return session().reparent(request.payload.text(), destination.target);
+            scope.fail();
         }
 
-        if (destination.kind == control_kind::drop_asset && assets &&
-            request.payload.type() == "atlas.asset" &&
-            request.operation == ui::drag_operation::copy)
+        return measured;
+    }
+
+    if (destination.kind == control_kind::drop_asset && assets &&
+        request.payload.type() == "atlas.asset" && request.operation == ui::drag_operation::copy)
+    {
+        const auto id = assets::try_parse_id(request.payload.text());
+        if (id.has_value() &&
+            assets->drop(*id.value_if(), destination.target, session(), jobs, sinks))
         {
-            assets->drop(assets::parse_id(request.payload.text()), destination.target, session(),
-                         jobs, sinks);
             return true;
         }
-    }
-    catch (const std::exception& error)
-    {
-        diagnostics::write(sinks, diagnostics::log_level::warning, "editor.drag", error.what());
+
         status = "Drop rejected";
+        diagnostics::write(sinks, diagnostics::log_level::warning, "editor.drag", status);
     }
 
+    scope.fail();
     return false;
 }
 
@@ -238,60 +239,73 @@ std::optional<bool> editor_view::impl::route_packets(std::span<const ui::input_e
                                                      ui::accessibility_frame* accessibility)
 {
     bool changed = false;
-    try
+    if (accessibility)
     {
-        if (accessibility)
+        for (auto* view : views)
         {
+            accessibility->route(*view);
+        }
+    }
+
+    if (!drag.begin_frame(++input_frame, views))
+    {
+        return {};
+    }
+
+    for (const auto& packet : packets)
+    {
+        if (!drag.process(packet))
+        {
+            if (!drag.status())
+            {
+                cancel_drag(drag, sinks);
+                return {};
+            }
+
             for (auto* view : views)
             {
-                accessibility->route(*view);
-            }
-        }
-
-        drag.begin_frame(++input_frame, views);
-        for (const auto& packet : packets)
-        {
-            if (!drag.process(packet))
-            {
-                for (auto* view : views)
+                const auto owner = accessibility ? accessibility->focus_owner() : focus_owner;
+                const bool keyboard = packet.kind == ui::input_kind::key_down ||
+                                      packet.kind == ui::input_kind::key_up ||
+                                      packet.kind == ui::input_kind::action;
+                if (keyboard &&
+                    ((owner && view->session_id() != owner) || (!owner && view != views.back())))
                 {
-                    const auto owner = accessibility ? accessibility->focus_owner() : focus_owner;
-                    const bool keyboard = packet.kind == ui::input_kind::key_down ||
-                                          packet.kind == ui::input_kind::key_up ||
-                                          packet.kind == ui::input_kind::action;
-                    if (keyboard && ((owner && view->session_id() != owner) ||
-                                     (!owner && view != views.back())))
-                    {
-                        continue;
-                    }
+                    continue;
+                }
 
-                    view->process_more(std::span{&packet, 1});
+                if (!view->process_more(std::span{&packet, 1}))
+                {
+                    cancel_drag(drag, sinks);
+                    return {};
                 }
             }
         }
+    }
 
-        if (const auto request = drag.pending_drop())
+    if (const auto request = drag.pending_drop())
+    {
+        const auto previous_status = status;
+        const bool committed = commit_drop(*request);
+        changed |= committed || status != previous_status;
+        if (!drag.resolve(request->transfer, committed))
         {
-            const auto previous_status = status;
-            const bool committed = commit_drop(*request);
-            changed |= committed || status != previous_status;
-            drag.resolve(request->transfer, committed);
-        }
-
-        drag.end_frame();
-        if (accessibility)
-        {
-            for (auto* view : views)
-            {
-                accessibility->capture(*view, accessible_text);
-            }
+            cancel_drag(drag, sinks);
+            return {};
         }
     }
-    catch (const std::exception& error)
+
+    if (!drag.end_frame())
     {
-        diagnostics::write(sinks, diagnostics::log_level::warning, "editor.drag", error.what());
-        cancel_drag(drag, sinks);
-        return std::nullopt;
+        return {};
+    }
+
+    if (accessibility)
+    {
+        for (auto* view : views)
+        {
+            accessibility->capture(*view, accessible_text);
+        }
     }
 
     return changed;
@@ -301,8 +315,18 @@ std::optional<bool> editor_view::impl::route_packets(std::span<const ui::input_e
 bool editor_view::impl::dispatch(std::span<const input::event> events,
                                  ui::accessibility_frame* accessibility)
 {
-    const diagnostics::operation_scope scope{sinks, {"editor.input", "editor"}};
+    diagnostics::operation_measurement scope{sinks, {"editor.input", "editor"}};
+    rejected_input = false;
     const auto packets = chrome->begin_input(events);
+    if (!packets)
+    {
+        rejected_input = true;
+        status = "Editor input batch rejected";
+        diagnostics::write(sinks, diagnostics::log_level::warning, "editor.input", status);
+        scope.fail();
+        return true;
+    }
+
     const auto previous_focus = workspace_shell ? chrome->focused_action() : std::nullopt;
     std::vector<ui::input_session*> views{&chrome->input()};
     std::vector<std::unique_ptr<tool_panel>*> panels;
@@ -312,22 +336,25 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
     panels.reserve(2);
     phases.reserve(2);
     bool changed = false;
+    bool rejected = false;
     const auto admit = [&](std::unique_ptr<tool_panel>& panel)
     {
-        try
-        {
-            phases.push_back(panel->begin_input(
-                !events.empty() || (accessibility && !accessibility->requests().empty())));
-            views.push_back(&panel->input());
-            panels.push_back(&panel);
-        }
-        catch (const std::exception& error)
+        auto phase = panel->begin_input(!events.empty() ||
+                                        (accessibility && !accessibility->requests().empty()));
+        if (!phase || panel->input().statistics().failed)
         {
             diagnostics::write(sinks, diagnostics::log_level::warning, "editor.tools",
-                               error.what());
+                               "Panel input failed");
             panel.reset();
+            rejected = true;
             changed = true;
+            scope.fail();
+            return;
         }
+
+        phases.push_back(std::move(*phase));
+        views.push_back(&panel->input());
+        panels.push_back(&panel);
     };
     if (!project_modal() && shell_visible && shell && !(flow && flow->visible))
     {
@@ -341,16 +368,12 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
 
     // Native chrome is the topmost control layer over authored tools.
     std::rotate(views.begin(), views.begin() + 1, views.end());
-    const auto routed = route_packets(packets, views, accessibility);
+    const auto routed = route_packets(*packets, views, accessibility);
     changed |= routed.value_or(true);
 
-    std::vector<control_action> commands;
-    if (!chrome->input().statistics().failed)
-    {
-        commands = chrome->finish_input();
-    }
+    auto commands = chrome->input().statistics().failed ? std::nullopt : chrome->finish_input();
 
-    if (!routed || chrome->input().statistics().failed)
+    if (!routed || !commands || chrome->input().statistics().failed)
     {
         // A shared gesture failed. Retire every participant after releasing the drag lease.
         for (auto* panel : panels)
@@ -358,10 +381,16 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
             panel->reset();
         }
 
+        scope.fail();
         return true;
     }
 
     auto result = finish_panels(panels, sinks);
+    if (rejected)
+    {
+        result.commands.clear();
+    }
+
     changed |= result.changed;
     if (workspace_shell && previous_focus != chrome->focused_action())
     {
@@ -373,14 +402,14 @@ bool editor_view::impl::dispatch(std::span<const input::event> events,
                    (accessibility && !accessibility->requests().empty());
     }
 
-    commands.insert(commands.end(), std::make_move_iterator(result.commands.begin()),
-                    std::make_move_iterator(result.commands.end()));
+    commands->insert(commands->end(), std::make_move_iterator(result.commands.begin()),
+                     std::make_move_iterator(result.commands.end()));
     const bool dragging = drag.feedback().phase != ui::drag_phase::idle;
     changed |=
         !project_modal() && !dragging && flow && flow->visible && flow->input(events, density);
     changed |= !workspace_shell && !dragging && !(flow && flow->visible) && assets &&
                assets->visible && assets->keyboard(events);
-    execute_controls(commands);
-    return changed || !commands.empty();
+    execute_controls(*commands);
+    return changed || !commands->empty();
 }
 } // namespace atlas::editor

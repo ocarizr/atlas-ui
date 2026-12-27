@@ -20,6 +20,13 @@ class accessibility_window
         if (accessibility_host::available())
         {
             host_ = std::make_unique<accessibility_host::adapter>(target, source_, sinks_);
+            if (host_->status() != accessibility_host::adapter_status::ready)
+            {
+                diagnostics::write(sinks_, diagnostics::log_level::error,
+                                   "application.accessibility",
+                                   ATLAS_RUNTIME_LITERAL("Accessibility attachment failed"));
+                host_.reset();
+            }
         }
     } ///< Native selection remains in accessibility_host, never in application public APIs.
 
@@ -49,14 +56,22 @@ class accessibility_window
         }
 
         const auto value = host_->coordinates();
-        return {value.x, value.y, logical_units ? value.scale : 1};
+        if (const auto* screen = value.value_if())
+        {
+            return {screen->x, screen->y, logical_units ? screen->scale : 1};
+        }
+
+        diagnostics::write(sinks_, diagnostics::log_level::error, "application.accessibility",
+                           ATLAS_RUNTIME_LITERAL("Accessibility coordinates unavailable"));
+        return {};
     } ///< Refresh screen origin every frame, including movement without resizing.
 
     void notify()
     {
-        if (host_)
+        if (host_ && host_->notify() != accessibility_host::adapter_status::ready)
         {
-            host_->notify();
+            diagnostics::write(sinks_, diagnostics::log_level::error, "application.accessibility",
+                               ATLAS_RUNTIME_LITERAL("Accessibility notification failed"));
         }
     } ///< Only after successful owner publication.
   private:

@@ -1,5 +1,6 @@
 /** @file @brief Serial command admission implementation. */
 #include "command_state.hpp"
+#include "preparation_limit.hpp"
 #include <atlas/ui/material.hpp>
 #include <cmath>
 
@@ -8,12 +9,12 @@ namespace atlas::ui
 namespace
 {
 /// @brief Reject invalid keys, types and values before changing reserved producer storage.
-void validate(element_handle target, property field, const property_value& value,
+bool validate(element_handle target, property field, const property_value& value,
               std::uint64_t producer)
 {
     if (target.generation == 0 || producer == 0)
     {
-        throw std::invalid_argument("UI command needs a target generation and producer identity");
+        return false;
     }
 
     if (field == property::text)
@@ -21,33 +22,35 @@ void validate(element_handle target, property field, const property_value& value
         const auto* text = std::get_if<std::shared_ptr<const std::string>>(&value);
         if (!text || !*text || (*text)->size() > 4096)
         {
-            throw std::invalid_argument("UI text requires a caption of at most 4096 bytes");
+            return false;
         }
 
-        return;
+        return true;
     }
 
     if (field == property::visible)
     {
         if (!std::holds_alternative<bool>(value))
         {
-            throw std::invalid_argument("UI visible requires a boolean");
+            return false;
         }
 
-        return;
+        return true;
     }
 
     if ((field == property::width || field == property::height) &&
         std::holds_alternative<std::monostate>(value))
     {
-        return;
+        return true;
     }
 
     const auto* scalar = std::get_if<float>(&value);
     if (!scalar || !valid_scalar(field, *scalar))
     {
-        throw std::invalid_argument("UI property requires a finite scalar within its range");
+        return false;
     }
+
+    return true;
 }
 } // namespace
 
@@ -151,7 +154,8 @@ command_buffer::command_buffer(command_limits limits,
     if (limits.max_commands == 0 || limits.max_commands > 65536 || limits.max_batches == 0 ||
         limits.max_batches > 1024 || limits.max_warning_details > 64)
     {
-        throw std::invalid_argument("UI command limits exceed supported bounds");
+        initialization_ = {frame_errc::invalid_request};
+        return;
     }
 
     if (!memory)
@@ -160,6 +164,12 @@ command_buffer::command_buffer(command_limits limits,
                                                             [](std::pmr::memory_resource*)
                                                             {
                                                             });
+    }
+
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        initialization_ = {frame_errc::storage_exhausted};
+        return;
     }
 
     impl_ = std::make_unique<impl>(limits, std::move(memory), std::move(destinations));
@@ -171,80 +181,138 @@ command_buffer::command_buffer(std::uint64_t session, const bool* tree_busy, com
                                diagnostics::services destinations)
     : command_buffer(limits, std::move(memory), std::move(destinations))
 {
+    if (!impl_)
+    {
+        return;
+    }
+
     impl_->session = session;
     impl_->tree_busy = tree_busy;
 }
 
 /// @brief Published batches may outlive this owner; producer destruction remains owner-affine.
-command_buffer::~command_buffer()
+command_buffer::~command_buffer() = default;
+
+/// @brief Reject foreign access before examining any mutable state.
+frame_status command_buffer::check(bool need_frame) const noexcept
 {
+    if (!impl_)
+    {
+        return initialization_;
+    }
+
     if (impl_->owner != std::this_thread::get_id())
     {
-        std::terminate();
+        return {frame_errc::wrong_thread};
     }
+
+    if (impl_->sealing || (impl_->tree_busy && *impl_->tree_busy) || (need_frame && !impl_->frame))
+    {
+        return {frame_errc::invalid_state};
+    }
+
+    return {};
 }
 
 /// @brief New frames cannot silently discard pending dispatch work or reuse earlier identities.
-void command_buffer::begin_frame(std::uint64_t frame)
+frame_status command_buffer::begin_frame(std::uint64_t frame)
 {
-    impl_->check(false);
+    if (const auto status = check(false); !status)
+    {
+        return status;
+    }
+
     if (frame == 0 || frame <= impl_->frame)
     {
-        throw std::invalid_argument("UI frame identity must increase");
+        return {frame_errc::invalid_request};
     }
 
     if (impl_->sealed != impl_->history.size())
     {
-        throw std::logic_error("seal or discard pending UI commands before beginning a frame");
+        return {frame_errc::invalid_state};
     }
 
     impl_->history.clear();
     impl_->sealed = 0;
     impl_->ordinal = 0;
     impl_->frame = frame;
+    return {};
 }
 
 /// @brief Append is allocation-free after construction; serial order is the authoritative order.
-void command_buffer::set(element_handle target, property field, property_value value,
-                         std::uint64_t producer)
+frame_status command_buffer::set(element_handle target, property field, property_value value,
+                                 std::uint64_t producer)
 {
-    impl_->check();
-    validate(target, field, value, producer);
-    if (impl_->session != 0 && target.session != impl_->session)
+    if (const auto status = check(); !status)
     {
-        throw std::invalid_argument("UI command target belongs to another tree session");
+        return status;
     }
 
-    impl_->require_capacity(1);
+    if (!validate(target, field, value, producer))
+    {
+        return {frame_errc::invalid_request};
+    }
+
+    if (impl_->session != 0 && target.session != impl_->session)
+    {
+        return {frame_errc::invalid_request};
+    }
+
+    if (impl_->capacity_for(1) != command_capacity::available)
+    {
+        return {frame_errc::capacity_exceeded};
+    }
+
     impl_->history.push_back(
         {target, field, std::move(value), producer, impl_->history.size() + 1});
+    return {};
 }
 
 /// @brief Allow a producer to defer an entire group without consuming command history.
 command_capacity command_buffer::capacity_for(std::size_t writes) const
 {
-    impl_->check();
-    return impl_->capacity_for(writes);
+    return check() ? impl_->capacity_for(writes) : command_capacity::unavailable;
 }
 
 /// @brief Check the remaining frame budget without changing pending or sealed history.
-void command_buffer::require_capacity(std::size_t writes) const
+frame_status command_buffer::require_capacity(std::size_t writes) const
 {
-    impl_->check();
-    impl_->require_capacity(writes);
+    if (const auto status = check(); !status)
+    {
+        return status;
+    }
+
+    return impl_->capacity_for(writes) == command_capacity::available
+               ? frame_status{}
+               : frame_status{frame_errc::capacity_exceeded};
 }
 
 /// @brief Roll back an unsealed dispatch; keep earlier conflict history intact.
-void command_buffer::discard_pending()
+frame_status command_buffer::discard_pending()
 {
-    impl_->check();
+    if (const auto status = check(); !status)
+    {
+        return status;
+    }
+
     impl_->history.resize(impl_->sealed);
+    return {};
 }
 
 /// @brief Producer observations obey the same ownership and reentrancy policy as admission.
 std::size_t command_buffer::pending() const
 {
-    impl_->check();
+    return try_pending().value_or(0);
+}
+
+/// @brief Distinguish an unavailable producer from an empty pending range.
+std::optional<std::size_t> command_buffer::try_pending() const noexcept
+{
+    if (!check())
+    {
+        return std::nullopt;
+    }
+
     return impl_->history.size() - impl_->sealed;
 }
 } // namespace atlas::ui

@@ -6,6 +6,14 @@
 
 namespace atlas::editor
 {
+/// @brief Keep authored panel captions readable when a nonessential swatch is absent.
+inline ui::rgba chrome_color(const ui::palette& colors, std::string_view key)
+{
+    const auto slot = colors.try_find(key);
+    const auto* value = slot ? colors.try_color(*slot) : nullptr;
+    return value ? *value : ui::rgba{1, 1, 1, 1};
+}
+
 struct preview_caption; ///< Committed preview text and its clipped geometry.
 
 /// @brief Named authored paint ranges prevent exchanging shell and tool contributions.
@@ -23,14 +31,22 @@ class panel_scene
     panel_scene(const panel_plan& plan, ui::element_tree& preview, ui::layout_rect viewport,
                 float scale, ui::layout_engine& layout, ui::paint_engine& paint,
                 const diagnostics::services& sinks, std::optional<control_action> focus = {});
+
+    [[nodiscard]] bool labels_ready() const noexcept
+    {
+        return labels_ready_;
+    } ///< Every caption was accepted.
+
     /// @brief Borrow the immutable presentation packet.
     [[nodiscard]] const std::shared_ptr<const editor_frame>& packet() const noexcept;
-    /// @brief Return actions after all routing for the input batch has finished.
-    [[nodiscard]] std::vector<control_action> dispatch(std::span<const input::event> events);
+    /// @brief Return actions after complete routing or nullopt on bridge overflow.
+    [[nodiscard]] std::optional<std::vector<control_action>>
+    dispatch(std::span<const input::event> events);
 
-    std::span<const ui::input_event>
-    begin_input(std::span<const input::event> events); ///< Open for shared-window routing.
-    std::vector<control_action> finish_input(); ///< Close after the drag domain releases its lease.
+    [[nodiscard]] std::optional<std::span<const ui::input_event>>
+    begin_input(std::span<const input::event> events); ///< Overflow leaves the session unopened.
+    std::optional<std::vector<control_action>>
+    finish_input();                      ///< Close after the drag domain releases its lease.
     ui::input_session& input() noexcept; ///< Checked domain participation, no ownership transfer.
     control_action destination(ui::element_handle target) const; ///< Resolve a native drop target.
     /// @brief Pick the frontmost painted preview element at a logical point.
@@ -40,18 +56,19 @@ class panel_scene
     void append_drag_message(
         editor_frame& frame) const; ///< Paint transient feedback using the retained atlas.
     std::optional<control_action> focused_action() const; ///< Bookmark a logical chrome command.
-    void recolor(std::shared_ptr<const ui::palette> palette, chrome_paint_sources sources,
+    bool recolor(std::shared_ptr<const ui::palette> palette, chrome_paint_sources sources,
                  ui::paint_engine& painter); ///< Reuse layout.
 
   private:
+    bool labels_ready_ = false; ///< A rejected first frame can still expose its controls.
     /// @brief Compose the active preview between chrome surfaces and the Inspector.
     std::vector<preview_caption> append_preview(editor_frame& result, const panel_plan& plan,
                                                 ui::element_tree& preview,
                                                 ui::layout_engine& layout, ui::paint_engine& paint);
     /// @brief Shape captions and controls together and record the chrome glyph boundary.
-    std::size_t append_labels(editor_frame& packet, const panel_plan& plan,
-                              std::span<const preview_caption> captions,
-                              const diagnostics::services& sinks);
+    std::optional<std::size_t> append_labels(editor_frame& packet, const panel_plan& plan,
+                                             std::span<const preview_caption> captions,
+                                             const diagnostics::services& sinks);
     /// @brief Populate the chrome tree and its input registrations.
     void create_controls(const panel_plan& plan, ui::element_handle root);
     /// @brief Add theme-owned shallow bevels without changing hit regions or preview paint.

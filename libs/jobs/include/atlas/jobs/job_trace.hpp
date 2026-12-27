@@ -5,9 +5,9 @@
 
 #pragma once
 
-#include <atlas/jobs/job_graph.hpp>
 #include <atlas/jobs/job_memory.hpp>
 #include <atlas/jobs/job_policy.hpp>
+#include <atlas/jobs/job_result.hpp>
 
 #include <chrono>
 #include <cstdint>

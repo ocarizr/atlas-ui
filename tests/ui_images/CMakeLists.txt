@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_ui_images_tests cache_tests.cpp)
 target_link_libraries(atlas_ui_images_tests PRIVATE atlas::ui_images GTest::gtest_main)
 if(ATLAS_BUILD_WINDOWS_INTEGRATION)

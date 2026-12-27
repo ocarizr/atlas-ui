@@ -11,7 +11,13 @@ using generation_native_test = ui_content::tests::generation_content_fixture;
 /// @brief Other inspector launchers cannot overlap a generated settings page.
 TEST_F(generation_native_test, DedicatedGenerationPageOwnsItsInspectorControls)
 {
-    document_session session{ui_content::parse_xml({read("generation_host.xml")}), {*storage}};
+    const auto parsed_session = ui_content::parse_xml({read("generation_host.xml")});
+    if (!parsed_session)
+    {
+        FAIL() << "Expected parsed session";
+    }
+
+    document_session session{*parsed_session, {*storage}};
     editor_view view{session, jobs, "unused.xml", {}};
     const auto channel = std::make_shared<accessibility::channel>();
     view.bind_accessibility(channel);

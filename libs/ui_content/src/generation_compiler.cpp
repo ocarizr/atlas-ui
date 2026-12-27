@@ -17,7 +17,7 @@ generation_compiler::generation_compiler(const document& source, const construct
     std::map<assets::asset_ref, prepared_widget> prepared;
     if (options.widgets.size() > 64)
     {
-        throw std::invalid_argument("prepared widget limit exceeded");
+        return;
     }
 
     for (const auto& widget : options.widgets)
@@ -25,7 +25,7 @@ generation_compiler::generation_compiler(const document& source, const construct
         if (widget.source.type != assets::asset_type::widget || !widget.revision || !widget.value ||
             !prepared.emplace(widget.source, widget).second)
         {
-            throw std::invalid_argument("invalid or duplicate prepared widget");
+            return;
         }
     }
 
@@ -52,40 +52,60 @@ generation_compiler::generation_compiler(const document& source, const construct
     for (const auto reference : widget_sources(source))
     {
         const auto stamp = options.storage.stamp(reference);
+        if (!options.storage.accepts(stamp))
+        {
+            return;
+        }
+
         dependencies.emplace(reference, stamp);
         const auto found = prepared.find(reference);
         if (found != prepared.end() && found->second.revision != stamp.revision)
         {
-            throw std::invalid_argument("stale prepared entry widget revision");
+            return;
         }
 
         auto value = found == prepared.end() ? load(reference, options) : *found->second.value;
-        validate(value);
+        if (!value || !validate(*value))
+        {
+            return;
+        }
+
         if (!options.activate_widget_behavior)
         {
-            value.script.reset();
+            value->script.reset();
         }
 
-        validate_presentation(value.presentation, assets::asset_type::widget);
-        if (value.focus_input)
+        if (!validate_presentation(value->presentation, assets::asset_type::widget))
         {
-            throw std::invalid_argument(
-                "entry widgets use host-global focus input and local scopes");
+            return;
         }
 
-        widgets_.emplace(reference, std::move(value));
+        if (value->focus_input)
+        {
+            return;
+        }
+
+        widgets_.emplace(reference, std::move(*value));
     }
+
+    valid_ = materials.valid();
 }
 
-/// @brief Resolve immutable schemas without constructing extra entry-local model instances.
-const mvvm::schema& generation_compiler::model_schema(assets::asset_ref source)
+/// @brief Return the retained schema only after the model can be loaded.
+const mvvm::schema* generation_compiler::model_schema(assets::asset_ref source)
 {
     if (const auto found = schemas_.find(source); found != schemas_.end())
     {
-        return found->second;
+        return &found->second;
     }
 
-    const auto info = options_.storage.describe(source);
+    const auto metadata = options_.storage.try_describe(source);
+    if (!metadata.has_value())
+    {
+        return nullptr;
+    }
+
+    const auto& info = *metadata.value_if();
     dependencies.emplace(source, options_.storage.stamp(source));
     for (const auto& prepared : options_.model_schemas)
     {
@@ -96,24 +116,43 @@ const mvvm::schema& generation_compiler::model_schema(assets::asset_ref source)
 
         if (!prepared.value || prepared.revision != info.revision)
         {
-            throw std::invalid_argument("stale prepared entry model schema");
+            return {};
         }
 
-        return schemas_.emplace(source, *prepared.value).first->second;
+        return &schemas_.emplace(source, *prepared.value).first->second;
     }
 
     const mvvm_content::content_limits limits;
     const auto bytes = acquire(info, limits.max_bytes, options_);
-    return schemas_
-        .emplace(source, mvvm::compile(mvvm_content::parse_xml(bytes, limits, options_.diagnostics),
-                                       limits.schema, options_.diagnostics))
-        .first->second;
+    if (!bytes)
+    {
+        return nullptr;
+    }
+
+    const auto parsed = mvvm_content::try_parse_xml(*bytes, limits, options_.diagnostics);
+    if (!parsed.has_value())
+    {
+        return nullptr;
+    }
+
+    auto compiled = mvvm::try_compile(*parsed.value_if(), limits.schema, options_.diagnostics);
+    if (!compiled.has_value())
+    {
+        return nullptr;
+    }
+
+    return &schemas_.emplace(source, std::move(*compiled.value_if())).first->second;
 }
 
 /// @brief Admit source shape and scoped event count for every independent instance.
 std::shared_ptr<compiled_entry> generation_compiler::compile_source(const element& host,
                                                                     assets::asset_ref source)
 {
+    if (!valid_ || !widgets_.contains(source))
+    {
+        return nullptr;
+    }
+
     auto output = std::make_shared<compiled_entry>();
     output->value = widgets_.at(source);
     output->control = control_;
@@ -123,7 +162,7 @@ std::shared_ptr<compiled_entry> generation_compiler::compile_source(const elemen
     output->animate = options_.activate_widget_behavior;
     if (output->value.elements.size() > options_.generation.max_nodes_per_cell)
     {
-        throw std::overflow_error("entry template node admission exhausted");
+        return {};
     }
 
     std::map<std::string, std::size_t, std::less<>> depth;
@@ -134,7 +173,7 @@ std::shared_ptr<compiled_entry> generation_compiler::compile_source(const elemen
         depth.emplace(node.id, current);
         if (depths_.at(host.id) + current > max_depth)
         {
-            throw std::overflow_error("entry template ancestry admission exhausted");
+            return {};
         }
 
         events += node.events.size();
@@ -142,7 +181,7 @@ std::shared_ptr<compiled_entry> generation_compiler::compile_source(const elemen
 
     if (events > options_.generation.max_events_per_cell)
     {
-        throw std::overflow_error("entry template event admission exhausted");
+        return {};
     }
 
     return output;
@@ -155,7 +194,17 @@ generation_compiler::compile(const element& host, const generation_definition& g
 {
     const auto alias = std::ranges::find(source_.entry_templates, generation.entry_template,
                                          &entry_template_reference::name);
+    if (alias == source_.entry_templates.end())
+    {
+        return {};
+    }
+
     auto output = compile_source(host, alias->source);
+    if (!output)
+    {
+        return {};
+    }
+
     const auto& item_context = output->value.item_context;
     if (item_context)
     {
@@ -163,7 +212,7 @@ generation_compiler::compile(const element& host, const generation_definition& g
         {
             if (schema.item_type(schema.item_field(collection, field.name)) != field.type)
             {
-                throw std::invalid_argument("entry item contract type mismatch: " + field.name);
+                return {};
             }
         }
     }
@@ -176,14 +225,17 @@ generation_compiler::compile(const element& host, const generation_definition& g
             if (!property.presence)
             {
                 value.binding.emplace(schema, collection, property.binding, property.absent);
+                if (!value.binding->valid())
+                {
+                    return {};
+                }
             }
 
             output->properties.push_back(std::move(value));
         }
     }
 
-    prepare(*output, output->value);
-    return output;
+    return prepare(*output, output->value) ? output : nullptr;
 }
 
 /// @brief A standalone placement cannot supply a generated record or presence context.
@@ -191,22 +243,66 @@ std::shared_ptr<compiled_entry> generation_compiler::compile_placement(const ele
                                                                        assets::asset_ref widget)
 {
     auto output = compile_source(host, widget);
-    if (output->value.item_context)
+    if (!output || output->value.item_context)
     {
-        throw std::invalid_argument("widget requires a collection item: " + host.id);
+        return {};
     }
 
     output->standalone = true;
-    prepare(*output, output->value);
-    return output;
+    return prepare(*output, output->value) ? output : nullptr;
 }
 
-/// @brief Resolve resource identity and scalar model protocols before any factory publication.
-void generation_compiler::prepare(compiled_entry& output, const document& source)
+/// @brief Validate entry-local bindings against the models selected for this template.
+namespace
+{
+/// @brief Reject a missing source, invalid conversion or absent entry dispatcher.
+bool valid_entry_routes(const compiled_entry& output, const element& node)
+{
+    for (const auto& property : node.properties)
+    {
+        const auto model =
+            std::ranges::find(output.models, property.model, &entry_model_spec::name);
+        if (model == output.models.end())
+        {
+            return false;
+        }
+
+        const auto field = model->schema.field(property.binding.source);
+        if (!field.schema)
+        {
+            return false;
+        }
+
+        if (!ui_mvvm::convert_property(model->schema.describe().fields.at(field.index).initial,
+                                       property.binding.target))
+        {
+            return false;
+        }
+    }
+
+    for (const auto& event : node.events)
+    {
+        if (!event.context.empty() && !output.dispatch_entry)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+} // namespace
+
+/// @brief Prepare the model schemas and only accept matching factory revisions.
+bool generation_compiler::prepare_models(compiled_entry& output, const document& source)
 {
     for (const auto& context : source.models)
     {
-        const auto& schema = model_schema(context.source);
+        const auto* schema = model_schema(context.source);
+        if (!schema)
+        {
+            return false;
+        }
+
         model_factory factory = nullptr;
         for (const auto& prepared : options_.factories)
         {
@@ -218,13 +314,24 @@ void generation_compiler::prepare(compiled_entry& output, const document& source
             if (prepared.revision != options_.storage.describe(context.source).revision ||
                 !prepared.make)
             {
-                throw std::invalid_argument("stale entry model factory");
+                return false;
             }
 
             factory = prepared.make;
         }
 
-        output.models.push_back({context.name, schema, factory});
+        output.models.push_back({context.name, *schema, factory});
+    }
+
+    return true;
+}
+
+/// @brief Resolve resource identity and scalar model protocols before any factory publication.
+bool generation_compiler::prepare(compiled_entry& output, const document& source)
+{
+    if (!prepare_models(output, source))
+    {
+        return false;
     }
 
     output.colors.resize(source.elements.size());
@@ -235,14 +342,25 @@ void generation_compiler::prepare(compiled_entry& output, const document& source
         auto texture = node.texture;
         if (node.material)
         {
-            const auto& resolved = materials.resolve(*node.material);
-            node.paint.material = resolved.style;
-            texture = resolved.texture;
+            const auto* resolved = materials.resolve(*node.material);
+            if (!resolved)
+            {
+                return false;
+            }
+
+            node.paint.material = resolved->style;
+            texture = resolved->texture;
         }
 
         if (texture)
         {
-            dependencies.emplace(*texture, options_.storage.stamp(*texture));
+            const auto stamp = options_.storage.stamp(*texture);
+            if (!options_.storage.accepts(stamp))
+            {
+                return false;
+            }
+
+            dependencies.emplace(*texture, stamp);
         }
 
         output.textures.push_back(texture);
@@ -250,42 +368,42 @@ void generation_compiler::prepare(compiled_entry& output, const document& source
         {
             if (!palette)
             {
-                throw std::invalid_argument("entry semantic colors require a palette context");
+                return false;
             }
 
             if (!node.color_key.empty())
             {
-                output.colors[i].first = palette->find(node.color_key);
+                output.colors[i].first = palette->try_find(node.color_key);
+                if (!output.colors[i].first)
+                {
+                    return false;
+                }
             }
 
             if (!node.material_color_key.empty())
             {
-                output.colors[i].second = palette->find(node.material_color_key);
+                output.colors[i].second = palette->try_find(node.material_color_key);
+                if (!output.colors[i].second)
+                {
+                    return false;
+                }
             }
         }
 
-        for (const auto& property : node.properties)
+        if (!valid_entry_routes(output, node))
         {
-            const auto model =
-                std::ranges::find(output.models, property.model, &entry_model_spec::name);
-            const auto field = model->schema.field(property.binding.source);
-            (void)ui_mvvm::convert_property(model->schema.describe().fields.at(field.index).initial,
-                                            property.binding.target);
-        }
-
-        for (const auto& event : node.events)
-        {
-            if (!event.context.empty() && !output.dispatch_entry)
-            {
-                throw std::invalid_argument("entry model events require a scoped event dispatcher");
-            }
+            return false;
         }
 
         if (node.script)
         {
             const auto stamp = options_.storage.stamp(node.script->source);
             dependencies.emplace(node.script->source, stamp);
-            register_behavior_source(node.script->source, *control_->domain, registered_, options_);
+            if (!register_behavior_source(node.script->source, *control_->domain, registered_,
+                                          options_))
+            {
+                return false;
+            }
         }
     }
 
@@ -293,7 +411,12 @@ void generation_compiler::prepare(compiled_entry& output, const document& source
     {
         const auto reference = behavior->script.source;
         dependencies.emplace(reference, options_.storage.stamp(reference));
-        register_behavior_source(reference, *control_->domain, registered_, options_);
+        if (!register_behavior_source(reference, *control_->domain, registered_, options_))
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 } // namespace atlas::ui_content::detail

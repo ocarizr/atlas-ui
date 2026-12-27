@@ -43,20 +43,30 @@ completion_callbacks::completion_callbacks(std::weak_ptr<detail::scheduler> sche
 task_handle completion_callbacks::subscribe(const task_handle& source, job_label label,
                                             detail::callback_body body) const
 {
+    if (priority_ > job_priority::background)
+    {
+        return task_handle{job_errc::invalid_priority};
+    }
+
     auto runtime = scheduler_.lock();
     if (!runtime)
     {
-        throw std::logic_error{"The job runtime is no longer available"};
+        return task_handle{job_errc::stopped};
+    }
+
+    if (runtime->initialization_error)
+    {
+        return task_handle{*runtime->initialization_error};
     }
 
     if (!source.state_ || source.state_->owner.lock() != runtime->identity)
     {
-        throw std::invalid_argument{"Callbacks need a valid source from this runtime"};
+        return task_handle{job_errc::invalid_handle};
     }
 
     if (source.state_->creator_thread != detail::current_thread_identity())
     {
-        throw std::logic_error{"Register callbacks on the thread that submitted the source"};
+        return task_handle{job_errc::wrong_thread};
     }
 
     if (source.state_->creator)
@@ -64,7 +74,7 @@ task_handle completion_callbacks::subscribe(const task_handle& source, job_label
         if (detail::current_scheduler != runtime.get() || !detail::current_task ||
             detail::current_task->id != source.state_->creator)
         {
-            throw std::logic_error{"Register callbacks inside the source's submitting job"};
+            return task_handle{job_errc::wrong_thread};
         }
     }
 
@@ -75,7 +85,17 @@ task_handle completion_callbacks::subscribe(const task_handle& source, job_label
         parent = detail::current_task->marker->task.lock();
     }
 
+    if (label.name.empty())
+    {
+        return task_handle{job_errc::invalid_name};
+    }
+
     auto target = runtime->current_mailbox(true);
+    if (!target)
+    {
+        return task_handle{job_errc::wrong_thread};
+    }
+
     const job_options options{parent ? parent->options.priority : priority_, {}};
     return runtime->submit_task(std::move(label), std::move(body), std::span{&source, 1}, parent,
                                 options, std::move(target));

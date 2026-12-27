@@ -1,7 +1,7 @@
 /** @file @brief Preserve bounded submenu identities and focus without retaining hidden views. */
 #include "flow_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui_content
 {
@@ -70,7 +70,7 @@ flow_manager::impl::bookmark(const detail::flow_stacks& state,
 /// @brief Candidate copies alone change; failed loads never alter published bookmarks.
 void flow_manager::impl::capture_history(detail::flow_stacks& state) const
 {
-    const diagnostics::operation_scope scope{diagnostics, {"ui.flow.history", "ui.content"}};
+    diagnostics::operation_measurement scope{diagnostics, {"ui.flow.history", "ui.content"}};
     for (auto& stack : state)
     {
         for (auto& entry : stack)

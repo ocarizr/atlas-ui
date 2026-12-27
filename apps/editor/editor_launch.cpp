@@ -57,8 +57,14 @@ launch_result parse_options(std::span<const char* const> arguments)
         }
         else if (argument == "--flow-actions")
         {
-            options.flow_actions =
-                assets::asset_ref{assets::parse_id(arguments[++i]), assets::asset_type::script};
+            const auto id = assets::try_parse_id(arguments[++i]);
+            if (!id.has_value())
+            {
+                return launch_result::failure(
+                    std::string{"--flow-actions requires a valid script id"});
+            }
+
+            options.flow_actions = assets::asset_ref{*id.value_if(), assets::asset_type::script};
         }
         else if (argument == "--warp")
         {
@@ -93,7 +99,7 @@ launch_result parse_options(std::span<const char* const> arguments)
 }
 
 /// @brief Resolve explicit project authoring paths before the host starts allocating resources.
-void resolve_launch_paths(launch_options& options, const application::project_descriptor* project)
+bool resolve_launch_paths(launch_options& options, const application::project_descriptor* project)
 {
     if (!project)
     {
@@ -102,26 +108,42 @@ void resolve_launch_paths(launch_options& options, const application::project_de
             options.files.emplace_back("atlas-ui.xml");
         }
 
-        return;
+        return true;
     }
 
     options.asset_root = project->root();
+    const auto* ui_root = project->source_root("ui");
+    const auto* flow_root = project->source_root("flow");
+    if (!ui_root || !flow_root)
+    {
+        return false;
+    }
+
     if (options.files.empty())
     {
-        options.files.push_back(project->source_root("ui") / "atlas-ui.xml");
+        options.files.push_back(*ui_root / "atlas-ui.xml");
     }
 
     for (auto& file : options.files)
     {
         file = project_document_path(*project, file);
-        (void)project_document_path(*project, recovery_path(file));
+        if (file.empty() || project_document_path(*project, recovery_path(file)).empty())
+        {
+            return false;
+        }
     }
 
-    const auto graph = options.flow.empty() ? project->source_root("flow") / "atlas-flow.xml"
-                                            : project->root() / options.flow;
-    options.flow = application::authorize_project_source(*project, "flow", graph);
-    (void)application::authorize_project_source(*project, "flow",
-                                                editor_flow::recovery_path(options.flow));
+    const auto graph =
+        options.flow.empty() ? *flow_root / "atlas-flow.xml" : project->root() / options.flow;
+    const auto authorized = application::authorize_project_source(*project, "flow", graph);
+    if (!authorized || !application::authorize_project_source(
+                           *project, "flow", editor_flow::recovery_path(*authorized)))
+    {
+        return false;
+    }
+
+    options.flow = *authorized;
+    return true;
 }
 
 /// @brief Keep graphics smoke tests independent of authored document reads.
@@ -134,6 +156,10 @@ document_storage launch_document_storage(const launch_options& options,
                            : make_document_storage(workers, sinks);
     if (options.smoke)
     {
+        storage.exists = [](const auto&)
+        {
+            return false;
+        };
         storage.read = [](const auto&) -> std::optional<ui_content::document>
         {
             return {};
@@ -144,19 +170,19 @@ document_storage launch_document_storage(const launch_options& options,
 }
 
 /// @brief Open each launch target using the explicitly selected recovery policy.
-void open_launch_documents(document_workspace& workspace, const launch_options& options)
+bool open_launch_documents(document_workspace& workspace, const launch_options& options)
 {
     for (const auto& file : options.files)
     {
-        const auto absolute = std::filesystem::absolute(file);
-        if (options.recover)
+        std::error_code error;
+        const auto absolute = std::filesystem::absolute(file, error);
+        if (error ||
+            !(options.recover ? workspace.open_recovery(absolute) : workspace.open(absolute)))
         {
-            (void)workspace.open_recovery(absolute);
-        }
-        else
-        {
-            (void)workspace.open(absolute);
+            return false;
         }
     }
+
+    return workspace.try_active() != nullptr;
 }
 } // namespace atlas::editor

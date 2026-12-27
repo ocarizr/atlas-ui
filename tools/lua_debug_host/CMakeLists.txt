@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_lua_debug_host main.cpp)
 target_include_directories(atlas_lua_debug_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 if(TARGET atlas_scripting_test_development)

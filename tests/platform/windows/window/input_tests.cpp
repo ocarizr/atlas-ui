@@ -3,6 +3,7 @@
 #include <atlas/input/key.hpp>
 #include <atlas/window/window.hpp>
 #include <gtest/gtest.h>
+#include <thread>
 
 namespace atlas::window::tests
 {
@@ -11,15 +12,48 @@ namespace
 /// @brief Keep multiple bounded native recordings off the test runner's stack.
 std::unique_ptr<input::event_batch> drain(window& target)
 {
-    return std::make_unique<input::event_batch>(target.take_input());
+    auto batch = std::make_unique<input::event_batch>();
+    const auto input = target.take_input();
+    if (const auto* value = input.value_if())
+    {
+        *batch = *value;
+    }
+    else
+    {
+        ADD_FAILURE() << "Owner could not drain input";
+    }
+
+    return batch;
 }
 } // namespace
+
+/// @brief A rejected drain must not consume the owner's queued text.
+TEST(native_input_test, foreign_drain_preserves_pending_input)
+{
+    window target{{"Owner input fixture", 160, 90, false}};
+    ASSERT_TRUE(target.valid());
+    const auto handle = FindWindowW(L"atlas_presentation_window", L"Owner input fixture");
+    ASSERT_NE(handle, nullptr);
+    SendMessageW(handle, WM_CHAR, 'A', 0);
+    std::jthread foreign{[&target]
+                         {
+                             const auto batch = target.take_input();
+                             ASSERT_NE(batch.error_if(), nullptr);
+                             EXPECT_EQ(batch.error_if()->code, window_errc::wrong_thread);
+                         }};
+    foreign.join();
+    const auto batch = drain(target);
+    ASSERT_EQ(batch->count, 1U);
+    EXPECT_EQ(batch->events[0].kind, input::event_kind::text_input);
+    EXPECT_EQ(batch->events[0].control, 65U);
+}
 
 /// @brief Committed UTF-16 message pairs become one scalar, never two surrogate key events.
 TEST(native_input_test, CommittedTextCombinesSurrogatesAndResetsOnBlur)
 {
     const auto title = "Text replay fixture " + std::to_string(GetCurrentProcessId());
     window target{{title, 80, 60, false}};
+    ASSERT_TRUE(target.valid());
     const std::wstring wide{title.begin(), title.end()};
     const auto handle = FindWindowW(L"atlas_presentation_window", wide.c_str());
     ASSERT_NE(handle, nullptr);
@@ -45,6 +79,7 @@ TEST(native_input_test, CommittedTextCombinesSurrogatesAndResetsOnBlur)
 TEST(native_input_test, NormalizesWheelAxesAndScreenCoordinates)
 {
     window target{{"Wheel replay fixture", 80, 60, false}};
+    ASSERT_TRUE(target.valid());
     const auto handle = FindWindowW(L"atlas_presentation_window", L"Wheel replay fixture");
     ASSERT_NE(handle, nullptr);
     POINT point{13, 17};
@@ -52,7 +87,7 @@ TEST(native_input_test, NormalizesWheelAxesAndScreenCoordinates)
     const auto position = MAKELPARAM(static_cast<WORD>(point.x), static_cast<WORD>(point.y));
     SendMessageW(handle, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA / 2), position);
     SendMessageW(handle, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), position);
-    const auto batch = std::make_unique<input::event_batch>(target.take_input());
+    const auto batch = drain(target);
     ASSERT_EQ(batch->count, 2U);
     EXPECT_EQ(batch->events[0].kind, input::event_kind::pointer_scroll);
     EXPECT_EQ(batch->events[0].value, (input::input_value{0, -0.5f}));
@@ -64,6 +99,7 @@ TEST(native_input_test, NormalizesWheelAxesAndScreenCoordinates)
 TEST(native_input_test, ReplaysSignedPointerAndSemanticKeysInMessageOrder)
 {
     window target{{"Input replay fixture", 80, 60, false}};
+    ASSERT_TRUE(target.valid());
     const auto handle = FindWindowW(L"atlas_presentation_window", L"Input replay fixture");
     ASSERT_NE(handle, nullptr);
     SendMessageW(handle, WM_MOUSEMOVE, 0, MAKELPARAM(static_cast<WORD>(-5), 12));
@@ -76,13 +112,14 @@ TEST(native_input_test, ReplaysSignedPointerAndSemanticKeysInMessageOrder)
     EXPECT_EQ(batch->values()[0].value.y, 12);
     EXPECT_EQ(batch->values()[1].control, static_cast<std::uint32_t>(input::key::enter));
     EXPECT_EQ(batch->values()[2].kind, input::event_kind::control_changed);
-    EXPECT_TRUE(target.take_input().values().empty());
+    EXPECT_TRUE(drain(target)->values().empty());
 }
 
 /// @brief Overflow fails safe with an explicit reset instead of losing a release silently.
 TEST(native_input_test, OverflowPublishesOneResetAndRecoversAtTheNextDrain)
 {
     window target{{"Input overflow fixture", 80, 60, false}};
+    ASSERT_TRUE(target.valid());
     const auto handle = FindWindowW(L"atlas_presentation_window", L"Input overflow fixture");
     ASSERT_NE(handle, nullptr);
     for (unsigned i = 0; i < 300; ++i)
@@ -105,6 +142,7 @@ TEST(native_input_test, OverflowPublishesOneResetAndRecoversAtTheNextDrain)
 TEST(native_input_test, MapsLettersDigitsAndNavigationToPortableIdentifiers)
 {
     window target{{"Semantic keys fixture", 80, 60, false}};
+    ASSERT_TRUE(target.valid());
     const auto handle = FindWindowW(L"atlas_presentation_window", L"Semantic keys fixture");
     ASSERT_NE(handle, nullptr);
     const std::array cases{std::pair<WPARAM, input::key>{'A', input::key::a},

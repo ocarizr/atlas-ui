@@ -1,9 +1,9 @@
 /** @file @brief Bounded private mapping, device state and action interaction memory. */
 #pragma once
+#include "input_storage.hpp"
 #include <algorithm>
 #include <atlas/input/input_system.hpp>
 #include <limits>
-#include <memory_resource>
 #include <tuple>
 
 namespace atlas::input
@@ -70,33 +70,37 @@ struct context_request
     bool enabled;       ///< Requested activation state.
 }; ///< Coalesced deferred demand.
 
-/// @brief Reusable owner-affine action mapper with explicit capacity and recovery boundaries.
 /// @brief Private bounded mapper state and synchronous dispatch guards.
 class input_system::impl
 {
   public:
     /// @brief Reserve metadata and preflight scratch before processing begins.
-    impl(input_limits limits, std::shared_ptr<std::pmr::memory_resource> memory,
-         diagnostics::services destinations);
+    impl(input_limits limits, std::span<std::byte> storage, diagnostics::services destinations);
     ///< Reserve hot-path storage before event admission.
-    void check_thread() const;                    ///< Identity check before mutable observation.
-    void check() const;                           ///< Reject callback/processor/diagnostic reentry.
+    input_status check_thread() const;            ///< Identity check before mutable observation.
+    input_status check() const;                   ///< Reject callback/processor/diagnostic reentry.
     std::size_t action_index(action_id id) const; ///< Config-time identity lookup.
-    context_record& context(context_id id);       ///< Reject unknown context.
-    void validate_bindings(std::span<const binding> values) const; ///< No partial configuration.
-    void
+    context_record* context(context_id id);       ///< Reject unknown context.
+    input_status
+    validate_bindings(std::span<const binding> values) const; ///< No partial configuration.
+    input_status
     preflight(std::span<const event> values); ///< Simulate metadata admission without callbacks.
-    void apply(const event& value);           ///< Update only owned control/device state.
-    void
-    apply_to(const event& value, std::pmr::vector<control_record>& controls,
-             std::pmr::vector<device_record>& devices); ///< Shared admission simulation kernel.
-    void aggregate();               ///< Collect physical contributions in context priority order.
-    void recompute(bool cancelled); ///< Aggregate priorities/bindings and advance trigger memory.
-    void transition(action_record& action, bool cancelled); ///< Deterministic action phases.
+    input_status apply(const event& value);   ///< Update only owned control/device state.
+    input_status
+    apply_to(const event& value, input_list<control_record>& controls,
+             input_list<device_record>& devices); ///< Shared admission simulation kernel.
+    input_status aggregate(); ///< Collect physical contributions in context priority order.
+    input_status
+    recompute(bool cancelled); ///< Aggregate priorities/bindings and advance trigger memory.
+    input_status transition(action_record& action,
+                            bool cancelled); ///< Deterministic action phases.
     void emit(action_record& action, action_phase phase, input_value value); ///< Stage one phase.
-    void raw(const event& value); ///< Normalized packet callback before its action transitions.
-    void callback_budget(std::size_t count); ///< Shared raw/action delivery bound.
-    void fail() noexcept;                    ///< Latch, neutralize and preserve original exception.
+    input_status
+    raw(const event& value); ///< Normalized packet callback before its action transitions.
+    input_status callback_budget(std::size_t count); ///< Shared raw/action delivery bound.
+    input_status
+    fail(input_status cause) noexcept; ///< Latch, neutralize and preserve original status.
+    input_status deliver(std::span<const event> values); ///< Execute an admitted batch.
     void neutralize(); ///< Clear physical/interaction state, retain definitions.
 
     /// @brief Restore a synchronous reentry flag on every scope exit.
@@ -111,7 +115,7 @@ class input_system::impl
             flag = true;
         }
 
-        /// @brief Restore the guard even after an exception.
+        /// @brief Restore the guard on every exit.
         ~guard()
         {
             flag = false;
@@ -119,27 +123,26 @@ class input_system::impl
     };
 
     ///< Restore synchronous guard flags on every exit.
-    input_limits limits;                               ///< Capacity policies.
-    std::shared_ptr<std::pmr::memory_resource> memory; ///< Outlives all PMR storage.
-    diagnostics::services destinations;                ///< Optional shared diagnostics.
-    std::pmr::vector<action_record> actions;           ///< Stable action indexes.
-    std::pmr::vector<action_event> transitions; ///< One complete recomputation before delivery.
-    std::pmr::vector<context_record> contexts;  ///< Configuration remains owned.
-    std::pmr::vector<std::size_t> order;        ///< Sorted context indexes.
-    std::pmr::vector<binding_record> bindings;  ///< Bounded copied definitions.
-    std::pmr::vector<control_record> controls,
-        scratch_controls;                                     ///< Sorted state/preflight scratch.
-    std::pmr::vector<device_record> devices, scratch_devices; ///< Device admission accounting.
-    std::pmr::vector<context_request> pending; ///< At most one request per defined context.
-    input_listener* listener = nullptr;        ///< Borrowed only inside dispatch.
-    input_statistics stats;                    ///< Last admitted dispatch observations.
-    double time = 0;                           ///< Monotonic caller clock.
-    std::uint64_t epoch = 0;                   ///< Nonwrapping source/control/context sequencing.
+    input_limits limits;                  ///< Capacity policies.
+    diagnostics::services destinations;   ///< Optional shared diagnostics.
+    input_list<action_record> actions;    ///< Stable action indexes.
+    input_list<action_event> transitions; ///< One complete recomputation before delivery.
+    input_list<context_record> contexts;  ///< Configuration remains owned.
+    input_list<std::size_t> order;        ///< Sorted context indexes.
+    input_list<binding_record> bindings, replacement; ///< Bounded copied definitions.
+    input_list<control_record> controls,
+        scratch_controls;                               ///< Sorted state/preflight scratch.
+    input_list<device_record> devices, scratch_devices; ///< Device admission accounting.
+    input_list<context_request> pending; ///< At most one request per defined context.
+    input_listener* listener = nullptr;  ///< Borrowed only inside dispatch.
+    input_statistics stats;              ///< Last admitted dispatch observations.
+    double time = 0;                     ///< Monotonic caller clock.
+    std::uint64_t epoch = 0;             ///< Nonwrapping source/control/context sequencing.
     bool busy = false, delivering = false, requesting = false; ///< Reentry boundaries.
     const std::thread::id owner = std::this_thread::get_id();  ///< Sole mutable owner.
 };
 
 /// @brief Bounded labels are copied, never retained as caller string views.
-std::array<char, 64> checked_name(std::string_view value);
-void validate_value(input_value value); ///< Reject nonfinite normalized/processed values.
+bool valid_name(std::string_view value);
+bool valid_value(input_value value); ///< Reject nonfinite normalized/processed values.
 } // namespace atlas::input

@@ -104,7 +104,7 @@ Those consumers must use their own explicit contracts.
 Nondefault metadata uses sparse EnTT components and a separate retained
 `element_snapshot::stack_slots()` span. Default weights/order need no component on
 every child. `stack_slot_for()` returns the implicit default under a stack, no
-value under another panel or for a root, and throws for invalid/foreign handles.
+value under another panel, for a root or for an invalid or foreign handle.
 `reset_stack_slot()` removes an override. Changing the same parent's
 horizontal/vertical policy preserves compatible slots. Conversion to another panel kind
 clears them; reparenting to a different parent resets them. Reparenting to the

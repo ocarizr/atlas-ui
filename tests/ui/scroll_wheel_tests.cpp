@@ -78,7 +78,7 @@ TEST_F(scroll_navigation_fixture, InvalidWheelBatchDoesNotAdmitAValidPrefix)
     invalid.scroll.y = std::numeric_limits<float>::infinity();
     const std::array packets{wheel(1), invalid};
     open();
-    EXPECT_THROW(input.process(packets), std::invalid_argument);
+    EXPECT_EQ(input.process(packets).code, frame_errc::invalid_request);
     replay();
     EXPECT_EQ(position(), 0);
 }

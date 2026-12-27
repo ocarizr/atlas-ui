@@ -52,14 +52,40 @@ class authored_material_test : public testing::Test
     renderer::device graphics{{renderer::adapter_preference::software}}; ///< Deterministic WARP.
     renderer::resource_store resources{graphics}; ///< Own resources through GPU completion.
     renderer::pass_renderer passes{resources, {.max_pipelines = 3}}; ///< Only one spare PSO.
-    paint_renderer painter{resources, passes}; ///< Reusable material renderer.
-    renderer::texture_handle target = resources.create_texture(
-        {16, 16, renderer::texture_role::color_target}); ///< Reference output.
+
+    /// @brief Require the initial pair of material pipelines.
+    void SetUp() override
+    {
+        const auto created_target =
+            resources.try_create_texture({16, 16, renderer::texture_role::color_target});
+        ASSERT_TRUE(created_target.has_value());
+        target = *created_target.value_if();
+
+        auto candidate = paint_renderer::create(resources, passes);
+        ASSERT_NE(candidate.value_if(), nullptr);
+        painter = std::move(*candidate.value_if());
+    }
+
+    std::unique_ptr<paint_renderer> painter; ///< Reusable material renderer.
+    renderer::texture_handle target{};       ///< Reference output.
+
+    /// @brief Only a complete submission may produce a GPU wait.
+    bool wait(const paint_result<renderer::completion_token>& submitted)
+    {
+        return submitted.has_value() && resources.try_wait(*submitted.value_if()).has_value();
+    }
 
     /// @brief Read one tight RGBA reference pixel.
     std::array<unsigned, 4> pixel(std::size_t x, std::size_t y)
     {
-        const auto bytes = resources.readback(target);
+        const auto bytes_result = resources.try_readback(target);
+        if (!bytes_result.has_value())
+        {
+            ADD_FAILURE() << "Pixel readback rejected";
+            return {};
+        }
+
+        const auto& bytes = *bytes_result.value_if();
         const auto offset = (y * 16 + x) * 4;
         return {std::to_integer<unsigned>(bytes.at(offset)),
                 std::to_integer<unsigned>(bytes.at(offset + 1)),
@@ -70,8 +96,10 @@ class authored_material_test : public testing::Test
     /// @brief Drain before inspecting native validation messages.
     void TearDown() override
     {
-        graphics.wait_idle();
-        EXPECT_EQ(graphics.debug_error_count(), 0U);
+        ASSERT_TRUE(graphics.try_wait_idle().has_value());
+        const auto errors = graphics.try_debug_error_count();
+        ASSERT_TRUE(errors.has_value());
+        EXPECT_EQ(*errors.value_if(), 0U);
     }
 };
 } // namespace
@@ -79,7 +107,9 @@ class authored_material_test : public testing::Test
 /// @brief Resolve named shader vector lanes to the same commands that supply draw constants.
 TEST_F(authored_material_test, ReflectionMapsShaderNamesToAnimatedMaterialSlots)
 {
-    const auto fields = reflect_material_parameters({1, ui::material_kind::shape, shape_source});
+    const auto reflected = reflect_material_parameters({1, ui::material_kind::shape, shape_source});
+    ASSERT_NE(reflected.value_if(), nullptr);
+    const auto& fields = *reflected.value_if();
     const auto radius =
         std::ranges::find(fields, ui::property::material_radius_tl, &material_parameter::slot);
     ASSERT_NE(radius, fields.end());
@@ -100,10 +130,10 @@ TEST_F(authored_material_test, MaterialPacketCompilesStreamedShaderAndUpdatesGpu
                            .shader = 8,
                            .shader_source = std::make_shared<const std::string>(shape_source)};
     const paint_list packet{{0, 0, 16, 16}, std::span{&foreground, 1}};
-    resources.wait(painter.submit_quads(packet, target, {16, 16}));
+    ASSERT_TRUE(wait(painter->submit_quads(packet, target, {16, 16})));
     EXPECT_EQ(pixel(4, 4).at(0), 255u);
     foreground.material->radius[0] = 0.25F;
-    resources.wait(painter.submit_quads(packet, target, {16, 16}));
+    ASSERT_TRUE(wait(painter->submit_quads(packet, target, {16, 16})));
     EXPECT_NEAR(pixel(4, 4).at(0), 64, 1);
 }
 
@@ -111,45 +141,61 @@ TEST_F(authored_material_test, MaterialPacketCompilesStreamedShaderAndUpdatesGpu
 TEST_F(authored_material_test, ShapeShaderKeepsClipBlendAndRetirement)
 {
     constexpr auto shape = ui::material_kind::shape;
-    EXPECT_THROW(painter.register_shader({1, shape, mismatched_source}), std::invalid_argument);
-    painter.register_shader({1, shape, shape_source});
-    EXPECT_THROW(painter.register_shader({1, shape, shape_source}), std::invalid_argument);
-    EXPECT_THROW(painter.register_shader({2, shape, shape_source}), std::overflow_error);
+    const auto mismatch = painter->register_shader({1, shape, mismatched_source});
+    ASSERT_NE(mismatch.error_if(), nullptr);
+    EXPECT_EQ(*mismatch.error_if(), paint_errc::pipeline);
+    ASSERT_TRUE(painter->register_shader({1, shape, shape_source}).has_value());
+    const auto duplicate = painter->register_shader({1, shape, shape_source});
+    ASSERT_NE(duplicate.error_if(), nullptr);
+    EXPECT_EQ(*duplicate.error_if(), paint_errc::duplicate_key);
+    const auto exhausted = painter->register_shader({2, shape, shape_source});
+    ASSERT_NE(exhausted.error_if(), nullptr);
+    EXPECT_EQ(*exhausted.error_if(), paint_errc::pipeline);
     auto foreground = quad({0, 0, 8, 16}, {1, 0, 0, 0.5F});
     foreground.material = ui::material_style{.kind = shape, .radius = {1, 0, 0, 0}, .shader = 1};
     const std::array ordered{quad({0, 0, 16, 16}, {0, 0, 1, 1}), foreground};
     const paint_list packet{{0, 0, 16, 16}, ordered};
-    const auto submitted = painter.submit_quads(packet, target, {16, 16});
-    painter.release_shader(1);
-    EXPECT_THROW(painter.submit_quads(packet, target, {16, 16}), std::invalid_argument);
-    resources.wait(submitted);
+    const auto submitted = painter->submit_quads(packet, target, {16, 16});
+    ASSERT_TRUE(painter->release_shader(1).has_value());
+    const auto stale = painter->submit_quads(packet, target, {16, 16});
+    ASSERT_NE(stale.error_if(), nullptr);
+    EXPECT_EQ(*stale.error_if(), paint_errc::shader);
+    ASSERT_TRUE(wait(submitted));
     const auto blended = pixel(4, 4);
     EXPECT_NEAR(blended.at(0), 128, 1);
     EXPECT_NEAR(blended.at(2), 128, 1);
     EXPECT_EQ(pixel(12, 4), (std::array<unsigned, 4>{0, 0, 255, 255}));
-    EXPECT_NO_THROW(painter.register_shader({2, shape, shape_source}));
+    ASSERT_TRUE(painter->register_shader({2, shape, shape_source}).has_value());
 }
 
 /// @brief A custom sampled template uses the actual typed texture view and its lifetime checks.
 TEST_F(authored_material_test, SampledShaderUsesSrgbViewAndRejectsRetiredDescriptor)
 {
     constexpr auto kind = ui::material_kind::texture;
-    EXPECT_THROW(painter.register_shader({1, kind, mismatched_source}), std::invalid_argument);
-    painter.register_shader({1, kind, sampled_source});
-    const auto image = resources.create_texture(
+    const auto mismatch = painter->register_shader({1, kind, mismatched_source});
+    ASSERT_NE(mismatch.error_if(), nullptr);
+    EXPECT_EQ(*mismatch.error_if(), paint_errc::pipeline);
+    ASSERT_TRUE(painter->register_shader({1, kind, sampled_source}).has_value());
+    const auto image_result = resources.try_create_texture(
         {1, 1, renderer::texture_role::sampled, renderer::texture_format::rgba8_srgb});
+    ASSERT_TRUE(image_result.has_value());
+    const auto image = *image_result.value_if();
     const std::array source{std::byte{128}, std::byte{128}, std::byte{128}, std::byte{255}};
-    resources.upload(image, source);
-    const auto view = resources.create_view(image);
+    ASSERT_TRUE(resources.try_upload(image, source).has_value());
+    const auto view_result = resources.try_create_view(image);
+    ASSERT_TRUE(view_result.has_value());
+    const auto view = *view_result.value_if();
     auto material = quad({0, 0, 16, 16}, {1, 1, 1, 1});
     material.texture = 2;
     material.material = ui::material_style{.shader = 1};
     const std::array quads{material};
     const paint_list packet{{0, 0, 16, 16}, quads};
     const std::array bindings{texture_binding{2, view}};
-    resources.wait(painter.submit_quads(packet, target, {16, 16}, bindings));
+    ASSERT_TRUE(wait(painter->submit_quads(packet, target, {16, 16}, bindings)));
     EXPECT_NEAR(pixel(4, 4).at(0), 55, 1);
-    resources.release(view);
-    EXPECT_THROW(painter.submit_quads(packet, target, {16, 16}, bindings), std::invalid_argument);
+    ASSERT_TRUE(resources.try_release(view).has_value());
+    const auto retired = painter->submit_quads(packet, target, {16, 16}, bindings);
+    ASSERT_NE(retired.error_if(), nullptr);
+    EXPECT_EQ(*retired.error_if(), paint_errc::submission);
 }
 } // namespace atlas::ui_renderer::tests

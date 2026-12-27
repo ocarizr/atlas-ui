@@ -144,14 +144,15 @@ animation_panel::reflect_channels(document_session& session, std::string_view el
                   });
     auto& reflection =
         reflections_.emplace_back(material_reflection{source, material->kind, {}, {}});
-    try
+    auto reflected =
+        ui_renderer::reflect_material_parameters({material->shader, material->kind, *source});
+    if (auto* fields = reflected.value_if())
     {
-        reflection.parameters =
-            ui_renderer::reflect_material_parameters({material->shader, material->kind, *source});
+        reflection.parameters = std::move(*fields);
     }
-    catch (const std::exception& error)
+    else
     {
-        reflection.error = error.what();
+        reflection.error = "Unable to reflect shader parameters";
     }
 
     return &reflection;

@@ -9,6 +9,7 @@ namespace atlas::ui_content
 {
 namespace detail
 {
+class material_sources;                                   ///< Instance-local material resolver.
 inline constexpr std::uint64_t animation_producer = 2;    ///< Reserved before model producer IDs.
 inline constexpr std::size_t max_animation_players = 16;  ///< Maximum concurrent animation layers.
 inline constexpr std::size_t max_animation_events = 4096; ///< Maximum undrained notifications.
@@ -32,7 +33,8 @@ struct animation_contribution
 class instance::impl
 {
   public:
-    impl(const document& source, const construction& options); ///< Construct a private candidate.
+    impl(const document& source, const construction& options,
+         detail::model_map admitted); ///< Construct a private candidate.
 
     /// @brief Compile and retain one reverse-write token for the authored target property.
     struct bound_property
@@ -96,21 +98,24 @@ class instance::impl
     /// @brief Resolve one layer against live and earlier candidate layers without publishing it.
     player prepare_player(const instance& view, animation_clip clip, animation_options options,
                           std::optional<entry_ticket> entry, std::span<const player> staged);
-    void retire_detached_animations();               ///< Drop layers from retired placements.
-    player& require_player(animation_handle handle); ///< Reject foreign and retired handles.
-    void advance_players(animation_time elapsed);    ///< Advance concurrent clocks on the owner.
-    void advance_player(player& active, animation_time elapsed); ///< Advance one player.
+    void retire_detached_animations();            ///< Drop layers from retired placements.
+    player* find_player(animation_handle handle); ///< Reject foreign and retired handles.
+    bool advance_players(animation_time elapsed); ///< Advance concurrent clocks on the owner.
+    bool advance_player(player& active, animation_time elapsed); ///< Advance one player.
     /// @brief Traverse intervals after the startup and reduced-motion policies are applied.
-    void advance_traversals(player& active, animation_time remaining);
+    bool advance_traversals(player& active, animation_time remaining);
     /// @brief Queue authored markers at the current entry endpoint.
-    void queue_entry_markers(const player& active);
-    void queue_event(animation_event event); ///< Bounded owner notification queue.
-    void publish_players();                  ///< Compose complete samples before command admission.
+    bool queue_entry_markers(const player& active);
+    bool queue_event(animation_event event); ///< Bounded owner notification queue.
+    void collect_layers();                   ///< Resolve the ordered set of active contributions.
+    bool publish_players();                  ///< Compose complete samples before command admission.
     void advance_states(animation_time elapsed); ///< Advance transitions after clips succeed.
     void collect_state_writes();   ///< Append resolved state samples to command scratch.
-    void admit_animation_writes(); ///< Preflight the complete batch before queueing writes.
-    void select_state(state_group& group, std::size_t pose); ///< Retarget using allocated scratch.
-    void bind_palette(const document& source,
+    bool admit_animation_writes(); ///< Preflight the complete batch before queueing writes.
+    bool select_state(state_group& group, std::size_t pose); ///< Retarget using allocated scratch.
+    /// @brief Track palette admission before exposing an instance.
+    bool admitted_{};
+    bool bind_palette(const document& source,
                       std::shared_ptr<ui::palette_context> context); ///< Resolve once.
     void synchronize_palette(); ///< Publish changed colors without touching layout.
     bool palette_base(ui::element_handle target, ui::property field,
@@ -163,7 +168,13 @@ class instance::impl
         generated; ///< Dies before input/model/tree borrowers.
 
   private:
-    void bind_elements(const document& source, const construction& options); ///< Wire each ID.
-    void bind_properties(const element& node, ui::element_handle target); ///< Resolve field names.
+    /// @brief Prepare the optional widget script in this isolated domain.
+    bool bind_widget(const document& source, const construction& options,
+                     std::set<assets::asset_id>& registered);
+    /// @brief Resolve a node's referenced material and texture.
+    bool bind_material(const element& node, ui::element_handle target,
+                       detail::material_sources& materials, const construction& options);
+    bool bind_elements(const document& source, const construction& options); ///< Wire each ID.
+    bool bind_properties(const element& node, ui::element_handle target); ///< Resolve field names.
 };
 } // namespace atlas::ui_content

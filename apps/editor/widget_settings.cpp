@@ -32,25 +32,23 @@ std::string signature(const mvvm::signal_definition& event)
 std::string view_model_panel::widget_handler_error(assets::asset_ref script,
                                                    std::string_view handler) const
 {
-    try
+    const auto& records = repository_.snapshot().document().records;
+    const auto source = std::ranges::find(records, script, &assets::asset_record::reference);
+    if (source == records.end())
     {
-        const auto& records = repository_.snapshot().document().records;
-        const auto source = std::ranges::find(records, script, &assets::asset_record::reference);
-        if (source == records.end())
-        {
-            return "Unresolved Lua source";
-        }
+        return "Unresolved Lua source";
+    }
 
-        const auto text = read_editor_source(repository_.locate(source->source), jobs_, sinks_);
-        const auto handlers = scripting::declared_event_handlers(text);
-        return std::ranges::binary_search(handlers, handler)
-                   ? std::string{}
-                   : "Unresolved Lua handler. Declare it with @atlas-handler in the saved source.";
-    }
-    catch (const std::exception& error)
+    const auto text = read_editor_source(repository_.locate(source->source), jobs_, sinks_);
+    if (text.empty())
     {
-        return std::string{"Cannot validate Lua handler | "} + error.what();
+        return "Cannot validate Lua handler";
     }
+
+    const auto handlers = scripting::declared_event_handlers(text);
+    return handlers && std::ranges::binary_search(*handlers, handler)
+               ? std::string{}
+               : "Unresolved Lua handler. Declare it with @atlas-handler in the saved source.";
 }
 
 /// @brief Inspect and edit Lua routes owned by the whole widget.
@@ -153,16 +151,25 @@ void view_model_panel::append_widget_script(panel_plan& plan, ui::layout_rect ar
         {
             auto next = widget.document().script.value_or(ui_content::widget_behavior{});
             next.script = {source, model};
-            widget.set_widget_behavior(std::move(next), mount_());
+            if (!widget.set_widget_behavior(std::move(next), mount_()))
+            {
+                status_ = "Widget script change rejected";
+                return;
+            }
+
             widget_page_ = widget_page::routes;
         },
         !selected.missing);
     if (widget.document().script && y + 23.F <= area.y + area.height)
     {
         command(plan, row(), "Remove script and routes", "widget:remove-script",
-                [&widget]
+                [this, &widget]
                 {
-                    widget.set_widget_behavior(std::nullopt);
+                    if (!widget.set_widget_behavior(std::nullopt))
+                    {
+                        status_ = "Widget script change rejected";
+                        return;
+                    }
                 });
     }
 }
@@ -228,12 +235,24 @@ void view_model_panel::append_widget_route_draft(panel_plan& plan, ui::layout_re
             const auto diagnostic = widget_handler_error(script, route_handler_);
             if (!diagnostic.empty())
             {
-                throw std::invalid_argument(diagnostic);
+                status_ = diagnostic;
+                return;
             }
 
-            auto next = widget.document().script.value();
+            if (!widget.document().script)
+            {
+                status_ = "Widget script unavailable";
+                return;
+            }
+
+            auto next = *widget.document().script;
             next.events.push_back({model, event_name, route_handler_});
-            widget.set_widget_behavior(std::move(next));
+            if (!widget.set_widget_behavior(std::move(next)))
+            {
+                status_ = "Widget script change rejected";
+                return;
+            }
+
             route_handler_.clear();
             route_page_ = widget.document().script->events.size() - 1;
             widget_page_ = widget_page::routes;
@@ -310,10 +329,26 @@ void view_model_panel::append_widget_routes(panel_plan& plan, ui::layout_rect ar
         command(plan, row(), "Remove Event route", "widget:remove-route",
                 [this, &widget]
                 {
-                    auto next = widget.document().script.value();
+                    if (!widget.document().script)
+                    {
+                        status_ = "Widget script unavailable";
+                        return;
+                    }
+
+                    auto next = *widget.document().script;
+                    if (route_page_ >= next.events.size())
+                    {
+                        status_ = "Widget event unavailable";
+                        return;
+                    }
+
                     next.events.erase(next.events.begin() +
                                       static_cast<std::ptrdiff_t>(route_page_));
-                    widget.set_widget_behavior(std::move(next));
+                    if (!widget.set_widget_behavior(std::move(next)))
+                    {
+                        status_ = "Widget script change rejected";
+                        return;
+                    }
                 });
     }
 

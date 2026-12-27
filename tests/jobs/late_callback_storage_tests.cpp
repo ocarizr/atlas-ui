@@ -24,22 +24,25 @@ TEST_P(late_callback_storage_tests, repeated_late_registration_preserves_source_
             stop.request_stop();
         }
 
-        source = jobs.with_options({job_priority::normal, stop.get_token()})
-                     .run("source", expected,
-                          [](job_context&, job_status& outcome)
-                          {
-                              if (outcome == job_status::failed)
-                              {
-                                  throw std::runtime_error{"expected source failure"};
-                              }
-                          });
+        source =
+            jobs.with_options({job_priority::normal, stop.get_token()})
+                .run("source", expected,
+                     [](job_context&, job_status& outcome) noexcept
+                     {
+                         if (outcome == job_status::failed)
+                         {
+                             return job_result::failure(job_failure{job_errc::callback_failed, 1});
+                         }
+
+                         return job_result::success();
+                     });
         if (expected == job_status::succeeded)
         {
-            EXPECT_NO_THROW(source.wait());
+            EXPECT_TRUE(source.wait_result().has_value());
         }
         else
         {
-            EXPECT_THROW(source.wait(), job_error);
+            EXPECT_FALSE(source.wait_result().has_value());
         }
 
         /// @brief Origin-owned observation data retained until every notification joins.
@@ -58,21 +61,21 @@ TEST_P(late_callback_storage_tests, repeated_late_registration_preserves_source_
         };
         notice =
             jobs.callbacks().on_complete(source, "late", input{&calls, origin, expected}, observe);
-        notice.wait();
+        EXPECT_TRUE(notice.wait_result().has_value());
         auto second =
             jobs.callbacks().on_complete(source, "later", input{&calls, origin, expected}, observe);
-        second.wait();
+        EXPECT_TRUE(second.wait_result().has_value());
         chained_notice = jobs.callbacks().on_complete(
             notice, "notification source", input{&calls, origin, job_status::succeeded}, observe);
-        chained_notice.wait();
+        EXPECT_TRUE(chained_notice.wait_result().has_value());
         EXPECT_EQ(source.status(), expected);
         EXPECT_EQ(runtime.statistics().submitted, 4U);
     }
     EXPECT_EQ(calls, 3U);
     EXPECT_EQ(source.name(), "source");
     EXPECT_EQ(source.status(), expected);
-    EXPECT_NO_THROW(notice.wait());
-    EXPECT_NO_THROW(chained_notice.wait());
+    EXPECT_TRUE(notice.wait_result().has_value());
+    EXPECT_TRUE(chained_notice.wait_result().has_value());
 }
 
 INSTANTIATE_TEST_SUITE_P(outcomes, late_callback_storage_tests,

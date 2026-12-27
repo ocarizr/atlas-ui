@@ -1,7 +1,7 @@
 /** @file @brief Validate authorized file generations before publishing a package catalog. */
 #include "bundle_manifest.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/jobs/execution.hpp>
 #include <atlas/streaming/bootstrap.hpp>
 
@@ -16,16 +16,16 @@ std::filesystem::path member_path(const std::filesystem::path& root,
     if (relative.empty() || relative.has_root_path() ||
         std::ranges::find(relative, std::filesystem::path{".."}) != relative.end())
     {
-        throw std::invalid_argument("Invalid relative bundle path");
+        return {};
     }
 
     std::error_code error;
-    const auto path = std::filesystem::canonical(root / relative, error);
+    auto path = std::filesystem::canonical(root / relative, error);
     const auto [base, child] = std::mismatch(root.begin(), root.end(), path.begin(), path.end());
     if (error || base != root.end() || child == path.end() ||
         !std::filesystem::is_regular_file(path, error))
     {
-        throw std::invalid_argument("Missing or unauthorized bundle file: " + relative.string());
+        return {};
     }
 
     return path;
@@ -33,17 +33,6 @@ std::filesystem::path member_path(const std::filesystem::path& root,
 
 } // namespace
 
-/// @brief Legacy boundary for consumers that still propagate the original cause.
-void read_failure::rethrow() const
-{
-    const auto& result = cause_;
-    if (const auto* error = std::get_if<std::exception_ptr>(&result))
-    {
-        std::rethrow_exception(*error);
-    }
-
-    std::terminate();
-}
 } // namespace atlas::streaming
 
 namespace atlas::streaming::detail
@@ -51,13 +40,15 @@ namespace atlas::streaming::detail
 namespace
 {
 /// @brief Read only the authorized manifest with a separate bounded startup budget.
-bundle_index load_manifest(jobs::job_system& jobs, const file_snapshot& manifest,
-                           const bundle_mount& mount, const streamer_limits& limits,
-                           const diagnostics::services& sinks)
+std::optional<bundle_index> load_manifest(std::string_view& error, jobs::job_system& jobs,
+                                          const file_snapshot& manifest, const bundle_mount& mount,
+                                          const streamer_limits& limits,
+                                          const diagnostics::services& sinks)
 {
-    if (manifest.size() < manifest_header_bytes || manifest.size() > mount.max_manifest_bytes)
+    if (!(manifest.valid() && manifest.size() >= manifest_header_bytes &&
+          manifest.size() <= mount.max_manifest_bytes))
     {
-        throw std::invalid_argument("Invalid or oversized bundle manifest");
+        return {};
     }
 
     const auto size = static_cast<std::size_t>(manifest.size());
@@ -66,13 +57,18 @@ bundle_index load_manifest(jobs::job_system& jobs, const file_snapshot& manifest
                            {.max_read_bytes = size, .max_resident_bytes = size},
                            {},
                            sinks};
-    return parse_manifest(*read_for_setup(storage, {"manifest", 0, size}),
-                          limits.max_bundle_temporary_bytes, mount);
+    const auto acquired = read_for_setup(storage, {"manifest", 0, size});
+    if (!(acquired.has_value()))
+    {
+        return {};
+    }
+
+    return parse_manifest(error, **acquired.value_if(), limits.max_bundle_temporary_bytes, mount);
 }
 
 /// @brief Capture every generation before reading any headers, then check every captured extent.
-void load_members(jobs::job_system& jobs, bundle_index& index, const std::filesystem::path& root,
-                  const diagnostics::services& sinks)
+bool load_members(std::string_view& error, jobs::job_system& jobs, bundle_index& index,
+                  const std::filesystem::path& root, const diagnostics::services& sinks)
 {
     auto& sources = index.package.sources;
     sources.reserve(index.members.size());
@@ -80,9 +76,9 @@ void load_members(jobs::job_system& jobs, bundle_index& index, const std::filesy
     {
         auto name = member_name(slot + 1);
         file_snapshot member{member_path(root, name)};
-        if (member.size() != index.members[slot].size)
+        if (!member.valid() || member.size() != index.members[slot].size)
         {
-            throw std::invalid_argument("Bundle member size mismatch: " + name);
+            return {};
         }
 
         sources.emplace(std::move(name), std::move(member));
@@ -92,34 +88,69 @@ void load_members(jobs::job_system& jobs, bundle_index& index, const std::filesy
     asset_streamer storage{jobs, sources, {.max_read_bytes = bundle_header_bytes}, {}, sinks};
     for (std::size_t slot = 0; slot < index.members.size(); ++slot)
     {
-        validate_member(*read_for_setup(storage, {member_name(slot + 1), 0, bundle_header_bytes}),
-                        index, slot);
+        const auto name = member_name(slot + 1);
+        const auto header = read_for_setup(storage, {name, 0, bundle_header_bytes});
+        if (!header.has_value())
+        {
+            diagnostics::write(sinks, diagnostics::log_level::error, "streaming",
+                               "Failed to acquire bundle member header");
+            return false;
+        }
+
+        if (!validate_member(error, **header.value_if(), index, slot))
+        {
+            return false;
+        }
     }
 
     for (const auto& entry : sources)
     {
-        std::get<file_snapshot>(entry.second).validate();
+        if (!std::get<file_snapshot>(entry.second).validate())
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 } // namespace
 
 /// @brief Read metadata through the existing backend and publish only a complete candidate.
-bundle_package load_bundle_package(jobs::job_system& jobs, const bundle_mount& mount,
-                                   streamer_limits limits, const diagnostics::services& sinks)
+std::optional<bundle_package> load_bundle_package(std::string_view& error, jobs::job_system& jobs,
+                                                  const bundle_mount& mount, streamer_limits limits,
+                                                  const diagnostics::services& sinks)
 {
-    jobs::require_coordinator_thread();
-    const diagnostics::operation_scope scope{sinks, {"catalog.mount_bundle", "streaming.setup"}};
-    if (!mount.directory.is_absolute() || !mount.max_manifest_bytes ||
-        mount.max_manifest_bytes > manifest_byte_limit || !limits.max_bundle_temporary_bytes)
+    diagnostics::operation_measurement scope{sinks, {"catalog.mount_bundle", "streaming.setup"}};
+    if (!(jobs::is_coordinator_thread() && mount.directory.is_absolute() &&
+          mount.max_manifest_bytes && mount.max_manifest_bytes <= manifest_byte_limit &&
+          limits.max_bundle_temporary_bytes))
     {
-        throw std::invalid_argument("Invalid bundle mount directory or byte limits");
+        scope.fail();
+        return {};
     }
 
-    const auto root = std::filesystem::canonical(mount.directory);
+    std::error_code ec;
+    const auto root = std::filesystem::canonical(mount.directory, ec);
+    if (ec)
+    {
+        scope.fail();
+        return {};
+    }
+
     const file_snapshot manifest{member_path(root, mount.manifest)};
-    auto index = load_manifest(jobs, manifest, mount, limits, sinks);
-    load_members(jobs, index, root, sinks);
-    manifest.validate();
-    return std::move(index.package);
+    auto index = load_manifest(error, jobs, manifest, mount, limits, sinks);
+    if (!(index && load_members(error, jobs, *index, root, sinks)))
+    {
+        scope.fail();
+        return {};
+    }
+
+    if (!(manifest.validate()))
+    {
+        scope.fail();
+        return {};
+    }
+
+    return std::move(index->package);
 }
 } // namespace atlas::streaming::detail

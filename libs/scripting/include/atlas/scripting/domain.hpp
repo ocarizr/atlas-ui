@@ -8,6 +8,19 @@
 
 namespace atlas::scripting
 {
+/// @brief Rejections leave message order, byte counters and frame state untouched.
+enum class message_error : std::uint8_t
+{
+    destination, ///< Stale, disabled or unavailable target.
+    frame,       ///< Not the admitted frame.
+    sequence,    ///< Non-increasing message identity.
+    payload,     ///< Invalid handler name, scalar type or payload.
+    capacity     ///< Pending or text budget exhausted.
+};
+
+/// @brief Admission publishes one message or an explicit refusal.
+using message_result = atlas::result<void, message_error>;
+
 /// @brief Immutable revision supplied by an external catalog/streamer; no file access is implied.
 struct source_asset
 {
@@ -101,35 +114,42 @@ class domain
     ~domain();                      ///< Shut down on the coordinator, outside event dispatch.
     domain(const domain&) = delete; ///< One interpreter owner.
     domain& operator=(const domain&) = delete; ///< No shared mutable domain aliases.
-    void bind_context(
+    [[nodiscard]] bool valid() const noexcept; ///< Healthy owner and accepted configuration.
+    bool bind_context(
         std::string name,
         std::shared_ptr<mvvm::view_model> model); ///< Register before creating dependent instances.
     /// @brief Retire this context's behaviors/work and model ownership without callbacks;
     /// idempotent after shutdown.
-    void release_context(std::string_view name);
-    void register_source(source_asset source); ///< Admit immutable monotonically versioned bytes.
-    void register_service(service_definition service); ///< Register a typed project capability.
+    bool release_context(std::string_view name);
+    /// @brief Reject malformed, duplicate and stale sources before publishing a new snapshot.
+    script_result<void> try_register_source(source_asset source) noexcept;
+    bool register_source(source_asset source); ///< Admit immutable monotonically versioned bytes.
+    bool register_service(service_definition service); ///< Register a typed project capability.
     /// @brief Register a bounded native producer; duplicate IDs never override another origin.
-    void register_action(callable_origin origin, callable_descriptor descriptor,
+    bool register_action(callable_origin origin, callable_descriptor descriptor,
                          native_action action);
     /// @brief Register a bounded native predicate with only a read capability.
-    void register_condition(callable_origin origin, callable_descriptor descriptor,
+    bool register_condition(callable_origin origin, callable_descriptor descriptor,
                             native_condition condition);
     /// @brief Discover/replace a module atomically from registered immutable source snapshots.
-    void load_callable_module(callable_module module);
+    bool load_callable_module(callable_module module);
     /// @brief Retire a registration and invalidate its bound work without reusing its generation.
-    void remove_callable(std::string_view id);
+    bool remove_callable(std::string_view id);
     /// @brief Copy bounded inspector metadata; discovery does not execute registered functions.
     [[nodiscard]] std::vector<callable_descriptor> callable_descriptors() const;
     /// @brief Resolve names once; execution uses exact registration/context generation tokens.
     [[nodiscard]] callable_binding bind_callable(std::string_view id, std::string_view context);
     [[nodiscard]] bool
     callable_current(callable_binding binding) const; ///< Owner-only validity check.
-    void invoke_action(callable_binding binding,
+    script_result<bool>
+    try_evaluate_condition(callable_binding binding,
+                           std::span<const mvvm::value> arguments =
+                               {}); ///< Distinguish refusal from execution failure.
+    bool invoke_action(callable_binding binding,
                        std::span<const mvvm::value> arguments = {}); ///< Stage then admit.
     [[nodiscard]] bool
     evaluate_condition(callable_binding binding,
-                       std::span<const mvvm::value> arguments = {}); ///< Exact boolean or throw.
+                       std::span<const mvvm::value> arguments = {}); ///< False on failure.
     [[nodiscard]] condition_evaluation
     evaluate_conditions(const condition_node& expression); ///< Fail-closed bounded AND/NOT.
     [[nodiscard]] std::vector<callable_work>
@@ -144,53 +164,68 @@ class domain
                                                       ///< old handles/results.
     /// @brief Return the new handle only after successful replacement.
     script_result<instance_handle> try_reload(instance_handle instance) noexcept;
-    void
+    bool
     remove(instance_handle instance); ///< Retire subscriptions/work and the instance environment.
-    void set_enabled(instance_handle instance,
-                     bool enabled);        ///< Disable retires subscriptions and pending work.
-    void begin_frame(std::uint64_t frame); ///< Models must already have the same healthy frame.
-    std::vector<mvvm::value>
-    call(instance_handle instance, std::string_view handler,
-         std::span<const mvvm::value> arguments = {},
-         std::span<const mvvm::value_type> result_types = {},
-         const result_validator& validate =
-             {}); ///< Route one generation-checked event through the Lua director.
+    bool set_enabled(instance_handle instance,
+                     bool enabled); ///< Disable retires subscriptions and pending work.
+    /// @brief Preflight all enabled contexts before admitting the shared frame.
+    script_result<void> try_begin_frame(std::uint64_t frame) noexcept;
+    bool begin_frame(std::uint64_t frame); ///< Models must already have the same healthy frame.
+
     /// @brief Preserve VM, hook and service causes through the owner admission boundary.
     script_result<std::vector<mvvm::value>>
     try_call(instance_handle instance, std::string_view handler,
              std::span<const mvvm::value> arguments = {},
              std::span<const mvvm::value_type> result_types = {},
              const result_validator& validate = {}) noexcept;
-    void dispatch(std::string_view handler,
+    bool dispatch(std::string_view handler,
                   std::span<const mvvm::value> arguments =
                       {}); ///< Visit enabled instances in deterministic registration order.
-    void synchronize();    ///< Apply script listener changes after all model flushes.
+    /// @brief Stop at the first failing instance and preserve its protected cause.
+    script_result<void> try_dispatch(std::string_view handler,
+                                     std::span<const mvvm::value> arguments = {}) noexcept;
+    /// @brief Report rejected listener edits after retiring their tentative registrations.
+    script_result<void> try_synchronize() noexcept;
+    bool synchronize(); ///< Apply script listener changes after all model flushes.
     std::vector<instance_work>
-    take_requests();        ///< Transfer value-only native requests with their owner identity.
-    void deliver_results(); ///< Accept ready per-instance ordered prefixes on the coordinator.
-    void enqueue(domain_message message); ///< Admit owner-thread ingress for the current frame.
-    void deliver_messages(); ///< Dispatch in sequence order, dropping retired/disabled targets.
+    take_requests(); ///< Transfer value-only native requests with their owner identity.
+    /// @brief Require all enabled instances to be healthy before issuing any pending requests.
+    script_result<std::vector<instance_work>> try_take_requests() noexcept;
+    /// @brief Stop on the first refused result delivery.
+    script_result<void> try_deliver_results() noexcept;
+    bool deliver_results(); ///< Accept ready per-instance ordered prefixes on the coordinator.
+    message_result
+    enqueue(domain_message message) noexcept; ///< Admit owner-thread ingress for the current frame.
+    bool deliver_messages(); ///< Dispatch in sequence order, dropping retired/disabled targets.
     /// @brief Consume a failed message once and leave the unattempted suffix queued.
     script_result<void> try_deliver_messages() noexcept;
-    void attach_debugger(
+    script_result<void> attach_debugger(
         instance_handle instance,
-        debugger_options options); ///< Debug a selected execution context in this domain.
-    void detach_debugger(
-        instance_handle instance); ///< Retire selected context's development attachment.
-    statistics
+        debugger_options options) noexcept; ///< Debug a selected execution context in this domain.
+    script_result<void> detach_debugger(
+        instance_handle instance) noexcept; ///< Retire selected context's development attachment.
+    std::optional<statistics>
     inspect(instance_handle instance) const; ///< Observe one validated execution context.
     domain_statistics inspect() const;       ///< Observe aggregate interpreter usage.
-    void shutdown(); ///< Idempotently cancel instances; independent domains remain active.
+    bool shutdown(); ///< Idempotently cancel instances; independent domains remain active.
   private:
+    /// @brief Publish an already validated immutable source snapshot.
+    void publish_source(source_asset source);
+    /// @brief Commit a preflighted frame to enabled sessions.
+    void admit_frame(std::uint64_t frame);
     /// @brief Common owner paths use a caller-scoped failure slot for checked operations.
     instance_handle create_candidate(behavior_spec spec, std::optional<script_failure>* failure);
     /// @brief Keep the old generation on failed candidate preparation.
     instance_handle reload_candidate(instance_handle instance,
                                      std::optional<script_failure>* failure);
+    /// @brief Visit enabled instances using the selected caller's failure channel.
+    void broadcast(std::string_view handler, std::span<const mvvm::value> arguments,
+                   std::optional<script_failure>* failure);
     /// @brief Share the ordered queue cursor between checked and legacy dispatch.
     void drain_messages(std::optional<script_failure>* failure);
     /// @brief Install or validate the authored subscriptions for a private behavior generation.
-    void install_event_routes(session& behavior, const behavior_spec& spec, bool active);
+    bool install_event_routes(session& behavior, const behavior_spec& spec, bool active,
+                              std::optional<script_failure>* failure);
     class impl; ///< Catalog, instance ordering and the shared physical interpreter.
     std::unique_ptr<impl> impl_; ///< No dependency on UI, renderer, storage or scheduler.
 };

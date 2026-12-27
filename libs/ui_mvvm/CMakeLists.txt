@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_ui_mvvm STATIC src/action_handler.cpp src/binding_session.cpp src/conversions.cpp src/publication.cpp)
 add_library(atlas::ui_mvvm ALIAS atlas_ui_mvvm)
 target_sources(atlas_ui_mvvm PRIVATE src/item_binding.cpp)

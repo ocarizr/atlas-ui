@@ -2,7 +2,7 @@
 #include "animation_values.hpp"
 #include "instance_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 #include <limits>
 #include <tuple>
@@ -18,8 +18,8 @@ auto key(const detail::animation_contribution& layer)
 }
 
 /// @brief Compose on a double accumulator and validate before any command is queued.
-ui::property_value compose(std::span<const detail::animation_contribution> layers,
-                           const ui::element_tree& tree)
+std::optional<ui::property_value> compose(std::span<const detail::animation_contribution> layers,
+                                          const ui::element_tree& tree)
 {
     const auto& first = layers.front();
     std::optional<double> result;
@@ -62,31 +62,16 @@ ui::property_value compose(std::span<const detail::animation_contribution> layer
     if (std::abs(*result) > std::numeric_limits<float>::max() ||
         !ui::valid_scalar(first.field, static_cast<float>(*result)))
     {
-        throw std::overflow_error("Composed animation value exceeds the property range");
+        return {};
     }
 
     return static_cast<float>(*result);
 }
 } // namespace
 
-/// @brief A dirty sample includes unchanged layers for overlap resolution and retires only on
-/// success.
-void instance::impl::publish_players()
+/// @brief Order the visible tracks once before grouping channel contributions.
+void instance::impl::collect_layers()
 {
-    const auto dirty = [](const player& active)
-    {
-        return (active.started || active.retired) && active.clip.dirty;
-    };
-    if (std::ranges::none_of(players, dirty) && std::ranges::none_of(animation_states,
-                                                                     [](const auto& entry)
-                                                                     {
-                                                                         return entry.second.dirty;
-                                                                     }))
-    {
-        return;
-    }
-
-    const diagnostics::operation_scope scope{diagnostics, {"ui.animation.compose", "ui.cpu"}};
     std::array<const player*, detail::max_animation_players> ordered{};
     std::size_t count = 0;
     for (const auto& active : players)
@@ -131,6 +116,28 @@ void instance::impl::publish_players()
                           return std::pair{key(first), first.order} <
                                  std::pair{key(second), second.order};
                       });
+}
+
+/// @brief A dirty sample includes unchanged layers for overlap resolution and retires only on
+/// success.
+bool instance::impl::publish_players()
+{
+    const auto dirty = [](const player& active)
+    {
+        return (active.started || active.retired) && active.clip.dirty;
+    };
+    if (std::ranges::none_of(players, dirty) && std::ranges::none_of(animation_states,
+                                                                     [](const auto& entry)
+                                                                     {
+                                                                         return entry.second.dirty;
+                                                                     }))
+    {
+        return true;
+    }
+
+    diagnostics::operation_measurement scope{diagnostics, {"ui.animation.compose", "ui.cpu"}};
+    collect_layers();
+    const auto& contributions = animation_layers;
     auto& composed_writes = animation_writes;
     composed_writes.clear();
     composed_writes.reserve(contributions.size());
@@ -145,13 +152,23 @@ void instance::impl::publish_players()
         const auto& first = contributions[begin];
         const auto group = std::span{contributions}.subspan(begin, end - begin);
         const auto value = compose(group, tree);
-        composed_writes.push_back({first.target, first.field, value, detail::animation_producer});
+        if (!value)
+        {
+            scope.fail();
+            return false;
+        }
+
+        composed_writes.push_back({first.target, first.field, *value, detail::animation_producer});
 
         begin = end;
     }
 
     collect_state_writes();
-    admit_animation_writes();
+    if (!admit_animation_writes())
+    {
+        scope.fail();
+        return false;
+    }
 
     std::erase_if(players,
                   [](const player& active)
@@ -167,21 +184,32 @@ void instance::impl::publish_players()
     {
         entry.second.dirty = false;
     }
+
+    return true;
 }
 
 /// @brief No write can reach the buffer before the full sample fits in the frame.
-void instance::impl::admit_animation_writes()
+bool instance::impl::admit_animation_writes()
 {
     if (animation_writes.empty())
     {
-        return;
+        return true;
     }
 
     auto& commands = tree.commands();
-    commands.require_capacity(animation_writes.size());
+    if (!commands.require_capacity(animation_writes.size()))
+    {
+        return false;
+    }
+
     for (const auto& write : animation_writes)
     {
-        commands.set(write.target, write.field, write.value, write.producer);
+        if (!commands.set(write.target, write.field, write.value, write.producer))
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 } // namespace atlas::ui_content

@@ -10,7 +10,7 @@ TEST_F(scroll_navigation_fixture, ScrollCommandsValidateTheirTargetBeforePublish
     tree.commands().begin_frame(1);
     tree.commands().set(viewport, property::width, 99.f, 1);
     tree.commands().set(content, property::scroll_y, 20.f, 1);
-    EXPECT_THROW(tree.apply(tree.commands().seal()), std::invalid_argument);
+    EXPECT_EQ(tree.apply(tree.commands().seal()).code, frame_errc::invalid_request);
     EXPECT_FALSE(tree.requested(viewport).width_fixed);
     EXPECT_EQ(property_name(property::scroll_y), "scroll-y");
     EXPECT_FALSE(valid_scalar(property::scroll_x, std::numeric_limits<float>::infinity()));
@@ -26,7 +26,7 @@ TEST_F(scroll_navigation_fixture, CallbackFailureDiscardsOffsetsAndReleasesCaptu
     {
         if (event.kind == event_kind::pointer_move)
         {
-            throw std::runtime_error("scroll callback failure");
+            return event_response{.rejected = true};
         }
 
         return {};
@@ -34,7 +34,7 @@ TEST_F(scroll_navigation_fixture, CallbackFailureDiscardsOffsetsAndReleasesCaptu
     open();
     const std::array packets{wheel(1), input_event{input_kind::pointer_down, {95, 20}},
                              input_event{input_kind::pointer_move, {95, 40}}};
-    EXPECT_THROW(input.process(packets), std::runtime_error);
+    EXPECT_EQ(input.process(packets).code, frame_errc::callback_failed);
     EXPECT_TRUE(input.statistics().failed);
     EXPECT_EQ(input.captured(), element_handle{});
     EXPECT_EQ(tree.commands().pending(), 0U);
@@ -64,7 +64,7 @@ TEST(scroll_input_failure_test, CommandBudgetRejectsTwoAxisFlushAtomically)
     input.process({});
     input.tick();
     input.late_tick();
-    EXPECT_THROW(input.end_frame(), std::overflow_error);
+    EXPECT_EQ(input.end_frame().code, frame_errc::capacity_exceeded);
     EXPECT_EQ(tree.commands().pending(), 0U);
     EXPECT_TRUE(input.statistics().failed);
     EXPECT_EQ(std::get<scroll_layout>(tree.panel(root)).offset, layout_point{});

@@ -234,7 +234,14 @@ void view_model_panel::collection_records(panel_plan& plan, ui::layout_rect boun
                   [&](auto& source)
                   {
                       auto& value = collection(source).items.at(record_).fields.at(member_);
-                      value = parse_flow_value(value, text);
+                      auto parsed = parse_flow_value(value, text);
+                      if (!parsed)
+                      {
+                          status_ = "Invalid field value";
+                          return;
+                      }
+
+                      value = std::move(*parsed);
                   });
           });
     if (bounds.height >= 104.F)

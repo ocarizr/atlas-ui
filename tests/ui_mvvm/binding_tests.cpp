@@ -19,7 +19,7 @@ TEST(ui_bindings, PublishesNamedFieldsAndSuppressesTwoWayEcho)
     EXPECT_FLOAT_EQ(tree.requested(target).opacity, 0.75F);
     model->begin_frame(1);
     bindings.write_back(token, 0.5F);
-    EXPECT_DOUBLE_EQ(model->number(model->description().field("opacity")), 0.75);
+    EXPECT_EQ(model->number(model->description().field("opacity")), 0.75);
     model->flush();
     tree.commands().begin_frame(2);
     bindings.publish();
@@ -47,11 +47,11 @@ TEST(ui_bindings, RetiresRemovedTargetsAndUnsubscribesOnDestruction)
         bindings.publish();
         EXPECT_EQ(tree.commands().pending(), 0);
         tree.apply(tree.commands().seal());
-        EXPECT_THROW(bindings.write_back(token, false), std::invalid_argument);
+        EXPECT_FALSE(bindings.write_back(token, false));
     }
     model->begin_frame(1);
     model->set(model->description().field("visible"), false);
-    EXPECT_NO_THROW(model->flush());
+    EXPECT_TRUE(model->flush());
 }
 
 /// @brief Boolean bindings retain type and direction through both explicit sync boundaries.

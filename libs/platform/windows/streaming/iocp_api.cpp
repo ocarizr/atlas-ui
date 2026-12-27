@@ -6,65 +6,58 @@ namespace atlas::streaming::detail
 {
 namespace
 {
-/// @brief Throw the saved Windows error without exposing SDK types in public headers.
-[[noreturn]] void fail(const char* message)
-{
-    throw std::system_error{static_cast<int>(GetLastError()), std::system_category(), message};
-}
-
 /// @brief Thin production adapter; all request ownership belongs to the backend.
 class windows_iocp_api final : public iocp_api
 {
   public:
     /// @brief Create a port serviced by one persistent owner.
-    HANDLE create_port() override
+    handle_result create_port() override
     {
         const auto port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
         if (!port)
         {
-            fail("CreateIoCompletionPort");
+            return handle_result::failure(read_failure{read_errc::io_error, GetLastError()});
         }
 
-        return port;
+        return handle_result::success(port);
     }
 
     /// @brief Preserve loose-file replacement and sharing while enabling overlapped reads.
-    HANDLE open_file(const asset_source& source, read_errc& code) override
+    handle_result open_file(const asset_source& source) override
     {
-        const auto* snapshot = std::get_if<file_snapshot>(&source);
-        const auto file =
-            snapshot
-                ? snapshot_access::open(*snapshot, code)
-                : CreateFileW(std::get<loose_file_asset>(source).path.c_str(), GENERIC_READ,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
-        if (file == INVALID_HANDLE_VALUE)
+        if (const auto* snapshot = std::get_if<file_snapshot>(&source))
         {
-            fail("Open asset read handle");
+            return snapshot_access::open(*snapshot);
         }
 
-        return file;
+        const auto file =
+            CreateFileW(std::get<loose_file_asset>(source).path.c_str(), GENERIC_READ,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+        {
+            return handle_result::failure(read_failure{read_errc::io_error, GetLastError()});
+        }
+
+        return handle_result::success(file);
     }
 
     /// @brief Query the opened identity instead of trusting catalog-time metadata.
-    std::uint64_t file_size(HANDLE file) override
+    extent_result file_size(HANDLE file) override
     {
         LARGE_INTEGER size{};
         if (!GetFileSizeEx(file, &size))
         {
-            fail("GetFileSizeEx");
+            return extent_result::failure(read_failure{read_errc::io_error, GetLastError()});
         }
 
-        return static_cast<std::uint64_t>(size.QuadPart);
+        return extent_result::success(static_cast<std::uint64_t>(size.QuadPart));
     }
 
     /// @brief Route every successful asynchronous submission to the selected port.
-    void associate(HANDLE file, HANDLE port) override
+    DWORD associate(HANDLE file, HANDLE port) override
     {
-        if (!CreateIoCompletionPort(file, port, 0, 0))
-        {
-            fail("Associate completion port");
-        }
+        return CreateIoCompletionPort(file, port, 0, 0) ? ERROR_SUCCESS : GetLastError();
     }
 
     /// @brief Return immediate submission status; never synthesize a success packet.

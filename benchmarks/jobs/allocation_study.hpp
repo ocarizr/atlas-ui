@@ -16,5 +16,5 @@ namespace atlas::jobs::workloads
 /// Use one census collector at a time; unrelated allocating work would contaminate counts.
 /// @param output Destination for 56 samples with durations in nanoseconds and allocation totals
 /// from separate batches. Stream failures follow the destination's exception policy.
-void write_allocation_study(std::ostream& output);
+[[nodiscard]] bool write_allocation_study(std::ostream& output);
 } // namespace atlas::jobs::workloads

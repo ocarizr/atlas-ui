@@ -5,6 +5,7 @@
 #pragma once
 #include <atlas/asset_crypto/bundle_cipher.hpp>
 #include <atlas/assets/catalog.hpp>
+#include <atlas/result/result.hpp>
 #include <cstddef>
 #include <map>
 #include <span>
@@ -74,17 +75,41 @@ struct package
     bool operator==(const package&) const = default; ///< Exact build equality.
 };
 
-/// @brief Validate the selected payloads and placement without allocating bundle members.
-void validate_inputs(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
-                     std::span<const payload> inputs, const options& profile = {});
+/// @brief First boundary that refused a private package transaction.
+enum class bundle_errc : std::uint8_t
+{
+    selection,   ///< Roots or input records do not match the snapshot.
+    payload,     ///< An extent, dependency or prepared representation is invalid.
+    placement,   ///< The requested layout or output budget cannot be satisfied.
+    protection,  ///< Encryption setup or authenticated processing failed.
+    verification ///< Candidate bytes differ from the canonical build.
+};
 
-/// @brief Construct privately and validate before returning. Reject invalid inputs with
-/// invalid_argument.
-[[nodiscard]] package write(const assets::catalog& snapshot,
-                            std::span<const assets::asset_ref> roots,
-                            std::span<const payload> inputs, const options& profile = {});
+/// @brief Stable category and diagnostic backed by a string literal.
+struct bundle_error
+{
+    bundle_errc code;         ///< Machine-readable failure.
+    std::string_view message; ///< No credentials or payload data.
+};
+
+/// @brief A failed operation never transfers a partially built package.
+template <class T> using bundle_result = atlas::result<T, bundle_error>;
+/// @brief Input and output checks only report failure information.
+using bundle_status = bundle_result<void>;
+
+/// @brief Validate the selected payloads and placement without allocating bundle members.
+[[nodiscard]] bundle_status validate_inputs(const assets::catalog& snapshot,
+                                            std::span<const assets::asset_ref> roots,
+                                            std::span<const payload> inputs,
+                                            const options& profile = {});
+
+/// @brief Construct privately and validate before returning.
+[[nodiscard]] bundle_result<package> write(const assets::catalog& snapshot,
+                                           std::span<const assets::asset_ref> roots,
+                                           std::span<const payload> inputs,
+                                           const options& profile = {});
 /// @brief Verify exact canonical output against trusted build inputs without trusting file fields.
-void validate(const package& candidate, const assets::catalog& snapshot,
-              std::span<const assets::asset_ref> roots, std::span<const payload> inputs,
-              const options& profile = {});
+[[nodiscard]] bundle_status validate(const package& candidate, const assets::catalog& snapshot,
+                                     std::span<const assets::asset_ref> roots,
+                                     std::span<const payload> inputs, const options& profile = {});
 } // namespace atlas::asset_bundles

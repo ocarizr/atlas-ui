@@ -18,6 +18,80 @@ void increment_range(job_context&, std::span<int>& values)
 }
 } // namespace
 
+/// @brief Checked roots preserve the cause of refusal and never enqueue rejected callbacks.
+TEST(range_admission_tests, checked_submission_distinguishes_full_stopped_and_invalid)
+{
+    job_system_options options;
+    options.max_admission_records = 1;
+    job_system pool{options};
+    const auto jobs = pool.dispatcher();
+    std::array<int, 1> values{};
+    const auto submit = [&]
+    {
+        return jobs.try_parallel_for("checked", std::span<int>{values}, range_policy{1},
+                                     &increment_range);
+    };
+    auto retained = submit();
+    ASSERT_TRUE(retained.admission().has_value());
+    ASSERT_TRUE(retained.wait_result().has_value());
+    const auto refused = submit();
+    const auto admission = refused.admission();
+    ASSERT_NE(admission.error_if(), nullptr);
+    EXPECT_EQ(admission.error_if()->code, job_errc::capacity_exceeded);
+    const auto replay = refused.wait_result();
+    ASSERT_NE(replay.error_if(), nullptr);
+    EXPECT_EQ(replay.error_if()->code, job_errc::capacity_exceeded);
+    retained = {};
+    pool.wait_idle();
+    EXPECT_EQ(pool.statistics().admission_records, 0U);
+    const auto invalid =
+        jobs.try_parallel_for("", std::span<int>{values}, 1, &increment_range).admission();
+    ASSERT_NE(invalid.error_if(), nullptr);
+    EXPECT_EQ(invalid.error_if()->code, job_errc::invalid_name);
+    pool.shutdown();
+    const auto stopped = submit().admission();
+    ASSERT_NE(stopped.error_if(), nullptr);
+    EXPECT_EQ(stopped.error_if()->code, job_errc::stopped);
+    EXPECT_EQ(values.front(), 1);
+    EXPECT_EQ(pool.statistics().submitted, 1U);
+    EXPECT_EQ(pool.statistics().admission_records, 0U);
+}
+
+/// @brief The checked attached overload reports refusal to its parent before any range runs.
+TEST(range_admission_tests, checked_child_range_declines_before_access)
+{
+    job_system_options options;
+    options.max_admission_records = 1;
+    job_system pool{options};
+    std::array<int, 1> input{};
+    const auto root = pool.dispatcher().try_run(
+        "root", std::span<int>{input},
+        [](job_context& context, std::span<int>& values) noexcept
+        {
+            return context.try_parallel_for("child", values, 1, &increment_range).admission();
+        });
+    const auto result = root.wait_result();
+    ASSERT_NE(result.error_if(), nullptr);
+    EXPECT_EQ(result.error_if()->code, job_errc::capacity_exceeded);
+    EXPECT_EQ(pool.statistics().submitted, 1U);
+    EXPECT_EQ(input.front(), 0);
+}
+
+/// @brief An expired dispatcher rejects work without publishing a callback.
+TEST(range_admission_tests, checked_roots_outlive_their_pool)
+{
+    const auto expired = job_system{1}.dispatcher();
+    const auto rejected = expired
+                              .try_run("expired",
+                                       [](job_context&)
+                                       {
+                                           ADD_FAILURE();
+                                       })
+                              .admission();
+    ASSERT_NE(rejected.error_if(), nullptr);
+    EXPECT_EQ(rejected.error_if()->code, job_errc::stopped);
+}
+
 /// @brief Seventeen ready chunks acquire the publication mutex once per bounded group of eight.
 TEST(range_admission_tests, ready_range_publication_amortizes_lock_acquisitions)
 {
@@ -51,7 +125,7 @@ TEST(range_admission_tests, ready_range_publication_amortizes_lock_acquisitions)
         });
     ASSERT_EQ(observed.wait_for(std::chrono::seconds{3}), std::future_status::ready);
     EXPECT_EQ(observed.get(), 3U);
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     EXPECT_EQ(values, (std::array<int, 17>{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}));
     EXPECT_EQ(pool.statistics().completed, 18U);
 }
@@ -75,12 +149,15 @@ TEST_P(range_capacity_tests, partial_admission_preserves_the_accepted_prefix)
     const auto accepted = std::min(chunks, (GetParam() - 1) / 2);
     if (accepted < chunks)
     {
-        EXPECT_THROW(root.wait(), job_error);
-        EXPECT_THROW(std::rethrow_exception(root.exception()), job_capacity_exceeded);
+        EXPECT_FALSE(root.wait_result().has_value());
+        const auto root_result = root.outcome();
+        ASSERT_NE(root_result.error_if(), nullptr);
+        EXPECT_EQ(root_result.error_if()->code, job_errc::capacity_exceeded);
+        EXPECT_EQ(pool.statistics().admission_rejected, 1U);
     }
     else
     {
-        EXPECT_NO_THROW(root.wait());
+        EXPECT_TRUE(root.wait_result().has_value());
     }
 
     for (std::size_t index = 0; index < chunks; ++index)
@@ -107,7 +184,7 @@ TEST(range_admission_tests, identity_exhaustion_joins_the_published_prefix)
     job_system pool{options};
     auto root =
         pool.dispatcher().run("identity", std::span<int>{values},
-                              [](job_context& context, std::span<int>& output)
+                              [](job_context& context, std::span<int>& output) noexcept
                               {
                                   auto& runtime = *detail::current_scheduler;
                                   {
@@ -117,10 +194,12 @@ TEST(range_admission_tests, identity_exhaustion_joins_the_published_prefix)
                                   }
                                   detail::range_payload<int, decltype(&increment_range)> payload{
                                       output, {1}, &increment_range};
-                                  EXPECT_TRUE(detail::run_ranges(context, payload).has_value());
+                                  return detail::run_ranges(context, payload);
                               });
-    EXPECT_THROW(root.wait(), job_error);
-    EXPECT_THROW(std::rethrow_exception(root.exception()), std::overflow_error);
+    EXPECT_FALSE(root.wait_result().has_value());
+    const auto root_result = root.outcome();
+    ASSERT_NE(root_result.error_if(), nullptr);
+    EXPECT_EQ(root_result.error_if()->code, job_errc::identity_exhausted);
     EXPECT_EQ(values[0], 1);
     EXPECT_EQ(values[1], 1);
     EXPECT_TRUE(std::all_of(values.begin() + 2, values.end(),

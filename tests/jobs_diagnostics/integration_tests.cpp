@@ -3,9 +3,10 @@
  * @brief Behavioral coverage for integration with isolated scenario ownership and cleanup.
  */
 
-#include <atlas/diagnostics/instrumentation.hpp>
+#include "../diagnostics/recorded_text.hpp"
 #include <atlas/diagnostics/logging.hpp>
 #include <atlas/diagnostics/profiling.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/jobs/job_system.hpp>
 #include <atlas/jobs_diagnostics/observer.hpp>
 #include <gtest/gtest.h>
@@ -14,6 +15,12 @@
 
 namespace atlas::jobs_diagnostics::tests
 {
+/// @brief Composition without a configured destination needs no terminal observer.
+TEST(observer_tests, empty_destinations_disable_observation)
+{
+    EXPECT_FALSE(make_observer({}, {}));
+}
+
 /// @brief Immutable logging filters that reject every emitted outcome need no terminal delivery.
 TEST(integration_tests, omits_observer_when_all_outcome_severities_are_filtered)
 {
@@ -52,19 +59,20 @@ TEST(integration_tests,
     {
       public:
         /// @brief Record or deliberately fail output as selected by this isolated logging scenario.
-        void append(std::string_view text) override
+        bool append(std::string_view text) noexcept override
         {
-            content.append(text);
+            return content.append(text);
         }
 
         /// @brief Acknowledge or deliberately fail the scenario's controlled output flush.
-        void flush() override
+        bool flush() noexcept override
         {
+            return true;
         }
 
         /// @brief Scenario-owned content used to observe behavior and cleanup without sharing
         /// mutable state between tests.
-        std::string content;
+        test_support::recorded_text content;
     };
 
     auto target = std::make_shared<output>();
@@ -75,9 +83,10 @@ TEST(integration_tests,
     jobs::job_system pool{options};
     auto dispatcher = pool.dispatcher();
     auto failed = dispatcher.run("broken",
-                                 [](jobs::job_context&)
+                                 [](jobs::job_context&) noexcept
                                  {
-                                     throw 42;
+                                     return jobs::job_result::failure(
+                                         jobs::job_failure{jobs::job_errc::callback_failed, 42});
                                  });
     auto skipped = dispatcher.after(failed, "dependent",
                                     [](jobs::job_context&)
@@ -91,17 +100,19 @@ TEST(integration_tests,
                                               jobs::job_errc::callback_failed, 71});
                                       });
     pool.shutdown();
-    EXPECT_THROW(failed.wait(), jobs::job_error);
+    const auto failure = failed.outcome();
+    ASSERT_NE(failure.error_if(), nullptr);
+    EXPECT_EQ(failure.error_if()->detail, 42U);
     EXPECT_EQ(skipped.status(), jobs::job_status::skipped);
     EXPECT_TRUE(log->flush());
-    EXPECT_NE(target->content.find("broken"), std::string::npos);
-    EXPECT_NE(target->content.find("failed"), std::string::npos);
-    EXPECT_NE(target->content.find("refused failed"), std::string::npos);
-    EXPECT_NE(target->content.find("origin=" + std::to_string(typed.id()) + " detail=71"),
+    EXPECT_NE(target->content.view().find("broken"), std::string::npos);
+    EXPECT_NE(target->content.view().find("failed"), std::string::npos);
+    EXPECT_NE(target->content.view().find("refused failed"), std::string::npos);
+    EXPECT_NE(target->content.view().find("origin=" + std::to_string(typed.id()) + " detail=71"),
               std::string::npos);
     EXPECT_EQ(profile->statistics().recorded, diagnostics::instrumentation_enabled ? 6U : 0U);
     std::ostringstream trace;
-    profile->write_chrome_trace(trace);
+    EXPECT_TRUE(profile->write_chrome_trace(trace));
     EXPECT_EQ(trace.str().find("\"result\":\"failed\"") != std::string::npos,
               diagnostics::instrumentation_enabled);
     EXPECT_EQ(trace.str().find("\"result\":\"skipped\"") != std::string::npos,

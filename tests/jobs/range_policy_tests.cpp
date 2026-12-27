@@ -42,19 +42,20 @@ TEST_P(range_policy_tests, single_task_preserves_grain_and_worker_context)
                 ++value;
             }
         });
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     EXPECT_EQ(values, std::vector<int>(GetParam(), 1));
     EXPECT_EQ(system.statistics().submitted, 1U);
     // The thread check uses a separate const range so its callback remains capture-free.
     std::array ids{coordinator};
-    system.dispatcher()
-        .parallel_for("worker", std::span<const std::thread::id>{ids},
-                      range_policy{1, range_execution::single_task},
-                      [](job_context&, std::span<const std::thread::id> chunk)
-                      {
-                          EXPECT_NE(std::this_thread::get_id(), chunk.front());
-                      })
-        .wait();
+    EXPECT_TRUE(system.dispatcher()
+                    .parallel_for("worker", std::span<const std::thread::id>{ids},
+                                  range_policy{1, range_execution::single_task},
+                                  [](job_context&, std::span<const std::thread::id> chunk)
+                                  {
+                                      EXPECT_NE(std::this_thread::get_id(), chunk.front());
+                                  })
+                    .wait_result()
+                    .has_value());
 }
 
 INSTANTIATE_TEST_SUITE_P(boundaries, range_policy_tests, testing::Values(0U, 1U, 7U, 8U, 9U, 257U));
@@ -73,7 +74,7 @@ TEST_P(range_policy_tests, explicit_chunks_preserve_legacy_dispatch)
                                                          ++value;
                                                      }
                                                  });
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     EXPECT_EQ(values, std::vector<int>(GetParam(), 1));
     const auto children = GetParam() <= 8 ? 0 : 1 + (GetParam() - 1) / 8;
     EXPECT_EQ(system.statistics().submitted, 1 + children);
@@ -86,19 +87,20 @@ TEST(range_policy_lifecycle_tests, attached_range_submission_is_asynchronous)
     std::array<submission_flag, 9> values{};
     values.fill({&returned});
     job_system system{1};
-    system.dispatcher()
-        .run("parent", std::span<submission_flag>{values},
-             [](job_context& context, auto& input)
-             {
-                 context.parallel_for("single", input,
-                                      range_policy{2, range_execution::single_task},
-                                      [](job_context&, std::span<submission_flag> chunk)
-                                      {
-                                          EXPECT_TRUE(*chunk.front().returned);
-                                      });
-                 *input.front().returned = true;
-             })
-        .wait();
+    EXPECT_TRUE(system.dispatcher()
+                    .run("parent", std::span<submission_flag>{values},
+                         [](job_context& context, auto& input)
+                         {
+                             context.parallel_for("single", input,
+                                                  range_policy{2, range_execution::single_task},
+                                                  [](job_context&, std::span<submission_flag> chunk)
+                                                  {
+                                                      EXPECT_TRUE(*chunk.front().returned);
+                                                  });
+                             *input.front().returned = true;
+                         })
+                    .wait_result()
+                    .has_value());
     EXPECT_TRUE(returned);
 }
 
@@ -110,53 +112,54 @@ TEST(range_policy_validation_tests, invalid_options_do_not_submit)
     {
         FAIL();
     };
-    EXPECT_THROW(system.dispatcher().parallel_for("zero", std::span<int>{},
-                                                  range_policy{0, range_execution::single_task},
-                                                  callback),
-                 std::invalid_argument);
+    const auto grain_task = system.dispatcher().parallel_for(
+        "zero", std::span<int>{}, range_policy{0, range_execution::single_task}, callback);
+    const auto grain_result = grain_task.outcome();
+    ASSERT_NE(grain_result.error_if(), nullptr);
+    EXPECT_EQ(grain_result.error_if()->code, job_errc::invalid_range);
     // Deliberately supply an invalid external policy value to verify submission validation.
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     const auto invalid = static_cast<range_execution>(255);
-    EXPECT_THROW(system.dispatcher().parallel_for("mode", std::span<int>{},
-                                                  range_policy{1, invalid}, callback),
-                 std::invalid_argument);
+    const auto mode_task = system.dispatcher().parallel_for("mode", std::span<int>{},
+                                                            range_policy{1, invalid}, callback);
+    const auto mode_result = mode_task.outcome();
+    ASSERT_NE(mode_result.error_if(), nullptr);
+    EXPECT_EQ(mode_result.error_if()->code, job_errc::invalid_range);
     void (*null_callback)(job_context&, std::span<int>) = nullptr;
-    EXPECT_THROW(system.dispatcher().parallel_for("null", std::span<int>{},
-                                                  range_policy{1, range_execution::single_task},
-                                                  null_callback),
-                 std::invalid_argument);
+    const auto null_task = system.dispatcher().parallel_for(
+        "null", std::span<int>{}, range_policy{1, range_execution::single_task}, null_callback);
+    const auto null_result = null_task.outcome();
+    ASSERT_NE(null_result.error_if(), nullptr);
+    EXPECT_EQ(null_result.error_if()->code, job_errc::invalid_callback);
     EXPECT_EQ(system.statistics().submitted, 0U);
 }
 
-/// @brief Serial chunks stop on the first exception and report their scheduled scope.
+/// @brief Serial chunks stop on the first failure and report their scheduled scope.
 TEST(range_policy_failure_tests, failure_keeps_partial_writes_and_stops_later_chunks)
 {
     std::array<int, 9> values{};
     std::iota(values.begin(), values.end(), 0);
     job_system system{1};
-    auto root = system.dispatcher().parallel_for("single", std::span<int>{values},
-                                                 range_policy{2, range_execution::single_task},
-                                                 [](job_context&, std::span<int> chunk)
-                                                 {
-                                                     if (chunk.front() == 2)
-                                                     {
-                                                         throw std::runtime_error{"stop range"};
-                                                     }
+    auto root = system.dispatcher().parallel_for(
+        "single", std::span<int>{values}, range_policy{2, range_execution::single_task},
+        [](job_context&, std::span<int> chunk) noexcept
+        {
+            if (chunk.front() == 2)
+            {
+                return job_result::failure(job_failure{job_errc::callback_failed, 1});
+            }
 
-                                                     for (auto& value : chunk)
-                                                     {
-                                                         value += 10;
-                                                     }
-                                                 });
-    try
-    {
-        root.wait();
-        FAIL();
-    }
-    catch (const job_error& error)
-    {
-        EXPECT_EQ(error.job_name(), "single");
-    }
+            for (auto& value : chunk)
+            {
+                value += 10;
+            }
+
+            return job_result::success();
+        });
+    const auto failure = root.wait_result();
+    ASSERT_NE(failure.error_if(), nullptr);
+    EXPECT_EQ(failure.error_if()->code, job_errc::callback_failed);
+    EXPECT_EQ(root.failure_name(), "single");
 
     EXPECT_EQ(values, (std::array<int, 9>{10, 11, 2, 3, 4, 5, 6, 7, 8}));
     EXPECT_EQ(system.statistics().submitted, 1U);
@@ -178,7 +181,7 @@ TEST(range_policy_failure_tests, cancellation_is_checked_between_chunks)
                                       EXPECT_FALSE(chunk.front().stop->stop_requested());
                                       chunk.front().stop->request_stop();
                                   });
-    EXPECT_THROW(root.wait(), job_error);
+    EXPECT_FALSE(root.wait_result().has_value());
     EXPECT_EQ(root.status(), job_status::cancelled);
     EXPECT_EQ(system.statistics().submitted, 1U);
 }
@@ -200,15 +203,18 @@ TEST(range_policy_lifecycle_tests, one_record_executes_all_chunks)
                                                          ++value;
                                                      }
                                                  });
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     EXPECT_EQ(values, (std::array<int, 9>{1, 1, 1, 1, 1, 1, 1, 1, 1}));
-    EXPECT_THROW(system.dispatcher().parallel_for("rejected", std::span<int>{values},
-                                                  range_policy{2, range_execution::single_task},
-                                                  [](job_context&, std::span<int>)
-                                                  {
-                                                      FAIL();
-                                                  }),
-                 job_capacity_exceeded);
+    const auto refused = system.dispatcher()
+                             .try_parallel_for("rejected", std::span<int>{values},
+                                               range_policy{2, range_execution::single_task},
+                                               [](job_context&, std::span<int>)
+                                               {
+                                                   FAIL();
+                                               })
+                             .admission();
+    ASSERT_NE(refused.error_if(), nullptr);
+    EXPECT_EQ(refused.error_if()->code, job_errc::capacity_exceeded);
     system.wait_idle();
     root = {};
     EXPECT_EQ(system.statistics().admission_records, 0U);
@@ -237,7 +243,7 @@ TEST(range_policy_lifecycle_tests, attached_single_task_joins_callback_children)
                                                  });
                                  });
         });
-    owner.wait();
+    EXPECT_TRUE(owner.wait_result().has_value());
     EXPECT_EQ(*values, std::vector<int>(9, 1));
 }
 } // namespace atlas::jobs::tests

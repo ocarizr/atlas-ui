@@ -19,11 +19,15 @@ class script_boundary : public ::testing::Test
 TEST_F(script_boundary, RejectsAnActionHandleAsAField)
 {
     session script{model};
-    script.load(
-        "local action=model.action('go'); return {tick=function() model.set(action,2) end}");
+    ASSERT_TRUE(script.load(
+        "local action=model.action('go'); return {tick=function() model.set(action,2) end}"));
     model->begin_frame(1);
-    script.begin_frame(1);
-    EXPECT_THROW(script.call("tick"), std::invalid_argument);
+    ASSERT_TRUE(script.begin_frame(1));
+    {
+        const auto failure = script.try_call("tick");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::host);
+    }
     EXPECT_EQ(model->inspect().commands, 0);
 }
 
@@ -33,11 +37,17 @@ TEST_F(script_boundary, CallQuotaRequiresReloadAfterExhaustion)
     session_limits limits;
     limits.max_calls = 1;
     session script{model, limits};
-    script.load("return {}");
+    ASSERT_TRUE(script.load("return {}"));
     model->begin_frame(1);
-    script.begin_frame(1);
-    EXPECT_TRUE(script.call("optional").empty());
-    EXPECT_THROW(script.call("optional"), std::overflow_error);
+    ASSERT_TRUE(script.begin_frame(1));
+    const auto reply_1 = script.try_call("optional");
+    ASSERT_TRUE(reply_1.has_value());
+    EXPECT_TRUE((*reply_1.value_if()).empty());
+    {
+        const auto failure = script.try_call("optional");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::host);
+    }
     EXPECT_TRUE(script.inspect().failed);
 }
 
@@ -47,11 +57,15 @@ TEST_F(script_boundary, CommandQuotaRollsBackTheWholeCall)
     session_limits limits;
     limits.max_commands = 1;
     session script{model, limits};
-    script.load("local c=model.field('count'); return {tick=function() model.set(c,1); "
-                "model.set(c,2) end}");
+    ASSERT_TRUE(script.load("local c=model.field('count'); return {tick=function() model.set(c,1); "
+                            "model.set(c,2) end}"));
     model->begin_frame(1);
-    script.begin_frame(1);
-    EXPECT_THROW(script.call("tick"), std::overflow_error);
+    ASSERT_TRUE(script.begin_frame(1));
+    {
+        const auto failure = script.try_call("tick");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::host);
+    }
     EXPECT_EQ(model->inspect().commands, 0);
 }
 
@@ -59,22 +73,46 @@ TEST_F(script_boundary, CommandQuotaRollsBackTheWholeCall)
 TEST_F(script_boundary, RejectsNonfiniteAndCompositeArguments)
 {
     session script{model};
-    script.load("return {tick=function() return {} end}");
+    ASSERT_TRUE(script.load("return {tick=function() return {} end}"));
     model->begin_frame(1);
-    script.begin_frame(1);
+    ASSERT_TRUE(script.begin_frame(1));
     const std::array<mvvm::value, 1> invalid{std::numeric_limits<double>::infinity()};
-    EXPECT_THROW(script.call("tick", invalid), std::invalid_argument);
+    {
+        const auto failure = script.try_call("tick", invalid);
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::host);
+    }
     EXPECT_FALSE(script.inspect().failed);
-    EXPECT_THROW(script.call("tick"), std::invalid_argument);
+    {
+        const auto failure = script.try_call("tick");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::host);
+    }
 }
 
 /// @brief Script load requires returned handlers and respects the source-byte bound.
 TEST_F(script_boundary, RejectsInvalidSourceBeforeReplacingGeneration)
 {
     session script{model};
-    EXPECT_THROW(script.load(""), std::invalid_argument);
-    EXPECT_THROW(script.load("return 7"), std::runtime_error);
-    EXPECT_THROW(script.load("return {"), std::runtime_error);
-    EXPECT_THROW(script.load(std::string(262145, 'x')), std::invalid_argument);
+    {
+        const auto failure = script.try_load("");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::host);
+    }
+    {
+        const auto failure = script.try_load("return 7");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::lua);
+    }
+    {
+        const auto failure = script.try_load("return {");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::lua);
+    }
+    {
+        const auto failure = script.try_load(std::string(262145, 'x'));
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::host);
+    }
 }
 } // namespace atlas::scripting::tests

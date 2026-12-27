@@ -23,35 +23,50 @@ open_flow_document(const std::filesystem::path& path, jobs::job_system& jobs,
         };
         storage.read = [authorize, read = std::move(storage.read)](const auto& file)
         {
-            return read(authorize(file));
+            const auto target = authorize(file);
+            return target ? read(*target) : std::optional{std::string{}};
         };
         storage.write = [authorize, write = std::move(storage.write)](const auto& file, auto bytes)
         {
-            write(authorize(file), bytes);
+            const auto target = authorize(file);
+            return target && write(*target, bytes);
         };
         storage.remove = [authorize, remove = std::move(storage.remove)](const auto& file)
         {
-            remove(authorize(file));
+            const auto target = authorize(file);
+            return target && remove(*target);
         };
     }
 
     if (recover || document_exists(path))
     {
-        return std::make_unique<editor_flow::persistence>(path, std::move(storage), recover, sinks);
+        auto owner =
+            std::make_unique<editor_flow::persistence>(path, std::move(storage), recover, sinks);
+        if (!owner->valid())
+        {
+            return {};
+        }
+
+        return owner;
     }
 
     editor_flow::document initial;
     initial.id = "flow";
     initial.graph.regions.push_back({"viewport", "", ""});
-    return std::make_unique<editor_flow::persistence>(path, std::move(initial), std::move(storage),
-                                                      sinks, true);
+    auto owner = std::make_unique<editor_flow::persistence>(path, std::move(initial),
+                                                            std::move(storage), sinks, true);
+    if (!owner->valid())
+    {
+        return {};
+    }
+
+    return owner;
 }
 
 /// @brief Read a bounded script closure through typed streaming before isolated registry discovery.
-void load_flow_module(editor_view& view, assets::asset_ref entry, const assets::catalog& catalog,
+bool load_flow_module(editor_view& view, assets::asset_ref entry, const assets::catalog& catalog,
                       streaming::catalog_streamer& storage)
 {
-    jobs::require_coordinator_thread();
     const auto& records = catalog.document().records;
     std::vector<assets::asset_ref> pending{entry};
     std::set<assets::asset_ref> visited;
@@ -65,42 +80,49 @@ void load_flow_module(editor_view& view, assets::asset_ref entry, const assets::
             continue;
         }
 
-        if (visited.size() > 64 || reference.type != assets::asset_type::script)
+        if (!jobs::is_coordinator_thread() || visited.size() > 64 ||
+            reference.type != assets::asset_type::script)
         {
-            throw std::invalid_argument("Callable discovery requires at most 64 script sources");
+            return false;
         }
 
         const auto record = std::ranges::find(records, reference, &assets::asset_record::reference);
         if (record == records.end())
         {
-            throw std::invalid_argument("Missing callable module catalog dependency");
+            return false;
         }
 
-        const auto info = storage.metadata(reference);
+        const auto metadata = storage.try_metadata(reference);
+        if (!metadata.has_value())
+        {
+            return false;
+        }
+
+        const auto& info = *metadata.value_if();
         const auto maximum = scripting::session_limits{}.max_source_bytes;
         if (!info.byte_size || info.byte_size > maximum)
         {
-            throw std::length_error("Callable source exceeds the Lua source budget");
+            return false;
         }
 
         std::optional<streaming::read_result> result;
         streaming::read_stamp stamp{};
-        storage
-            .read_full({reference, maximum, info.stamp.revision},
-                       [&](auto completed, auto data)
-                       {
-                           stamp = completed;
-                           result.emplace(std::move(data));
-                       })
-            .get();
-        if (!result || !storage.accepts(stamp))
+        auto admission = storage.try_read_full({reference, maximum, info.stamp.revision},
+                                               [&](auto completed, auto data)
+                                               {
+                                                   stamp = completed;
+                                                   result.emplace(std::move(data));
+                                               });
+        if (!admission.has_value())
         {
-            throw std::runtime_error("Stale callable discovery read");
+            return false;
         }
 
-        if (const auto* failure = std::get_if<streaming::read_failure>(&*result))
+        const auto outcome = admission.value_if()->get();
+        if (!outcome.delivered() || !result || !storage.accepts(stamp) ||
+            std::holds_alternative<streaming::read_failure>(*result))
         {
-            failure->rethrow();
+            return false;
         }
 
         const auto& bytes = *std::get<std::shared_ptr<const streaming::asset_bytes>>(*result);
@@ -111,6 +133,6 @@ void load_flow_module(editor_view& view, assets::asset_ref entry, const assets::
         pending.insert(pending.end(), record->dependencies.begin(), record->dependencies.end());
     }
 
-    view.bind_flow_module(sources, {assets::format_id(entry.id), {"project"}});
+    return view.bind_flow_module(sources, {assets::format_id(entry.id), {"project"}});
 }
 } // namespace atlas::editor

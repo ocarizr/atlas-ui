@@ -37,11 +37,16 @@ TEST_F(flow_recovery_test, saves_and_recovers_incomplete_graphs_through_native_s
     EXPECT_EQ(reopened.edit().current().graph.screens.front().id, "new_screen");
     const auto checkpoint = read_editor_source(editor_flow::recovery_path(path), jobs, {});
     std::filesystem::create_directory(path.parent_path() / "blocked");
-    EXPECT_THROW(write_editor_source(path.parent_path() / "blocked", "not XML"), std::system_error);
+    EXPECT_FALSE(write_editor_source(path.parent_path() / "blocked", "not XML"));
     EXPECT_EQ(read_editor_source(editor_flow::recovery_path(path), jobs, {}), checkpoint);
     reopened.save();
     EXPECT_FALSE(document_exists(editor_flow::recovery_path(path)));
-    EXPECT_EQ(editor_flow::read_xml({read_editor_source(path, jobs, {})}).graph.screens.front().id,
-              "new_screen");
+    const auto parsed = editor_flow::read_xml({read_editor_source(path, jobs, {})});
+    if (!parsed)
+    {
+        FAIL() << "Expected parsed";
+    }
+
+    EXPECT_EQ(parsed->graph.screens.front().id, "new_screen");
 }
 } // namespace atlas::editor::tests

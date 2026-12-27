@@ -31,9 +31,10 @@ TEST(stack_resources, allocation_failures_preserve_previous_cache)
     {
         layout_engine engine{pool.dispatcher(), {65536, 1, 1}, counter};
         engine.calculate(original);
-        const auto before = counter->calls;
+        detail::preparation_limit observed;
         engine.calculate(changed);
-        allocations = counter->calls - before;
+        allocations = observed.count();
+        ASSERT_GT(allocations, 0U);
     }
 
     for (std::size_t failure = 0; failure < allocations; ++failure)
@@ -43,11 +44,11 @@ TEST(stack_resources, allocation_failures_preserve_previous_cache)
         layout_engine engine{pool.dispatcher(), {65536, 1, 1}, memory};
         engine.calculate(original);
         const auto baseline = memory->live_bytes;
-        memory->remaining = failure;
-        EXPECT_THROW(engine.calculate(changed), std::bad_alloc);
+        detail::preparation_limit limited{failure};
+        EXPECT_EQ(engine.calculate(changed).status().code, frame_errc::storage_exhausted);
         EXPECT_EQ(memory->live_bytes, baseline);
         EXPECT_EQ(require_geometry(engine.calculate(original).find(second)).bounds.height, 50.f);
-        memory->remaining = std::numeric_limits<std::size_t>::max();
+        limited.reset();
         const auto result = engine.calculate(changed);
         EXPECT_EQ(require_geometry(result.find(second)).bounds.height, 60.f);
         EXPECT_EQ(require_geometry(result.find(second)).bounds.y, 0.f);

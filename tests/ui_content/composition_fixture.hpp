@@ -9,7 +9,7 @@ namespace atlas::generated
 {
 /// @brief Compiled by the existing MVVM factory generator from the same authored model.
 std::unique_ptr<mvvm::view_model>
-make_ui_content_fixture(mvvm::runtime_limits limits,
+make_ui_content_fixture(const mvvm::runtime_limits& limits,
                         std::shared_ptr<std::pmr::memory_resource> memory,
                         const diagnostics::services& sinks);
 } // namespace atlas::generated
@@ -43,7 +43,8 @@ class composition_fixture : public testing::Test
         std::ifstream input{path, std::ios::binary};
         if (!input)
         {
-            throw std::runtime_error("Cannot open UI test fixture");
+            ADD_FAILURE() << "Cannot open UI test fixture";
+            return {};
         }
 
         return {std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};

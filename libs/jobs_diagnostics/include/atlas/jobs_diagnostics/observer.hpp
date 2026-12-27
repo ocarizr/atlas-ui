@@ -22,7 +22,7 @@ class job_observer;
 
 namespace atlas::jobs_diagnostics
 {
-/// At least one destination is required. Destinations outlive all accepted observations.
+/// No destinations means no observer. Configured destinations outlive all observations.
 /// Returns null when immutable capture/logging policy makes all terminal delivery unnecessary.
 std::shared_ptr<jobs::job_observer> make_observer(std::shared_ptr<diagnostics::logger> log,
                                                   std::shared_ptr<diagnostics::profiler> profile);

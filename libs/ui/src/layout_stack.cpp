@@ -24,7 +24,7 @@ double occupied(const stack_axis& axis, const stack_space& space)
     {
         if (axis.stop.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return 0;
         }
 
         total += axis.current(child) + axis.margins(child);
@@ -45,7 +45,7 @@ void prepare_weights(const stack_axis& axis, std::uint32_t parent, bool growing,
     {
         if (axis.stop.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return;
         }
 
         const auto weight = axis.weight(child, growing);
@@ -71,7 +71,7 @@ double shrink_budget(const stack_axis& axis, const stack_space& space)
     {
         if (axis.stop.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return 0;
         }
 
         const bool participant = !axis.fixed(child) && axis.weight(child, false) > 0;
@@ -110,7 +110,7 @@ stack_spacing pack(stack_distribution distribution, double free, std::size_t cou
             return {0, gap};
     }
 
-    throw std::logic_error("validated stack distribution became invalid");
+    return {0, gap}; // Unreachable after stack policy admission.
 }
 } // namespace
 

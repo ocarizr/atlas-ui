@@ -1,5 +1,6 @@
 /** @file @brief Sentinel-free FIFO ownership with stable arbitrary-node transfer for ready DAGs. */
 #pragma once
+#include "preparation_limit.hpp"
 #include <cstddef>
 #include <iterator>
 #include <memory>
@@ -143,9 +144,14 @@ template <typename T> class prepared_queue
     } ///< Stable identity of a prepared tail.
 
     /// @brief Allocate/construct one value before attaching it; callers prepare outside locks.
-    template <typename... Args> T& emplace_back(Args&&... args)
+    template <typename... Args> [[nodiscard]] T* emplace_back(Args&&... args)
     {
-        auto prepared = std::make_unique<node>(std::forward<Args>(args)...);
+        auto prepared = preparation_limit::allocate<node>(std::forward<Args>(args)...);
+        if (!prepared)
+        {
+            return nullptr;
+        }
+
         prepared->previous = tail_;
         if (tail_)
         {
@@ -158,7 +164,7 @@ template <typename T> class prepared_queue
 
         tail_ = prepared.release();
         ++size_;
-        return tail_->value;
+        return &tail_->value;
     }
 
     /// @brief Transfer all entries from a distinct queue without allocation or payload moves.

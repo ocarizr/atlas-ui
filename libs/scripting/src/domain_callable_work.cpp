@@ -6,7 +6,11 @@ namespace atlas::scripting
 /// @brief Transfer each accepted request once in stable context/request order.
 std::vector<callable_work> domain::take_callable_requests()
 {
-    impl_->check();
+    if (!valid())
+    {
+        return {};
+    }
+
     std::vector<callable_work> result;
     std::size_t capacity = 0;
     for (const auto& [id, context] : impl_->callables.contexts)
@@ -26,6 +30,12 @@ std::vector<callable_work> domain::take_callable_requests()
                 continue;
             }
 
+            const auto registered = context->requests.find(pending.id);
+            if (registered == context->requests.end())
+            {
+                continue;
+            }
+
             work_request work;
             work.id = pending.id;
             work.ticket_ = pending.id;
@@ -34,7 +44,7 @@ std::vector<callable_work> domain::take_callable_requests()
             context->mail->bytes -= pending.name.size() + detail::payload_bytes(pending.arguments);
             work.name = std::move(pending.name);
             work.arguments = std::move(pending.arguments);
-            result.push_back({context->requests.at(pending.id), std::move(work)});
+            result.push_back({registered->second, std::move(work)});
             pending.issued = true;
         }
     }
@@ -45,7 +55,11 @@ std::vector<callable_work> domain::take_callable_requests()
 /// @brief Draining returns owned notifications; applying results remains an explicit owner phase.
 std::vector<callable_result> domain::take_callable_results()
 {
-    impl_->check();
+    if (!valid())
+    {
+        return {};
+    }
+
     std::vector<callable_result> result;
     std::size_t capacity = 0;
     for (const auto& [id, context] : impl_->callables.contexts)
@@ -61,7 +75,13 @@ std::vector<callable_result> domain::take_callable_results()
         while (!context->mail->pending.empty() && context->mail->pending.front().ready)
         {
             auto& pending = context->mail->pending.front();
-            const auto binding = context->requests.at(pending.id);
+            const auto registered = context->requests.find(pending.id);
+            if (registered == context->requests.end())
+            {
+                break;
+            }
+
+            const auto binding = registered->second;
             result.push_back({binding, pending.id, pending.success, std::move(pending.result)});
             context->mail->bytes -= detail::payload_bytes(result.back().values);
             context->requests.erase(pending.id);

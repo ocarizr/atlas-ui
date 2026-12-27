@@ -1,15 +1,15 @@
 /** @file @brief Descriptive slot/name lookup and numeric-notification workload without timing
  * gates. */
-#include "counting_resource.hpp"
+#include "allocation_census.hpp"
 #include <atlas/mvvm/view_model.hpp>
 #include <chrono>
-#include <iostream>
-#include <stdexcept>
+
+#include <cstdio>
 
 namespace atlas::mvvm::benchmarks
 {
 /// @brief Collection workload shares the benchmark executable and verification entry point.
-void collection_probe(bool verify);
+result<void, const char*> collection_probe(bool verify);
 } // namespace atlas::mvvm::benchmarks
 
 namespace
@@ -21,9 +21,10 @@ class counter final : public atlas::mvvm::observer
     std::size_t calls = 0; ///< Completed observer notifications.
 
     /// @brief Count delivered notifications without adding heavy work.
-    void on_notify(const atlas::mvvm::notification&, atlas::mvvm::view_model&) override
+    bool on_notify(const atlas::mvvm::notification&, atlas::mvvm::view_model&) override
     {
         ++calls;
+        return true;
     }
 
     ///< Lightweight owner callback, excluding arbitrary application work.
@@ -38,8 +39,38 @@ template <class Work> double elapsed(Work work)
         .count();
 }
 
+/// @brief Preserve the outcome of both lookup strategies for validation.
+struct read_metrics
+{
+    std::int64_t checksum = 0; ///< Accumulated values across both measurement runs.
+    bool valid = true;         ///< False if a lookup failed to resolve a measured field.
+};
+
+/// @brief Measure only the selected lookup strategy, retaining a checksum.
+template <class Lookup>
+double measured_read(const atlas::mvvm::view_model& model, unsigned reads, read_metrics& metrics,
+                     Lookup lookup)
+{
+    return elapsed(
+               [&]
+               {
+                   for (unsigned i = 0; i < reads; ++i)
+                   {
+                       const auto current = model.integer(lookup());
+                       if (!current)
+                       {
+                           metrics.valid = false;
+                           return;
+                       }
+
+                       metrics.checksum += *current;
+                   }
+               }) /
+           reads;
+}
+
 /// @brief Run the measured workload separately from command-line/error handling.
-int probe(bool verify)
+atlas::result<void, const char*> probe(bool verify)
 {
     using namespace atlas::mvvm;
     definition source{"numeric_probe"};
@@ -48,13 +79,19 @@ int probe(bool verify)
         source.fields.push_back({"field_" + std::to_string(i), std::int64_t{0}});
     }
 
-    const auto schema = compile(source);
-    auto memory = std::make_shared<benchmarks::counting_resource>();
+    const auto compiled = try_compile(source);
+    if (const auto* error = compiled.error_if())
+    {
+        return atlas::result<void, const char*>::failure(error->message);
+    }
+
+    const auto& schema = *compiled.value_if();
+    auto memory = std::make_shared<benchmarks::allocation_census>();
     const auto frames = verify ? 8U : 2000U;
     const auto reads = verify ? 1000U : 200000U;
     double slot_ns = 0, name_ns = 0, dispatch_ns = 0;
     std::size_t extra_allocations = 0, callbacks = 0;
-    std::int64_t checksum = 0;
+    read_metrics metrics;
     {
         view_model model{
             schema,
@@ -70,25 +107,16 @@ int probe(bool verify)
         }
 
         const auto setup_allocations = memory->allocations;
-        memory->reject = true;
-        slot_ns = elapsed(
-                      [&]
-                      {
-                          for (unsigned i = 0; i < reads; ++i)
-                          {
-                              checksum += model.integer(slots.front());
-                          }
-                      }) /
-                  reads;
-        name_ns = elapsed(
-                      [&]
-                      {
-                          for (unsigned i = 0; i < reads; ++i)
-                          {
-                              checksum += model.integer(schema.field("field_0"));
-                          }
-                      }) /
-                  reads;
+        slot_ns = measured_read(model, reads, metrics,
+                                [&]
+                                {
+                                    return slots.front();
+                                });
+        name_ns = measured_read(model, reads, metrics,
+                                [&]
+                                {
+                                    return schema.field("field_0");
+                                });
         dispatch_ns = elapsed(
                           [&]
                           {
@@ -106,56 +134,49 @@ int probe(bool verify)
                       (frames * 64.0);
         callbacks = listener->calls;
         extra_allocations = memory->allocations - setup_allocations;
-        if (callbacks != frames * std::size_t{64} || model.integer(slots.front()) != frames ||
-            extra_allocations)
+        if (!metrics.valid || callbacks != frames * std::size_t{64} ||
+            model.integer(slots.front()) != frames || extra_allocations)
         {
-            throw std::runtime_error("MVVM numeric probe invariant failed");
+            return atlas::result<void, const char*>::failure("MVVM numeric probe invariant failed");
         }
     }
     if (memory->live_bytes)
     {
-        throw std::runtime_error("MVVM numeric probe leaked PMR storage");
+        return atlas::result<void, const char*>::failure("MVVM numeric probe leaked PMR storage");
     }
 
-    std::cout << "{\"slot_read_ns\":" << slot_ns << ",\"named_read_ns\":" << name_ns
-              << ",\"update_notify_ns\":" << dispatch_ns
-              << ",\"pmr_peak_bytes\":" << memory->peak_bytes
-              << ",\"pmr_allocations_after_setup\":" << extra_allocations
-              << ",\"callbacks\":" << callbacks << ",\"checksum\":" << checksum << "}\n";
-    return 0;
+    if (std::printf("{\"slot_read_ns\":%.9g,\"named_read_ns\":%.9g,\"update_notify_ns\":%.9g,"
+                    "\"pmr_peak_bytes\":%zu,\"pmr_allocations_after_setup\":%zu,"
+                    "\"callbacks\":%zu,\"checksum\":%lld}\n",
+                    slot_ns, name_ns, dispatch_ns, memory->peak_bytes, extra_allocations, callbacks,
+                    static_cast<long long>(metrics.checksum)) < 0)
+    {
+        return atlas::result<void, const char*>::failure("cannot write MVVM numeric report");
+    }
+
+    return atlas::result<void, const char*>::success();
 }
 } // namespace
 
-/// @brief Emit descriptive JSON; verification checks semantics/allocation, never timing thresholds.
+/// @brief Emit descriptive JSON; verification checks semantics and allocation counts.
 int main(int argc, char** argv)
 {
-    try
+    const bool verify = argc == 2 && std::string_view{argv[1]} == "--verify";
+    if (argc > 1 && !verify)
     {
-        const bool verify = argc == 2 && std::string_view{argv[1]} == "--verify";
-        if (argc > 1 && !verify)
-        {
-            throw std::invalid_argument("expected --verify or no arguments");
-        }
-
-        const auto result = probe(verify);
-        atlas::mvvm::benchmarks::collection_probe(verify);
-        return result;
+        std::fputs("expected --verify or no arguments\n", stderr);
+        return 1;
     }
-    catch (const std::exception& error)
+
+    for (const auto run : {probe, atlas::mvvm::benchmarks::collection_probe})
     {
-        try
+        const auto result = run(verify);
+        if (const auto* message = result.error_if())
         {
-            std::cerr << error.what() << '\n';
-        }
-        catch (...)
-        {
+            std::fprintf(stderr, "%s\n", *message);
             return 1;
         }
+    }
 
-        return 1;
-    }
-    catch (...)
-    {
-        return 1;
-    }
+    return std::fflush(stdout) == 0 ? 0 : 1;
 }

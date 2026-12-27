@@ -8,16 +8,16 @@ namespace atlas::editor
 /// @brief Explicit persistence operations, completed before returning to the workspace owner.
 struct document_storage
 {
-    /// @brief Missing returns empty; malformed or inaccessible data throws.
+    /// @brief A missing or rejected source returns empty. Use exists to distinguish them.
     std::function<std::optional<ui_content::document>(const std::filesystem::path&)> read;
     /// @brief Atomically replace only after all authored bytes have been written.
-    std::function<void(const std::filesystem::path&, const ui_content::document&)> write;
+    std::function<bool(const std::filesystem::path&, const ui_content::document&)> write;
     /// @brief Remove an owned checkpoint; absence succeeds.
-    std::function<void(const std::filesystem::path&)> remove;
+    std::function<bool(const std::filesystem::path&)> remove;
     /// @brief Optional native path comparison after lexical normalization.
     std::function<bool(const std::filesystem::path&, const std::filesystem::path&)> same_path{};
     /// @brief Optional metadata-only existence query, including malformed checkpoints.
-    std::function<bool(const std::filesystem::path&)> exists{};
+    std::function<std::optional<bool>(const std::filesystem::path&)> exists{};
 };
 
 /// @brief Explicit dirty-document retirement policy.
@@ -44,15 +44,18 @@ class document_workspace
   public:
     /// @brief Retain composition services and require a complete persistence adapter.
     document_workspace(ui_content::construction options, document_storage storage);
-    /// @brief Load a private candidate or activate the existing owner for the normalized path.
+    [[nodiscard]] bool valid() const noexcept;             ///< Complete storage services.
+    [[nodiscard]] document_session* try_active() noexcept; ///< Null while no document is open.
+    /// @brief Return zero on failure. Load a private candidate or activate the existing owner for
+    /// the normalized path.
     [[nodiscard]] std::uint64_t open(std::filesystem::path path,
                                      std::shared_ptr<streaming::catalog_streamer> assets = {});
     /// @brief Create a fresh document only if neither an owner nor persistent data uses the path.
     [[nodiscard]] std::uint64_t create(std::filesystem::path path);
     /// @brief Restore a checkpoint even when the saved source is malformed.
     [[nodiscard]] std::uint64_t open_recovery(std::filesystem::path path);
-    void activate(std::uint64_t id);          ///< Select a live stable identity.
-    void cycle();                             ///< Select the next open document in insertion order.
+    bool activate(std::uint64_t id);          ///< Select a live stable identity.
+    bool cycle();                             ///< Select the next open document in insertion order.
     [[nodiscard]] document_session& active(); ///< Borrow until close or workspace destruction.
     [[nodiscard]] const std::filesystem::path& path() const; ///< Active persistent target.
     [[nodiscard]] std::uint64_t active_id() const noexcept;  ///< Zero when no sessions remain.
@@ -64,19 +67,19 @@ class document_workspace
     [[nodiscard]] const ui_content::document* draft_for(const std::filesystem::path& path) const;
     [[nodiscard]] bool
     recovery_pending() const; ///< Preexisting checkpoint awaits an explicit choice.
-    void save();     ///< Mark saved only after atomic replacement and recovery removal succeed.
+    bool save();     ///< Mark saved only after atomic replacement and recovery removal succeed.
     bool save_all(); ///< Return false before any write if a tab has unresolved recovery.
-    void reopen();   ///< Preserve unsaved edits in recovery before loading the source.
+    bool reopen();   ///< Preserve unsaved edits in recovery before loading the source.
     [[nodiscard]] bool recover(); ///< Explicitly restore validated recovery as dirty authoring.
-    void checkpoint_all(); ///< Persist every changed dirty revision, preserving earlier successes.
-    void close(std::uint64_t id, close_policy policy); ///< Failure retains the selected session.
+    bool checkpoint_all(); ///< Persist every changed dirty revision, preserving earlier successes.
+    bool close(std::uint64_t id, close_policy policy); ///< Failure retains the selected session.
     /// @brief Rebind each preview to the current immutable source snapshot.
-    void refresh_assets(const std::shared_ptr<streaming::catalog_streamer>& mount,
-                        const std::function<void()>& persist = {});
+    bool refresh_assets(const std::shared_ptr<streaming::catalog_streamer>& mount,
+                        const std::function<bool()>& persist = {});
     bool references_asset(assets::asset_ref reference) const; ///< Check every live history.
     /// @brief Validate every preview before saving selection and publishing any replacement.
-    void select_palette(std::shared_ptr<const ui::palette> candidate,
-                        const std::function<void()>& persist = {});
+    bool select_palette(std::shared_ptr<const ui::palette> candidate,
+                        const std::function<bool()>& persist = {});
 
   private:
     /// @brief One stable owner of authoring, preview and persistence state.
@@ -90,20 +93,21 @@ class document_workspace
         bool recovery_pending = false;          ///< Protect an earlier owner's unsaved bytes.
     };
 
-    entry& selected();             ///< Reject an empty workspace.
-    const entry& selected() const; ///< Reject an empty workspace without mutation.
+    entry& selected();             ///< Borrow from a nonempty workspace.
+    const entry& selected() const; ///< Borrow from a nonempty workspace without mutation.
     /// @brief Build before publishing a newly allocated identity.
     std::uint64_t insert(std::filesystem::path path, ui_content::document source, bool saved,
                          std::shared_ptr<streaming::catalog_streamer> assets = {});
-    void save(entry& item);       ///< Persist one owned document independently of selection.
-    void checkpoint(entry& item); ///< Successful persistence alone advances checkpoint state.
+    bool save(entry& item);       ///< Persist one owned document independently of selection.
+    bool checkpoint(entry& item); ///< Successful persistence alone advances checkpoint state.
     /// @brief Respect backend-specific path identity.
     bool owns(const entry& item, const std::filesystem::path& path) const;
-    bool exists(const std::filesystem::path& path) const; ///< Probe source or recovery presence.
-    ui_content::construction options_;                    ///< Services outlive all document owners.
-    document_storage storage_;                            ///< Synchronous persistence boundary.
-    std::vector<entry> entries_;                          ///< Bounded, insertion-ordered ownership.
-    std::uint64_t next_id_ = 1;                           ///< Monotonic document identity.
+    std::optional<bool>
+    exists(const std::filesystem::path& path) const; ///< Probe source or recovery presence.
+    ui_content::construction options_;               ///< Services outlive all document owners.
+    document_storage storage_;                       ///< Synchronous persistence boundary.
+    std::vector<entry> entries_;                     ///< Bounded, insertion-ordered ownership.
+    std::uint64_t next_id_ = 1;                      ///< Monotonic document identity.
     std::uint64_t active_ = 0; ///< Selected identity independent of vector locations.
 };
 } // namespace atlas::editor

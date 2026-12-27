@@ -49,7 +49,7 @@ class file_io
 
     /// @brief Report a terminal backend failure after outstanding kernel ownership has been
     /// drained.
-    virtual std::exception_ptr failure() const noexcept
+    virtual std::optional<read_failure> failure() const noexcept
     {
         return {};
     }

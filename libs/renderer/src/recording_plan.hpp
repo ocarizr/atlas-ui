@@ -17,7 +17,9 @@ struct recording_section
 
 /// @brief One command list owns an ordered sequence of sections.
 using recording_group = std::vector<recording_section>;
-std::vector<recording_group>
+using recording_plan =
+    result<std::vector<recording_group>, recording_errc>; ///< Partition or policy failure.
+recording_plan
 plan_recording(std::span<const std::size_t> draw_counts,
                recording_options options); ///< Balance coarse ranges without changing pass order.
 } // namespace atlas::renderer::detail

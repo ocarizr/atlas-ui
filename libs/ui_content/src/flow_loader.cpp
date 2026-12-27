@@ -43,7 +43,7 @@ std::size_t limit(assets::asset_type type)
         case assets::asset_type::shader:
             return std::size_t{1024} * 1024;
         default:
-            throw std::invalid_argument("Unsupported flow bootstrap asset");
+            return 0;
     }
 }
 
@@ -69,27 +69,35 @@ class stream_load final : public flow_load
     } ///< Destruction is nonblocking; accepted reads own their mailbox independently.
 
     /// @brief Poll the current read, expand its typed dependencies, or compose a ready view.
-    std::unique_ptr<instance> poll() override
+    flow_load_result poll() override
     {
         if (stop_.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return flow_load_result::failure(std::string{"Flow load cancelled"});
         }
 
         if (read_.valid())
         {
             if (!read_.ready())
             {
-                return {};
+                return flow_load_result::success(nullptr);
             }
 
             collect();
         }
 
-        if (cursor_ < pending_.size())
+        if (error_.empty() && cursor_ < pending_.size())
         {
-            begin(pending_.at(cursor_++));
-            return {};
+            begin(pending_[cursor_++]);
+            if (error_.empty())
+            {
+                return flow_load_result::success(nullptr);
+            }
+        }
+
+        if (!error_.empty())
+        {
+            return flow_load_result::failure(std::string{error_});
         }
 
         options_.staged = std::span<const staged_asset>{ready_};
@@ -100,17 +108,19 @@ class stream_load final : public flow_load
             options_.dispatch_event = request_.dispatch_event;
         }
 
-        if (binary_view_)
+        if (!binary_view_ && !source_)
         {
-            return build_prepared(*binary_view_, options_);
+            return flow_load_result::failure(std::string{"Flow screen has no authored document"});
         }
 
-        if (!source_)
+        auto view = binary_view_ ? build_prepared(*binary_view_, options_)
+                                 : instance::build(*source_, options_);
+        if (!view)
         {
-            throw std::logic_error("Flow screen has no authored document");
+            return flow_load_result::failure(std::string{"Failed to compose Flow screen"});
         }
 
-        return instance::build(*source_, options_);
+        return flow_load_result::success(std::move(view));
     }
 
   private:
@@ -121,7 +131,8 @@ class stream_load final : public flow_load
         {
             if (seen_.size() > max_bootstrap_assets)
             {
-                throw std::length_error("Flow bootstrap exceeds its dependency budget");
+                error_ = "Flow bootstrap exceeds its dependency budget";
+                return;
             }
 
             pending_.push_back(source);
@@ -131,17 +142,25 @@ class stream_load final : public flow_load
     /// @brief Reserve only a bounded exact read. The worker moves bytes and exits.
     void begin(assets::asset_ref source)
     {
-        const auto info = options_.storage.metadata(source);
+        const auto metadata = options_.storage.try_metadata(source);
+        if (!metadata.has_value())
+        {
+            error_ = "Unknown flow asset";
+            return;
+        }
+
+        const auto& info = *metadata.value_if();
         const auto maximum = contract_ && assets::is_ui(source.type) ? detail::max_prepared_bytes
                                                                      : limit(source.type);
         const auto budget = std::min(maximum, max_bootstrap_bytes - admitted_);
         if (!info.byte_size || info.byte_size > budget)
         {
-            throw std::length_error("Flow bootstrap exceeds its byte budget");
+            error_ = "Flow bootstrap exceeds its byte budget";
+            return;
         }
 
         slot_ = std::make_shared<delivery>();
-        read_ = options_.storage.read_full(
+        auto admission = options_.storage.try_read_full(
             {source, budget, info.stamp.revision},
             [out = slot_](streaming::read_stamp stamp, streaming::read_result result)
             {
@@ -149,19 +168,29 @@ class stream_load final : public flow_load
                 out->result = std::move(result);
             },
             options_.reads);
+        if (!admission.has_value())
+        {
+            error_ = "Flow asset read refused";
+            return;
+        }
+
+        read_ = std::move(*admission.value_if());
         admitted_ += static_cast<std::size_t>(info.byte_size);
     }
 
     /// @brief Match an independently stored view against the Flow dependency contract.
     void discover_prepared(const prepared_flow_screen& contract, std::string_view bytes)
     {
-        auto view = decode_prepared(std::as_bytes(std::span{bytes}));
-        if (view.source != contract.source || view.dependencies != contract.dependencies)
+        auto decoded = try_decode_prepared(std::as_bytes(std::span{bytes}));
+        if (!decoded || decoded->source != contract.source ||
+            decoded->dependencies != contract.dependencies ||
+            !detail::validate_prepared_mount(decoded->dependencies, options_))
         {
-            throw std::invalid_argument("Prepared Flow screen violates its dependency contract");
+            error_ = "Prepared Flow screen violates its dependency contract";
+            return;
         }
 
-        detail::validate_prepared_mount(view.dependencies, options_);
+        auto& view = *decoded;
         for (const auto& asset : view.dependencies)
         {
             if (asset.source.type == assets::asset_type::script ||
@@ -185,9 +214,21 @@ class stream_load final : public flow_load
                 return;
             }
 
-            auto authored = parse_xml({bytes, assets::format_id(source.id)}, options_.diagnostics);
-            validate_presentation(authored.presentation, source.type);
-            discover_document(authored);
+            const auto id = assets::try_format_id(source.id);
+            if (!id.has_value())
+            {
+                error_ = "Invalid flow asset";
+                return;
+            }
+
+            auto authored = parse_xml({bytes, *id.value_if()}, options_.diagnostics);
+            if (!authored || !validate_presentation(authored->presentation, source.type))
+            {
+                error_ = "Invalid Flow screen presentation";
+                return;
+            }
+
+            discover_document(*authored);
             if (source == request_.source)
             {
                 source_ = std::move(authored);
@@ -195,8 +236,21 @@ class stream_load final : public flow_load
         }
         else if (source.type == assets::asset_type::material)
         {
-            material_dependencies(
-                parse_material_xml({bytes, assets::format_id(source.id)}, options_.diagnostics));
+            const auto id = assets::try_format_id(source.id);
+            if (!id.has_value())
+            {
+                error_ = "Invalid material asset";
+                return;
+            }
+
+            const auto material = parse_material_xml({bytes, *id.value_if()}, options_.diagnostics);
+            if (!material)
+            {
+                error_ = "Invalid Flow material";
+                return;
+            }
+
+            material_dependencies(*material);
         }
     }
 
@@ -213,15 +267,26 @@ class stream_load final : public flow_load
             }
             else
             {
-                if (!native->value ||
-                    native->revision != options_.storage.describe(widget).revision)
+                const auto metadata = options_.storage.try_describe(widget);
+                if (!metadata.has_value() || !native->value ||
+                    native->revision != metadata.value_if()->revision ||
+                    !detail::validate(*native->value) ||
+                    !validate_presentation(native->value->presentation, assets::asset_type::widget))
                 {
-                    throw std::invalid_argument("stale prepared Flow entry widget");
+                    error_ = "stale prepared Flow entry widget";
+                    return;
                 }
 
-                detail::validate(*native->value);
-                validate_presentation(native->value->presentation, assets::asset_type::widget);
-                discover_document(*native->value);
+                if (seen_.insert(widget).second)
+                {
+                    if (seen_.size() > max_bootstrap_assets)
+                    {
+                        error_ = "Flow widget budget exceeded";
+                        return;
+                    }
+
+                    discover_document(*native->value);
+                }
             }
         }
 
@@ -275,7 +340,8 @@ class stream_load final : public flow_load
         {
             if (prepared_.size() > max_bootstrap_assets)
             {
-                throw std::length_error("Flow bootstrap exceeds its prepared material budget");
+                error_ = "Flow bootstrap exceeds its prepared material budget";
+                return;
             }
 
             material_dependencies(*found->value);
@@ -301,22 +367,19 @@ class stream_load final : public flow_load
     /// @brief Consume a completed mailbox and reject cancellation, failure or stale generations.
     void collect()
     {
-        read_.get();
-        if (!slot_ || !options_.storage.accepts(slot_->stamp))
+        const auto outcome = read_.get();
+        if (!outcome.delivered() || !slot_ || !options_.storage.accepts(slot_->stamp))
         {
-            throw std::runtime_error("Stale flow asset completion");
+            error_ = "Stale flow asset completion";
+            return;
         }
 
-        if (const auto* error = std::get_if<streaming::read_failure>(&slot_->result))
-        {
-            error->rethrow();
-        }
-
-        auto data =
-            std::get<std::shared_ptr<const streaming::asset_bytes>>(std::move(slot_->result));
+        auto* payload = std::get_if<std::shared_ptr<const streaming::asset_bytes>>(&slot_->result);
+        auto data = payload ? std::move(*payload) : nullptr;
         if (!data)
         {
-            throw std::runtime_error("Missing flow asset data");
+            error_ = "Missing flow asset data";
+            return;
         }
 
         discover(slot_->stamp.reference,
@@ -325,6 +388,7 @@ class stream_load final : public flow_load
         slot_.reset();
     }
 
+    std::string_view error_{};  ///< First unmet asset requirement cancels publication.
     construction options_;      ///< Owner services, including the typed catalog mount.
     flow_load_request request_; ///< Owned view-specific control bindings.
     std::shared_ptr<const prepared_flow_screen> contract_; ///< Optional cooked dependency contract.
@@ -364,7 +428,7 @@ flow_loader detail::make_prepared_flow_loader(const construction& options,
             std::ranges::lower_bound(*records, request.source, {}, &prepared_flow_screen::source);
         if (found == records->end() || found->source != request.source)
         {
-            throw std::invalid_argument("No prepared Flow contract for requested screen");
+            return std::unique_ptr<stream_load>{};
         }
 
         auto contract = std::shared_ptr<const prepared_flow_screen>{records, &*found};

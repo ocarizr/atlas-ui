@@ -82,8 +82,14 @@ parse_result parse(std::span<char*> options, bool cooking)
                 return parse_result::failure(std::string{"Missing asset ID for --root"});
             }
 
-            const auto type = assets::parse_type(value);
-            result.roots.push_back({assets::parse_id(id), type});
+            const auto type = assets::try_parse_type(value);
+            const auto identity = assets::try_parse_id(id);
+            if (!type.has_value() || !identity.has_value())
+            {
+                return parse_result::failure(std::string{"Invalid asset type or ID for --root"});
+            }
+
+            result.roots.push_back({*identity.value_if(), *type.value_if()});
         }
         else
         {
@@ -109,7 +115,7 @@ parse_result parse(std::span<char*> options, bool cooking)
 } // namespace
 
 /// @brief Report argument and build failures through separate stable process exit statuses.
-int run(int argc, char** argv, void (*command)(const arguments&), bool cooking)
+int run(int argc, char** argv, bool (*command)(const arguments&), bool cooking)
 {
     const auto usage = cooking ? "atlas_cook --project <descriptor> --root <type> <id> "
                                  "[--root <type> <id> ...] --output <directory> "
@@ -122,33 +128,20 @@ int run(int argc, char** argv, void (*command)(const arguments&), bool cooking)
         return 0;
     }
 
-    arguments args;
-    try
+    auto parsed = parse({argv + 1, static_cast<std::size_t>(argc - 1)}, cooking);
+    if (const auto* error = parsed.error_if())
     {
-        auto parsed = parse({argv + 1, static_cast<std::size_t>(argc - 1)}, cooking);
-        if (const auto* error = parsed.error_if())
-        {
-            std::cerr << *error << '\n' << usage << '\n';
-            return 2;
-        }
-
-        args = std::move(*parsed.value_if());
-    }
-    catch (const std::exception& error)
-    {
-        std::cerr << error.what() << '\n' << usage << '\n';
+        std::cerr << *error << '\n' << usage << '\n';
         return 2;
     }
 
-    try
+    if (!command(*parsed.value_if()))
     {
-        command(args);
-        return 0;
-    }
-    catch (const std::exception& error)
-    {
-        std::cerr << (cooking ? "atlas_cook: " : "atlas_package: ") << error.what() << '\n';
+        std::cerr << (cooking ? "atlas_cook" : "atlas_package")
+                  << ": failed to validate or publish the generation\n";
         return 1;
     }
+
+    return 0;
 }
 } // namespace atlas::content_tools

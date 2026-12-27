@@ -60,7 +60,7 @@ TEST_F(job_system_fixture, typed_poll_distinguishes_empty_pending_and_success)
     gate.open();
     EXPECT_TRUE(task.wait_result().has_value());
     EXPECT_TRUE(task.outcome().has_value());
-    EXPECT_FALSE(task.exception());
+    EXPECT_TRUE(task.failure_name().empty());
 }
 
 /// @brief A late notification can inspect a failed source and fail independently.
@@ -92,8 +92,8 @@ TEST_F(job_system_fixture, late_typed_notification_preserves_source_and_restores
     EXPECT_FALSE(listener.ready());
     expect_failure(listener.wait_result(), {job_errc::callback_failed, 18, listener.id()});
     EXPECT_TRUE(filtered.wait_result().has_value());
-    EXPECT_FALSE(listener.exception());
-    EXPECT_FALSE(source.exception());
+    EXPECT_EQ(listener.failure_name(), "listener");
+    EXPECT_EQ(source.failure_name(), "failed");
     expect_failure(source.outcome(), {job_errc::callback_failed, 17, source.id()});
 }
 
@@ -141,7 +141,7 @@ TEST_P(typed_join_tests, declared_order_survives_reversed_arrival_and_late_fan_i
     job_system pool{GetParam()};
     const auto jobs = pool.dispatcher();
     const auto ready = jobs.fence("ready", {});
-    ready.wait();
+    EXPECT_TRUE(ready.wait_result().has_value());
     const auto first = jobs.callbacks().on_complete(
         ready, "first",
         [](job_context&, const task_handle&) noexcept
@@ -170,7 +170,7 @@ TEST_P(typed_join_tests, declared_order_survives_reversed_arrival_and_late_fan_i
     expect_failure(cancelled.outcome(), {job_errc::cancelled, 0, cancelled.id()});
     const auto late = jobs.fence("late", {joined, second});
     expect_failure(late.wait_result(), {job_errc::callback_failed, 11, first.id()});
-    EXPECT_FALSE(late.exception());
+    EXPECT_EQ(late.failure_name(), "first");
 }
 
 /// @brief A cancelled parent must join all children and publish the earliest real child failure.
@@ -193,7 +193,7 @@ TEST_P(typed_join_tests, shutdown_joins_typed_children_before_returning_capacity
     EXPECT_EQ(parent.status(), job_status::failed);
     expect_failure(parent.outcome(), {job_errc::callback_failed, 7, first_id});
     EXPECT_EQ(pool.statistics().completed, 4U);
-    EXPECT_FALSE(parent.exception());
+    EXPECT_EQ(parent.failure_name(), "first");
     parent = {};
     EXPECT_EQ(pool.statistics().admission_records, 0U);
 }
@@ -226,7 +226,7 @@ TEST_P(typed_join_tests, typed_ranges_join_all_chunks_or_stop_at_first_serial_fa
             EXPECT_EQ(result.error_if()->detail, first);
             EXPECT_EQ(result.error_if()->code, job_errc::callback_failed);
             EXPECT_EQ(result.error_if()->origin == root.id(), mode == range_execution::single_task);
-            EXPECT_FALSE(root.exception());
+            EXPECT_EQ(root.failure_name(), mode == range_execution::chunks ? "range [0]" : "range");
             EXPECT_EQ(std::count(values.begin(), values.end(), 0U),
                       mode == range_execution::chunks ? 17 : 1);
             EXPECT_EQ(values.front(), 0U);
@@ -252,7 +252,13 @@ TEST(typed_task_tests, escaped_guard_overrides_explicit_cancellation)
         "guard", &data,
         [](job_context& context, input*& payload) noexcept
         {
-            payload->escaped.emplace(context.access(write_access(std::span{&payload->value, 1})));
+            auto guard = context.try_access(write_access(std::span{&payload->value, 1}));
+            if (const auto* error = guard.error_if())
+            {
+                return job_result::failure(*error);
+            }
+
+            payload->escaped.emplace(std::move(*guard.value_if()));
             return cancel(context);
         });
     expect_failure(task.wait_result(), {job_errc::ownership_violation, 0, task.id()});

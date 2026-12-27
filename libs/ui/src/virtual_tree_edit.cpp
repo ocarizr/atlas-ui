@@ -21,12 +21,23 @@ void copy_component(const entt::registry& source, entt::entity source_entity,
 /// @brief Clone bounded live registry state into a distinct unpublished draft session.
 tree_edit::tree_edit(element_tree& tree) : tree_(tree)
 {
+    status_ = tree.access();
+    if (!status_)
+    {
+        return;
+    }
+
     auto& source = *tree_.impl_;
-    source.check();
     draft_ = std::make_unique<element_tree>(
         tree_limits{static_cast<std::uint32_t>(source.slots.size()),
                     {.max_commands = std::min(source.slots.size() * 8, std::size_t{65536})}},
         source.memory);
+    status_ = draft_->initialization();
+    if (!status_)
+    {
+        return;
+    }
+
     auto& target = *draft_->impl_;
     target.free = source.free;
     target.slots = source.slots;
@@ -66,21 +77,24 @@ tree_edit::tree_edit(element_tree& tree) : tree_(tree)
 /// @brief Release the original tree guard before destroying the private draft.
 tree_edit::~tree_edit()
 {
-    tree_.impl_->busy = false;
+    if (status_)
+    {
+        tree_.impl_->busy = false;
+    }
 }
 
 /// @brief Validate and translate a live identity into the private draft session.
 element_handle tree_edit::staged(element_handle target) const
 {
-    if (target.session != tree_.impl_->session)
+    if (!status_ || committed_ || target.session != tree_.impl_->session)
     {
-        throw std::invalid_argument("foreign live row");
+        return {};
     }
 
     target.session = draft_->impl_->session;
-    if (!draft_->contains(target))
+    if (!status_ || committed_ || !draft_->contains(target))
     {
-        throw std::invalid_argument("stale live row");
+        return {};
     }
 
     return target;
@@ -89,9 +103,9 @@ element_handle tree_edit::staged(element_handle target) const
 /// @brief Validate a draft identity and return its future live-session identity.
 element_handle tree_edit::published(element_handle target) const
 {
-    if (!draft_->contains(target))
+    if (!status_ || committed_ || !draft_->contains(target))
     {
-        throw std::invalid_argument("foreign staged row");
+        return {};
     }
 
     target.session = tree_.impl_->session;
@@ -124,8 +138,14 @@ void tree_edit::translate(element_tree& tree, std::uint64_t session)
 }
 
 /// @brief Logical ordering must survive slot reuse and stable-key reordering.
-void tree_edit::order_children(element_handle parent, std::span<const element_handle> children)
+frame_status tree_edit::order_children(element_handle parent,
+                                       std::span<const element_handle> children)
 {
+    if (!status_ || committed_ || !draft_->contains(parent))
+    {
+        return {frame_errc::invalid_request};
+    }
+
     auto& state = *draft_->impl_;
     const auto parent_index = state.require(parent);
     std::size_t count = 0;
@@ -137,21 +157,25 @@ void tree_edit::order_children(element_handle parent, std::span<const element_ha
 
     if (count != children.size())
     {
-        throw std::invalid_argument("incomplete virtual row order");
+        return {frame_errc::invalid_request};
     }
 
     for (std::size_t i = 0; i < children.size(); ++i)
     {
         const auto index = state.require(children[i]);
-        if (state.at(index).parent != parent_index ||
+        if (index == element_tree::impl::none || state.at(index).parent != parent_index ||
             std::find(children.begin(), children.begin() + static_cast<std::ptrdiff_t>(i),
                       children[i]) != children.begin() + static_cast<std::ptrdiff_t>(i))
         {
-            throw std::invalid_argument("invalid virtual row permutation");
+            return {frame_errc::invalid_request};
         }
     }
 
-    state.ensure_layout_revision();
+    if (!state.ensure_layout_revision())
+    {
+        return {frame_errc::capacity_exceeded};
+    }
+
     auto& container = state.at(parent_index);
     container.first = children.empty() ? element_tree::impl::none : children.front().index;
     container.last = children.empty() ? element_tree::impl::none : children.back().index;
@@ -163,14 +187,15 @@ void tree_edit::order_children(element_handle parent, std::span<const element_ha
     }
 
     ++state.layout_revision;
+    return {};
 }
 
 /// @brief Publish completely prepared state without allocating or invoking user callbacks.
-void tree_edit::commit()
+frame_status tree_edit::commit()
 {
-    if (committed_)
+    if (!status_ || committed_)
     {
-        throw std::logic_error("tree edit already committed");
+        return {frame_errc::invalid_state};
     }
 
     auto& live = *tree_.impl_;
@@ -184,5 +209,6 @@ void tree_edit::commit()
     live.layout_revision = draft.layout_revision;
     live.viewport = draft.viewport;
     committed_ = true;
+    return {};
 }
 } // namespace atlas::ui::detail

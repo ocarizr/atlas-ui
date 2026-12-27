@@ -1,18 +1,17 @@
 /** @file @brief Invalid enum, spacing and overlapping placement policies fail before mutation. */
 #include "boundary_validation.hpp"
 #include <cmath>
-#include <stdexcept>
 
 namespace atlas::ui::detail
 {
 namespace
 {
 /// @brief One relationship replaces exactly one default canvas axis.
-void validate_axis(const std::optional<boundary_relation>& value, const canvas_axis& slot)
+bool validate_axis(const std::optional<boundary_relation>& value, const canvas_axis& slot)
 {
     if (!value)
     {
-        return;
+        return true;
     }
 
     if (!std::isfinite(value->gap) || value->gap < 0 ||
@@ -22,20 +21,22 @@ void validate_axis(const std::optional<boundary_relation>& value, const canvas_a
         (value->overflow != boundary_overflow::allow &&
          value->overflow != boundary_overflow::reject))
     {
-        throw std::invalid_argument("invalid UI boundary policy or gap");
+        return false;
     }
 
     if (slot != canvas_axis{})
     {
-        throw std::invalid_argument("UI boundary conflicts with canvas axis placement");
+        return false;
     }
+
+    return true;
 }
 } // namespace
 
 /// @brief Both axes validate without publishing a partial relationship.
-void validate_boundary_values(const layout_boundaries& value, const canvas_slot& slot)
+bool validate_boundary_values(const layout_boundaries& value, const canvas_slot& slot)
 {
-    validate_axis(value.horizontal, slot.horizontal);
-    validate_axis(value.vertical, slot.vertical);
+    return validate_axis(value.horizontal, slot.horizontal) &&
+           validate_axis(value.vertical, slot.vertical);
 }
 } // namespace atlas::ui::detail

@@ -23,7 +23,8 @@ bool flow_panel::create_command(std::string_view action, document_session& ui)
 
         if (destination == graph.regions.end())
         {
-            throw std::invalid_argument("Add or select a destination region");
+            reject("Add or select a destination region");
+            return true;
         }
 
         const auto fallback =
@@ -56,7 +57,8 @@ bool flow_panel::create_command(std::string_view action, document_session& ui)
     {
         if (selection.size() != 2 || selection[0].kind != screen || selection[1].kind != screen)
         {
-            throw std::invalid_argument("M-select source then destination before Connect");
+            reject("M-select source then destination before Connect");
+            return true;
         }
 
         tool_.connect_screens(selection[0].id, selection[1].id);
@@ -116,7 +118,10 @@ bool flow_panel::command(std::string_view action, document_session& ui)
     }
     else if (action == "discard")
     {
-        document_.discard_recovery();
+        if (!document_.discard_recovery())
+        {
+            reject("Cannot discard recovery");
+        }
     }
     else if (action == "page")
     {

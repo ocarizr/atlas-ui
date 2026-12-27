@@ -9,8 +9,7 @@ namespace atlas::ui_content
 /// @brief Cached presentations observe only completely published generated state.
 std::uint64_t generation_session::revision() const
 {
-    impl_->check();
-    return impl_->publication;
+    return impl_->check() ? impl_->publication : 0;
 }
 
 namespace
@@ -24,7 +23,7 @@ std::uint64_t generation_identity()
     {
         if (value == std::numeric_limits<std::uint64_t>::max())
         {
-            throw std::overflow_error("generation session identities exhausted");
+            return {};
         }
     } while (!next.compare_exchange_weak(value, value + 1));
 
@@ -53,27 +52,18 @@ generation_session::impl::impl(ui::element_tree& target, ui::input_session& rout
         limits.max_events_per_cell > 4096 || !limits.max_logical_cells ||
         limits.max_logical_cells > 65536 || input.session_id() != tree.snapshot().session())
     {
-        throw std::invalid_argument("invalid generation limits or owner session");
+        return;
     }
 
     hosts.reserve(limits.max_hosts);
+    admitted = session != 0;
 }
 
 /// @brief Reentry and foreign-thread access are rejected before mutable state is read.
-void generation_session::impl::check() const
+bool generation_session::impl::check() const
 {
-    jobs::require_coordinator_thread();
-    if (owner != std::this_thread::get_id() || busy)
-    {
-        throw std::logic_error("generation requires its non-reentrant owner");
-    }
-}
-
-/// @brief Host IDs are scoped to one generation session.
-detail::generation_host& generation_session::impl::host(std::size_t id) const
-{
-    check();
-    return *hosts.at(id);
+    return admitted && jobs::is_coordinator_thread() && owner == std::this_thread::get_id() &&
+           !busy;
 }
 
 /// @brief Validate host exclusivity and source layout before registering a new owner route.
@@ -83,8 +73,11 @@ std::size_t generation_session::impl::add(ui::element_handle target, const mvvm:
                                           entry_factory factory, const generation_policy& policy,
                                           bool widget)
 {
-    check();
-    (void)schema.describe(collection);
+    if (!check() || !tree.contains(target) || !schema.describe(collection))
+    {
+        return invalid_host;
+    }
+
     const auto panel = tree.panel(target);
     const auto* scroll = std::get_if<ui::scroll_layout>(&panel);
     const bool valid_panel = widget ? std::holds_alternative<ui::overlay_layout>(panel)
@@ -108,7 +101,7 @@ std::size_t generation_session::impl::add(ui::element_handle target, const mvvm:
                     }) ||
         source.collection() != collection)
     {
-        throw std::invalid_argument("invalid generated host, capacity or source");
+        return invalid_host;
     }
 
     auto host = std::make_unique<detail::generation_host>(target, schema, collection, source,
@@ -116,6 +109,10 @@ std::size_t generation_session::impl::add(ui::element_handle target, const mvvm:
     if (policy.virtualization)
     {
         host->virtualized = detail::make_generation_virtual(schema, collection, policy, limits);
+        if (!host->virtualized)
+        {
+            return invalid_host;
+        }
     }
 
     hosts.push_back(std::move(host));
@@ -134,10 +131,6 @@ generation_session::generation_session(ui::element_tree& tree, ui::input_session
 /// @brief Owner destruction unsubscribes sources without invoking user callbacks.
 generation_session::~generation_session()
 {
-    if (impl_->owner != std::this_thread::get_id() || impl_->busy)
-    {
-        std::terminate();
-    }
 
     for (const auto& host : impl_->hosts)
     {
@@ -160,26 +153,33 @@ std::size_t generation_session::add(ui::element_handle host,
                                     mvvm::collection_handle collection, entry_factory factory,
                                     const generation_policy& policy)
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return invalid_host;
+    }
+
     if (!model)
     {
-        throw std::invalid_argument("missing generated model");
+        return invalid_host;
     }
 
     const auto id = impl_->add(host, model->description(), collection, model->capture(collection),
                                std::move(factory), policy);
-    auto& value = *impl_->hosts[id];
-    try
+    if (id == invalid_host)
     {
-        value.subscription = model->subscribe(
-            collection, std::make_shared<detail::generation_observer>(value.dirty));
-        value.model = std::move(model);
+        return invalid_host;
     }
-    catch (...)
+
+    auto& value = *impl_->hosts[id];
+    value.subscription =
+        model->subscribe(collection, std::make_shared<detail::generation_observer>(value.dirty));
+    if (!value.subscription.sequence)
     {
         impl_->hosts.pop_back();
-        throw;
+        return invalid_host;
     }
+
+    value.model = std::move(model);
 
     return id;
 }
@@ -196,7 +196,11 @@ std::size_t generation_session::add(ui::element_handle host, const mvvm::schema&
 /// @brief Use the existing one-slot publication path without a document model or collection item.
 std::size_t generation_session::mount_widget(ui::element_handle host, entry_factory factory)
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return invalid_host;
+    }
+
     static const auto schema =
         mvvm::compile({.name = "widget_placement", .collections = {{.name = "placement"}}});
     const auto slot = schema.collection("placement");
@@ -209,36 +213,52 @@ std::size_t generation_session::mount_widget(ui::element_handle host, entry_fact
 }
 
 /// @brief Replacement retains only one pending immutable source.
-void generation_session::replace(std::size_t id, const mvvm::collection_view& source)
+bool generation_session::replace(std::size_t id, const mvvm::collection_view& source)
 {
-    auto& host = impl_->host(id);
+    if (!impl_->check() || id >= impl_->hosts.size())
+    {
+        return {};
+    }
+
+    auto& host = (*impl_->hosts[id]);
     if (host.model || source.collection() != host.collection)
     {
-        throw std::invalid_argument("invalid immutable generation replacement");
+        return false;
     }
 
     host.pending = source;
     host.dirty->value = true;
     host.dirty->source = true;
+    return true;
 }
 
 /// @brief Externally mutated entry-local state uses an explicit later publication boundary.
-void generation_session::invalidate(std::size_t id)
+bool generation_session::invalidate(std::size_t id)
 {
-    impl_->host(id).dirty->value = true;
+    if (!impl_->check() || id >= impl_->hosts.size())
+    {
+        return {};
+    }
+
+    (*impl_->hosts[id]).dirty->value = true;
+    return true;
 }
 
 /// @brief Borrow logical-order observation only until the next successful publication.
 std::span<const entry_ticket> generation_session::entries(std::size_t id) const
 {
-    return impl_->host(id).tickets;
+    if (!impl_->check() || id >= impl_->hosts.size())
+    {
+        return {};
+    }
+
+    return (*impl_->hosts[id]).tickets;
 }
 
 /// @brief Reject foreign, speculative and retired binding generations.
 bool generation_session::accepts(const entry_ticket& ticket) const
 {
-    impl_->check();
-    if (ticket.session != impl_->session || ticket.host >= impl_->hosts.size())
+    if (!impl_->check() || ticket.session != impl_->session || ticket.host >= impl_->hosts.size())
     {
         return false;
     }
@@ -253,29 +273,41 @@ ui::element_handle generation_session::find(const entry_ticket& ticket, std::str
 {
     if (!accepts(ticket))
     {
-        throw std::invalid_argument("stale generated entry ticket");
+        return {};
     }
 
     const auto& host = *impl_->hosts[ticket.host];
     const auto index = static_cast<std::size_t>(
         std::find(host.tickets.begin(), host.tickets.end(), ticket) - host.tickets.begin());
-    const auto target = host.entries[index]->names.at(std::string{id});
+    const auto& names = host.entries[index]->names;
+    const auto found = names.find(std::string{id});
+    if (found == names.end())
+    {
+        return {};
+    }
+
+    const auto target = found->second;
     if (!impl_->tree.contains(target))
     {
-        throw std::invalid_argument("removed generated descendant");
+        return {};
     }
 
     return target;
 }
 
 /// @brief Selection follows full source identities even when fixed capacity excludes the item.
-void generation_session::select(std::size_t id, mvvm::item_handle item, bool selected)
+bool generation_session::select(std::size_t id, mvvm::item_handle item, bool selected)
 {
-    auto& host = impl_->host(id);
+    if (!impl_->check() || id >= impl_->hosts.size())
+    {
+        return {};
+    }
+
+    auto& host = (*impl_->hosts[id]);
     const auto source = host.model ? host.model->capture(host.collection) : host.source;
     if (!detail::generation_contains(source, item))
     {
-        throw std::invalid_argument("stale selected item");
+        return false;
     }
 
     const auto found = std::find(host.selection.begin(), host.selection.end(), item);
@@ -286,12 +318,12 @@ void generation_session::select(std::size_t id, mvvm::item_handle item, bool sel
             host.selection.erase(found);
         }
 
-        return;
+        return true;
     }
 
     if (found != host.selection.end())
     {
-        return;
+        return true;
     }
 
     std::size_t count = 0;
@@ -302,16 +334,22 @@ void generation_session::select(std::size_t id, mvvm::item_handle item, bool sel
 
     if (count == impl_->limits.max_selected)
     {
-        throw std::overflow_error("generated selection admission exhausted");
+        return false;
     }
 
     host.selection.push_back(item);
+    return true;
 }
 
 /// @brief Source-only selection is observable independently of realized entry membership.
 bool generation_session::selected(std::size_t id, mvvm::item_handle item) const
 {
-    const auto& values = impl_->host(id).selection;
+    if (!impl_->check() || id >= impl_->hosts.size())
+    {
+        return {};
+    }
+
+    const auto& values = (*impl_->hosts[id]).selection;
     return std::find(values.begin(), values.end(), item) != values.end();
 }
 

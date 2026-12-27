@@ -11,12 +11,14 @@ class recorder final : public observer
   public:
     std::vector<value> values; ///< Copies for assertion after dispatch.
 
-    void on_notify(const notification& event, view_model&) override
+    bool on_notify(const notification& event, view_model&) override
     {
         if (!event.arguments.empty())
         {
             values.push_back(event.arguments.front());
         }
+
+        return true;
     } ///< Record each delivered value independently of its lifetime.
 };
 
@@ -51,9 +53,9 @@ TEST(mvvm_state, ActionsProduceDeferredFieldDemands)
       public:
         field_handle xp; ///< Cached slot resolved before dispatch.
 
-        void on_notify(const notification& event, view_model& model) override
+        bool on_notify(const notification& event, view_model& model) override
         {
-            model.add_integer(xp, std::get<std::int64_t>(event.arguments.front()));
+            return model.add_integer(xp, std::get<std::int64_t>(event.arguments.front()));
         } ///< Produce a later write, never recursively flush the model.
     };
 
@@ -89,7 +91,13 @@ TEST(mvvm_state, MovesTextDemandsAndKeepsOwnedNotificationsAfterFlush)
     const auto copy = model.read(title);
     model.set(title, std::string{"new"});
     model.flush();
-    EXPECT_EQ(std::get<std::string>(copy), expected);
+    if (!copy)
+    {
+        FAIL();
+        return;
+    }
+
+    EXPECT_EQ(std::get<std::string>(*copy), expected);
     EXPECT_EQ(model.text(title), "new");
 }
 } // namespace atlas::mvvm::tests

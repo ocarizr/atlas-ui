@@ -39,8 +39,9 @@ TEST_P(virtual_generation_geometry, MatchesFullyRealizedOrdinaryCells)
     {
         const auto root = reference.create(content);
         auto style = reference.layout(root);
-        style.intrinsic = {20, GetParam() ? static_cast<float>(source.number(source.item(i), field))
-                                          : 10.f};
+        const auto extent = source.number(source.item(i), field);
+        ASSERT_TRUE(extent.has_value());
+        style.intrinsic = {20, GetParam() ? static_cast<float>(*extent) : 10.f};
         reference.set_layout(root, style);
         roots.push_back(root);
     }
@@ -51,18 +52,18 @@ TEST_P(virtual_generation_geometry, MatchesFullyRealizedOrdinaryCells)
     policy.virtualization = GetParam()
                                 ? generation_virtualization{.height_field = "height", .overscan = 1}
                                 : generation_virtualization{.height = 10, .overscan = 1};
-    const auto id = session.add(
-        host, model, collection,
-        {.refresh =
-             [&field, varying = GetParam()](entry_context& context)
-         {
-             auto style = context.tree().layout(context.root());
-             style.intrinsic = {
-                 20, varying ? static_cast<float>(context.source().number(*context.item(), field))
-                             : 10.f};
-             context.tree().set_layout(context.root(), style);
-         }},
-        policy);
+    const auto id =
+        session.add(host, model, collection,
+                    {.refresh =
+                         [&field, varying = GetParam()](entry_context& context)
+                     {
+                         auto style = context.tree().layout(context.root());
+                         const auto extent = context.source().number(*context.item(), field);
+                         ASSERT_TRUE(extent.has_value());
+                         style.intrinsic = {20, varying ? static_cast<float>(*extent) : 10.f};
+                         context.tree().set_layout(context.root(), style);
+                     }},
+                    policy);
     session.set_viewport(id, {.height = 35});
     jobs::job_system workers{2};
     ui::layout_engine layout{workers.dispatcher()};

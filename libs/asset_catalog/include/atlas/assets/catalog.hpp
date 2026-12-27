@@ -5,6 +5,7 @@
 #pragma once
 #include <array>
 #include <atlas/diagnostics/services.hpp>
+#include <atlas/result/result.hpp>
 #include <compare>
 #include <cstdint>
 #include <memory>
@@ -28,6 +29,47 @@ struct asset_id
     std::uint64_t local{}; ///< Positive ordinal allocated within the namespace.
     auto operator<=>(const asset_id&) const = default; ///< Namespace then ordinal.
 };
+
+/// @brief Failures that callers can handle before publishing a snapshot.
+enum class catalog_errc : std::uint8_t
+{
+    invalid_identity, ///< Invalid namespace, ordinal or persistent spelling.
+    invalid_type,     ///< Unknown authored type or numeric tag.
+    exhausted,        ///< The allocation watermark cannot advance.
+    invalid_metadata, ///< Conflicting, invalid or unbounded metadata.
+    invalid_path,     ///< Nonportable or ambiguous source locator.
+    missing,          ///< Unresolved reference.
+    type_mismatch,    ///< The stored record has a different type.
+    cycle,            ///< Dependency closure is cyclic.
+    invalid_xml,      ///< Invalid syntax, structure, version or numeric value.
+    serialization,    ///< XML tree construction failed.
+    byte_limit        ///< Source or output exceeds the XML limit.
+};
+
+/// @brief Owned detail survives destruction of the candidate document or XML tree.
+struct catalog_error
+{
+    catalog_errc code;   ///< Machine-readable rejection.
+    std::string message; ///< Field, reference or source information for authoring tools.
+
+    /// @brief Borrow this diagnostic while the error is alive.
+    [[nodiscard]] const char* what() const noexcept
+    {
+        return message.c_str();
+    }
+};
+
+/// @brief Success publishes one complete value, failure retains the original diagnostic.
+template <class T> using catalog_result = result<T, catalog_error>;
+
+/// @brief Parse a checked, nonzero project namespace.
+[[nodiscard]] catalog_result<namespace_id> try_parse_namespace(std::string_view text);
+/// @brief Format a nonzero namespace.
+[[nodiscard]] catalog_result<std::string> try_format_namespace(namespace_id id);
+/// @brief Decode a canonical ID and reject reserved ordinals.
+[[nodiscard]] catalog_result<asset_id> try_parse_id(std::string_view text);
+/// @brief Encode a validated ID without publishing a partial spelling.
+[[nodiscard]] catalog_result<std::string> try_format_id(asset_id id);
 
 /// @brief Parse exactly 32 lowercase hexadecimal digits for a nonzero namespace.
 [[nodiscard]] namespace_id parse_namespace(std::string_view text);
@@ -61,8 +103,10 @@ enum class asset_type : std::uint8_t
 /// @brief Recognize legacy UI and explicit presentation assets without treating media as UI.
 [[nodiscard]] bool is_ui(asset_type type) noexcept;
 
-/// @brief Read the exact v1 serialized name of a recognized asset type.
-[[nodiscard]] asset_type parse_type(std::string_view name);
+/// @brief Check an authored type name.
+[[nodiscard]] catalog_result<asset_type> try_parse_type(std::string_view name);
+/// @brief Validate a numeric type tag before looking up its spelling.
+[[nodiscard]] catalog_result<std::string_view> try_format_type(asset_type type);
 /// @brief Obtain the exact v1 name; unknown enumeration values are rejected.
 [[nodiscard]] std::string_view format_type(asset_type type);
 
@@ -115,6 +159,8 @@ struct catalog_document
     bool operator==(const catalog_document&) const = default; ///< Exact metadata comparison.
 };
 
+/// @brief On failure leave both the records and watermark unchanged.
+[[nodiscard]] catalog_result<asset_id> try_allocate_id(catalog_document& draft);
 /// @brief Allocate a fresh identity and advance the watermark without adding a record.
 [[nodiscard]] asset_id allocate_id(catalog_document& draft);
 
@@ -126,22 +172,10 @@ struct asset_info
     std::uint64_t byte_size{}; ///< Logical length used for exact-range acquisition.
 };
 
-/// @brief Immutable, shared snapshot with allocation-free typed lookups.
-class catalog
+namespace detail
 {
-  public:
-    /// @brief Validate bounds, locators, identities and graph integrity before creating a snapshot.
-    [[nodiscard]] static catalog compile(catalog_document draft,
-                                         const diagnostics::services& sinks = {});
-    /// @brief Resolve a typed reference or report the missing ID or mismatched type.
-    [[nodiscard]] asset_info resolve(asset_ref reference) const;
-    /// @brief Borrow immutable sorted metadata for authoring, serialization or mount preparation.
-    [[nodiscard]] const catalog_document& document() const noexcept;
-
-  private:
-    explicit catalog(std::shared_ptr<const catalog_document> snapshot); ///< Retain validated data.
-    std::shared_ptr<const catalog_document> snapshot_; ///< Immutable shared catalog storage.
-};
+struct catalog_builder; ///< Restrict publication to checked compilation.
+}
 
 /// @brief Borrow acquired bytes and a separate source name for parser diagnostics.
 struct xml_source
@@ -150,7 +184,45 @@ struct xml_source
     std::string_view name{"asset-catalog"}; ///< Caller-supplied diagnostic identity.
 };
 
-/// @brief Parse strict versioned XML from bytes acquired by the composition root.
+/// @brief Immutable, shared snapshot with allocation-free typed lookups.
+class catalog
+{
+  public:
+    /// @brief Compile trusted descriptors. Check valid() before use or use try_compile for
+    /// diagnostics.
+    [[nodiscard]] static catalog compile(catalog_document draft,
+                                         const diagnostics::services& sinks = {});
+
+    /// @brief Only accepted candidates can be mounted, resolved or serialized.
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return snapshot_ != nullptr;
+    }
+
+    /// @brief Distinguish missing references from incorrect types.
+    [[nodiscard]] catalog_result<asset_info> try_resolve(asset_ref reference) const;
+    /// @brief Resolve trusted references. A zero revision signals a rejected lookup.
+    [[nodiscard]] asset_info resolve(asset_ref reference) const;
+    /// @brief Borrow immutable sorted metadata for authoring, serialization or mount preparation.
+    [[nodiscard]] const catalog_document& document() const noexcept;
+
+  private:
+    friend struct detail::catalog_builder;
+    explicit catalog(std::shared_ptr<const catalog_document> snapshot); ///< Retain validated data.
+    std::shared_ptr<const catalog_document> snapshot_; ///< Immutable shared catalog storage.
+};
+
+/// @brief Validate every record and dependency before publishing a sorted snapshot.
+[[nodiscard]] catalog_result<catalog> try_compile(catalog_document draft,
+                                                  const diagnostics::services& sinks = {});
+/// @brief Reject malformed input with an owned source diagnostic.
+[[nodiscard]] catalog_result<catalog> try_read_xml(xml_source source,
+                                                   const diagnostics::services& sinks = {});
+/// @brief Return only complete canonical XML within the allowed byte limit.
+[[nodiscard]] catalog_result<std::string> try_write_xml(const catalog& snapshot,
+                                                        const diagnostics::services& sinks = {});
+
+/// @brief Read trusted XML. Check valid() or use try_read_xml for a source diagnostic.
 [[nodiscard]] catalog read_xml(xml_source source, const diagnostics::services& sinks = {});
 /// @brief Produce deterministic canonical v1 XML; persistence is owned by the caller.
 [[nodiscard]] std::string write_xml(const catalog& snapshot,

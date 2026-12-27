@@ -1,6 +1,6 @@
 /** @file @brief Separate atomic source/checkpoint writes and explicit recovery decisions. */
 #include "owner_scope.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/editor_flow/persistence.hpp>
 
 namespace atlas::editor_flow
@@ -8,13 +8,9 @@ namespace atlas::editor_flow
 namespace
 {
 /// @brief Every host operation is required before any document bytes are acquired.
-void validate_storage(const std::filesystem::path& path, const storage& files)
+bool validate_storage(const std::filesystem::path& path, const storage& files)
 {
-    if (path.empty() || !files.read || !files.write || !files.remove)
-    {
-        throw std::invalid_argument(
-            "Flow persistence requires a path and complete storage adapter");
-    }
+    return !path.empty() && files.read && files.write && files.remove;
 }
 } // namespace
 
@@ -31,16 +27,28 @@ persistence::persistence(std::filesystem::path path, storage files, bool restore
                          diagnostics::services sinks)
     : path_{std::move(path)}, files_{std::move(files)}, sinks_{std::move(sinks)}
 {
-    validate_storage(path_, files_);
-    const diagnostics::operation_scope scope{sinks_, {"editor.flow.open", "editor.flow"}};
+    if (!validate_storage(path_, files_))
+    {
+        return;
+    }
+
+    diagnostics::operation_measurement scope{sinks_, {"editor.flow.open", "editor.flow"}};
     const auto checkpoint = files_.read(recovery_path(path_));
     const auto bytes = restore ? checkpoint : files_.read(path_);
     if (!bytes)
     {
-        throw std::invalid_argument("Flow source or requested recovery is missing");
+        scope.fail();
+        return;
     }
 
-    edit_ = std::make_unique<session>(read_xml({*bytes}), !restore, 64, sinks_);
+    auto source = read_xml({*bytes});
+    if (!source)
+    {
+        scope.fail();
+        return;
+    }
+
+    edit_ = std::make_unique<session>(std::move(*source), !restore, 64, sinks_);
     pending_ = checkpoint.has_value() && !restore;
     checkpoint_ = restore ? edit_->revision() : 0;
     opened_ = edit_->revision();
@@ -51,34 +59,33 @@ persistence::persistence(std::filesystem::path path, document initial, storage f
                          diagnostics::services sinks, bool preserve_recovery)
     : path_{std::move(path)}, files_{std::move(files)}, sinks_{std::move(sinks)}
 {
-    validate_storage(path_, files_);
+    if (!validate_storage(path_, files_))
+    {
+        return;
+    }
+
     if (files_.read(path_))
     {
-        throw std::invalid_argument("Flow document or recovery already exists");
+        return;
     }
 
     const auto checkpoint = files_.read(recovery_path(path_));
     if (checkpoint && !preserve_recovery)
     {
-        throw std::invalid_argument("Flow document or recovery already exists");
+        return;
     }
 
     if (checkpoint)
     {
         pending_ = true;
-        try
+        if (auto draft = read_xml({*checkpoint}))
         {
-            initial.id = read_xml({*checkpoint}).id;
+            initial.id = draft->id;
         }
-        catch (const std::invalid_argument&)
+        else
         {
             diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow",
                                "Malformed orphan recovery preserved for explicit discard");
-        }
-        catch (const std::length_error&)
-        {
-            diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow",
-                               "Oversized orphan recovery preserved for explicit discard");
         }
     }
 
@@ -88,34 +95,36 @@ persistence::persistence(std::filesystem::path path, document initial, storage f
 }
 
 /// @brief Persistence remains on the owner that selected the trusted target path.
-void persistence::check() const
+bool persistence::valid() const
 {
-    if (closed_ || busy_ || owner_ != std::this_thread::get_id())
-    {
-        throw std::logic_error("Flow persistence requires its active owner");
-    }
-
-    edit_->check();
+    return owner_ == std::this_thread::get_id() && !closed_ && !busy_ && edit_ && edit_->valid();
 }
 
 /// @brief Borrow the editor session until explicit close or persistence-owner destruction.
 session& persistence::edit()
 {
-    check();
-    return *edit_;
+    return valid() ? *edit_ : inactive_;
 }
 
 /// @brief Hosts can avoid checkpointing a never-used empty bootstrap without discarding recovery.
 bool persistence::pristine_creation() const
 {
-    check();
+    if (!valid())
+    {
+        return false;
+    }
+
     return created_ && !pending_ && edit_->revision() == opened_;
 }
 
 /// @brief A malformed checkpoint still remains pending until a restore or discard choice.
 bool persistence::recovery_pending() const
 {
-    check();
+    if (!valid())
+    {
+        return false;
+    }
+
     return pending_;
 }
 
@@ -127,58 +136,79 @@ bool persistence::save_if_resolved()
         return false;
     }
 
-    save();
-    return true;
+    return save();
 }
 
 /// @brief Source writes always require an explicit recovery decision.
-void persistence::save()
+bool persistence::save()
 {
-    persist(true);
+    return persist(true);
 }
 
 /// @brief Source replacement precedes cleanup; failed cleanup leaves the revision dirty for retry.
-void persistence::write_source()
+bool persistence::write_source()
 {
     const auto bytes = write_xml(edit_->current());
     {
         const detail::owner_scope transaction{edit_->busy_};
-        files_.write(path_, bytes);
-        files_.remove(recovery_path(path_));
+        if (bytes.empty() || !files_.write(path_, bytes))
+        {
+            return false;
+        }
+
+        if (!files_.remove(recovery_path(path_)))
+        {
+            return false;
+        }
     }
 
-    edit_->mark_saved();
+    if (!edit_->mark_saved())
+    {
+        return false;
+    }
+
     created_ = false;
     checkpoint_ = 0;
+    return true;
 }
 
 /// @brief A checkpoint may be skipped when the opening revision has not changed.
-void persistence::checkpoint()
+bool persistence::checkpoint()
 {
-    persist(false);
+    return persist(false);
 }
 
 /// @brief Never replace unresolved recovery with new edits from a later session.
-void persistence::persist(bool saving)
+bool persistence::persist(bool saving)
 {
-    check();
+    if (!valid())
+    {
+        return false;
+    }
+
     const detail::owner_scope guard{busy_};
     const auto operation = saving ? "editor.flow.save" : "editor.flow.checkpoint";
-    const diagnostics::operation_scope scope{sinks_, {operation, "editor.flow"}};
+    diagnostics::operation_measurement scope{sinks_, {operation, "editor.flow"}};
     if (pending_)
     {
         if (saving || (edit_->dirty() && edit_->revision() != opened_))
         {
-            throw std::logic_error("Resolve existing Flow recovery before checkpointing new edits");
+            scope.fail();
+            return false;
         }
 
-        return;
+        return true;
     }
 
     if (saving)
     {
-        write_source();
-        return;
+        if (!write_source())
+        {
+            scope.fail();
+            return false;
+        }
+
+        return true;
     }
 
     if (edit_->dirty() && edit_->revision() != checkpoint_)
@@ -186,23 +216,39 @@ void persistence::persist(bool saving)
         const auto revision = edit_->revision();
         const auto bytes = write_xml(edit_->current());
         const detail::owner_scope transaction{edit_->busy_};
-        files_.write(recovery_path(path_), bytes);
+        if (bytes.empty() || !files_.write(recovery_path(path_), bytes))
+        {
+            scope.fail();
+            return false;
+        }
+
         checkpoint_ = revision;
     }
     else if (!edit_->dirty() && checkpoint_)
     {
         const detail::owner_scope transaction{edit_->busy_};
-        files_.remove(recovery_path(path_));
+        if (!files_.remove(recovery_path(path_)))
+        {
+            scope.fail();
+            return false;
+        }
+
         checkpoint_ = 0;
     }
+
+    return true;
 }
 
 /// @brief Recovery is an undoable authored edit and never a source-file write.
 bool persistence::recover()
 {
-    check();
+    if (!valid())
+    {
+        return false;
+    }
+
     const detail::owner_scope guard{busy_};
-    const diagnostics::operation_scope scope{sinks_, {"editor.flow.recover", "editor.flow"}};
+    diagnostics::operation_measurement scope{sinks_, {"editor.flow.recover", "editor.flow"}};
     std::optional<std::string> bytes;
     {
         const detail::owner_scope transaction{edit_->busy_};
@@ -211,40 +257,57 @@ bool persistence::recover()
 
     if (!bytes)
     {
+        scope.fail();
         return false;
     }
 
-    edit_->apply(read_xml({*bytes}));
+    auto source = read_xml({*bytes});
+    if (!source || !edit_->apply(std::move(*source)))
+    {
+        scope.fail();
+        return false;
+    }
+
     checkpoint_ = edit_->revision();
     pending_ = false;
     return true;
 }
 
 /// @brief The host must explicitly select this destructive recovery-retirement operation.
-void persistence::discard_recovery()
+bool persistence::discard_recovery()
 {
-    check();
+    if (!valid())
+    {
+        return false;
+    }
+
     const detail::owner_scope guard{busy_};
     const detail::owner_scope transaction{edit_->busy_};
-    files_.remove(recovery_path(path_));
+    if (!files_.remove(recovery_path(path_)))
+    {
+        return false;
+    }
+
     checkpoint_ = 0;
     pending_ = false;
+    return true;
 }
 
 /// @brief Failed preserve/discard leaves the session open and available for retry.
-void persistence::close(bool discard)
+bool persistence::close(bool discard)
 {
-    check();
-    if (discard)
+    if (!valid())
     {
-        discard_recovery();
+        return false;
     }
-    else
+
+    if (!(discard ? discard_recovery() : checkpoint()))
     {
-        checkpoint();
+        return false;
     }
 
     closed_ = true;
     edit_.reset();
+    return true;
 }
 } // namespace atlas::editor_flow

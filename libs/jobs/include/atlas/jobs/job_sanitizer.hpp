@@ -115,13 +115,6 @@ struct job_sanitizer_report
     std::size_t dropped;
 };
 
-/// @brief Contract error raised before granting a conflicting or invalid access scope.
-class job_sanitizer_error : public std::logic_error
-{
-  public:
-    using std::logic_error::logic_error;
-};
-
 /// Declare every access before touching the memory. The guard belongs to this
 /// callback's scope; it neither owns the memory nor performs the user's accesses.
 class access_guard

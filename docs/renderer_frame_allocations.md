@@ -37,8 +37,9 @@ draw's red tint; `full` changes every draw's red tint. Mutation is outside the
 census; topology, handles and ordering stay fixed. `share` copies the immutable
 owner. `submit` includes full validation, resolution and sequential native
 recording/submission; it does not isolate resolution. `reject_late` measures the
-same shape with an incomplete triangle in the final draw, including exception
-construction and temporary cleanup.
+same shape with an incomplete triangle in the final draw. The benchmark checks
+`recording_errc::rejected_frame` and includes the temporary cleanup. Historical
+samples below include the earlier cost of constructing an exception.
 
 The process-wide census observes replacement `operator new` requests in the
 executable and its linked Atlas code. It does not measure live/peak heap residency,

@@ -6,12 +6,17 @@
 namespace atlas::ui
 {
 /// @brief Configure only between frames; custom raw handlers always have first refusal.
-void input_session::configure_keyboard_activation(bool enabled)
+frame_status input_session::configure_keyboard_activation(bool enabled)
 {
-    impl_->idle();
+    if (const auto status = impl_ ? impl_->idle() : initialization_; !status)
+    {
+        return status;
+    }
+
     impl_->keyboard_activation = enabled;
     impl_->activation_target = {};
     impl_->activation_key = 0;
+    return {};
 }
 
 /// @brief Clear a consumed key's default press so a later release cannot activate it.

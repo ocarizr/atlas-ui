@@ -18,48 +18,79 @@ void notify_read(std::function<void(read_outcome)> observer, read_outcome outcom
 /// @brief Synchronize with outcome and callback effects through the completion signal.
 bool read_ticket::ready() const
 {
-    return state_ && state_->finished.wait_for(std::chrono::milliseconds::zero()) ==
-                         std::future_status::ready;
+    return refusal_ || (state_ && state_->ready.load(std::memory_order_acquire));
 }
 
 /// @brief Copy the bounded immutable outcome without consuming the ticket.
 std::optional<read_outcome> read_ticket::poll() const
 {
+    if (refusal_)
+    {
+        return read_outcome{delivery_status::not_admitted, {}, {}, refusal_};
+    }
+
     return ready() ? std::optional{state_->outcome} : std::nullopt;
 }
 
 /// @brief Reject all blocking observations on job threads, even on a completed ticket.
 read_outcome read_ticket::wait() const
 {
-    jobs::require_coordinator_thread();
+    if (!jobs::is_coordinator_thread())
+    {
+        return {delivery_status::wrong_thread};
+    }
+
+    if (refusal_)
+    {
+        return {delivery_status::not_admitted, {}, {}, refusal_};
+    }
+
     if (!state_)
     {
         return {};
     }
 
-    state_->finished.wait();
+    std::unique_lock lock{state_->mutex};
+    state_->finished.wait(lock,
+                          [this]
+                          {
+                              return ready();
+                          });
     return state_->outcome;
 }
 
 /// @brief Limit the coordinator wait without changing notification or result ownership.
 bool read_ticket::wait_for(std::chrono::milliseconds timeout) const
 {
-    jobs::require_coordinator_thread();
-    return state_ && state_->finished.wait_for(timeout) == std::future_status::ready;
-}
-
-/// @brief Transfer before checking the legacy cause, including on a throwing completion.
-read_outcome read_ticket::get()
-{
-    jobs::require_coordinator_thread();
-    if (!state_)
+    if (!jobs::is_coordinator_thread())
     {
-        return {};
+        return false;
     }
 
-    auto signal = std::move(state_);
-    signal->finished.get();
-    return signal->outcome;
+    if (!state_)
+    {
+        return refusal_.has_value();
+    }
+
+    std::unique_lock lock{state_->mutex};
+    return state_->finished.wait_for(lock, timeout,
+                                     [this]
+                                     {
+                                         return ready();
+                                     });
+}
+
+/// @brief A rejected worker wait cannot consume the coordinator's observation.
+read_outcome read_ticket::get()
+{
+    const auto outcome = wait();
+    if (outcome.delivery != delivery_status::wrong_thread)
+    {
+        state_.reset();
+        refusal_.reset();
+    }
+
+    return outcome;
 }
 
 /// @brief The lock arbitrates between registering before and observing after publication.

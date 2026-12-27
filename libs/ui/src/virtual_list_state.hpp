@@ -1,5 +1,6 @@
 /** @file @brief Shared private staging, resource leases and logical navigation state. */
 #pragma once
+#include "preparation_limit.hpp"
 #include "virtual_input_edit.hpp"
 #include "virtual_tree_edit.hpp"
 #include <atlas/ui/virtual_list.hpp>
@@ -58,15 +59,17 @@ class row_builder
     row_builder(tree_edit& transaction, input_edit& input, realized_row row, element_handle root,
                 std::shared_ptr<row_lease> lease, std::shared_ptr<virtual_navigation> navigation,
                 virtual_list_limits limits);
-    void
+    frame_status
     build(const virtual_list::factory& create); ///< Invoke serial factory and finish root binding.
-    void bind(element_handle target, std::shared_ptr<input_handler> handler,
-              interaction_options options); ///< Validate subtree membership before admission.
-    tree_edit& transaction;                 ///< Draft identity translation.
-    input_edit& input;                      ///< Unpublished complete handler table.
-    realized_row value;                     ///< Future published metadata.
-    element_handle root;                    ///< Draft subtree root.
-    std::shared_ptr<row_lease> lease;       ///< Keep resources through cleanup callbacks.
+    frame_status status{}; ///< Sticky refusal during a serial row factory call.
+    frame_status
+    bind(element_handle target, std::shared_ptr<input_handler> handler,
+         interaction_options options); ///< Validate subtree membership before admission.
+    tree_edit& transaction;            ///< Draft identity translation.
+    input_edit& input;                 ///< Unpublished complete handler table.
+    realized_row value;                ///< Future published metadata.
+    element_handle root;               ///< Draft subtree root.
+    std::shared_ptr<row_lease> lease;  ///< Keep resources through cleanup callbacks.
     std::shared_ptr<virtual_navigation> navigation; ///< Logical focus, independent of row lifetime.
     virtual_list_limits limits;                     ///< Fixed per-row bounds.
     bool root_bound = false; ///< Install default focus root when not supplied by the factory.
@@ -97,18 +100,25 @@ class virtual_list::impl
     impl(element_tree& tree, input_session& input, element_handle viewport,
          jobs::job_dispatcher dispatcher, factory create, virtual_list_limits limits,
          std::shared_ptr<std::pmr::memory_resource> memory, diagnostics::services destinations);
-    void check() const; ///< Coordinator affinity and reentry guard.
-    float offset(const item_source& source, float height) const; ///< Anchor/reveal/clamp policy.
+    frame_status initial{};     ///< Rejected configuration cannot publish rows.
+    frame_status check() const; ///< Coordinator affinity and reentry guard.
+    std::optional<float> offset(const item_source& source,
+                                float height) const; ///< Anchor/reveal/clamp policy.
     /// @brief Join numeric preparation before atomic tree/binding publication.
-    void publish(std::shared_ptr<const item_source> source, float height,
-                 const jobs::job_options& options);
+    frame_status publish(std::shared_ptr<const item_source> source, float height,
+                         const jobs::job_options& options);
     /// @brief Commit fully described rows after every accepted metadata job has joined.
-    void commit_rows(std::shared_ptr<const item_source> source, virtual_window view,
-                     std::pmr::vector<realized_row>& prepared, const jobs::job_options& options);
+    frame_status commit_rows(std::shared_ptr<const item_source> source, virtual_window view,
+                             std::pmr::vector<realized_row>& prepared,
+                             const jobs::job_options& options);
+    /// @brief Stage the canvas and retire obsolete rows before ordering.
+    frame_status prepare_canvas(element_handle& canvas, detail::tree_edit& edit,
+                                detail::input_edit& bindings, std::span<const realized_row> plan,
+                                float extent);
     /// @brief Build only the bounded candidate range and return its unpublished content root.
-    element_handle stage(detail::tree_edit& edit, detail::input_edit& input_edit,
-                         std::span<realized_row> plan, float extent,
-                         std::pmr::vector<std::shared_ptr<detail::row_lease>>& leases);
+    frame_status stage(element_handle& candidate, detail::tree_edit& edit,
+                       detail::input_edit& input_edit, std::span<realized_row> plan, float extent,
+                       std::pmr::vector<std::shared_ptr<detail::row_lease>>& leases);
     element_tree& tree;         ///< Shared host tree.
     input_session& input;       ///< Shared host serial input session.
     element_handle viewport;    ///< Vertical scroll domain.

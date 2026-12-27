@@ -19,7 +19,7 @@ std::uint64_t new_session()
         }
     }
 
-    throw std::overflow_error("UI tree session identities exhausted");
+    return 0;
 }
 } // namespace
 
@@ -30,8 +30,23 @@ element_tree::impl::impl(std::uint64_t id, tree_limits limits,
     : session(id), memory(std::move(resource)), destinations(std::move(services)),
       slots(0, memory.get()), free(0, memory.get()), work(0, memory.get())
 {
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        return;
+    }
+
     slots.resize(limits.max_elements);
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        return;
+    }
+
     free.reserve(limits.max_elements);
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        return;
+    }
+
     work.reserve(limits.max_elements);
     for (auto index = limits.max_elements; index != 0; --index)
     {
@@ -40,17 +55,19 @@ element_tree::impl::impl(std::uint64_t id, tree_limits limits,
 }
 
 /// @brief Read the immutable thread identity before accessing mutable state.
-void element_tree::impl::check() const
+frame_status element_tree::impl::check() const noexcept
 {
     if (owner != std::this_thread::get_id())
     {
-        throw std::logic_error("UI tree requires its owner thread");
+        return {frame_errc::wrong_thread};
     }
 
     if (busy)
     {
-        throw std::logic_error("UI tree operation cannot be reentered");
+        return {frame_errc::invalid_state};
     }
+
+    return {};
 }
 
 /// @brief Session and generation together prevent accidental cross-tree identity aliasing.
@@ -66,7 +83,7 @@ std::uint32_t element_tree::impl::require(element_handle target) const
 {
     if (!live(target))
     {
-        throw std::invalid_argument("UI tree target is stale, invalid or from another session");
+        return none;
     }
 
     return target.index;
@@ -97,7 +114,8 @@ element_tree::element_tree(tree_limits limits, std::shared_ptr<std::pmr::memory_
 {
     if (limits.max_elements == 0 || limits.max_elements > 65536)
     {
-        throw std::invalid_argument("UI tree capacity must be in 1..65536");
+        initialization_ = {frame_errc::invalid_request};
+        return;
     }
 
     if (!memory)
@@ -107,9 +125,36 @@ element_tree::element_tree(tree_limits limits, std::shared_ptr<std::pmr::memory_
                   }};
     }
 
-    impl_ = std::make_unique<impl>(new_session(), limits, memory, destinations);
+    const auto id = new_session();
+    if (id == 0)
+    {
+        initialization_ = {frame_errc::capacity_exceeded};
+        return;
+    }
+
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        initialization_ = {frame_errc::storage_exhausted};
+        return;
+    }
+
+    impl_ = std::make_unique<impl>(id, limits, memory, destinations);
+    if (impl_->free.empty())
+    {
+        initialization_ = {frame_errc::storage_exhausted};
+        impl_.reset();
+        return;
+    }
+
     impl_->commands.reset(new command_buffer{impl_->session, &impl_->busy, limits.commands,
                                              std::move(memory), std::move(destinations)});
+    initialization_ = impl_->commands->initialization();
+    if (!initialization_)
+    {
+        impl_.reset();
+        return;
+    }
+
     const impl::guard guard{impl_->busy};
     diagnostics::write(impl_->destinations, diagnostics::log_level::debug, "ui.tree",
                        "tree initialized");
@@ -118,9 +163,9 @@ element_tree::element_tree(tree_limits limits, std::shared_ptr<std::pmr::memory_
 /// @brief Owner-affine destruction must not be invoked from a diagnostic callback.
 element_tree::~element_tree()
 {
-    if (impl_->owner != std::this_thread::get_id() || impl_->busy)
+    if (!access())
     {
-        std::terminate();
+        return;
     }
 
     const impl::guard guard{impl_->busy};
@@ -128,74 +173,185 @@ element_tree::~element_tree()
                        "tree released");
 }
 
+/// @brief Check construction before dereferencing any private storage.
+frame_status element_tree::access() const noexcept
+{
+    return impl_ ? impl_->check() : initialization_;
+}
+
+/// @brief The mutable producer cannot be borrowed during a guarded tree operation.
+command_buffer* element_tree::try_commands() noexcept
+{
+    return access() ? impl_->commands.get() : nullptr;
+}
+
 /// @brief Queries return values, not mutable component pointers.
 bool element_tree::contains(element_handle target) const
 {
-    impl_->check();
+    if (!access())
+    {
+        return {};
+    }
+
     return impl_->live(target);
 }
 
 /// @brief Capacity and live occupancy are distinct.
 std::size_t element_tree::size() const
 {
-    impl_->check();
+    if (!access())
+    {
+        return {};
+    }
+
     return impl_->count;
 }
 
 /// @brief Observe only committed topology.
 element_handle element_tree::parent(element_handle target) const
 {
-    impl_->check();
-    return impl_->handle(impl_->at(impl_->require(target)).parent);
+    if (!access())
+    {
+        return {};
+    }
+
+    if (!impl_->live(target))
+    {
+        return {};
+    }
+
+    return impl_->handle(impl_->at(target.index).parent);
 }
 
 /// @brief Traverse children in creation/reparent insertion order.
 element_handle element_tree::first_child(element_handle target) const
 {
-    impl_->check();
-    return impl_->handle(impl_->at(impl_->require(target)).first);
+    if (!access())
+    {
+        return {};
+    }
+
+    if (!impl_->live(target))
+    {
+        return {};
+    }
+
+    return impl_->handle(impl_->at(target.index).first);
 }
 
 /// @brief Independent roots have no sibling chain.
 element_handle element_tree::next_sibling(element_handle target) const
 {
-    impl_->check();
-    return impl_->handle(impl_->at(impl_->require(target)).next);
+    if (!access())
+    {
+        return {};
+    }
+
+    if (!impl_->live(target))
+    {
+        return {};
+    }
+
+    return impl_->handle(impl_->at(target.index).next);
 }
 
 /// @brief Sealed and unsealed commands remain invisible until apply succeeds.
 requested_properties element_tree::requested(element_handle target) const
 {
-    impl_->check();
-    return impl_->at(impl_->require(target)).requested;
+    if (!access())
+    {
+        return {};
+    }
+
+    if (!impl_->live(target))
+    {
+        return {};
+    }
+
+    return impl_->at(target.index).requested;
+}
+
+/// @brief Reject inaccessible or stale targets without exposing default state as live data.
+std::optional<requested_properties> element_tree::try_requested(element_handle target) const
+{
+    if (!contains(target))
+    {
+        return std::nullopt;
+    }
+
+    return requested(target);
 }
 
 /// @brief Observe only committed text on the owner thread.
 std::string_view element_tree::text(element_handle target) const
 {
-    impl_->check();
-    const auto& caption = impl_->at(impl_->require(target)).text;
+    if (!access())
+    {
+        return {};
+    }
+
+    if (!impl_->live(target))
+    {
+        return {};
+    }
+
+    const auto& caption = impl_->at(target.index).text;
     return caption ? std::string_view{*caption} : std::string_view{};
 }
 
 /// @brief Invalidation accumulates until explicit acknowledgment.
 invalidation element_tree::dirty(element_handle target) const
 {
-    impl_->check();
-    return impl_->at(impl_->require(target)).dirty;
+    if (!access())
+    {
+        return {};
+    }
+
+    if (!impl_->live(target))
+    {
+        return {};
+    }
+
+    return impl_->at(target.index).dirty;
+}
+
+/// @brief Reject inaccessible or stale targets without exposing default state as live data.
+std::optional<invalidation> element_tree::try_dirty(element_handle target) const
+{
+    if (!contains(target))
+    {
+        return std::nullopt;
+    }
+
+    return dirty(target);
 }
 
 /// @brief Consumers acknowledge only work they have actually processed.
-void element_tree::acknowledge(element_handle target)
+frame_status element_tree::acknowledge(element_handle target)
 {
-    impl_->check();
-    impl_->at(impl_->require(target)).dirty = {false, false};
+    if (const auto status = access(); !status)
+    {
+        return status;
+    }
+
+    if (!impl_->live(target))
+    {
+        return {frame_errc::invalid_request};
+    }
+
+    impl_->at(target.index).dirty = {false, false};
+    return {};
 }
 
 /// @brief A tree has one serial stream, preserving frame-wide conflict history.
 command_buffer& element_tree::commands()
 {
-    impl_->check();
-    return *impl_->commands;
+    if (auto* stream = try_commands())
+    {
+        return *stream;
+    }
+
+    static thread_local command_buffer rejected{command_limits{0, 0, 0}};
+    return rejected;
 }
 } // namespace atlas::ui

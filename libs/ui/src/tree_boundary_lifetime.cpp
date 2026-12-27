@@ -4,17 +4,17 @@
 namespace atlas::ui
 {
 /// @brief A referenced source cannot move or disappear independently of its sibling dependents.
-void element_tree::impl::require_unreferenced(std::uint32_t index) const
+bool element_tree::impl::require_unreferenced(std::uint32_t index) const
 {
     if (registry.view<const layout_boundaries>().size() == 0)
     {
-        return;
+        return true;
     }
 
     const auto parent = at(index).parent;
     if (parent == none)
     {
-        return;
+        return true;
     }
 
     const auto source = handle(index);
@@ -24,34 +24,37 @@ void element_tree::impl::require_unreferenced(std::uint32_t index) const
         if ((value.horizontal && value.horizontal->source == source) ||
             (value.vertical && value.vertical->source == source))
         {
-            throw std::invalid_argument(
-                "reset dependent UI boundaries before moving or removing their source");
+            return false;
         }
     }
+
+    return true;
 }
 
 /// @brief Reject conversions that would introduce content-size equations or discard dependencies.
-void element_tree::impl::validate_boundary_panel(std::uint32_t index,
+bool element_tree::impl::validate_boundary_panel(std::uint32_t index,
                                                  const panel_layout& panel) const
 {
     if (registry.view<const layout_boundaries>().size() == 0)
     {
-        return;
+        return true;
     }
 
     const auto* canvas = std::get_if<canvas_layout>(&panel);
     if (canvas && canvas->measure == canvas_measure::intrinsic)
     {
-        return;
+        return true;
     }
 
     for (auto child = at(index).first; child != none; child = at(child).next)
     {
         if (child_boundaries(child) != layout_boundaries{})
         {
-            throw std::invalid_argument("reset UI boundaries before changing their canvas domain");
+            return false;
         }
     }
+
+    return true;
 }
 
 /// @brief No scratch allocation or modification: removal retains its collected descendant list.

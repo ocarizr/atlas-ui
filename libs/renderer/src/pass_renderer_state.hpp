@@ -2,7 +2,7 @@
 #pragma once
 #include "pass_backend.hpp"
 #include "resource_store_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::renderer
 {
@@ -50,7 +50,7 @@ class pass_renderer::impl
             std::terminate();
         }
 
-        const diagnostics::operation_scope scope{resources->destinations,
+        diagnostics::operation_measurement scope{resources->destinations,
                                                  {"pass_renderer.shutdown", "renderer.cpu_wait"}};
         resources->backend->drain();
         diagnostics::write(resources->destinations, diagnostics::log_level::info, "renderer.passes",
@@ -75,11 +75,9 @@ class pass_renderer::impl
         impl& owner_; ///< Coordinating renderer and its shared resource-store transaction.
     };
 
-    pipeline_entry& get(pipeline_handle handle); ///< Check provenance, generation and coordinator.
-    completion_token
+    result<completion_token, recording_errc>
     submit(const frame_plan& frame, recording_executor* executor,
            recording_options options); ///< Pin once, fully validate, join recording and commit.
-    [[noreturn]] static void reject(frame_errc error); ///< Legacy submission diagnostic.
     result<detail::resolved_draw, frame_errc>
     resolve_draw(const draw_packet& draw, const detail::resolved_pass& pass,
                  std::vector<scheduled_resource>& states,

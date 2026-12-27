@@ -13,10 +13,9 @@ TEST(ui_item_bindings, ConvertsPresentAndAbsentWithoutInventingIdentity)
     const auto slot = schema.collection("records");
     const auto source = model.capture(slot);
     item_binding binding{schema, slot, {"width", ui::property::width, binding_mode::two_way}, 0.0};
-    EXPECT_EQ(std::get<float>(binding.read(source, source.item(0))), 12.f);
-    EXPECT_EQ(std::get<float>(binding.read(source, {})), 0.f);
-    EXPECT_THROW((item_binding{schema, slot, {"width", ui::property::width}, false}),
-                 std::invalid_argument);
+    EXPECT_EQ(binding.read(source, source.item(0)), ui::property_value{12.f});
+    EXPECT_EQ(binding.read(source, {}), ui::property_value{0.f});
+    EXPECT_FALSE((item_binding{schema, slot, {"width", ui::property::width}, false}).valid());
 }
 
 /// @brief A same-key reinsertion cannot accept a reverse write from the retired insertion.
@@ -36,8 +35,8 @@ TEST(ui_item_bindings, ReverseWritesValidateFullCurrentIdentity)
                            mvvm::collection_edit::insert(0, {7, {20.0}})};
     model.submit(slot, edits);
     model.flush();
-    EXPECT_THROW(binding.write_back(model, old, 1.f), std::invalid_argument);
-    EXPECT_THROW(binding.write_back(model, {}, 1.f), std::invalid_argument);
+    EXPECT_FALSE(binding.write_back(model, old, 1.f));
+    EXPECT_FALSE(binding.write_back(model, {}, 1.f));
     EXPECT_EQ(
         model.capture(slot).number(model.capture(slot).item(0), schema.item_field(slot, "width")),
         20.0);

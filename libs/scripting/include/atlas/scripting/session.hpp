@@ -3,6 +3,7 @@
  * @brief Owner-thread Lua behavior with deferred model commands and bounded native work mailboxes.
  */
 #pragma once
+#include <array>
 #include <atlas/mvvm/view_model.hpp>
 #include <atlas/result/result.hpp>
 #include <atlas/scripting/debugger.hpp>
@@ -37,6 +38,18 @@ struct script_failure
 {
     script_error code = script_error::host;        ///< Primary origin.
     service_error service = service_error::failed; ///< Meaningful only for a service failure.
+    std::array<char, 192>
+        diagnostic{};     ///< Bounded owned prefix even when a candidate VM is retired.
+    std::size_t size = 0; ///< Active diagnostic bytes, including embedded NULs.
+
+    /// @brief Preserve a short diagnostic before stack restoration without allocating.
+    void describe(std::string_view text) noexcept;
+
+    /// @brief Borrow the diagnostic for this failure's lifetime.
+    std::string_view message() const noexcept
+    {
+        return std::string_view{diagnostic.data(), diagnostic.size()}.substr(0, size);
+    }
 };
 
 /// @brief Checked owner operations own their successful payload or a bounded failure.
@@ -44,12 +57,19 @@ template <class T> using script_result = atlas::result<T, script_failure>;
 /// @brief A service returns only owned scalar values or an explicit application error.
 using service_result = atlas::result<std::vector<mvvm::value>, service_error>;
 
-/// @brief Validate returned protocol values before any script demands are admitted; throw to
-/// reject.
-using result_validator = std::function<void(std::span<const mvvm::value>)>;
+/// @brief Return false to reject returned protocol values before any script demands are admitted.
+using result_validator = std::function<bool(std::span<const mvvm::value>)>;
+
+/// @brief A worker may retry a rejected payload without consuming its ticket.
+enum class completion_error : std::uint8_t
+{
+    payload, ///< Invalid argument count, nonfinite number or malformed text.
+    capacity ///< The text or pending byte budget cannot accept this payload.
+};
 
 /// @brief Compile Lua without running it and read leading `---@atlas-handler` declarations.
-[[nodiscard]] std::vector<std::string> declared_event_handlers(std::string_view source);
+[[nodiscard]] std::optional<std::vector<std::string>>
+declared_event_handlers(std::string_view source);
 
 namespace detail
 {
@@ -64,9 +84,12 @@ class work_request
     std::string name;     ///< Host-registered operation vocabulary.
     std::vector<mvvm::value> arguments; ///< Owned immutable-by-convention job inputs.
     std::stop_token cancellation;       ///< Requested on reload, failure or shutdown.
+    /// @brief Report payload rejection separately from a stale or already consumed ticket.
+    [[nodiscard]] result<bool, completion_error>
+    try_complete(std::span<const mvvm::value> values = {}, bool success = true) const;
     /// @brief Submit exactly one bounded result without touching the interpreter.
     bool complete(std::span<const mvvm::value> values = {}, bool success = true) const;
-    ///< Thread-safe single acceptance; false after duplicate, cancellation or stale generation.
+    ///< Thread-safe single acceptance; false for rejected, stale or duplicate work.
   private:
     friend class session; ///< Only admitted session requests receive transport access.
     friend class domain;  ///< Registered actions use the same generation-safe transport.
@@ -85,6 +108,7 @@ struct session_limits
     std::size_t max_pending_bytes = std::size_t{4} * 1024 * 1024; ///< Retained payload, cap 64 MiB.
     std::uint32_t max_calls = 256;           ///< Per-frame VM calls, cap 65536.
     std::uint32_t max_instructions = 100000; ///< Per protected call including nested script code.
+    std::function<bool(std::size_t)> admit_storage{}; ///< Optional Lua allocation admission gate.
 };
 
 /// @brief Owner observations; byte accounting excludes host command payloads and vendor heaps.
@@ -110,21 +134,20 @@ class session
     ~session(); ///< Cancel transport and release observers/VM on the owner, outside callbacks.
     session(const session&) = delete;            ///< A Lua stack has one execution owner.
     session& operator=(const session&) = delete; ///< No mutable VM aliases.
-    void load(std::string_view source,
+    [[nodiscard]] bool valid() const noexcept;   ///< Healthy owner and accepted configuration.
+    bool load(std::string_view source,
               std::string_view source_name = "behavior"); ///< Named text load.
     /// @brief On failure the previous generation retains all work and subscriptions.
     script_result<void> try_load(std::string_view source,
                                  std::string_view source_name = "behavior") noexcept;
     static bool
     debugger_available() noexcept; ///< Compiled development capability; false in shipping.
-    void attach_debugger(debugger_options options); ///< Attach after load, outside frame callbacks.
-    void detach_debugger(); ///< Disconnect without exposing debug APIs to application scripts.
-    void begin_frame(std::uint64_t frame); ///< Require the matching healthy model frame.
-    /// @brief Run an optional named handler and admit its demands only after successful return.
-    std::vector<mvvm::value> call(std::string_view handler,
-                                  std::span<const mvvm::value> arguments = {},
-                                  std::span<const mvvm::value_type> result_types = {},
-                                  const result_validator& validate = {});
+    script_result<void> attach_debugger(
+        debugger_options options) noexcept; ///< Attach after load, outside frame callbacks.
+    script_result<void>
+    detach_debugger() noexcept; ///< Disconnect without exposing debug APIs to application scripts.
+    bool begin_frame(std::uint64_t frame); ///< Require the matching healthy model frame.
+
     /// @brief Run a producer with typed failure reporting and the same admission rules.
     script_result<std::vector<mvvm::value>>
     try_call(std::string_view handler, std::span<const mvvm::value> arguments = {},
@@ -134,14 +157,18 @@ class session
     std::uint64_t watch(mvvm::action_handle action,
                         std::string_view handler);                           ///< Compile observer.
     std::uint64_t watch(mvvm::event_handle event, std::string_view handler); ///< Compile observer.
-    void unwatch(std::uint64_t token); ///< Idempotent owner cleanup, including during callbacks.
-    void synchronize(); ///< Apply script-created listener edits outside model flushes.
+    bool unwatch(std::uint64_t token); ///< Idempotent owner cleanup, including during callbacks.
+    bool synchronize(); ///< Apply script-created listener edits outside model flushes.
+    script_result<std::vector<work_request>>
+    try_take_requests();                       ///< Checked issuance of pending work.
     std::vector<work_request> take_requests(); ///< Transfer unissued native work at owner boundary.
-    void deliver_results();     ///< Deliver ready submission-order prefix to optional on_result.
-    void shutdown();            ///< Idempotent cancellation; no script execution or worker join.
+    bool deliver_results();     ///< Deliver ready submission-order prefix to optional on_result.
+    bool shutdown();            ///< Idempotent cancellation; no script execution or worker join.
     statistics inspect() const; ///< Owner-only observations.
   private:
-    /// @brief Share candidate preparation with throwing callers and domain reload.
+    /// @brief Deliver the completed prefix through either the checked or legacy boundary.
+    void drain_results(std::optional<script_failure>* failure);
+    /// @brief Share candidate preparation between session and domain reload.
     void load_candidate(std::string_view source, std::string_view source_name,
                         std::optional<script_failure>* failure);
     friend class domain; ///< Domain composition shares the physical interpreter, not public Lua

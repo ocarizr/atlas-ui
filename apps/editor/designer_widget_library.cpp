@@ -22,8 +22,15 @@ bool designer_authoring::execute_library_command(std::string_view target, docume
 {
     if (target.starts_with("widget:"))
     {
-        (void)place_widget({assets::parse_id(target.substr(7)), assets::asset_type::widget},
-                           session.selected(), session, status);
+        const auto id = assets::try_parse_id(target.substr(7));
+        if (!id.has_value())
+        {
+            status = "Invalid widget identity";
+            return true;
+        }
+
+        (void)place_widget({*id.value_if(), assets::asset_type::widget}, session.selected(),
+                           session, status);
     }
     else if (target == "library-widgets" || target == "library-builtins")
     {

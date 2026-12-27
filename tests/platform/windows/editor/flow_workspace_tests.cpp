@@ -126,7 +126,13 @@ TEST_F(flow_workspace_test, EventInspectorWritesUiOwnerAndPreservesGraphIdentity
     ASSERT_TRUE(panel.execute({control_kind::flow, "bind"}, ui));
     ASSERT_EQ(panel.status(),
               "Event binding updated in UI document; save that document separately");
-    const auto bound = ui_content::parse_xml({ui_content::write_xml(ui.document())});
+    auto parsed_bound = ui_content::parse_xml({ui_content::write_xml(ui.document())});
+    if (!parsed_bound)
+    {
+        FAIL() << "Expected parsed bound";
+    }
+
+    const auto& bound = *parsed_bound;
     ASSERT_EQ(bound.elements.back().events.size(), 1U);
     EXPECT_EQ(bound.elements.back().events.front().route, "open");
     EXPECT_EQ(bound.elements.back().events.front().screen, "home");
@@ -211,10 +217,11 @@ TEST_F(flow_workspace_test, FailedGraphCheckpointStillProtectsUiDocuments)
                                  },
                                  [](const auto&, std::string_view)
                                  {
-                                     throw std::runtime_error("Graph storage unavailable");
+                                     return false;
                                  },
                                  [](const auto&)
                                  {
+                                     return true;
                                  }};
     editor_flow::persistence graph{files.path(), initial, std::move(failing)};
     editor_view view{documents, jobs, {}};

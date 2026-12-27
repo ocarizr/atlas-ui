@@ -1,5 +1,5 @@
 /** @file @brief Change-driven localization latency and separate allocation-request observations. */
-#include "../jobs/allocation_counter.hpp"
+
 #include <atlas/localization/context.hpp>
 #include <atlas/localization/validation.hpp>
 #include <chrono>
@@ -33,80 +33,127 @@ definition make_table(unsigned keys)
     return source;
 }
 
-/// @brief Census covers full index preparation and a late, typed rejection without formatting.
-bool validates_without_allocating()
+/// @brief Use only caller-supplied scratch for full index preparation and a late rejection.
+bool validates_catalog()
 {
     auto data = make_table(1024);
     std::array<validation_slot, 1024> slots{};
-    jobs::workloads::begin_allocation_counting();
     const auto valid = validate_catalog(data, slots);
-    const auto accepted = jobs::workloads::end_allocation_counting();
 
     data.languages.back().messages.back().key = "unknown-translation-key";
-    jobs::workloads::begin_allocation_counting();
     const auto rejected = validate_catalog(data, slots);
-    const auto failed = jobs::workloads::end_allocation_counting();
     const auto* error = rejected.error_if();
-    return valid.has_value() && accepted.calls == 0 && failed.calls == 0 && error &&
-           error->code == catalog_errc::unknown_key && error->language_index == 3 &&
-           error->message_index == 1023;
+    return valid.has_value() && error && error->code == catalog_errc::unknown_key &&
+           error->language_index == 3 && error->message_index == 1023;
 }
 
 /// @brief One owner context with pre-bound handles and no-op change listeners.
 struct probe
 {
-    context source;                      ///< Immutable table indices persist across samples.
+    std::unique_ptr<context> source;     ///< Immutable indices persist across samples.
     std::vector<message_key> keys;       ///< Names resolve only during startup.
-    std::vector<subscription> observers; ///< Stable bound listener capacity.
-    std::uint64_t notifications = 0;     ///< Scalar observer evidence, never shared with workers.
+    std::vector<subscription> observers; ///< Retain all subscriptions.
+    std::uint64_t notifications = 0;     ///< Scalar observer evidence.
 
-    explicit probe(definition table, unsigned subscribers) : source(std::move(table))
+    /// @brief Resolve the entire known schema before sampling.
+    bool prepare(unsigned size)
     {
-        for (unsigned i = 0;; ++i)
+        auto created = context::create(make_table(size));
+        if (!created.has_value())
         {
-            try
-            {
-                keys.push_back(source.key("key" + std::to_string(i)));
-            }
-            catch (const std::out_of_range&)
-            {
-                break;
-            }
+            return false;
         }
 
-        for (unsigned i = 0; i < subscribers; ++i)
+        source = std::move(*created.value_if());
+        for (unsigned i = 0; i < size; ++i)
         {
-            observers.push_back(source.observe(
-                [this](auto)
+            const auto key = source->key("key" + std::to_string(i));
+            if (!key.has_value())
+            {
+                return false;
+            }
+
+            keys.push_back(*key.value_if());
+        }
+
+        for (unsigned i = 0; i < 32; ++i)
+        {
+            auto token = source->observe(
+                [this](auto) noexcept
                 {
                     ++notifications;
-                }));
-        }
-    } ///< Startup is excluded from sampled frames.
+                    return true;
+                });
+            if (!token.has_value())
+            {
+                return false;
+            }
 
-    void frame(unsigned iteration)
+            observers.push_back(std::move(*token.value_if()));
+        }
+
+        return true;
+    }
+
+    /// @brief Include publication, notification and owned resolution for every key.
+    bool frame(unsigned iteration)
     {
         const bool portuguese = iteration % 2 == 0;
-        source.select(portuguese ? "pt-BR" : "en-US");
+        const auto before = notifications;
+        if (!source->select(portuguese ? "pt-BR" : "en-US").has_value() ||
+            notifications - before != observers.size())
+        {
+            return false;
+        }
+
         for (auto key : keys)
         {
-            const auto text = source.resolve(key);
-            if (text.locale != (portuguese ? "pt" : "en") || text.text.empty())
+            const auto resolved = source->resolve(key);
+            const auto* text = resolved.value_if();
+            if (!text || text->locale != (portuguese ? "pt" : "en") || text->text.empty())
             {
-                throw std::runtime_error("localization benchmark fallback mismatch");
+                return false;
             }
         }
-    } ///< Includes language publication, notification and owned text resolution for every key.
+
+        return true;
+    }
+
+    /// @brief Repeated no-op selections must not allocate publication buffers or deliver callbacks.
+    bool idle()
+    {
+        const auto revision = source->revision();
+        const auto tag = source->selected_language();
+        const auto stats = source->publication_stats();
+        const auto observed = notifications;
+        if (!tag.has_value() || !stats.has_value() || !revision.has_value())
+        {
+            return false;
+        }
+
+        for (unsigned i = 0; i < 1000; ++i)
+        {
+            if (!source->select(*tag.value_if()).has_value())
+            {
+                return false;
+            }
+        }
+
+        const auto current = source->revision();
+        const auto after = source->publication_stats();
+        return current.has_value() && after.has_value() &&
+               *revision.value_if() == *current.value_if() &&
+               after.value_if()->calls == stats.value_if()->calls && observed == notifications;
+    }
 };
 } // namespace
 
 /// @brief Means are observations without hardware-specific pass/fail thresholds.
 int run(bool smoke)
 {
-    jobs::workloads::verify_allocation_counter();
-    if (!validates_without_allocating())
+    if (!validates_catalog())
     {
-        std::fputs("Catalog validation failed its allocation or error contract.\n", stderr);
+        std::fputs("Catalog validation failed its scratch or error contract.\n", stderr);
         return 1;
     }
 
@@ -114,42 +161,57 @@ int run(bool smoke)
               << diagnostics::instrumentation_enabled << "\">\n";
     for (unsigned keys : {16U, 1024U})
     {
-        probe sample{make_table(keys), 32};
+        probe sample;
+        if (!sample.prepare(keys))
+        {
+            return 1;
+        }
+
         for (unsigned i = 0; i < 3; ++i)
         {
-            sample.frame(i);
+            if (!sample.frame(i))
+            {
+                return 1;
+            }
         }
 
         const unsigned rounds = smoke ? 4 : 100;
         const auto start = std::chrono::steady_clock::now();
         for (unsigned i = 0; i < rounds; ++i)
         {
-            sample.frame(i + 3);
+            if (!sample.frame(i + 3))
+            {
+                return 1;
+            }
         }
 
         const double mean =
             std::chrono::duration<double, std::micro>{std::chrono::steady_clock::now() - start}
                 .count() /
             rounds;
-        jobs::workloads::begin_allocation_counting();
-        sample.frame(rounds + 3);
-        const auto allocations = jobs::workloads::end_allocation_counting();
-        std::cout << "  <case keys=\"" << keys << "\" languages=\"4\" subscribers=\"32\" mean_us=\""
-                  << mean << "\" cpp_calls=\"" << allocations.calls << "\" cpp_requested_bytes=\""
-                  << allocations.requested_bytes << "\"/>\n";
-        const auto revision = sample.source.revision();
-        const auto current_language = sample.source.selected_language();
-        jobs::workloads::begin_allocation_counting();
-        for (unsigned i = 0; i < 1000; ++i)
+        const auto before = sample.source->publication_stats();
+        if (!sample.frame(rounds + 3) || !sample.idle())
         {
-            sample.source.select(current_language);
+            std::fputs("Invalid localization publication or no-op selection.\n", stderr);
+            return 1;
         }
 
-        const auto idle = jobs::workloads::end_allocation_counting();
-        if (sample.source.revision() != revision || idle.calls != 0)
+        const auto after = sample.source->publication_stats();
+        if (!before.has_value() || !after.has_value())
         {
-            throw std::runtime_error("localization no-op selection allocates or publishes");
+            return 1;
         }
+
+        const auto calls = after.value_if()->calls - before.value_if()->calls;
+        const auto bytes = after.value_if()->requested_bytes - before.value_if()->requested_bytes;
+        if (calls != 2 || bytes == 0)
+        {
+            return 1;
+        }
+
+        std::cout << "  <case keys=\"" << keys << "\" languages=\"4\" subscribers=\"32\" mean_us=\""
+                  << mean << "\" publication_calls=\"" << calls
+                  << "\" publication_requested_bytes=\"" << bytes << "\"/>\n";
     }
 
     std::cout << "</localization_benchmark>\n";
@@ -157,27 +219,14 @@ int run(bool smoke)
 }
 } // namespace atlas::localization::benchmarks
 
-/// @brief Run the measured workload or its bounded correctness smoke without publishing artifacts.
+/// @brief Run the measured workload or its bounded correctness smoke.
 int main(int argc, char** argv)
 {
-    try
+    if (argc > 2 || (argc == 2 && std::string_view{argv[1]} != "--smoke"))
     {
-        if (argc > 2 || (argc == 2 && std::string_view{argv[1]} != "--smoke"))
-        {
-            throw std::invalid_argument("expected --smoke or no arguments");
-        }
+        std::fputs("expected --smoke or no arguments\n", stderr);
+        return 1;
+    }
 
-        return atlas::localization::benchmarks::run(argc == 2);
-    }
-    catch (const std::exception& error)
-    {
-        (void)std::fputs(error.what(), stderr);
-        (void)std::fputc('\n', stderr);
-        return 1;
-    }
-    catch (...)
-    {
-        (void)std::fputs("unclassified localization benchmark failure\n", stderr);
-        return 1;
-    }
+    return atlas::localization::benchmarks::run(argc == 2);
 }

@@ -1,5 +1,7 @@
 /** @file @brief Typed XML drag policy survives prepared construction and rejects ambiguity. */
 #include "composition_fixture.hpp"
+#include "prepared_support.hpp"
+#include "xml_support.hpp"
 #include <atlas/ui/layout_engine.hpp>
 #include <atlas/ui_content/prepared.hpp>
 
@@ -8,11 +10,11 @@ namespace atlas::ui_content::tests
 /// @brief Drag policy round trips and builds prepared sources.
 TEST_F(composition_fixture, DragPolicyRoundTripsAndBuildsPreparedSources)
 {
-    const auto source = parse_xml(
+    const auto source = parsed_document(
         {R"(<ui version="1"><element id="root" panel="canvas"/><element id="source" parent="root" width="20" height="20"><drag-source type="test.item" text="item-42" operations="copy-move" threshold="6"/></element><element id="target" parent="root"><drop-target types="test.item;atlas.asset" operations="copy"/></element></ui>)"});
-    const auto bytes = encode_prepared({ui_asset, source, {{ui_asset, 1}}, {}, {}});
+    const auto bytes = encoded_bytes({ui_asset, source, {{ui_asset, 1}}, {}, {}});
     EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 10U);
-    const auto decoded = decode_prepared(bytes);
+    const auto decoded = decoded_view(bytes);
     EXPECT_EQ(write_xml(decoded.view), write_xml(source));
     auto view = build_prepared(decoded, {*storage});
     auto& tree = view->tree();
@@ -40,7 +42,7 @@ TEST(drag_authoring_test, RejectsMalformedPoliciesBeforeBuilding)
     {
         const std::string xml =
             std::string{"<ui version=\"1\"><element id=\"root\">"} + metadata + "</element></ui>";
-        EXPECT_THROW((void)parse_xml({xml}), std::invalid_argument) << metadata;
+        EXPECT_FALSE(parse_xml({xml})) << metadata;
     }
 }
 } // namespace atlas::ui_content::tests

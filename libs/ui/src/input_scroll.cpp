@@ -1,7 +1,7 @@
 /** @file @brief Sparse coalesced scroll requests publish through the existing command boundary. */
 #include "input_state.hpp"
 #include "snapshot_lookup.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 
 namespace atlas::ui
@@ -52,8 +52,8 @@ void input_session::impl::flush_scroll()
         return;
     }
 
-    const diagnostics::operation_scope scope{destinations,
-                                             {"ui.input.scroll.flush", "ui.dispatch"}};
+    const diagnostics::operation_measurement scope{destinations,
+                                                   {"ui.input.scroll.flush", "ui.dispatch"}};
     std::size_t writes = 0;
     const auto changed = [&](const pending_scroll& pending, auto emit)
     {
@@ -102,14 +102,24 @@ void input_session::impl::flush_scroll()
         return;
     }
 
-    tree.commands().require_capacity(writes);
+    if (const auto status = tree.commands().require_capacity(writes); !status)
+    {
+        reject(status.code);
+        return;
+    }
+
     constexpr auto scroll_producer = std::numeric_limits<std::uint64_t>::max();
     for (const auto& pending : scrolling->pending)
     {
         changed(pending,
                 [&](property field, float value)
                 {
-                    tree.commands().set(pending.target, field, value, scroll_producer);
+                    if (const auto status =
+                            tree.commands().set(pending.target, field, value, scroll_producer);
+                        !status)
+                    {
+                        reject(status.code);
+                    }
                 });
     }
 
@@ -117,18 +127,22 @@ void input_session::impl::flush_scroll()
 }
 
 /// @brief Semantic keyboard/gamepad adapters can request logical deltas without native key codes.
-void input_session::scroll_by(element_handle viewport, layout_point delta)
+frame_status input_session::scroll_by(element_handle viewport, layout_point delta)
 {
-    impl_->open();
+    if (const auto status = impl_ ? impl_->open() : initialization_; !status)
+    {
+        return status;
+    }
+
     if (!std::isfinite(delta.x) || !std::isfinite(delta.y))
     {
-        throw std::invalid_argument("invalid finite UI scroll delta");
+        return {frame_errc::invalid_request};
     }
 
     auto* pending = impl_->scroll(viewport);
     if (!pending || !impl_->eligible(viewport))
     {
-        throw std::invalid_argument("scroll needs a live enabled viewport in the input frame");
+        return {frame_errc::invalid_request};
     }
 
     const impl::guard guard{impl_->busy};
@@ -139,5 +153,6 @@ void input_session::scroll_by(element_handle viewport, layout_point delta)
     };
     impl_->queue_scroll(*pending, {add(pending->offset.x, delta.x, pending->geometry.range.x),
                                    add(pending->offset.y, delta.y, pending->geometry.range.y)});
+    return {};
 }
 } // namespace atlas::ui

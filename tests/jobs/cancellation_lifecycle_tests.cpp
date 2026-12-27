@@ -34,7 +34,7 @@ TEST_F(job_system_fixture, cancellation_of_pending_work_preserves_prerequisite_l
     EXPECT_FALSE(next.ready());
     EXPECT_FALSE(lifetime.expired());
     gate.open();
-    EXPECT_THROW(next.wait(), job_error);
+    EXPECT_FALSE(next.wait_result().has_value());
     EXPECT_EQ(next.status(), job_status::cancelled);
     EXPECT_TRUE(lifetime.expired());
 }
@@ -60,7 +60,7 @@ TEST_F(job_system_fixture, stop_then_shutdown_drains_cancelled_children_and_rele
     auto root = system.dispatcher()
                     .with_options({.cancellation = stop.get_token()})
                     .run("running", input{&gate, started},
-                         [](job_context& context, input& data)
+                         [](job_context& context, input& data) noexcept
                          {
                              data.started->set_value();
                              data.gate->wait();
@@ -69,7 +69,7 @@ TEST_F(job_system_fixture, stop_then_shutdown_drains_cancelled_children_and_rele
                                            {
                                                FAIL();
                                            });
-                             context.throw_if_cancelled();
+                             return context.cancellation();
                          });
     EXPECT_EQ(ready.wait_for(std::chrono::seconds{3}), std::future_status::ready);
     stop.request_stop();
@@ -79,17 +79,21 @@ TEST_F(job_system_fixture, stop_then_shutdown_drains_cancelled_children_and_rele
                           }};
     gate.open();
     stopping.join();
-    EXPECT_THROW(root.wait(), job_error);
+    EXPECT_FALSE(root.wait_result().has_value());
     EXPECT_EQ(root.status(), job_status::cancelled);
     const auto report = system.statistics();
     EXPECT_EQ(report.submitted, report.completed);
     EXPECT_EQ(report.cancelled, 2U);
     EXPECT_EQ(report.queued + report.running + report.waiting, 0U);
-    EXPECT_THROW(system.dispatcher().run("late",
-                                         [](job_context&)
-                                         {
-                                         }),
-                 std::logic_error);
+    const auto refused = system.dispatcher()
+                             .try_run("late",
+                                      [](job_context&)
+                                      {
+                                          FAIL();
+                                      })
+                             .admission();
+    ASSERT_NE(refused.error_if(), nullptr);
+    EXPECT_EQ(refused.error_if()->code, job_errc::stopped);
 }
 
 /// @brief Verify completed cancellation and policy outlive the pool.
@@ -110,9 +114,11 @@ TEST(cancellation_lifecycle_tests, completed_cancellation_and_policy_outlive_the
     }
     EXPECT_TRUE(completed.ready());
     EXPECT_EQ(completed.priority(), job_priority::background);
-    EXPECT_THROW(completed.wait(), job_error);
-    EXPECT_THROW(std::rethrow_exception(completed.exception()), job_cancelled);
-    EXPECT_THROW((void)task_handle{}.priority(), std::invalid_argument);
+    EXPECT_FALSE(completed.wait_result().has_value());
+    const auto completed_result = completed.outcome();
+    ASSERT_NE(completed_result.error_if(), nullptr);
+    EXPECT_EQ(completed_result.error_if()->code, job_errc::cancelled);
+    EXPECT_FALSE(task_handle{}.priority().has_value());
 }
 
 /// @brief Verify cancellation observation requires the originating callback.
@@ -120,21 +126,23 @@ TEST(cancellation_lifecycle_tests, cancellation_observation_requires_the_origina
 {
     job_system system{1};
     std::optional<job_context> escaped;
-    system.dispatcher()
-        .run("save", &escaped,
-             [](job_context& context, std::optional<job_context>*& output)
-             {
-                 EXPECT_FALSE(context.stop_requested());
-                 EXPECT_NO_THROW(context.throw_if_cancelled());
-                 output->emplace(context);
-             })
-        .wait();
+    EXPECT_TRUE(system.dispatcher()
+                    .run("save", &escaped,
+                         [](job_context& context, std::optional<job_context>*& output)
+                         {
+                             EXPECT_FALSE(context.stop_requested());
+                             EXPECT_TRUE(context.cancellation().has_value());
+                             output->emplace(context);
+                         })
+                    .wait_result()
+                    .has_value());
     if (escaped.has_value())
     {
         const auto& saved = *escaped;
-        EXPECT_THROW((void)saved.stop_requested(), std::logic_error);
-        EXPECT_THROW(saved.throw_if_cancelled(), std::logic_error);
-        EXPECT_THROW((void)saved.priority(), std::logic_error);
+        const auto refused = saved.cancellation();
+        ASSERT_NE(refused.error_if(), nullptr);
+        EXPECT_EQ(refused.error_if()->code, job_errc::wrong_thread);
+        EXPECT_FALSE(saved.priority().has_value());
     }
     else
     {
@@ -161,16 +169,25 @@ TEST(cancellation_lifecycle_tests, cancellation_does_not_mask_an_escaped_access_
         std::optional<access_guard>* escaped;
     };
 
-    auto root = system.dispatcher().run(
-        "unsafe cancellation", input{&value, &escaped},
-        [](job_context& context, input& data)
-        {
-            data.escaped->emplace(context.access(write_access(std::span{data.value, 1})));
-            throw job_cancelled{};
-        });
-    EXPECT_THROW(root.wait(), job_error);
+    auto root =
+        system.dispatcher().run("unsafe cancellation", input{&value, &escaped},
+                                [](job_context& context, input& data) noexcept
+                                {
+                                    auto access =
+                                        context.try_access(write_access(std::span{data.value, 1}));
+                                    if (const auto* error = access.error_if())
+                                    {
+                                        return job_result::failure(*error);
+                                    }
+
+                                    data.escaped->emplace(std::move(*access.value_if()));
+                                    return job_result::failure(job_failure{job_errc::cancelled});
+                                });
+    EXPECT_FALSE(root.wait_result().has_value());
     EXPECT_EQ(root.status(), job_status::failed);
-    EXPECT_THROW(std::rethrow_exception(root.exception()), job_sanitizer_error);
+    const auto root_result = root.outcome();
+    ASSERT_NE(root_result.error_if(), nullptr);
+    EXPECT_EQ(root_result.error_if()->code, job_errc::ownership_violation);
     escaped.reset();
 }
 #endif

@@ -6,7 +6,8 @@
 namespace atlas::ui
 {
 /// @brief Never infer source dimensions by accessing graphics resources or storage.
-image_placement fit_image(layout_rect bounds, image_sampling sampling, layout_rect uv)
+std::optional<image_placement> try_fit_image(layout_rect bounds, image_sampling sampling,
+                                             layout_rect uv)
 {
     const auto finite = [](float v)
     {
@@ -20,14 +21,14 @@ image_placement fit_image(layout_rect bounds, image_sampling sampling, layout_re
         uv.width < 0 || uv.height < 0 || static_cast<double>(uv.x) + uv.width > 1 ||
         static_cast<double>(uv.y) + uv.height > 1)
     {
-        throw std::invalid_argument("invalid UI image fitting inputs");
+        return std::nullopt;
     }
 
     if (std::abs(static_cast<double>(bounds.x) + bounds.width) >
             std::numeric_limits<float>::max() ||
         std::abs(static_cast<double>(bounds.y) + bounds.height) > std::numeric_limits<float>::max())
     {
-        throw std::overflow_error("UI image border overflow");
+        return std::nullopt;
     }
 
     image_placement result{bounds, uv};
@@ -66,5 +67,11 @@ image_placement fit_image(layout_rect bounds, image_sampling sampling, layout_re
     }
 
     return result;
+}
+
+/// @brief Display an empty destination if authored geometry is rejected.
+image_placement fit_image(layout_rect bounds, image_sampling sampling, layout_rect uv)
+{
+    return try_fit_image(bounds, sampling, uv).value_or(image_placement{});
 }
 } // namespace atlas::ui

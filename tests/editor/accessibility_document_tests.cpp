@@ -56,7 +56,13 @@ TEST_F(accessibility_document_test, DescriptorRoundTripsAndRestoresSelection)
         .role = accessibility::role::button, .name = "Apply", .description = "Save settings"};
     ASSERT_TRUE(session.set_accessibility(descriptor, false));
     EXPECT_FALSE(session.set_accessibility(descriptor, false));
-    const auto restored = ui_content::parse_xml({ui_content::write_xml(session.document())});
+    auto parsed_restored = ui_content::parse_xml({ui_content::write_xml(session.document())});
+    if (!parsed_restored)
+    {
+        FAIL() << "Expected parsed restored";
+    }
+
+    const auto& restored = *parsed_restored;
     EXPECT_EQ(restored.elements.back().accessible, descriptor);
     ASSERT_TRUE(session.undo());
     EXPECT_FALSE(session.dirty());
@@ -72,8 +78,8 @@ TEST_F(accessibility_document_test, InvalidEditsLeaveThePriorRevisionIntact)
     session.mark_saved();
     const auto before = ui_content::write_xml(session.document());
     ui::accessible_element invalid{.name = "literal", .name_key = "localized"};
-    EXPECT_THROW(session.set_accessibility(invalid, false), std::invalid_argument);
-    EXPECT_THROW(session.set_accessibility(ui::accessible_element{}, true), std::invalid_argument);
+    EXPECT_FALSE(session.set_accessibility(invalid, false));
+    EXPECT_FALSE(session.set_accessibility(ui::accessible_element{}, true));
     EXPECT_EQ(ui_content::write_xml(session.document()), before);
     EXPECT_FALSE(session.dirty());
     EXPECT_FALSE(session.can_undo());
@@ -112,6 +118,36 @@ TEST_F(accessibility_document_test, InspectorStagesUnicodeUntilApply)
     EXPECT_TRUE(session.undo());
     EXPECT_FALSE(session.can_undo());
     EXPECT_FALSE(session.dirty());
+}
+
+/// @brief A rejected field cannot claim another field's active draft.
+TEST_F(accessibility_document_test, OversizedFieldDoesNotRetargetThePreviousDraft)
+{
+    const std::string description(1025, 'x');
+    ASSERT_TRUE(session.set_accessibility(
+        ui::accessible_element{.name = "Old", .description = description}, false));
+    session.mark_saved();
+    accessibility_inspector inspector;
+    ASSERT_TRUE(inspector.execute("field:name", session));
+    ASSERT_TRUE(inspector.execute("field:description", session));
+    const std::array events{input::event{.kind = input::event_kind::text_input,
+                                         .device = {1, input::device_kind::keyboard},
+                                         .control = 'X'},
+                            input::event{.device = {1, input::device_kind::keyboard},
+                                         .control = static_cast<unsigned>(input::key::enter),
+                                         .value = {1, 0}}};
+    ASSERT_TRUE(inspector.input(events, session));
+    EXPECT_FALSE(session.dirty());
+    ASSERT_TRUE(inspector.execute("apply", session));
+    const auto& descriptor = session.document().elements.front().accessible;
+    if (!descriptor.has_value())
+    {
+        ADD_FAILURE() << "Applied accessibility descriptor is missing";
+        return;
+    }
+
+    EXPECT_EQ(descriptor->name, "OldX");
+    EXPECT_EQ(descriptor->description, description);
 }
 
 /// @brief Cancelled or stale text drafts never change a different selected widget.
@@ -190,7 +226,7 @@ TEST_F(accessibility_document_test, InspectorRejectsInvalidScalarsAndCanExcludeD
     ASSERT_TRUE(inspector.execute("mode", session));
     replace_ascii(inspector, {"invoke-action", "-1"});
     EXPECT_TRUE(inspector.editing());
-    EXPECT_THROW(inspector.execute("apply", session), std::logic_error);
+    EXPECT_FALSE(inspector.execute("apply", session));
     EXPECT_FALSE(session.dirty());
     ASSERT_TRUE(inspector.execute("mode", session));
     ASSERT_TRUE(inspector.execute("apply", session));

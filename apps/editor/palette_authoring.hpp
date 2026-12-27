@@ -17,11 +17,11 @@ struct palette_authoring_services
     std::function<std::vector<palette_choice>()>
         choices; ///< Current project palette registrations.
     std::function<std::shared_ptr<const ui::palette>(assets::asset_ref)> read; ///< Streamer-backed.
-    std::function<assets::asset_ref(std::string_view, const ui::palette&,
-                                    std::optional<assets::asset_ref>)>
+    std::function<std::optional<assets::asset_ref>(std::string_view, const ui::palette&,
+                                                   std::optional<assets::asset_ref>)>
         write; ///< Copy-on-write save.
     /// @brief Validate previews and persist selection before changing any live context.
-    std::function<void(assets::asset_ref, std::shared_ptr<const ui::palette>)> activate;
+    std::function<bool(assets::asset_ref, std::shared_ptr<const ui::palette>)> activate;
 };
 
 [[nodiscard]] std::shared_ptr<const ui::palette>
@@ -34,11 +34,18 @@ class palette_authoring
     explicit palette_authoring(palette_authoring_services services,
                                diagnostics::services sinks = {}); ///< Require complete callbacks.
     [[nodiscard]] std::vector<palette_choice> choices() const;    ///< At most 1024 catalog choices.
+
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return services_.choices && services_.read && services_.write && services_.activate;
+    } ///< Complete project adapters.
+
     void create(); ///< Start an independent default contract without touching disk or preview.
-    void open(assets::asset_ref reference);         ///< Read completely before replacing a draft.
-    void replace(ui::palette_definition candidate); ///< Validate every name and color before edit.
-    void save(std::string_view name); ///< Canonical XML source is persisted by the host.
-    void use(); ///< Reject unsaved edits; reload and activate the current saved asset generation.
+    bool open(assets::asset_ref reference); ///< Read completely before replacing a draft.
+    [[nodiscard]] bool
+    replace(ui::palette_definition candidate); ///< Validate every name and color before edit.
+    bool save(std::string_view name);          ///< Canonical XML source is persisted by the host.
+    bool use(); ///< Reject unsaved edits; reload and activate the current saved asset generation.
     [[nodiscard]] const ui::palette_definition& definition() const noexcept;   ///< Staged values.
     [[nodiscard]] std::optional<assets::asset_ref> reference() const noexcept; ///< Draft source.
     [[nodiscard]] bool dirty() const noexcept; ///< Draft needs Save before Use.

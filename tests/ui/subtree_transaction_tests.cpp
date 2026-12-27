@@ -35,9 +35,11 @@ TEST(subtree_transaction, RejectsForeignInputBeforeMutation)
     element_tree tree;
     element_tree other;
     input_session input{other};
-    EXPECT_THROW((subtree_transaction{tree, input}), std::invalid_argument);
+    subtree_transaction rejected{tree, input};
+    EXPECT_FALSE(rejected.valid());
+    EXPECT_EQ(rejected.commit().code, frame_errc::invalid_request);
     EXPECT_EQ(tree.size(), 0);
-    EXPECT_NO_THROW(tree.create());
+    EXPECT_NE(tree.create(), element_handle{});
 }
 
 /// @brief Scoped focus destinations publish with their newly generated elements and bindings.
@@ -72,5 +74,26 @@ TEST_F(input_fixture, subtree_transaction_publishes_scoped_navigation)
     EXPECT_EQ(input.focused(), second);
     input.process({});
     finish();
+}
+
+/// @brief An incomplete order must never publish a draft or leave either live owner busy.
+TEST(subtree_transaction, RejectsPublicationAfterAnIncompleteOrder)
+{
+    element_tree tree;
+    const auto parent = tree.create();
+    const auto child = tree.create(parent);
+    input_session input{tree};
+    {
+        subtree_transaction edit{tree, input};
+        ASSERT_TRUE(edit.valid());
+        EXPECT_EQ(edit.order_children(edit.staged(parent), {}).code, frame_errc::invalid_request);
+        EXPECT_FALSE(edit.commit());
+    }
+    EXPECT_EQ(tree.first_child(parent), child);
+    subtree_transaction retry{tree, input};
+    ASSERT_TRUE(retry.valid());
+    EXPECT_TRUE(retry.commit());
+    EXPECT_FALSE(retry.valid());
+    EXPECT_EQ(retry.commit().code, frame_errc::invalid_state);
 }
 } // namespace atlas::ui::tests

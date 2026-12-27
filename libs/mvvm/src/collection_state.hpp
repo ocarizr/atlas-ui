@@ -2,7 +2,6 @@
 #pragma once
 #include <algorithm>
 #include <atlas/mvvm/collection.hpp>
-#include <stdexcept>
 
 namespace atlas::mvvm::detail
 {
@@ -36,7 +35,7 @@ struct collection_data
     } ///< Rebuild only before immutable publication.
 };
 
-void apply_collection_edit(collection_data& data, const collection_edit& edit,
+bool apply_collection_edit(collection_data& data, const collection_edit& edit,
                            std::uint64_t instance, std::uint64_t& sequence,
                            std::pmr::vector<collection_change>& changes,
                            const schema_limits& limits); ///< Apply only to a private candidate.

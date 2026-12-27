@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/editor_flow/session.hpp>
+#include <optional>
 
 namespace atlas::editor_flow
 {
@@ -22,31 +23,31 @@ class workspace
     /// @brief Borrow one session and optionally inject a deterministic identity scope.
     explicit workspace(session& owner, const std::string& identity_scope = {});
     [[nodiscard]] session& edit() const;             ///< Enforce the session's thread affinity.
-    void select(item_ref item, bool extend = false); ///< Transient bounded multi-selection.
+    bool select(item_ref item, bool extend = false); ///< Transient bounded multi-selection.
     [[nodiscard]] std::vector<item_ref> selection() const;    ///< Prune removed items after undo.
     [[nodiscard]] point position(const item_ref& item) const; ///< Include uncommitted drag delta.
-    void begin_move();                  ///< Capture selected layout and exact authored revision.
-    void move_by(point delta);          ///< Replace graph-space displacement from gesture origin.
-    void end_move(bool cancel = false); ///< One revision on release, none on cancel.
-    void pan(point delta);              ///< View-only movement does not dirty the document.
-    void zoom_at(double factor, point anchor);      ///< Keep the anchor's graph coordinate fixed.
-    void fit(point viewport);                       ///< Center screen geometry without an edit.
+    bool begin_move();                  ///< Capture selected layout and exact authored revision.
+    bool move_by(point delta);          ///< Replace graph-space displacement from gesture origin.
+    bool end_move(bool cancel = false); ///< One revision on release, none on cancel.
+    bool pan(point delta);              ///< View-only movement does not dirty the document.
+    bool zoom_at(double factor, point anchor);      ///< Keep the anchor's graph coordinate fixed.
+    bool fit(point viewport);                       ///< Center screen geometry without an edit.
     [[nodiscard]] point to_graph(point view) const; ///< Inverse view transform.
     [[nodiscard]] point to_view(point graph) const; ///< Forward view transform.
     [[nodiscard]] double zoom() const;              ///< Bounded scale from 0.25 to 4.
     [[nodiscard]] std::string allocate_id(std::string_view prefix); ///< Never recycle tool IDs.
     [[nodiscard]] std::string caption(const item_ref& item) const;  ///< Effective display label.
-    void add_region(ui_content::flow_region region); ///< Add an editable region declaration.
-    void add_screen(ui_content::flow_screen screen, point at,
+    bool add_region(ui_content::flow_region region); ///< Add an editable region declaration.
+    bool add_screen(ui_content::flow_screen screen, point at,
                     std::string label = {});         ///< Reject incompatible asset kinds.
-    void connect(ui_content::flow_transition route); ///< Stable ID, same-region permissions.
-    void connect_screens(std::string_view from, std::string_view to); ///< Default typed route.
-    void rekey_screen(std::string_view id, std::string key);   ///< Unassociated draft screen only.
-    void update_region(ui_content::flow_region region);        ///< Preserve region identity.
-    void update_screen(ui_content::flow_screen screen);        ///< Preserve node identity.
-    void update_transition(ui_content::flow_transition route); ///< Preserve route identity.
-    void rename(item_ref item, std::string label); ///< Captions never rename references.
-    void erase_selection(); ///< Remove selected declarations and dependent links atomically.
+    bool connect(ui_content::flow_transition route); ///< Stable ID, same-region permissions.
+    bool connect_screens(std::string_view from, std::string_view to); ///< Default typed route.
+    bool rekey_screen(std::string_view id, std::string key);   ///< Unassociated draft screen only.
+    bool update_region(ui_content::flow_region region);        ///< Preserve region identity.
+    bool update_screen(ui_content::flow_screen screen);        ///< Preserve node identity.
+    bool update_transition(ui_content::flow_transition route); ///< Preserve route identity.
+    bool rename(item_ref item, std::string label); ///< Captions never rename references.
+    bool erase_selection(); ///< Remove selected declarations and dependent links atomically.
     /// @brief Only outgoing permissions, in authored order.
     [[nodiscard]] std::vector<ui_content::flow_transition> routes(std::string_view source) const;
 

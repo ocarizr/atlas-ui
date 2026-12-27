@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <atlas/input/text_entry.hpp>
-#include <stdexcept>
+#include <utility>
 
 namespace atlas::input
 {
@@ -45,29 +45,30 @@ std::size_t next_scalar(std::string_view text, std::size_t position)
 }
 } // namespace
 
-/// @brief Reject a zero byte budget before accepting any draft.
-text_entry::text_entry(std::size_t max_bytes, text_lines lines)
-    : max_bytes_{max_bytes}, lines_{lines}
+/// @brief Retain byte and line bounds for an ordinary field replacement.
+text_status text_entry::begin(std::string_view value)
 {
-    if (!max_bytes)
-    {
-        throw std::invalid_argument("text entry needs a positive capacity");
-    }
+    return begin(value, max_bytes_, lines_);
 }
 
 /// @brief Reuse scalar admission to reject overlong, surrogate and truncated UTF-8 source text.
-void text_entry::begin(std::string_view value)
+text_status text_entry::begin(std::string_view value, std::size_t max_bytes, text_lines lines)
 {
-    if (value.size() > max_bytes_)
+    if (!max_bytes)
     {
-        throw std::length_error("text entry capacity exceeded");
+        return text_status::invalid_capacity;
     }
 
-    text_entry candidate{max_bytes_, lines_};
+    if (value.size() > max_bytes)
+    {
+        return text_status::capacity_exceeded;
+    }
+
+    text_entry candidate{max_bytes, lines};
     for (std::size_t i = 0; i < value.size();)
     {
         const auto lead = static_cast<unsigned char>(value[i++]);
-        if (lines_ == text_lines::multiple && lead == '\r' && i < value.size() && value[i] == '\n')
+        if (lines == text_lines::multiple && lead == '\r' && i < value.size() && value[i] == '\n')
         {
             ++i;
         }
@@ -95,27 +96,40 @@ void text_entry::begin(std::string_view value)
         }
         else if (lead >= 0x80)
         {
-            throw std::invalid_argument("invalid UTF-8 text entry");
+            return text_status::invalid_utf8;
         }
 
         for (std::size_t j = 0; j < extra; ++j)
         {
             if (i == value.size() || (static_cast<unsigned char>(value[i]) & 0xc0) != 0x80)
             {
-                throw std::invalid_argument("invalid UTF-8 text entry");
+                return text_status::invalid_utf8;
             }
 
             scalar = (scalar << 6) | (static_cast<unsigned char>(value[i++]) & 0x3f);
         }
 
-        if (scalar < minimum || !candidate.append(scalar))
+        if (scalar < minimum || scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff))
         {
-            throw std::invalid_argument("invalid text entry");
+            return text_status::invalid_utf8;
+        }
+
+        // Re-encoding validated UTF-8 never expands it, and CRLF contracts to LF.
+        if (!candidate.append(scalar))
+        {
+            return text_status::invalid_control;
         }
     }
 
-    text_ = std::move(candidate.text_);
-    caret_ = anchor_ = text_.size();
+    *this = std::move(candidate);
+    return text_status::ok;
+}
+
+/// @brief An empty field always fits its admitted policy.
+void text_entry::clear() noexcept
+{
+    text_.clear();
+    caret_ = anchor_ = 0;
 }
 
 /// @brief Admit a complete printable scalar only when its UTF-8 bytes fit.
@@ -173,22 +187,8 @@ bool text_entry::replace(std::string_view valid_text)
 /// @brief Validate the whole supplied UTF-8 clip even if its prefix would fit.
 bool text_entry::replace_selection(std::string_view text)
 {
-    if (text.size() > max_bytes_)
-    {
-        return false;
-    }
-
-    text_entry checked{max_bytes_, lines_};
-    try
-    {
-        checked.begin(text);
-    }
-    catch (const std::invalid_argument&)
-    {
-        return false;
-    }
-
-    return replace(checked.value());
+    text_entry checked;
+    return checked.begin(text, max_bytes_, lines_) == text_status::ok && replace(checked.value());
 }
 
 /// @brief Remove the selection or the complete scalar before the caret.

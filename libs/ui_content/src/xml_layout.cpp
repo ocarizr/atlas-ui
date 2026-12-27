@@ -160,12 +160,15 @@ void material_fields(fields& xml, std::optional<ui::material_style>& material)
          index <= static_cast<unsigned>(ui::property::material_union); ++index)
     {
         const auto slot = static_cast<ui::property>(index);
-        auto& value = ui::material_value(*material, slot);
+        auto& value = *ui::try_material_value(*material, slot);
         xml.optional(ui::material_slot_name(slot), value,
-                     value != ui::material_value(defaults, slot));
+                     value != *ui::try_material_value(defaults, slot));
     }
 
-    ui::validate_material(*material);
+    if (!ui::valid_material(*material))
+    {
+        xml.reject();
+    }
 }
 } // namespace
 
@@ -199,7 +202,8 @@ void paint_fields(fields& xml, element& data)
     if (paint.material &&
         ((paint.material->kind == ui::material_kind::texture) != data.texture.has_value()))
     {
-        throw std::invalid_argument("UI material and texture asset must use compatible kinds");
+        xml.reject();
+        return;
     }
 }
 

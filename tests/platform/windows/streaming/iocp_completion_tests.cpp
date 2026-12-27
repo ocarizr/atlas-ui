@@ -28,7 +28,8 @@ TEST_F(iocp_test, rejects_short_completion)
     api->acknowledge(ERROR_SUCCESS, 2);
     const auto done = require_result(backend->poll(false));
 
-    EXPECT_TRUE(std::holds_alternative<std::exception_ptr>(done.result));
+    ASSERT_TRUE(std::holds_alternative<read_failure>(done.result));
+    EXPECT_EQ(std::get<read_failure>(done.result).code, read_errc::io_error);
 }
 
 /// @brief Large offsets and chunk reuse remain correct across the 32-bit offset boundary.
@@ -73,9 +74,12 @@ TEST_F(iocp_test, fatal_port_failure_drains_all_requests_before_retiring)
     EXPECT_TRUE(api->owned.empty());
     auto second = backend->poll(false);
     ASSERT_TRUE(second);
-    EXPECT_TRUE(
-        std::holds_alternative<std::exception_ptr>(require_result(std::move(second)).result));
-    EXPECT_THROW(backend->start(operation(), loose_file_asset{"unused"}), std::system_error);
+    EXPECT_TRUE(std::holds_alternative<read_failure>(require_result(std::move(second)).result));
+    const auto fatal = backend->start(operation(), loose_file_asset{"unused"});
+    ASSERT_TRUE(fatal);
+    ASSERT_TRUE(std::holds_alternative<read_failure>(*fatal));
+    EXPECT_EQ(std::get<read_failure>(*fatal).code, read_errc::io_error);
+    EXPECT_EQ(std::get<read_failure>(*fatal).detail, ERROR_INVALID_HANDLE);
 }
 
 /// @brief Destruction performs an emergency cancel-and-wait before closing files and port.
@@ -91,17 +95,32 @@ TEST_F(iocp_test, destruction_drains_unacknowledged_kernel_work)
 /// @brief Every failure before OS admission releases handles and allows subsequent requests.
 TEST_F(iocp_test, submission_failures_leave_backend_reusable)
 {
+    const auto expect_refused = [&](DWORD native)
+    {
+        const auto refused = backend->start(operation(), loose_file_asset{"unused"});
+        ASSERT_TRUE(refused);
+        const auto* failure = std::get_if<read_failure>(&*refused);
+        ASSERT_NE(failure, nullptr);
+        EXPECT_EQ(failure->code, read_errc::io_error);
+        EXPECT_EQ(failure->detail, native);
+        EXPECT_TRUE(api->handles.empty());
+        EXPECT_TRUE(api->owned.empty());
+    };
     api->fail_open = true;
-    EXPECT_THROW(backend->start(operation(), loose_file_asset{"unused"}), std::system_error);
+    expect_refused(ERROR_ACCESS_DENIED);
     api->fail_open = false;
     api->fail_size = true;
-    EXPECT_THROW(backend->start(operation(), loose_file_asset{"unused"}), std::runtime_error);
+    expect_refused(ERROR_READ_FAULT);
     api->fail_size = false;
     api->fail_associate = true;
-    EXPECT_THROW(backend->start(operation(), loose_file_asset{"unused"}), std::runtime_error);
+    expect_refused(ERROR_INVALID_HANDLE);
     api->fail_associate = false;
     api->read_error = ERROR_ACCESS_DENIED;
-    EXPECT_THROW(backend->start(operation(), loose_file_asset{"unused"}), std::system_error);
+    const auto denied = backend->start(operation(), loose_file_asset{"unused"});
+    ASSERT_TRUE(denied);
+    ASSERT_TRUE(std::holds_alternative<read_failure>(*denied));
+    EXPECT_EQ(std::get<read_failure>(*denied).code, read_errc::io_error);
+    EXPECT_EQ(std::get<read_failure>(*denied).detail, ERROR_ACCESS_DENIED);
     EXPECT_TRUE(api->handles.empty());
     EXPECT_TRUE(api->owned.empty());
     api->read_error = ERROR_SUCCESS;

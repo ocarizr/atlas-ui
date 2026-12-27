@@ -47,7 +47,7 @@ void append_preview_outlines(editor_frame& result, const panel_plan& plan,
 
     if (!plan.semantic_outlines.empty())
     {
-        const auto color = plan.palette->color(plan.palette->find("muted_text"));
+        const auto color = chrome_color(*plan.palette, "muted_text");
         for (const auto bounds : plan.semantic_outlines)
         {
             append_outline(result, plan, bounds, color, 1.F);
@@ -56,8 +56,7 @@ void append_preview_outlines(editor_frame& result, const panel_plan& plan,
 
     if (const auto geometry = preview_geometry.find(plan.preview_selection); geometry)
     {
-        append_outline(result, plan, geometry->bounds,
-                       plan.palette->color(plan.palette->find("accent")), 1.5F);
+        append_outline(result, plan, geometry->bounds, chrome_color(*plan.palette, "accent"), 1.5F);
     }
 }
 

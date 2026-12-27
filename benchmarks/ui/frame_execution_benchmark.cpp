@@ -48,13 +48,21 @@ struct sample
 };
 
 /// @brief Warmed persistent executors use explicit increasing frame identities.
-sample measure(atlas::ui::frame_executor& executor, std::span<const std::uint64_t> input,
-               std::uint64_t frame)
+std::optional<sample> measure(atlas::ui::frame_executor& executor,
+                              std::span<const std::uint64_t> input, std::uint64_t frame)
 {
     const auto start = std::chrono::steady_clock::now();
-    executor.begin_frame(frame);
+    if (!executor.begin_frame(frame))
+    {
+        return std::nullopt;
+    }
+
     const auto result = executor.run_phase<output_value>("arithmetic", input, kernel);
-    executor.end_frame();
+    if (!executor.end_frame() || !result.status())
+    {
+        return std::nullopt;
+    }
+
     const auto end = std::chrono::steady_clock::now();
     std::uint64_t checksum = 0;
     for (const auto& value : result.values())
@@ -62,7 +70,7 @@ sample measure(atlas::ui::frame_executor& executor, std::span<const std::uint64_
         checksum = checksum * 31U + value.value;
     }
 
-    return {std::chrono::duration<double, std::micro>{end - start}.count(), checksum};
+    return sample{std::chrono::duration<double, std::micro>{end - start}.count(), checksum};
 }
 
 /// @brief Quantiles use retained samples; no faster/slower sample is discarded.
@@ -78,7 +86,7 @@ std::size_t parse_workers(int argc, char** argv)
     std::size_t workers = 4;
     if (argc > 2)
     {
-        throw std::invalid_argument("expected at most one worker-count argument");
+        return 0;
     }
 
     if (argc == 2)
@@ -88,7 +96,7 @@ std::size_t parse_workers(int argc, char** argv)
         if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || workers == 0 ||
             workers > 64)
         {
-            throw std::invalid_argument("worker count must be in 1..64");
+            return 0;
         }
     }
 
@@ -141,84 +149,83 @@ std::optional<int> run_named_probe(int argc, char** argv)
 /// @brief Write a reproducible XML report to stdout; optional argument selects 1..64 workers.
 int main(int argc, char** argv)
 {
-    try
+    if (const auto result = run_named_probe(argc, argv))
     {
-        if (const auto result = run_named_probe(argc, argv))
-        {
-            return *result;
-        }
-
-        const auto workers = parse_workers(argc, argv);
-
-        atlas::jobs::job_system pool{workers};
-        atlas::ui::frame_limits limits;
-        limits.min_parallel_items = std::numeric_limits<std::size_t>::max();
-        atlas::ui::frame_executor serial{pool.dispatcher(), limits};
-        limits.min_parallel_items = 1;
-        atlas::ui::frame_executor parallel{pool.dispatcher(), limits};
-        std::cout << "<ui_phase_benchmark workers=\"" << workers
-                  << "\" samples=\"20\" grain=\"128\" max_chunks=\"16\" profiling_compiled=\""
-                  << atlas::diagnostics::instrumentation_enabled << "\">\n";
-        std::uint64_t frame = 0;
-        for (const std::size_t count : std::array<std::size_t, 4>{32, 256, 4096, 65536})
-        {
-            std::vector<std::uint64_t> input;
-            input.resize(count);
-            std::iota(input.begin(), input.end(), 1ULL);
-            for (int warmup = 0; warmup < 3; ++warmup)
-            {
-                ++frame;
-                (void)measure(serial, input, frame);
-                (void)measure(parallel, input, frame);
-            }
-
-            std::vector<double> sequential_times;
-            std::vector<double> parallel_times;
-            for (int iteration = 0; iteration < 20; ++iteration)
-            {
-                ++frame;
-                sample first{};
-                sample second{};
-                if (iteration % 2 == 0)
-                {
-                    first = measure(serial, input, frame);
-                    second = measure(parallel, input, frame);
-                }
-                else
-                {
-                    second = measure(parallel, input, frame);
-                    first = measure(serial, input, frame);
-                }
-
-                if (first.checksum != second.checksum)
-                {
-                    throw std::runtime_error("phase outputs differ");
-                }
-
-                sequential_times.push_back(first.microseconds);
-                parallel_times.push_back(second.microseconds);
-            }
-
-            std::cout << "  <case items=\"" << count << "\" sequential_p50_us=\""
-                      << quantile(sequential_times, 50) << "\" sequential_p95_us=\""
-                      << quantile(sequential_times, 95) << "\" parallel_p50_us=\""
-                      << quantile(parallel_times, 50) << "\" parallel_p95_us=\""
-                      << quantile(parallel_times, 95) << "\" admitted_jobs=\""
-                      << parallel.statistics().admitted_jobs << "\"/>\n";
-        }
-
-        std::cout << "</ui_phase_benchmark>\n";
-        return 0;
+        return *result;
     }
-    catch (const std::exception& error)
+
+    const auto workers = parse_workers(argc, argv);
+    if (!workers)
     {
-        (void)std::fputs(error.what(), stderr);
-        (void)std::fputc('\n', stderr);
+        std::cerr << "Expected at most one worker count in 1..64.\n";
         return 1;
     }
-    catch (...)
+
+    atlas::jobs::job_system pool{workers};
+    if (!pool.initialization().has_value())
     {
-        (void)std::fputs("unclassified UI benchmark failure\n", stderr);
         return 1;
     }
+
+    atlas::ui::frame_limits limits;
+    limits.min_parallel_items = std::numeric_limits<std::size_t>::max();
+    atlas::ui::frame_executor serial{pool.dispatcher(), limits};
+    limits.min_parallel_items = 1;
+    atlas::ui::frame_executor parallel{pool.dispatcher(), limits};
+    std::cout << "<ui_phase_benchmark workers=\"" << workers
+              << "\" samples=\"20\" grain=\"128\" max_chunks=\"16\" profiling_compiled=\""
+              << atlas::diagnostics::instrumentation_enabled << "\">\n";
+    std::uint64_t frame = 0;
+    for (const std::size_t count : std::array<std::size_t, 4>{32, 256, 4096, 65536})
+    {
+        std::vector<std::uint64_t> input;
+        input.resize(count);
+        std::iota(input.begin(), input.end(), 1ULL);
+        for (int warmup = 0; warmup < 3; ++warmup)
+        {
+            ++frame;
+            if (!measure(serial, input, frame) || !measure(parallel, input, frame))
+            {
+                return 1;
+            }
+        }
+
+        std::vector<double> sequential_times;
+        std::vector<double> parallel_times;
+        for (int iteration = 0; iteration < 20; ++iteration)
+        {
+            ++frame;
+            std::optional<sample> first;
+            std::optional<sample> second;
+            if (iteration % 2 == 0)
+            {
+                first = measure(serial, input, frame);
+                second = measure(parallel, input, frame);
+            }
+            else
+            {
+                second = measure(parallel, input, frame);
+                first = measure(serial, input, frame);
+            }
+
+            if (!first || !second || first->checksum != second->checksum)
+            {
+                std::cerr << "phase outputs differ" << "\n";
+                return 1;
+            }
+
+            sequential_times.push_back(first->microseconds);
+            parallel_times.push_back(second->microseconds);
+        }
+
+        std::cout << "  <case items=\"" << count << "\" sequential_p50_us=\""
+                  << quantile(sequential_times, 50) << "\" sequential_p95_us=\""
+                  << quantile(sequential_times, 95) << "\" parallel_p50_us=\""
+                  << quantile(parallel_times, 50) << "\" parallel_p95_us=\""
+                  << quantile(parallel_times, 95) << "\" admitted_jobs=\""
+                  << parallel.statistics().admitted_jobs << "\"/>\n";
+    }
+
+    std::cout << "</ui_phase_benchmark>\n";
+    return 0;
 }

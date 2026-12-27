@@ -20,7 +20,7 @@ class worker_wait_tests : public testing::Test
     {
         gate.open();
         pool.shutdown();
-    } ///< Release before joining, including after a failed assertion or submission exception.
+    } ///< Release before joining, including after a failed assertion or submission rejection.
 
     signal_gate gate;           ///< Fixture-owned release survives every borrowed test input.
     job_system pool{options()}; ///< Worker joins while gate and test-owned shared signals live.
@@ -67,7 +67,7 @@ TEST_F(worker_wait_tests, ready_fifo_wave_does_not_register_additional_waits)
     }
 
     gate.open();
-    last.wait();
+    EXPECT_TRUE(last.wait_result().has_value());
     EXPECT_EQ(observed->calls, before);
 }
 } // namespace atlas::jobs::tests

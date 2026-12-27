@@ -16,16 +16,17 @@ namespace
 std::vector<std::byte> read_icon(const std::filesystem::path& icon)
 {
     constexpr auto limit = std::streamoff{16} * 1024 * 1024;
-    if (!std::filesystem::is_regular_file(icon))
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(icon, ec))
     {
-        throw std::invalid_argument("Select a Windows ICO file.");
+        return {};
     }
 
     std::ifstream input{icon, std::ios::binary | std::ios::ate};
     const std::streamoff extent = input.tellg();
     if (extent < 0 || extent > limit || !input.seekg(0))
     {
-        throw std::invalid_argument("Select a readable ICO file no larger than 16 MB.");
+        return {};
     }
 
     std::vector<std::byte> bytes;
@@ -33,7 +34,7 @@ std::vector<std::byte> read_icon(const std::filesystem::path& icon)
     if ((!bytes.empty() && !input.read(reinterpret_cast<char*>(bytes.data()), extent)) ||
         input.peek() != std::ifstream::traits_type::eof() || input.bad())
     {
-        throw std::runtime_error("Cannot read the selected icon.");
+        return {};
     }
 
     return bytes;
@@ -51,16 +52,10 @@ template <typename Integer> Integer number(std::span<const std::byte> bytes, std
     return static_cast<Integer>(value);
 }
 
-/// @brief Report the native resource API failure before another call changes it.
-[[noreturn]] void resource_error()
-{
-    throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
-                            "Set packaged executable icon");
-}
 } // namespace
 
 /// @brief Update the staged executable's icon group and its image resources together.
-void set_package_icon(const package_icon_files& files)
+bool set_package_icon(const package_icon_files& files)
 {
     auto bytes = read_icon(files.icon);
     constexpr std::size_t header_size = 6;
@@ -70,23 +65,23 @@ void set_package_icon(const package_icon_files& files)
     constexpr WORD language = MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL);
     if (bytes.size() < header_size || number<WORD>(bytes, 0) != 0 || number<WORD>(bytes, 2) != 1)
     {
-        throw std::invalid_argument("Select a Windows ICO file");
+        return false;
     }
 
     const auto count = number<WORD>(bytes, 4);
     const auto table_end = header_size + count * entry_size;
     if (!count || count > 64 || bytes.size() < table_end)
     {
-        throw std::invalid_argument("Invalid ICO image table");
+        return false;
     }
 
     const auto update = BeginUpdateResourceW(files.executable.c_str(), FALSE);
     if (!update)
     {
-        resource_error();
+        return false;
     }
 
-    try
+    const auto write_images = [&]()
     {
         std::vector<std::byte> group(header_size + count * group_entry_size);
         std::ranges::copy_n(bytes.begin(), header_size, group.begin());
@@ -98,7 +93,7 @@ void set_package_icon(const package_icon_files& files)
             if (!size || offset < table_end || offset > bytes.size() ||
                 size > bytes.size() - offset)
             {
-                throw std::invalid_argument("Invalid ICO image extent");
+                return false;
             }
 
             const auto id = static_cast<WORD>(200 + index);
@@ -109,25 +104,20 @@ void set_package_icon(const package_icon_files& files)
             if (!UpdateResourceW(update, MAKEINTRESOURCEW(3), MAKEINTRESOURCEW(id), language,
                                  bytes.data() + offset, size))
             {
-                resource_error();
+                return false;
             }
         }
 
         if (!UpdateResourceW(update, MAKEINTRESOURCEW(14), MAKEINTRESOURCEW(group_id), language,
                              group.data(), static_cast<DWORD>(group.size())))
         {
-            resource_error();
+            return false;
         }
-    }
-    catch (...)
-    {
-        EndUpdateResourceW(update, TRUE);
-        throw;
-    }
 
-    if (!EndUpdateResourceW(update, FALSE))
-    {
-        resource_error();
-    }
+        return true;
+    };
+    const bool written = write_images();
+    const auto committed = EndUpdateResourceW(update, written ? FALSE : TRUE);
+    return written && committed != FALSE;
 }
 } // namespace atlas::editor

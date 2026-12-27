@@ -15,12 +15,17 @@ namespace atlas::jobs::tests
 TEST(task_handle_tests, default_handles_reject_observation_and_waits)
 {
     task_handle invalid;
-    EXPECT_THROW(invalid.wait(), std::invalid_argument);
-    EXPECT_THROW((void)invalid.ready(), std::invalid_argument);
-    EXPECT_THROW((void)invalid.status(), std::invalid_argument);
-    EXPECT_THROW((void)invalid.name(), std::invalid_argument);
-    EXPECT_THROW((void)invalid.exception(), std::invalid_argument);
-    EXPECT_THROW((void)invalid.timing(), std::invalid_argument);
+    const auto blocked = invalid.wait_result();
+    ASSERT_NE(blocked.error_if(), nullptr);
+    EXPECT_EQ(blocked.error_if()->code, job_errc::invalid_handle);
+    EXPECT_FALSE(invalid.ready());
+    EXPECT_FALSE(invalid.status().has_value());
+    EXPECT_TRUE(invalid.name().empty());
+    EXPECT_TRUE(invalid.category().empty());
+    EXPECT_TRUE(invalid.failure_name().empty());
+    EXPECT_EQ(invalid.id(), 0U);
+    EXPECT_FALSE(invalid.timing().has_value());
+    EXPECT_FALSE(invalid.scratch_usage().has_value());
 }
 
 /// @brief Verify completed handles outlive the pool but dispatcher views do not keep it alive.
@@ -38,13 +43,16 @@ TEST(task_handle_tests,
                              });
         return jobs;
     }();
-    EXPECT_NO_THROW(completed.wait());
+    EXPECT_TRUE(completed.wait_result().has_value());
     EXPECT_EQ(completed.status(), job_status::succeeded);
-    EXPECT_THROW(expired.run("late",
-                             [](job_context&)
-                             {
-                             }),
-                 std::logic_error);
+    const auto refusal = expired
+                             .try_run("late",
+                                      [](job_context&)
+                                      {
+                                      })
+                             .admission();
+    ASSERT_NE(refusal.error_if(), nullptr);
+    EXPECT_EQ(refusal.error_if()->code, job_errc::stopped);
 }
 
 /// @brief Verify shutdown drains child creation from already accepted roots.
@@ -88,14 +96,7 @@ TEST_F(job_system_fixture, shutdown_drains_child_creation_from_already_accepted_
         /// @brief Release release gate resources and complete its scoped cleanup.
         ~release_gate()
         {
-            try
-            {
-                gate.open();
-            }
-            catch (...)
-            {
-                std::terminate();
-            }
+            gate.open();
         }
     } release{gate};
 
@@ -103,17 +104,12 @@ TEST_F(job_system_fixture, shutdown_drains_child_creation_from_already_accepted_
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
     while (!rejected && std::chrono::steady_clock::now() < deadline)
     {
-        try
-        {
-            jobs.run("probe",
-                     [](job_context&)
-                     {
-                     });
-        }
-        catch (const std::logic_error&)
-        {
-            rejected = true;
-        }
+        const auto probe = jobs.try_run("probe",
+                                        [](job_context&)
+                                        {
+                                        })
+                               .admission();
+        rejected = probe.error_if() && probe.error_if()->code == job_errc::stopped;
 
         std::this_thread::yield();
     }
@@ -121,13 +117,15 @@ TEST_F(job_system_fixture, shutdown_drains_child_creation_from_already_accepted_
     EXPECT_TRUE(rejected);
     gate.open();
     stopping.join();
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     EXPECT_EQ(executed->load(), 1);
-    EXPECT_THROW(jobs.run("after stop",
-                          [](job_context&)
-                          {
-                          }),
-                 std::logic_error);
+    const auto refusal = jobs.try_run("after stop",
+                                      [](job_context&)
+                                      {
+                                      })
+                             .admission();
+    ASSERT_NE(refusal.error_if(), nullptr);
+    EXPECT_EQ(refusal.error_if()->code, job_errc::stopped);
     const auto statistics = system.statistics();
     EXPECT_EQ(statistics.submitted, statistics.completed);
     EXPECT_EQ(statistics.waiting, 0U);
@@ -158,11 +156,19 @@ TEST_F(job_system_fixture,
                                        });
     EXPECT_EQ(ready.wait_for(std::chrono::seconds{3}), std::future_status::ready);
     EXPECT_FALSE(job.ready());
-    EXPECT_FALSE(job.exception());
-    EXPECT_THROW((void)job.timing(), std::logic_error);
+    EXPECT_TRUE(job.failure_name().empty());
+    EXPECT_FALSE(job.timing().has_value());
+    EXPECT_FALSE(job.scratch_usage().has_value());
     gate.open();
-    job.wait();
-    const auto timing = job.timing();
+    EXPECT_TRUE(job.wait_result().has_value());
+    const auto observed = job.timing();
+    if (!observed)
+    {
+        ADD_FAILURE() << "Completed task has no timing";
+        return;
+    }
+
+    const auto timing = *observed;
     EXPECT_GE(timing.dependency_wait.count(), 0);
     EXPECT_GE(timing.queue_wait.count(), 0);
     EXPECT_GE(timing.execution.count(), 0);
@@ -185,12 +191,13 @@ TEST_F(job_system_fixture, dispatcher_copies_share_one_pool_across_concurrent_pr
                 {
                     for (int index = 0; index < 64; ++index)
                     {
-                        jobs.run("shared pool", executed,
-                                 [](job_context&, auto& result)
-                                 {
-                                     ++*result;
-                                 })
-                            .wait();
+                        EXPECT_TRUE(jobs.run("shared pool", executed,
+                                             [](job_context&, auto& result)
+                                             {
+                                                 ++*result;
+                                             })
+                                        .wait_result()
+                                        .has_value());
                     }
                 });
         }

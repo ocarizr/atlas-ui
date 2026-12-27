@@ -1,7 +1,7 @@
 /** @file @brief Runtime semantic capture and read-only navigation diagnostics. */
 #include "accessibility_workspace.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <charconv>
 
 namespace atlas::editor
@@ -103,20 +103,73 @@ void accessibility_workspace::record_focus(ui::element_handle focused)
 }
 
 /// @brief Route queued packets and record focus after each one.
-void accessibility_workspace::replay(ui::input_session& input)
+bool accessibility_workspace::replay(ui::input_session& input)
 {
     record_focus(input.focused());
     for (const auto& packet : packets_)
     {
-        input.process_more({&packet, 1});
+        if (!input.process_more({&packet, 1}))
+        {
+            return false;
+        }
+
         record_focus(input.focused());
     }
 
     packets_.clear();
+    return true;
+}
+
+/// @brief Probe keyboard reachability or replay the user's private walkthrough.
+bool accessibility_workspace::inspect_navigation(ui::input_session& input,
+                                                 document_session& document)
+{
+    if (walking_)
+    {
+        return replay(input);
+    }
+
+    constexpr ui::input_event release_shift{.kind = ui::input_kind::key_up,
+                                            .key = static_cast<unsigned>(input::key::shift)};
+    if (!input.process_more({&release_shift, 1}) || !input.focus({}))
+    {
+        return false;
+    }
+
+    const auto& source = document.document();
+    has_tab_entry_ = source.focus_input && source.focus_input->keyboard &&
+                     input.navigate(ui::focus_direction::next);
+    if (!input.focus({}))
+    {
+        return false;
+    }
+
+    unreachable_.clear();
+    for (const auto& element : source.elements)
+    {
+        if (!element.focus || !input.can_focus(document.preview_element(element.id).generation
+                                                   ? widget_->find(element.id)
+                                                   : ui::element_handle{}))
+        {
+            continue;
+        }
+
+        if (std::ranges::any_of(element.focus->destinations,
+                                [&](const auto& destination)
+                                {
+                                    return !destination.empty() &&
+                                           !input.can_focus(widget_->find(destination));
+                                }))
+        {
+            unreachable_.push_back(element.id);
+        }
+    }
+
+    return true;
 }
 
 /// @brief Capture runtime semantics and measure supported navigation in a private widget.
-void accessibility_workspace::capture(
+bool accessibility_workspace::capture(
     document_session& document, ui::layout_engine& layout, ui::layout_rect viewport,
     const std::function<std::optional<localization::resolved_text>(std::string_view)>& resolve)
 {
@@ -126,50 +179,23 @@ void accessibility_workspace::capture(
         widget_ = document.make_preview(document.document(), {}, {}, {}, true);
     }
 
+    if (!widget_)
+    {
+        return false;
+    }
+
     auto& tree = widget_->tree();
     auto geometry = layout.update(tree, viewport);
-    if (widget_->measure_generated(geometry))
+    if (geometry.status() && widget_->measure_generated(geometry))
     {
         geometry = layout.update(tree, viewport);
     }
 
     auto& input = widget_->input();
-    input.begin_frame(++frame_, tree.snapshot(), geometry);
-    input.process({});
-    if (walking_)
+    if (!geometry.status() || !input.begin_frame(++frame_, tree.snapshot(), geometry) ||
+        !input.process({}) || !inspect_navigation(input, document))
     {
-        replay(input);
-    }
-    else
-    {
-        const auto& source = document.document();
-        constexpr ui::input_event release_shift{.kind = ui::input_kind::key_up,
-                                                .key = static_cast<unsigned>(input::key::shift)};
-        input.process_more({&release_shift, 1});
-        input.focus({});
-        has_tab_entry_ = source.focus_input && source.focus_input->keyboard &&
-                         input.navigate(ui::focus_direction::next);
-        input.focus({});
-        unreachable_.clear();
-        for (const auto& element : source.elements)
-        {
-            if (!element.focus || !input.can_focus(document.preview_element(element.id).generation
-                                                       ? widget_->find(element.id)
-                                                       : ui::element_handle{}))
-            {
-                continue;
-            }
-
-            if (std::ranges::any_of(element.focus->destinations,
-                                    [&](const auto& destination)
-                                    {
-                                        return !destination.empty() &&
-                                               !input.can_focus(widget_->find(destination));
-                                    }))
-            {
-                unreachable_.push_back(element.id);
-            }
-        }
+        return false;
     }
 
     semantics_.clear();
@@ -211,17 +237,15 @@ void accessibility_workspace::capture(
         semantics_.push_back({std::move(node), std::move(owner), depth});
     }
 
-    input.tick();
-    input.late_tick();
-    input.end_frame();
-    tree.apply(tree.commands().seal());
+    return input.tick() && input.late_tick() && input.end_frame() &&
+           tree.apply(tree.commands().seal());
 }
 
 /// @brief Build actionable findings from the current private widget observation.
 void accessibility_workspace::check(const document_session& document,
                                     const diagnostics::services& diagnostics)
 {
-    const diagnostics::operation_scope operation{diagnostics,
+    diagnostics::operation_measurement operation{diagnostics,
                                                  {"editor.accessibility.checks", "editor"}};
     findings_.clear();
     selected_finding_.reset();

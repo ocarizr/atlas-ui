@@ -1,6 +1,6 @@
 /** @file @brief Authored UI owner access and explicit model/behavior frame coordination. */
 #include "instance_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui_content
 {
@@ -30,7 +30,7 @@ ui::element_handle instance::find(std::string_view id) const
     const auto found = impl_->elements.find(id);
     if (found == impl_->elements.end() || !impl_->tree.contains(found->second))
     {
-        throw std::out_of_range("Unknown or removed UI element: " + std::string{id});
+        return {};
     }
 
     return found->second;
@@ -74,16 +74,11 @@ bool instance::materials_current(const streaming::catalog_streamer& storage) con
                                });
 }
 
-/// @brief Resolve a named model without exposing its runtime schema slots in authoring data.
-mvvm::view_model& instance::model(std::string_view context)
+/// @brief Probe authored model names without assuming they are registered.
+mvvm::view_model* instance::try_model(std::string_view context) noexcept
 {
     const auto found = impl_->models.find(context);
-    if (found == impl_->models.end())
-    {
-        throw std::out_of_range("Unknown UI model: " + std::string{context});
-    }
-
-    return *found->second;
+    return found == impl_->models.end() ? nullptr : found->second.get();
 }
 
 /// @brief The host supplies viewport and layout execution to this private tree.
@@ -105,49 +100,74 @@ scripting::domain& instance::scripts()
 }
 
 /// @brief Models and the director enter the same frame before any scripted UI event.
-void instance::begin_models(std::uint64_t frame)
+bool instance::begin_models(std::uint64_t frame)
 {
     if (frame <= 1)
     {
-        throw std::invalid_argument("UI authored runtime frames start at 2");
+        return false;
     }
 
     for (const auto& context : impl_->model_order)
     {
-        impl_->models.at(context)->begin_frame(frame);
+        if (!impl_->models.at(context)->try_begin_frame(frame).has_value())
+        {
+            return false;
+        }
     }
 
     if (impl_->generated)
     {
-        impl_->generated->begin(frame);
+        if (!impl_->generated->begin(frame))
+        {
+            return false;
+        }
     }
 
-    impl_->domain->begin_frame(frame);
+    return impl_->domain->try_begin_frame(frame).has_value();
 }
 
 /// @brief The coordinator controls when observer changes and property demands are published.
-void instance::synchronize()
+bool instance::synchronize()
 {
-    const diagnostics::operation_scope scope{impl_->diagnostics, {"ui.content.sync", "ui.content"}};
+    diagnostics::operation_measurement scope{impl_->diagnostics, {"ui.content.sync", "ui.content"}};
     impl_->synchronize_palette();
     for (const auto& context : impl_->model_order)
     {
-        impl_->models.at(context)->flush();
+        if (!impl_->models.at(context)->try_flush().has_value())
+        {
+            scope.fail();
+            return false;
+        }
     }
 
     if (impl_->generated)
     {
-        impl_->generated->flush();
+        if (!impl_->generated->flush())
+        {
+            scope.fail();
+            return false;
+        }
     }
 
-    impl_->domain->synchronize();
+    if (!impl_->domain->try_synchronize().has_value())
+    {
+        scope.fail();
+        return false;
+    }
+
     for (const auto& context : impl_->model_order)
     {
         if (const auto binding = impl_->bindings.find(context); binding != impl_->bindings.end())
         {
-            binding->second->publish();
+            if (binding->second->try_publish() != ui::command_capacity::available)
+            {
+                scope.fail();
+                return false;
+            }
         }
     }
+
+    return true;
 }
 
 /// @brief Apply a host palette selection outside model/input dispatch without touching layout.
@@ -157,14 +177,20 @@ void instance::refresh_palette()
 }
 
 /// @brief Only an explicit reverse demand can update a two-way binding.
-void instance::write_back(std::string_view id, ui::property property, ui::property_value value)
+bool instance::write_back(std::string_view id, ui::property property, ui::property_value value)
 {
-    const auto found = impl_->properties.find({find(id).index, property});
-    if (found == impl_->properties.end())
+    const auto target = find(id);
+    if (!impl_->tree.contains(target))
     {
-        throw std::invalid_argument("No authored UI binding for requested property");
+        return false;
     }
 
-    found->second.session->write_back(found->second.token, std::move(value));
+    const auto found = impl_->properties.find({target.index, property});
+    if (found == impl_->properties.end())
+    {
+        return false;
+    }
+
+    return found->second.session->write_back(found->second.token, std::move(value));
 }
 } // namespace atlas::ui_content

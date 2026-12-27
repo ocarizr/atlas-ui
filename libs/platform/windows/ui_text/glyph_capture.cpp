@@ -2,7 +2,6 @@
 #include "glyph_capture.hpp"
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
 
 namespace atlas::ui_text::detail
 {
@@ -39,16 +38,12 @@ HRESULT __stdcall glyph_capture::DrawGlyphRun(void*, FLOAT x, FLOAT y, DWRITE_ME
                                               const DWRITE_GLYPH_RUN_DESCRIPTION*,
                                               IUnknown*) noexcept
 {
-    try
+    if (!failure_)
     {
-        capture({x, y}, mode, *run);
-        return S_OK;
+        failure_ = capture({x, y}, mode, *run);
     }
-    catch (...)
-    {
-        failure_ = std::current_exception();
-        return E_FAIL;
-    }
+
+    return failure_ ? E_FAIL : S_OK;
 }
 
 /// @brief Text requests have no underline spans.
@@ -73,29 +68,20 @@ HRESULT __stdcall glyph_capture::DrawInlineObject(void* context, FLOAT x, FLOAT 
     return object ? object->Draw(context, this, x, y, sideways, right_to_left, effect) : E_POINTER;
 }
 
-/// @brief Restore original context for allocation and native coverage errors.
-void glyph_capture::rethrow_failure() const
-{
-    if (failure_)
-    {
-        std::rethrow_exception(failure_);
-    }
-}
-
 /// @brief Cache each glyph at the native face and scaled em size chosen by the shaper.
-void glyph_capture::capture(D2D1_POINT_2F origin, DWRITE_MEASURING_MODE mode,
-                            const DWRITE_GLYPH_RUN& run)
+std::optional<text_error> glyph_capture::capture(D2D1_POINT_2F origin, DWRITE_MEASURING_MODE mode,
+                                                 const DWRITE_GLYPH_RUN& run) noexcept
 {
     constexpr std::size_t max_glyphs = 16384;
     if (run.glyphCount > max_glyphs - visited_ || run.isSideways)
     {
-        throw std::overflow_error("Unsupported orientation or shaped UI glyph limit exceeded");
+        return text_error{text_errc::glyph_limit, "validate glyph run"};
     }
 
     visited_ += run.glyphCount;
     if (run.glyphCount == 0)
     {
-        return;
+        return std::nullopt;
     }
 
     const auto found = std::ranges::find_if(faces_,
@@ -111,8 +97,13 @@ void glyph_capture::capture(D2D1_POINT_2F origin, DWRITE_MEASURING_MODE mode,
     }
 
     std::vector<D2D1_POINT_2F> positions(run.glyphCount);
-    check(factory_.ComputeGlyphOrigins(&run, mode, origin, nullptr, positions.data()),
-          "resolve glyph origins");
+    if (const auto error =
+            check(factory_.ComputeGlyphOrigins(&run, mode, origin, nullptr, positions.data()),
+                  "resolve glyph origins"))
+    {
+        return error;
+    }
+
     constexpr float zero = 0;
     for (std::size_t i = 0; i < positions.size(); ++i)
     {
@@ -123,7 +114,14 @@ void glyph_capture::capture(D2D1_POINT_2F origin, DWRITE_MEASURING_MODE mode,
         {
             const DWRITE_GLYPH_RUN single{run.fontFace, run.fontEmSize, 1,     &id,
                                           &zero,        nullptr,        FALSE, 0};
-            entry->second = rasterize(factory_, single, density_, result_.bitmaps, coverage_bytes_);
+            const auto drawn =
+                rasterize(factory_, single, density_, result_.bitmaps, coverage_bytes_);
+            if (const auto* error = drawn.error_if())
+            {
+                return *error;
+            }
+
+            entry->second = *drawn.value_if();
         }
 
         const auto& ink = entry->second.ink;
@@ -137,5 +135,7 @@ void glyph_capture::capture(D2D1_POINT_2F origin, DWRITE_MEASURING_MODE mode,
                                       entry->second.bitmap});
         }
     }
+
+    return std::nullopt;
 }
 } // namespace atlas::ui_text::detail

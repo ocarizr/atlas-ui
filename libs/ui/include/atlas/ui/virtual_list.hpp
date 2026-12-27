@@ -49,12 +49,13 @@ class row_builder; ///< Private bounded staging helper.
 class row_context
 {
   public:
+    void reject() noexcept; ///< Explicit factory refusal discards every private row lease.
     element_tree& tree() const noexcept;      ///< Private draft, never the live UI session.
     element_handle root() const noexcept;     ///< Already sized and positioned by the list.
     const realized_row& row() const noexcept; ///< Logical metadata plus future publication ticket.
-    void bind(element_handle target, std::shared_ptr<input_handler> handler,
-              interaction_options options = {}); ///< Only this row or its descendants.
-    void
+    frame_status bind(element_handle target, std::shared_ptr<input_handler> handler,
+                      interaction_options options = {}); ///< Only this row or its descendants.
+    frame_status
     retain(std::shared_ptr<void> resource); ///< RAII subscriptions/assets, released after cleanup.
   private:
     friend class detail::row_builder; ///< Only the bounded staging owner constructs this facade.
@@ -87,16 +88,23 @@ class virtual_list
     virtual_list(const virtual_list&) = delete;            ///< Exactly one realization owner.
     virtual_list& operator=(const virtual_list&) = delete; ///< No shared mutable controller.
     /// @brief Between frames, stage source/range/rows, join metadata work, then publish atomically.
-    void update(std::shared_ptr<const item_source> source, float viewport_height,
-                const jobs::job_options& options = {});
-    void request_focus(item_key key); ///< Queue logical reveal, including an unrealized item.
-    void restore_focus(); ///< After input.begin_frame, before process; focus the realized target.
+    [[nodiscard]] frame_status
+    initialization() const noexcept; ///< Checked list construction result.
+    /// @brief Build and atomically publish the next realized window on success.
+    frame_status update(std::shared_ptr<const item_source> source, float viewport_height,
+                        const jobs::job_options& options = {});
+    frame_status
+    request_focus(item_key key); ///< Queue logical reveal, including an unrealized item.
+    frame_status
+    restore_focus(); ///< After input.begin_frame, before process; focus the realized target.
     item_key focused_item() const; ///< Logical focus survives manual scroll and physical recycling.
-    void configure_navigation(scroll_navigation_actions actions); ///< Optional semantic action IDs.
+    frame_status
+    configure_navigation(scroll_navigation_actions actions); ///< Optional semantic action IDs.
     bool accepts(row_ticket ticket) const;      ///< Owner-only stale completion validation.
     std::span<const realized_row> rows() const; ///< Logical-order realized records, borrowed view.
     virtual_list_statistics statistics() const; ///< Successful publication observations.
-    void detach(); ///< Between frames, remove owned content and retire all owned input bindings.
+    frame_status
+    detach(); ///< Between frames, remove owned content and retire all owned input bindings.
   private:
     class impl; ///< Private bounded ownership, logical focus and staged publication.
     std::unique_ptr<impl> impl_; ///< Borrowed tree/input must outlive this facade.

@@ -82,19 +82,26 @@ TEST_F(document_test, TimelineScrubPreservesSourceAndUndoRestoresTheClip)
         });
     session.mark_saved();
     const auto xml = ui_content::write_xml(session.document());
-    session.seek_animation_preview("fade", 250ms);
+    EXPECT_FALSE(session.seek_animation_preview("missing", 250ms));
+    ASSERT_TRUE(session.seek_animation_preview("fade", 250ms));
     EXPECT_FLOAT_EQ(session.preview().requested(session.preview_element("element_0")).opacity,
                     0.25f);
     EXPECT_FALSE(session.dirty());
     EXPECT_EQ(ui_content::write_xml(session.document()), xml);
 
-    session.clear_animation_preview();
+    EXPECT_TRUE(session.clear_animation_preview());
     EXPECT_FLOAT_EQ(session.preview().requested(session.preview_element("element_0")).opacity, 1.f);
     EXPECT_TRUE(session.undo());
     EXPECT_TRUE(session.document().animations.empty());
     EXPECT_TRUE(session.redo());
     EXPECT_EQ(ui_content::write_xml(session.document()), xml);
-    session.replace(ui_content::parse_xml({xml}), true);
+    auto parsed_session = ui_content::parse_xml({xml});
+    if (!parsed_session)
+    {
+        FAIL() << "Expected parsed session";
+    }
+
+    ASSERT_TRUE(session.replace(*parsed_session, true));
     session.seek_animation_preview("fade", 500ms);
     EXPECT_FLOAT_EQ(session.preview().requested(session.preview_element("element_0")).opacity,
                     0.5f);
@@ -129,7 +136,7 @@ TEST_F(document_test, PreviewIsIndependentAndFailedReplacePreservesState)
     EXPECT_EQ(ui_content::write_xml(session.document()), before);
     auto invalid = session.document();
     invalid.elements.back().parent = "missing";
-    EXPECT_THROW(session.replace(std::move(invalid), true), std::invalid_argument);
+    EXPECT_FALSE(session.replace(std::move(invalid), true));
     EXPECT_EQ(ui_content::write_xml(session.document()), before);
     ASSERT_TRUE(session.undo());
     ASSERT_TRUE(session.redo());
@@ -142,8 +149,10 @@ TEST_F(document_test, PropertyBindingsKeepLiteralAndHaveIndependentUndo)
     const assets::asset_ref model{
         assets::parse_id("018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001"),
         assets::asset_type::view_model};
-    const auto xml =
-        mvvm_content::write_xml({"hud", {{"shown", false}, {"label", std::string{"HUD"}}}});
+    const auto result =
+        mvvm_content::try_write_xml({"hud", {{"shown", false}, {"label", std::string{"HUD"}}}});
+    ASSERT_NE(result.value_if(), nullptr);
+    const auto& xml = *result.value_if();
     const auto bytes = std::make_shared<const streaming::asset_bytes>(xml.begin(), xml.end());
     streaming::storage_mount backing;
     backing.sources.emplace("hud.xml", streaming::memory_asset{bytes});
@@ -180,12 +189,17 @@ TEST_F(document_test, PropertyBindingsKeepLiteralAndHaveIndependentUndo)
     bound.mark_saved();
     const auto saved = bound.revision_id();
     const auto authoring = ui_content::write_xml(bound.document());
-    EXPECT_EQ(ui_content::parse_xml({authoring}).elements.back().properties.back().binding.target,
-              ui::property::text);
+    const auto round_trip = ui_content::parse_xml({authoring});
+    if (!round_trip)
+    {
+        FAIL() << "Expected round trip";
+    }
+
+    EXPECT_EQ(round_trip->elements.back().properties.back().binding.target, ui::property::text);
     EXPECT_EQ(bound.preview().text(bound.preview_element("element_0")), "HUD");
     bound.set_preview_value("hud", "label", std::string{"Preview only"});
     EXPECT_EQ(bound.preview().text(bound.preview_element("element_0")), "Preview only");
-    EXPECT_THROW(bound.set_preview_value("hud", "label", true), std::invalid_argument);
+    EXPECT_FALSE(bound.set_preview_value("hud", "label", true));
     EXPECT_EQ(bound.preview().text(bound.preview_element("element_0")), "Preview only");
     EXPECT_EQ(bound.revision_id(), saved);
     EXPECT_EQ(ui_content::write_xml(bound.document()), authoring);
@@ -199,15 +213,22 @@ TEST_F(document_test, PropertyBindingsKeepLiteralAndHaveIndependentUndo)
 /// @brief Schema history survives failed validation and tracks the exact saved revision.
 TEST(view_model_document, ValidatesBeforeEditAndTracksIndependentSaveHistory)
 {
-    view_model_document model{{"hud", {{"shown", false}}}, true};
+    EXPECT_FALSE(view_model_document::open({"hud", {{"shown", false}, {"shown", true}}}));
+    auto opened = view_model_document::open({"hud", {{"shown", false}}}, true);
+    if (!opened)
+    {
+        FAIL() << "Expected opened";
+    }
+
+    auto& model = *opened;
     auto fields = model.definition();
     fields.fields.push_back({"shown", true});
-    EXPECT_THROW(model.replace(std::move(fields)), std::invalid_argument);
+    EXPECT_FALSE(model.replace(std::move(fields)));
     EXPECT_FALSE(model.dirty());
     EXPECT_FALSE(model.undo());
     fields = model.definition();
     fields.fields.front().initial = true;
-    model.replace(std::move(fields));
+    EXPECT_TRUE(model.replace(std::move(fields)));
     EXPECT_TRUE(model.dirty());
     model.mark_saved();
     EXPECT_TRUE(model.undo());

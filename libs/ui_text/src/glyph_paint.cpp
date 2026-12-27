@@ -23,9 +23,9 @@ std::array<ui::paint_vertex, 6> vertices(ui::layout_rect bounds, ui::layout_rect
 } // namespace
 
 /// @brief The caller controls painter order and the reserved key range for this atlas.
-std::vector<ui::paint_quad> glyph_quads(const glyph_atlas& atlas, const paint_label& label)
+painted_glyphs glyph_quads(const glyph_atlas& atlas, const paint_label& label) noexcept
 {
-    if (!label.first_texture_key ||
+    if (!label.first_texture_key || !ui::try_intersect_clip(label.clip, label.clip) ||
         (!atlas.pages().empty() &&
          atlas.pages().size() - 1 >
              std::numeric_limits<std::uint64_t>::max() - label.first_texture_key) ||
@@ -36,10 +36,16 @@ std::vector<ui::paint_quad> glyph_quads(const glyph_atlas& atlas, const paint_la
                                  return value >= 0 && value <= 1;
                              }))
     {
-        throw std::invalid_argument("Invalid UI text paint placement or texture key range");
+        return painted_glyphs::failure(text_error{text_errc::request, "validate label placement"});
     }
 
-    const auto glyphs = atlas.label(label.label);
+    const auto placements = atlas.label(label.label);
+    if (const auto* error = placements.error_if())
+    {
+        return painted_glyphs::failure(*error);
+    }
+
+    const auto glyphs = *placements.value_if();
     std::vector<ui::paint_quad> output;
     output.reserve(glyphs.size());
     for (const auto& glyph : glyphs)
@@ -47,8 +53,14 @@ std::vector<ui::paint_quad> glyph_quads(const glyph_atlas& atlas, const paint_la
         auto bounds = glyph.bounds;
         bounds.x += label.origin.x;
         bounds.y += label.origin.y;
-        const auto clip = ui::intersect_clip(bounds, label.clip);
-        if (clip.width > 0 && clip.height > 0)
+        const auto visible = ui::try_intersect_clip(bounds, label.clip);
+        if (!visible)
+        {
+            return painted_glyphs::failure(
+                text_error{text_errc::request, "translate glyph placement"});
+        }
+
+        if (visible->width > 0 && visible->height > 0)
         {
             output.push_back({{},
                               bounds,
@@ -58,6 +70,6 @@ std::vector<ui::paint_quad> glyph_quads(const glyph_atlas& atlas, const paint_la
         }
     }
 
-    return output;
+    return painted_glyphs::success(std::move(output));
 }
 } // namespace atlas::ui_text

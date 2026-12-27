@@ -14,10 +14,9 @@ namespace
 using namespace assets;
 
 /// @brief Traverse shared dependencies once, optionally retaining named products.
-std::set<asset_ref> closure(const catalog& snapshot, std::span<const asset_ref> roots,
-                            bool products)
+bundle_status closure(std::set<asset_ref>& seen, const catalog& snapshot,
+                      std::span<const asset_ref> roots, bool products)
 {
-    std::set<asset_ref> seen;
     std::vector<asset_ref> pending(roots.begin(), roots.end());
     while (!pending.empty())
     {
@@ -30,8 +29,12 @@ std::set<asset_ref> closure(const catalog& snapshot, std::span<const asset_ref> 
 
         const auto& records = snapshot.document().records;
         const auto found = std::ranges::lower_bound(records, ref, {}, &asset_record::reference);
-        require(found != records.end() && found->reference == ref,
-                "Missing or mistyped bundle root");
+        if (!(found != records.end() && found->reference == ref))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::selection, "Missing or mistyped bundle root"});
+        }
+
         const auto& record = *found;
         pending.insert(pending.end(), record.dependencies.begin(), record.dependencies.end());
         if (products)
@@ -43,118 +46,243 @@ std::set<asset_ref> closure(const catalog& snapshot, std::span<const asset_ref> 
         }
     }
 
-    return seen;
+    return bundle_status::success();
 }
 
 /// @brief Embedded revisions must be reachable by required edges without product shortcuts.
-void verify_dependencies(const catalog& snapshot, asset_ref root,
-                         std::span<const ui_content::prepared_dependency> dependencies)
+bundle_status verify_dependencies(const catalog& snapshot, asset_ref root,
+                                  std::span<const ui_content::prepared_dependency> dependencies)
 {
-    auto allowed = closure(snapshot, {&root, 1}, false);
-    for (const auto& dependency : dependencies)
+    std::set<asset_ref> allowed;
+    auto reachable = closure(allowed, snapshot, {&root, 1}, false);
+    if (!reachable.has_value())
     {
-        require(allowed.erase(dependency.source) == 1 &&
-                    snapshot.resolve(dependency.source).revision == dependency.revision,
-                "Stale or undeclared prepared dependency");
+        return reachable;
     }
 
-    require(!allowed.contains(root), "Missing prepared source");
+    for (const auto& dependency : dependencies)
+    {
+        if (!(allowed.erase(dependency.source) == 1 &&
+              snapshot.resolve(dependency.source).revision == dependency.revision))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::payload, "Stale or undeclared prepared dependency"});
+        }
+    }
+
+    if (!(!allowed.contains(root)))
+    {
+        return bundle_status::failure(
+            bundle_error{bundle_errc::payload, "Missing prepared source"});
+    }
+
+    return bundle_status::success();
+}
+
+/// @brief Check the prepared flow's dependency closure against every selected screen.
+bundle_status validate_flow(const catalog& snapshot, const entry& item, const plan& result)
+{
+    const auto ref = item.input.source;
+    const auto bytes = item.input.bytes;
+    auto flow = ui_content::try_decode_prepared_flow(bytes);
+    if (!flow || flow->source.source != ref)
+    {
+        return bundle_status::failure(bundle_error{bundle_errc::payload, "Wrong prepared flow"});
+    }
+
+    const auto dependencies = ui_content::flow_dependencies(*flow);
+    if (!dependencies)
+    {
+        return bundle_status::failure(
+            bundle_error{bundle_errc::payload, "Invalid prepared flow dependencies"});
+    }
+
+    auto checked = verify_dependencies(snapshot, ref, *dependencies);
+    if (!checked.has_value())
+    {
+        return checked;
+    }
+
+    for (const auto& screen : flow->screens)
+    {
+        const auto found = result.assets.find(screen.source.id);
+        if (!(found != result.assets.end()))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::payload, "Missing prepared screen"});
+        }
+
+        const auto& selected = found->second.input;
+        auto decoded = ui_content::try_decode_prepared(selected.bytes);
+        if (!(selected.form == representation::prepared && decoded &&
+              decoded->dependencies == screen.dependencies))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::payload, "Prepared flow screen mismatch"});
+        }
+    }
+
+    return bundle_status::success();
 }
 
 /// @brief Decode with the existing type-specific codec before admitting prepared bytes.
-std::uint32_t schema_version(const catalog& snapshot, const payload& input, const plan& result)
+bundle_status validate_payload(const catalog& snapshot, entry& item, const plan& result)
 {
+    const auto& input = item.input;
     auto ref = input.source;
     auto bytes = input.bytes;
     if (input.form == representation::original)
     {
-        require(bytes.size() == snapshot.resolve(ref).byte_size, "Original asset extent mismatch");
-        return 1;
+        if (!(bytes.size() == item.record.byte_size))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::payload, "Original asset extent mismatch"});
+        }
+
+        return bundle_status::success();
     }
 
-    require(input.form == representation::prepared && bytes.size() >= 6,
-            "Invalid prepared envelope");
+    if (!(input.form == representation::prepared && bytes.size() >= 6))
+    {
+        return bundle_status::failure(
+            bundle_error{bundle_errc::payload, "Invalid prepared envelope"});
+    }
+
     if (is_ui(ref.type))
     {
-        auto view = ui_content::decode_prepared(bytes);
-        require(view.source == ref, "Wrong prepared view");
-        verify_dependencies(snapshot, ref, view.dependencies);
+        auto decoded = ui_content::try_decode_prepared(bytes);
+        if (!(decoded.has_value()))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::payload, "Invalid prepared view"});
+        }
+
+        const auto& view = *decoded;
+        if (!(view.source == ref))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::payload, "Wrong prepared view"});
+        }
+
+        auto checked = verify_dependencies(snapshot, ref, view.dependencies);
+        if (!checked.has_value())
+        {
+            return checked;
+        }
     }
     else if (ref.type == asset_type::flow)
     {
-        auto flow = ui_content::decode_prepared_flow(bytes);
-        require(flow.source.source == ref, "Wrong prepared flow");
-        verify_dependencies(snapshot, ref, ui_content::flow_dependencies(flow));
-        for (const auto& screen : flow.screens)
+        auto checked = validate_flow(snapshot, item, result);
+        if (!checked.has_value())
         {
-            const auto& selected = result.assets.at(screen.source.id).input;
-            require(selected.form == representation::prepared &&
-                        ui_content::decode_prepared(selected.bytes).dependencies ==
-                            screen.dependencies,
-                    "Prepared flow screen mismatch");
+            return checked;
         }
     }
     else if (ref.type == asset_type::view_model)
     {
-        (void)mvvm_content::decode_prepared(bytes);
+        if (!(mvvm_content::try_decode_prepared(bytes).has_value()))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::payload, "Invalid prepared view model"});
+        }
     }
     else if (ref.type == asset_type::palette)
     {
-        (void)ui_content::decode_palette(bytes);
+        if (!ui_content::try_decode_palette(bytes))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::payload, "Invalid prepared palette"});
+        }
     }
     else
     {
-        throw std::invalid_argument("Unsupported prepared asset type");
+        return bundle_status::failure(
+            bundle_error{bundle_errc::payload, "Unsupported prepared asset type"});
     }
 
-    return std::to_integer<std::uint32_t>(bytes[4]) |
-           (std::to_integer<std::uint32_t>(bytes[5]) << 8);
+    item.schema =
+        std::to_integer<std::uint32_t>(bytes[4]) | (std::to_integer<std::uint32_t>(bytes[5]) << 8);
+    return bundle_status::success();
 }
 
 /// @brief Use a frame only if its stored representation saves at least 5% and 16 bytes.
-buffer compress_chunk(compression codec, asset_type type, std::span<const std::byte> source,
-                      buffer& scratch)
+bundle_result<buffer> compress_chunk(compression codec, asset_type type,
+                                     std::span<const std::byte> source, buffer& scratch)
 {
     const auto plain = encoded_size(source.size());
     if (codec == compression::none || type == asset_type::video || type == asset_type::audio ||
         plain <= 16)
     {
-        return {};
+        return bundle_result<buffer>::success();
     }
 
     scratch.resize(ZSTD_compressBound(source.size()));
     const auto size =
         ZSTD_compress(scratch.data(), scratch.size(), source.data(), source.size(), 3);
-    require(!ZSTD_isError(size), "Zstandard bundle compression failed");
+    if (!(!ZSTD_isError(size)))
+    {
+        return bundle_result<buffer>::failure(
+            bundle_error{bundle_errc::placement, "Zstandard bundle compression failed"});
+    }
+
     const auto saved = std::max<std::size_t>(16, (plain + 19) / 20);
     if (encoded_size(size) > plain - saved)
     {
-        return {};
+        return bundle_result<buffer>::success();
     }
 
     const auto frame = std::span(scratch).first(size);
-    return {frame.begin(), frame.end()};
+    return bundle_result<buffer>::success(buffer{frame.begin(), frame.end()});
+}
+
+/// @brief Reject invalid storage and protection settings before reserving any members.
+bundle_status validate_profile(const options& profile, const encryption& protection)
+{
+    if (!(profile.chunk_bytes > 0 && profile.chunk_bytes <= 1048576 &&
+          profile.member_bytes >= header_size))
+    {
+        return bundle_status::failure(
+            bundle_error{bundle_errc::placement, "Invalid bundle profile"});
+    }
+
+    if (!(profile.codec == compression::none || profile.codec == compression::zstd))
+    {
+        return bundle_status::failure(
+            bundle_error{bundle_errc::placement, "Unsupported bundle compression codec"});
+    }
+
+    const auto encrypted = protection.algorithm != asset_crypto::suite::none;
+    if (!(encrypted ? asset_crypto::supported(protection.algorithm) && protection.default_key &&
+                          bool(protection.keys)
+                    : !protection.default_key && protection.type_keys.empty()))
+    {
+        return bundle_status::failure(
+            bundle_error{bundle_errc::placement, "Invalid bundle encryption profile"});
+    }
+
+    for (const auto& assignment : protection.type_keys)
+    {
+        if (!(assignment.second != 0))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::placement, "Invalid bundle encryption key assignment"});
+        }
+    }
+
+    return bundle_status::success();
 }
 
 /// @brief Visit contexts lexically and break ties by persistent identity.
-void place(plan& result, const options& profile)
+bundle_status place(plan& result, const options& profile)
 {
-    require(profile.chunk_bytes > 0 && profile.chunk_bytes <= 1048576 &&
-                profile.member_bytes >= header_size,
-            "Invalid bundle profile");
-    require(profile.codec == compression::none || profile.codec == compression::zstd,
-            "Unsupported bundle compression codec");
     const auto& protection = result.protection;
-    const auto encrypted = protection.algorithm != asset_crypto::suite::none;
-    require(encrypted ? asset_crypto::supported(protection.algorithm) && protection.default_key &&
-                            bool(protection.keys)
-                      : !protection.default_key && protection.type_keys.empty(),
-            "Invalid bundle encryption profile");
-    for (const auto& assignment : protection.type_keys)
+    auto checked = validate_profile(profile, protection);
+    if (!checked.has_value())
     {
-        require(assignment.second != 0, "Invalid bundle encryption key assignment");
+        return checked;
     }
 
+    const auto encrypted = protection.algorithm != asset_crypto::suite::none;
     std::multimap<std::string_view, entry*> order;
     for (auto& [id, item] : result.assets)
     {
@@ -173,26 +301,52 @@ void place(plan& result, const options& profile)
             key == protection.type_keys.end() ? protection.default_key : key->second;
         while (!rest.empty())
         {
-            require(++count <= 65536, "Bundle chunk limit exceeded");
+            if (!(++count <= 65536))
+            {
+                return bundle_status::failure(
+                    bundle_error{bundle_errc::placement, "Bundle chunk limit exceeded"});
+            }
+
             auto part = rest.first(
                 std::min<std::size_t>(rest.size(), static_cast<std::size_t>(profile.chunk_bytes)));
-            auto frame = compress_chunk(profile.codec, item->input.source.type, part, scratch);
+            auto compressed = compress_chunk(profile.codec, item->input.source.type, part, scratch);
+            if (const auto* error = compressed.error_if())
+            {
+                return bundle_status::failure(*error);
+            }
+
+            auto& frame = *compressed.value_if();
             const auto stored = encoded_size((frame.empty() ? part.size() : frame.size()) +
                                              (encrypted ? asset_crypto::tag_bytes : 0));
-            require(stored <= profile.member_bytes - header_size, "Chunk exceeds member ceiling");
+            if (!(stored <= profile.member_bytes - header_size))
+            {
+                return bundle_status::failure(
+                    bundle_error{bundle_errc::placement, "Chunk exceeds member ceiling"});
+            }
+
             auto start =
                 result.lengths.empty() ? 0U : (result.lengths.back() + 15U) & ~std::size_t{15};
             if (result.lengths.empty() || previous != context ||
                 start > profile.member_bytes - stored)
             {
-                require(result.lengths.size() < 4096, "Bundle member limit exceeded");
+                if (!(result.lengths.size() < 4096))
+                {
+                    return bundle_status::failure(
+                        bundle_error{bundle_errc::placement, "Bundle member limit exceeded"});
+                }
+
                 result.lengths.push_back(header_size);
                 total += header_size;
                 start = header_size;
             }
 
             total += start + stored - result.lengths.back();
-            require(total <= 268435456, "Bundle output budget exceeded");
+            if (!(total <= 268435456))
+            {
+                return bundle_status::failure(
+                    bundle_error{bundle_errc::placement, "Bundle output budget exceeded"});
+            }
+
             result.compressed |= !frame.empty();
             item->chunks.push_back({item->input.bytes.size() - rest.size(), part,
                                     result.lengths.size() - 1, start, stored,
@@ -207,36 +361,75 @@ void place(plan& result, const options& profile)
     {
         result.lengths.push_back(header_size);
     }
+
+    return bundle_status::success();
 }
 } // namespace
 
 /// @brief Validate the closure and preflight physical allocation.
-plan::plan(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
-           std::span<const payload> inputs, const options& profile)
-    : protection{profile.protection}
+bundle_status plan::prepare(const assets::catalog& snapshot,
+                            std::span<const assets::asset_ref> roots,
+                            std::span<const payload> inputs, const options& profile)
 {
     const auto& records = snapshot.document().records;
-    require(!roots.empty() && roots.size() <= records.size() && inputs.size() <= records.size(),
-            "Invalid bundle selection");
-    require(std::set<assets::asset_ref>(roots.begin(), roots.end()).size() == roots.size(),
-            "Duplicate bundle root");
-    auto required = closure(snapshot, roots, true);
+    if (!(!roots.empty() && roots.size() <= records.size() && inputs.size() <= records.size()))
+    {
+        return bundle_status::failure(
+            bundle_error{bundle_errc::selection, "Invalid bundle selection"});
+    }
+
+    if (!(std::set<assets::asset_ref>(roots.begin(), roots.end()).size() == roots.size()))
+    {
+        return bundle_status::failure(
+            bundle_error{bundle_errc::selection, "Duplicate bundle root"});
+    }
+
+    std::set<assets::asset_ref> required;
+    auto selected = closure(required, snapshot, roots, true);
+    if (!selected.has_value())
+    {
+        return selected;
+    }
 
     for (const auto& input : inputs)
     {
-        require(input.context.size() <= 64 && required.erase(input.source) == 1,
-                "Duplicate or unexpected bundle input");
+        if (!(input.context.size() <= 64 && required.erase(input.source) == 1))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::selection, "Duplicate or unexpected bundle input"});
+        }
+
         const auto& record =
             *std::ranges::lower_bound(records, input.source, {}, &assets::asset_record::reference);
-        require(input.revision == record.revision, "Stale bundle input");
+        if (!(input.revision == record.revision))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::selection, "Stale bundle input"});
+        }
+
         assets.emplace(input.source.id, entry{record, input});
     }
 
-    require(required.empty(), "Missing bundle input");
-    place(*this, profile);
+    if (!(required.empty()))
+    {
+        return bundle_status::failure(bundle_error{bundle_errc::selection, "Missing bundle input"});
+    }
+
+    auto placed = place(*this, profile);
+    if (!placed.has_value())
+    {
+        return placed;
+    }
+
     for (auto& [id, item] : assets)
     {
-        item.schema = schema_version(snapshot, item.input, *this);
+        auto status = validate_payload(snapshot, item, *this);
+        if (!status.has_value())
+        {
+            return status;
+        }
     }
+
+    return bundle_status::success();
 }
 } // namespace atlas::asset_bundles::detail

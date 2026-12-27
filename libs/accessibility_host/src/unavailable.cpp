@@ -14,17 +14,17 @@ bool available() noexcept
 
 adapter::adapter(window::window&, std::shared_ptr<accessibility::channel>, diagnostics::services)
 {
-    throw std::runtime_error("native accessibility backend unavailable");
 } ///< Never pretend support.
 
 adapter::~adapter() = default; ///< Empty platform state.
 
-void adapter::notify()
+adapter_status adapter::notify()
 {
-} ///< An unavailable adapter cannot be constructed.
+    return status_;
+} ///< No native notifications.
 
-screen_transform adapter::coordinates() const
+coordinate_result adapter::coordinates() const
 {
-    return {};
+    return coordinate_result::failure(status_);
 } ///< No native coordinates.
 } // namespace atlas::accessibility_host

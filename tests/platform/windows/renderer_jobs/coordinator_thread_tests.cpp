@@ -1,5 +1,6 @@
 /** @file @brief Application-created graphics coordination reuses a pool created on another thread.
  */
+#include "../renderer/submission_checks.hpp"
 #include <atlas/jobs/job_system.hpp>
 #include <atlas/renderer/passes.hpp>
 #include <atlas/renderer_jobs/executor.hpp>
@@ -23,23 +24,38 @@ TEST(renderer_coordinator, application_owns_dedicated_thread_and_shared_pool)
             renderer::resource_store resources{graphics};
             renderer::pass_renderer rendering{resources};
             renderer::pass_description pass;
-            pass.color.target =
-                resources.create_texture({8, 8, renderer::texture_role::color_target});
+            const auto created_texture =
+                resources.try_create_texture({8, 8, renderer::texture_role::color_target});
+            ASSERT_TRUE(created_texture.has_value());
+            pass.color.target = *created_texture.value_if();
             const std::array<renderer::vertex, 3> vertices{{{{-1, -1, 0}, {1, 1, 1, 1}, {}},
                                                             {{-1, 3, 0}, {1, 1, 1, 1}, {}},
                                                             {{3, -1, 0}, {1, 1, 1, 1}, {}}}};
-            const auto geometry = resources.create_buffer({sizeof(vertices)});
-            resources.upload(geometry, std::as_bytes(std::span{vertices}));
+            const auto geometry_result = resources.try_create_buffer({sizeof(vertices)});
+            ASSERT_TRUE(geometry_result.has_value());
+            const auto geometry = *geometry_result.value_if();
+            ASSERT_TRUE(
+                resources.try_upload(geometry, std::as_bytes(std::span{vertices})).has_value());
             renderer::draw_packet draw;
-            draw.pipeline = rendering.create_pipeline({});
+            const auto compiled_pipeline = rendering.try_create_pipeline({});
+            ASSERT_NE(compiled_pipeline.value_if(), nullptr);
+            draw.pipeline = *compiled_pipeline.value_if();
             draw.vertices = geometry;
             draw.vertex_count = 3;
             pass.draws.assign(2, draw);
             const std::array passes{pass};
-            resources.wait(rendering.submit(renderer::frame_plan{passes}, adapter, {1, 2, true}));
-            EXPECT_EQ(rendering.last_recording().worker_batches, 2U);
-            EXPECT_EQ(resources.readback(pass.color.target).size(), std::size_t{8} * 8 * 4);
-            EXPECT_EQ(graphics.debug_error_count(), 0U);
+            ASSERT_TRUE(atlas::renderer::tests::completed(
+                resources,
+                rendering.try_submit(renderer::frame_plan{passes}, adapter, {1, 2, true})));
+            const auto recorded = rendering.try_last_recording();
+            ASSERT_TRUE(recorded.has_value());
+            EXPECT_EQ(recorded.value_if()->worker_batches, 2U);
+            const auto readback = resources.try_readback(pass.color.target);
+            ASSERT_TRUE(readback.has_value());
+            EXPECT_EQ(readback.value_if()->size(), std::size_t{8} * 8 * 4);
+            const auto errors = graphics.try_debug_error_count();
+            ASSERT_TRUE(errors.has_value());
+            EXPECT_EQ(*errors.value_if(), 0U);
         });
     result.get();
     EXPECT_EQ(pool.statistics().workers, 2U);

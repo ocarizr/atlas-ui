@@ -2,7 +2,6 @@
  */
 #include "session_state.hpp"
 #include <algorithm>
-#include <stdexcept>
 
 namespace atlas::scripting::detail
 {
@@ -24,11 +23,17 @@ int lua_vm::load_module()
     if (!bindings || !bindings->source || lua_gettop(state) != 1 ||
         lua_type(state, 1) != LUA_TSTRING)
     {
-        throw std::invalid_argument("require needs one catalog identity");
+        return reject("require needs one catalog identity");
     }
 
-    const auto identity = std::get<std::string>(read(1));
-    mvvm::validate_text(identity, 128);
+    std::size_t length = 0;
+    const auto* bytes = lua_tolstring(state, 1, &length);
+    const std::string_view identity{bytes, length};
+    if (!mvvm::validate_text(identity, 128))
+    {
+        return reject("invalid script text or arguments");
+    }
+
     lua_rawgeti(state, LUA_REGISTRYINDEX, modules_);
     lua_pushvalue(state, 1);
     lua_rawget(state, -2);
@@ -41,36 +46,46 @@ int lua_vm::load_module()
     if (imports_.size() >= 32 ||
         std::find(imports_.begin(), imports_.end(), identity) != imports_.end())
     {
-        throw std::invalid_argument("cyclic or excessive catalog module dependency");
+        return reject("cyclic or excessive catalog module dependency");
     }
 
-    imports_.push_back(identity);
+    imports_.emplace_back(identity);
 
-    /// @brief C++ Lua unwinding always releases the current dependency-stack entry.
-    struct import_guard
     {
-        std::vector<std::string>& stack; ///< Borrowed owner-only import stack.
-
-        ~import_guard()
+        /// @brief Protected nested loads release their dependency before returning to Lua.
+        struct import_guard
         {
-            stack.pop_back();
-        } ///< Unwind after both native and Lua failures.
-    } restore{imports_};
+            std::vector<std::string>& stack; ///< Borrowed owner-only import stack.
 
-    const auto source = bindings->source(identity);
-    const std::string source_name{source.name};
-    if (luaL_loadbufferx(state, source.text.data(), source.text.size(), source_name.c_str(), "t") !=
-        LUA_OK)
-    {
-        return lua_error(state);
+            ~import_guard()
+            {
+                stack.pop_back();
+            } ///< Unwind after both native and Lua failures.
+        } restore{imports_};
+
+        const auto source = bindings->source(identity);
+        if (source.text.empty())
+        {
+            return reject("unknown catalog module identity");
+        }
+
+        const std::string source_name{source.name};
+        if (luaL_loadbufferx(state, source.text.data(), source.text.size(), source_name.c_str(),
+                             "t") != LUA_OK)
+        {
+            return reject("catalog module compilation failed");
+        }
+
+        if (lua_pcall(state, 0, 1, 0) != LUA_OK)
+        {
+            return reject("catalog module execution failed");
+        }
+
+        if (lua_isnil(state, -1))
+        {
+            return reject("catalog module must return a value");
+        }
     }
-
-    lua_call(state, 0, 1);
-    if (lua_isnil(state, -1))
-    {
-        throw std::invalid_argument("catalog module must return a value");
-    }
-
     lua_pushvalue(state, 1);
     lua_pushvalue(state, -2);
     lua_rawset(state, -4);

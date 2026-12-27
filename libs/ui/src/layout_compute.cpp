@@ -1,7 +1,8 @@
 /** @file @brief Exact root reuse and two joined phases commit only a complete result/cache. */
 #include "layout_state.hpp"
+#include "preparation_limit.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui
 {
@@ -28,6 +29,21 @@ void flatten(const detail::layout_forest& forest, std::span<const detail::arrang
         }
     }
 }
+
+/// @brief Measure preparation separately and preserve its failure in the trace.
+detail::layout_forest prepare_forest(const element_snapshot& snapshot,
+                                     const std::shared_ptr<std::pmr::memory_resource>& memory,
+                                     const diagnostics::services& destinations)
+{
+    diagnostics::operation_measurement scope{destinations, {"ui.layout.prepare", "ui.cpu"}};
+    auto prepared = detail::prepare_layout(snapshot, memory);
+    if (!prepared.status)
+    {
+        scope.fail();
+    }
+
+    return prepared;
+}
 } // namespace
 
 /// @brief Failed preparation/measure/arrange/flattening preserves the previously committed cache.
@@ -35,20 +51,23 @@ std::shared_ptr<const detail::layout_snapshot_data>
 layout_engine::impl::compute(const element_snapshot& snapshot, const jobs::job_options& options)
 {
     stats = {};
-    (void)dispatcher.with_options(options);
     if (options.cancellation.stop_requested())
     {
-        throw jobs::job_cancelled{};
+        stats.status = {frame_errc::cancelled};
+        return {};
     }
 
-    if (snapshot.session() == 0 || snapshot.revision() == 0)
+    if (!dispatcher.try_with_options(options) || snapshot.session() == 0 ||
+        snapshot.revision() == 0)
     {
-        throw std::invalid_argument("UI layout requires a tree-owned snapshot");
+        stats.status = {frame_errc::invalid_request};
+        return {};
     }
 
     if (snapshot.elements().size() > limits.max_nodes)
     {
-        throw std::overflow_error("UI layout node budget exhausted");
+        stats.status = {frame_errc::capacity_exceeded};
+        return {};
     }
 
     if (last && last->session == snapshot.session() && last->revision == snapshot.revision() &&
@@ -58,11 +77,19 @@ layout_engine::impl::compute(const element_snapshot& snapshot, const jobs::job_o
         return last;
     }
 
-    auto forest = [&]
+    auto forest = prepare_forest(snapshot, memory, destinations);
+    if (!forest.status)
     {
-        const diagnostics::operation_scope scope{destinations, {"ui.layout.prepare", "ui.cpu"}};
-        return detail::prepare_layout(snapshot, memory);
-    }();
+        stats.status = forest.status;
+        return {};
+    }
+
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        stats.status = {frame_errc::storage_exhausted};
+        return {};
+    }
+
     std::pmr::vector<detail::arrange_output> next(forest.records.size(), {}, memory.get());
     std::pmr::vector<detail::measure_input> pending(0, memory.get());
     pending.reserve(forest.roots.size());
@@ -87,7 +114,24 @@ layout_engine::impl::compute(const element_snapshot& snapshot, const jobs::job_o
 
     const bool parallel =
         pending.size() > 1 && dirty_nodes >= limits.min_parallel_nodes && limits.max_chunks > 1;
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        stats.status = {frame_errc::storage_exhausted};
+        return {};
+    }
+
     const auto arranged = evaluate(pending, snapshot.viewport(), options, parallel);
+
+    if (!stats.status)
+    {
+        return {};
+    }
+
+    if (options.cancellation.stop_requested())
+    {
+        stats.status = {frame_errc::cancelled};
+        return {};
+    }
 
     stats.measured_nodes = stats.arranged_nodes = dirty_nodes;
     for (const auto& root : arranged)
@@ -95,27 +139,54 @@ layout_engine::impl::compute(const element_snapshot& snapshot, const jobs::job_o
         next[root->items[0].target.index] = root;
     }
 
+    return publish_layout(snapshot, options, forest, next);
+}
+
+/// @brief Validate flattening and scroll geometry before swapping either cache.
+std::shared_ptr<const detail::layout_snapshot_data> layout_engine::impl::publish_layout(
+    const element_snapshot& snapshot, const jobs::job_options& options,
+    const detail::layout_forest& forest, std::pmr::vector<detail::arrange_output>& next)
+{
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        stats.status = {frame_errc::storage_exhausted};
+        return {};
+    }
+
     auto output = std::make_shared<detail::layout_snapshot_data>(memory);
     output->session = snapshot.session();
     output->revision = snapshot.revision();
     output->viewport = snapshot.viewport();
     output->root_count = forest.roots.size();
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        stats.status = {frame_errc::storage_exhausted};
+        return {};
+    }
+
     output->items.resize(snapshot.elements().size());
     flatten(forest, next, *output);
 
     if (options.cancellation.stop_requested())
     {
-        throw jobs::job_cancelled{};
+        stats.status = {frame_errc::cancelled};
+        return {};
     }
 
     {
-        const diagnostics::operation_scope scope{destinations, {"ui.layout.scroll", "ui.cpu"}};
-        detail::prepare_scrolls(snapshot, *output);
+        diagnostics::operation_measurement scope{destinations, {"ui.layout.scroll", "ui.cpu"}};
+        stats.status = detail::prepare_scrolls(snapshot, *output);
+        if (!stats.status)
+        {
+            scope.fail();
+            return {};
+        }
     }
 
     if (options.cancellation.stop_requested())
     {
-        throw jobs::job_cancelled{};
+        stats.status = {frame_errc::cancelled};
+        return {};
     }
 
     cache.swap(next);

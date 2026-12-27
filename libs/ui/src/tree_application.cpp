@@ -2,7 +2,7 @@
 #include "boundary_validation.hpp"
 #include "canvas_validation.hpp"
 #include "tree_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui
 {
@@ -22,28 +22,28 @@ bool canvas_field(property field)
 }
 
 /// @brief Select one scalar from a staged canvas slot.
-float& canvas_value(canvas_slot& slot, property field)
+float* canvas_value(canvas_slot& slot, property field)
 {
     switch (field)
     {
         case property::canvas_x_offset_min:
-            return slot.horizontal.offset_min;
+            return &slot.horizontal.offset_min;
         case property::canvas_x_offset_max:
-            return slot.horizontal.offset_max;
+            return &slot.horizontal.offset_max;
         case property::canvas_y_offset_min:
-            return slot.vertical.offset_min;
+            return &slot.vertical.offset_min;
         case property::canvas_y_offset_max:
-            return slot.vertical.offset_max;
+            return &slot.vertical.offset_max;
         case property::canvas_x_anchor_min:
-            return slot.horizontal.anchor_min;
+            return &slot.horizontal.anchor_min;
         case property::canvas_x_anchor_max:
-            return slot.horizontal.anchor_max;
+            return &slot.horizontal.anchor_max;
         case property::canvas_y_anchor_min:
-            return slot.vertical.anchor_min;
+            return &slot.vertical.anchor_min;
         case property::canvas_y_anchor_max:
-            return slot.vertical.anchor_max;
+            return &slot.vertical.anchor_max;
         default:
-            throw std::logic_error("UI command is not a canvas property");
+            return nullptr;
     }
 }
 
@@ -65,22 +65,22 @@ void apply_material(entt::registry& registry, entt::entity target, const propert
 {
     auto& style = registry.get<paint_style>(target);
     if (style.material &&
-        assign(material_value(*style.material, write.field), std::get<float>(write.value)))
+        assign(*try_material_value(*style.material, write.field), std::get<float>(write.value)))
     {
         dirty.paint = true;
     }
 }
 
 /// @brief Scroll commands use the same staged validation as ordinary scalar properties.
-float& scroll_value(panel_layout& panel, property field)
+float* scroll_value(panel_layout& panel, property field)
 {
     auto* scroll = std::get_if<scroll_layout>(&panel);
     if (!scroll)
     {
-        throw std::invalid_argument("UI scroll command requires a scroll viewport");
+        return nullptr;
     }
 
-    return field == property::scroll_x ? scroll->offset.x : scroll->offset.y;
+    return field == property::scroll_x ? &scroll->offset.x : &scroll->offset.y;
 }
 
 /// @brief Select an edge in declaration order for the contiguous inset command ranges.
@@ -92,36 +92,42 @@ float& edge(layout_insets& values, property field, property first)
 }
 
 /// @brief A stack spacing command is valid for either stack orientation.
-float& spacing(panel_layout& panel)
+float* spacing(panel_layout& panel)
 {
     if (auto* horizontal = std::get_if<horizontal_layout>(&panel))
     {
-        return horizontal->spacing;
+        return &horizontal->spacing;
     }
 
     if (auto* vertical = std::get_if<vertical_layout>(&panel))
     {
-        return vertical->spacing;
+        return &vertical->spacing;
     }
 
-    throw std::invalid_argument("UI spacing command requires a stack");
+    return nullptr;
 }
 } // namespace
 
 /// @brief Resolve target domains and validate final slot values as a group.
-bool element_tree::impl::prepare_writes(std::span<const property_write> writes,
-                                        std::optional<canvas_writes>& canvas)
+frame_status element_tree::impl::prepare_writes(std::span<const property_write> writes,
+                                                std::optional<canvas_writes>& canvas,
+                                                bool& geometry_changed)
 {
-    bool geometry_changed = false;
+    geometry_changed = false;
 
     for (const auto& write : writes)
     {
-        const auto index = require(write.target);
+        if (!live(write.target))
+        {
+            return {frame_errc::invalid_request};
+        }
+
+        const auto index = write.target.index;
         auto& target_node = at(index);
         const auto& current = target_node.requested;
         if (paint_color_slot(write.field) && !registry.all_of<paint_style>(slots[index].entity))
         {
-            throw std::invalid_argument("UI paint color write requires an existing paint style");
+            return {frame_errc::invalid_request};
         }
 
         if (material_slot(write.field))
@@ -131,7 +137,7 @@ bool element_tree::impl::prepare_writes(std::span<const property_write> writes,
                 !valid_material_slot(style->material->kind, write.field,
                                      std::get<float>(write.value)))
             {
-                throw std::invalid_argument("UI material write requires a compatible instance");
+                return {frame_errc::invalid_request};
             }
 
             continue;
@@ -155,80 +161,87 @@ bool element_tree::impl::prepare_writes(std::span<const property_write> writes,
             geometry_changed |= edge(target_node.layout.padding, write.field,
                                      property::padding_left) != std::get<float>(write.value);
         }
-        else if (write.field == property::spacing)
+        else if (write.field == property::spacing || write.field == property::scroll_x ||
+                 write.field == property::scroll_y)
         {
-            geometry_changed |= spacing(target_node.panel) != std::get<float>(write.value);
-        }
-        else if (write.field == property::scroll_x || write.field == property::scroll_y)
-        {
-            geometry_changed |=
-                scroll_value(target_node.panel, write.field) != std::get<float>(write.value);
+            const auto* value = write.field == property::spacing
+                                    ? spacing(target_node.panel)
+                                    : scroll_value(target_node.panel, write.field);
+            if (!value)
+            {
+                return {frame_errc::invalid_request};
+            }
+
+            geometry_changed |= *value != std::get<float>(write.value);
         }
         else if (canvas_field(write.field))
         {
             if (!canvas)
             {
+                if (!detail::preparation_limit::admit(memory.get()))
+                {
+                    return {frame_errc::storage_exhausted};
+                }
+
                 canvas.emplace(memory.get());
             }
 
             const auto entry = canvas->try_emplace(index, child_slot(index)).first;
-            canvas_value(entry->second, write.field) = std::get<float>(write.value);
+            auto* destination = canvas_value(entry->second, write.field);
+            if (!destination)
+            {
+                return {frame_errc::invalid_request};
+            }
+
+            *destination = std::get<float>(write.value);
         }
     }
 
     if (canvas)
     {
-        std::erase_if(
-            *canvas,
-            [&](const auto& entry)
-            {
-                const auto& [index, slot] = entry;
-                const auto parent = at(index).parent;
-                const auto* panel =
-                    parent == none ? nullptr : std::get_if<canvas_layout>(&at(parent).panel);
-                if (!panel)
-                {
-                    throw std::invalid_argument("UI canvas commands require a canvas parent");
-                }
+        if (const auto status = validate_canvas(*canvas); !status)
+        {
+            return status;
+        }
 
-                detail::validate_slot(slot, *panel);
-                detail::validate_boundary_values(child_boundaries(index), slot);
-                return child_slot(index) == slot;
-            });
         geometry_changed |= !canvas->empty();
     }
 
-    return geometry_changed;
+    return {};
+}
+
+/// @brief Validate coupled slot constraints after applying the entire batch.
+frame_status element_tree::impl::validate_canvas(canvas_writes& canvas)
+{
+    for (auto entry = canvas.begin(); entry != canvas.end();)
+    {
+        const auto& [index, slot] = *entry;
+        const auto parent = at(index).parent;
+        const auto* panel =
+            parent == none ? nullptr : std::get_if<canvas_layout>(&at(parent).panel);
+        if (!panel || !detail::validate_slot(slot, *panel) ||
+            !detail::validate_boundary_values(child_boundaries(index), slot))
+        {
+            return {frame_errc::invalid_request};
+        }
+
+        if (child_slot(index) == slot)
+        {
+            entry = canvas.erase(entry);
+        }
+        else
+        {
+            ++entry;
+        }
+    }
+
+    return {};
 }
 
 /// @brief Allocate missing slots before committing any layout state.
 void element_tree::impl::apply_canvas(const canvas_writes& canvas)
 {
-    // Reserve sparse components before publishing any requested property.
-    std::pmr::vector<entt::entity> inserted{memory.get()};
-    inserted.reserve(canvas.size());
-    try
-    {
-        for (const auto& [index, slot] : canvas)
-        {
-            const auto entity = slots[index].entity;
-            if (slot != canvas_slot{} && !registry.all_of<canvas_slot>(entity))
-            {
-                registry.emplace<canvas_slot>(entity);
-                inserted.push_back(entity);
-            }
-        }
-    }
-    catch (...)
-    {
-        for (const auto entity : inserted)
-        {
-            registry.remove<canvas_slot>(entity);
-        }
-
-        throw;
-    }
-
+    // Every owner-side validation and storage admission has already succeeded.
     for (const auto& [index, slot] : canvas)
     {
         const auto entity = slots[index].entity;
@@ -238,7 +251,7 @@ void element_tree::impl::apply_canvas(const canvas_writes& canvas)
         }
         else
         {
-            *registry.try_get<canvas_slot>(entity) = slot;
+            registry.emplace_or_replace<canvas_slot>(entity, slot);
         }
 
         subtree(index, true);
@@ -252,7 +265,7 @@ void element_tree::impl::apply_scalar(const property_write& write)
     auto& target_node = at(write.target.index);
     if (write.field == property::scroll_x || write.field == property::scroll_y)
     {
-        if (assign(scroll_value(target_node.panel, write.field), std::get<float>(write.value)))
+        if (assign(*scroll_value(target_node.panel, write.field), std::get<float>(write.value)))
         {
             subtree(write.target.index, true);
             ancestors(target_node.parent);
@@ -331,7 +344,7 @@ void element_tree::impl::apply_scalar(const property_write& write)
             layout = true;
             break;
         case property::spacing:
-            changed = assign(spacing(target_node.panel), std::get<float>(write.value));
+            changed = assign(*spacing(target_node.panel), std::get<float>(write.value));
             layout = true;
             break;
         default:
@@ -349,23 +362,44 @@ void element_tree::impl::apply_scalar(const property_write& write)
 }
 
 /// @brief Immutable packets originate from the sole bound producer; validate freshness atomically.
-void element_tree::apply(const command_batch& batch)
+frame_status element_tree::apply(const command_batch& batch)
 {
-    impl_->check();
+    if (const auto status = access(); !status)
+    {
+        return status;
+    }
+
+    if (!batch.status())
+    {
+        return batch.status();
+    }
+
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.tree.apply", "ui.cpu"}};
+    diagnostics::operation_measurement scope{impl_->destinations, {"ui.tree.apply", "ui.cpu"}};
     if (batch.session() != impl_->session || batch.frame() < impl_->frame || batch.frame() == 0 ||
         (batch.frame() == impl_->frame ? batch.ordinal() != impl_->ordinal + 1
                                        : batch.ordinal() != 1))
     {
-        throw std::invalid_argument("UI tree needs a session-bound batch in frame/ordinal order");
+        scope.fail();
+        return {frame_errc::invalid_request};
     }
 
     std::optional<impl::canvas_writes> canvas;
-    const bool geometry_changed = impl_->prepare_writes(batch.writes(), canvas);
+    bool geometry_changed = false;
+    if (const auto status = impl_->prepare_writes(batch.writes(), canvas, geometry_changed);
+        !status)
+    {
+        scope.fail();
+        return status;
+    }
+
     if (geometry_changed)
     {
-        impl_->ensure_layout_revision();
+        if (!impl_->ensure_layout_revision())
+        {
+            scope.fail();
+            return {frame_errc::capacity_exceeded};
+        }
     }
 
     if (canvas && !canvas->empty())
@@ -405,5 +439,7 @@ void element_tree::apply(const command_batch& batch)
     {
         ++impl_->layout_revision;
     }
+
+    return {};
 }
 } // namespace atlas::ui

@@ -43,7 +43,7 @@ TEST(trace_tests, cancelled_dispatch_records_priority_and_suppressed_execution)
                                              {
                                                  FAIL();
                                              });
-    EXPECT_THROW(skipped.wait(), job_error);
+    EXPECT_FALSE(skipped.wait_result().has_value());
     const auto report = system.trace_report();
     ASSERT_EQ(report.tasks.size(), 2U);
     EXPECT_EQ(report.pending, 0U);
@@ -51,19 +51,27 @@ TEST(trace_tests, cancelled_dispatch_records_priority_and_suppressed_execution)
     EXPECT_EQ(report.tasks[0].priority, job_priority::background);
     EXPECT_EQ(report.tasks[1].status, job_status::skipped);
     EXPECT_LT(report.tasks[0].dispatch_index, report.tasks[1].dispatch_index);
-    EXPECT_EQ(cancelled.timing().execution.count(), 0);
+    if (const auto observed = cancelled.timing())
+    {
+        EXPECT_EQ(observed->execution.count(), 0);
+    }
+    else
+    {
+        ADD_FAILURE() << "Completed task has no timing";
+    }
 }
 
 /// @brief Verify disabled tracing retains no task records.
 TEST(trace_tests, disabled_tracing_retains_no_task_records)
 {
     job_system system{1};
-    system.dispatcher()
-        .run("plain",
-             [](job_context&)
-             {
-             })
-        .wait();
+    EXPECT_TRUE(system.dispatcher()
+                    .run("plain",
+                         [](job_context&)
+                         {
+                         })
+                    .wait_result()
+                    .has_value());
     const auto report = system.trace_report();
     EXPECT_FALSE(report.enabled);
     EXPECT_TRUE(report.tasks.empty());
@@ -88,13 +96,14 @@ TEST(trace_tests, bounded_tracing_records_identity_categories_dependencies_and_c
                                           [](job_context&)
                                           {
                                           });
-    next.wait();
-    system.dispatcher()
-        .run("overflow",
-             [](job_context&)
-             {
-             })
-        .wait();
+    EXPECT_TRUE(next.wait_result().has_value());
+    EXPECT_TRUE(system.dispatcher()
+                    .run("overflow",
+                         [](job_context&)
+                         {
+                         })
+                    .wait_result()
+                    .has_value());
     const auto report = system.trace_report();
     ASSERT_EQ(report.tasks.size(), 3U);
     EXPECT_EQ(report.dropped, 1U);
@@ -134,22 +143,16 @@ TEST_F(job_system_fixture, trace_snapshots_expose_pending_records_and_failed_suc
         /// @brief Release release on exit resources and complete its scoped cleanup.
         ~release_on_exit() noexcept
         {
-            try
-            {
-                gate.open();
-            }
-            catch (...)
-            {
-                std::terminate();
-            }
+            gate.open();
         }
     } release{gate};
 
     auto held = traced.dispatcher().run("held", &gate,
-                                        [](job_context&, signal_gate*& waiting)
+                                        [](job_context&, signal_gate*& waiting) noexcept
                                         {
                                             waiting->wait();
-                                            throw 1;
+                                            return job_result::failure(
+                                                job_failure{job_errc::callback_failed, 1});
                                         });
     auto skipped = traced.dispatcher().after(held, "skipped",
                                              [](job_context&)
@@ -160,7 +163,7 @@ TEST_F(job_system_fixture, trace_snapshots_expose_pending_records_and_failed_suc
     EXPECT_EQ(live.pending, 2U);
     EXPECT_TRUE(live.tasks.empty());
     gate.open();
-    EXPECT_THROW(skipped.wait(), job_error);
+    EXPECT_FALSE(skipped.wait_result().has_value());
     const auto complete = traced.trace_report();
     EXPECT_EQ(complete.pending, 0U);
     ASSERT_EQ(complete.tasks.size(), 2U);

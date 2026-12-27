@@ -24,18 +24,22 @@ void accessibility_fields(fields& xml, ui::accessible_element& data)
 }
 
 /// @brief A caption is text; a known authored activation is a button, never inferred from focus.
-void configure_accessibility(ui::input_session& input, ui::element_handle target,
+bool configure_accessibility(ui::input_session& input, ui::element_handle target,
                              const element& node)
 {
     if (node.decorative)
     {
-        return;
+        return true;
     }
 
     if (node.accessible)
     {
-        input.configure_accessibility(target, *node.accessible);
-        return;
+        if (!input.configure_accessibility(target, *node.accessible))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     ui::accessible_element metadata{.role = accessibility::role::text, .name = node.caption};
@@ -62,7 +66,12 @@ void configure_accessibility(ui::input_session& input, ui::element_handle target
 
     if (!metadata.name.empty() || metadata.role == accessibility::role::button)
     {
-        input.configure_accessibility(target, std::move(metadata));
+        if (!input.configure_accessibility(target, std::move(metadata)))
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 } // namespace atlas::ui_content::detail

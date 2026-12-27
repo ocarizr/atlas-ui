@@ -74,12 +74,12 @@ TEST_P(generated_graph_tests, dependency_results_match_a_sequential_reference)
                                 }));
         for (const auto dependency : dependencies)
         {
-            graph.precedes(ids[dependency], ids.back());
+            EXPECT_TRUE(graph.precedes(ids[dependency], ids.back()).has_value());
         }
     }
 
     const auto execution = scheduler.submit_graph(graph);
-    scheduler.wait(execution);
+    EXPECT_TRUE(scheduler.wait_result(execution).has_value());
     EXPECT_EQ(results, reference);
     for (const auto& id : ids)
     {
@@ -122,8 +122,8 @@ TEST_F(job_system_fixture, concurrent_graph_producers_share_the_pool_with_indepe
                                                     {
                                                         ++executed;
                                                     });
-                        graph.precedes(root, leaf);
-                        system.submit_graph(graph);
+                        EXPECT_TRUE(graph.precedes(root, leaf).has_value());
+                        EXPECT_TRUE(system.submit_graph(graph).admission().has_value());
                         system.submit(
                             [&]
                             {
@@ -151,25 +151,27 @@ TEST_F(job_system_fixture, failed_fan_in_waits_for_all_prerequisites_and_skips_o
                                 {
                                     gate.wait();
                                 });
-    const auto failed = graph.add("failed",
-                                  []
-                                  {
-                                      throw 1;
-                                  });
-    const auto also_failed = graph.add("also failed",
-                                       []
-                                       {
-                                           throw 2;
-                                       });
+    const auto failed =
+        graph.add("failed",
+                  []() noexcept
+                  {
+                      return job_result::failure(job_failure{job_errc::callback_failed, 1});
+                  });
+    const auto also_failed =
+        graph.add("also failed",
+                  []() noexcept
+                  {
+                      return job_result::failure(job_failure{job_errc::callback_failed, 2});
+                  });
     std::atomic<int> forbidden{0};
     const auto join = graph.add("join",
                                 [&]
                                 {
                                     ++forbidden;
                                 });
-    graph.precedes(held, join);
-    graph.precedes(failed, join);
-    graph.precedes(also_failed, join);
+    EXPECT_TRUE(graph.precedes(held, join).has_value());
+    EXPECT_TRUE(graph.precedes(failed, join).has_value());
+    EXPECT_TRUE(graph.precedes(also_failed, join).has_value());
     const auto execution = system.submit_graph(graph);
     std::promise<void> observed;
     auto ready = observed.get_future();
@@ -182,12 +184,12 @@ TEST_F(job_system_fixture, failed_fan_in_waits_for_all_prerequisites_and_skips_o
     EXPECT_EQ(execution.status(join), job_status::pending);
     EXPECT_EQ(system.statistics().waiting, 1U);
     gate.open();
-    EXPECT_THROW(system.wait(execution), graph_error);
+    EXPECT_FALSE(system.wait_result(execution).has_value());
     EXPECT_EQ(execution.status(join), job_status::skipped);
     EXPECT_EQ(forbidden.load(), 0);
     // Signalling from the observer body does not publish its scheduler completion.
     // Graph completion joins only graph nodes, not this independent observer.
-    system.wait(observer);
+    ASSERT_TRUE(system.wait_result(observer).has_value());
     const auto counts = system.statistics();
     EXPECT_EQ(counts.failed, 2U);
     EXPECT_EQ(counts.skipped, 1U);

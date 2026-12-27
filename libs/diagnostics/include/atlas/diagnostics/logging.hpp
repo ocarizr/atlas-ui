@@ -74,7 +74,7 @@ struct log_record
 };
 
 /// @brief Injected output/storage boundary; implementations own persistence and must not reenter
-/// their logger.
+/// their logger. Return false on failure. Report an error without recursive logging.
 ///
 /// Do not reenter the same logger from output methods. Paths, archive names and persistence remain
 /// behind the application storage boundary.
@@ -87,17 +87,17 @@ class log_output
     /// implementation.
     ///
     /// @param text Borrowed formatted text valid only for this call.
-    virtual void append(std::string_view text) = 0;
+    virtual bool append(std::string_view text) noexcept = 0;
 
     /// Borrowed views: copy fields when forwarding records to another thread/editor.
-    virtual void record(const log_record& entry)
+    virtual bool record(const log_record& entry) noexcept
     {
-        append(entry.formatted);
+        return append(entry.formatted);
     }
 
     /// @brief Flush implementation-owned output; the logger invokes this on its selected output
     /// path.
-    virtual void flush() = 0;
+    virtual bool flush() noexcept = 0;
 
     /// @brief Report whether the injected output implements storage-owned archive rotation.
     virtual bool supports_rotation() const noexcept
@@ -109,7 +109,7 @@ class log_output
     /// unsupported rotation.
     ///
     /// @param retained_files Requested archive retention delegated to storage.
-    virtual void rotate(std::size_t retained_files);
+    virtual bool rotate(std::size_t retained_files) noexcept;
 };
 
 /// @brief Observational logging admission, filtering, output, loss and failure counts.
@@ -131,7 +131,7 @@ struct log_statistics
 /// @brief Reject invalid configuration, handles or descriptors before mutating execution state.
 ///
 /// @param options Explicit validated configuration/policy for this instance.
-void validate(const logging_options& options);
+[[nodiscard]] bool validate(const logging_options& options) noexcept;
 
 /// @brief Explicitly owned structured logger with a private optional async backend and bounded
 /// admission.
@@ -150,6 +150,8 @@ class logger
     /// @brief Drain accepted work and release persistent resources; callers must obey the enclosing
     /// coordinator/lifetime contract.
     ~logger();
+    /// @brief Whether initialization succeeded, including intentionally disabled configurations.
+    [[nodiscard]] bool valid() const noexcept;
     /// @brief Create an owned logger with explicit limits and an optional injected output.
     logger(const logger&) = delete;
     /// @brief Disable copy construction/assignment to preserve unique lifecycle ownership.
@@ -164,7 +166,7 @@ class logger
     /// a job.
     void shutdown() noexcept;
     /// @brief Return an observational snapshot of this instance's counters without resetting them.
-    [[nodiscard]] log_statistics statistics() const;
+    [[nodiscard]] log_statistics statistics() const noexcept;
 
   private:
     /// @brief Private implementation state; callers interact through the enclosing public API.

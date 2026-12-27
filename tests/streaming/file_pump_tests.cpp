@@ -1,5 +1,6 @@
 /** @file @brief Bounded I/O occupancy, queued cancellation and CPU-worker independence. */
 #include "controlled_file_io.hpp"
+#include <future>
 
 namespace atlas::streaming::tests
 {
@@ -28,7 +29,7 @@ TEST_F(file_pump_test, capacity_limits_real_submissions_and_leaves_cpu_worker_av
     files->release();
     ASSERT_TRUE(files->await_starts(3));
     EXPECT_TRUE(first.wait_for(std::chrono::seconds{3}));
-    EXPECT_NO_THROW(first.get());
+    EXPECT_TRUE(first.get().delivered());
 }
 
 /// @brief A queued stopped request retires without waiting for or opening an occupied native slot.
@@ -41,7 +42,7 @@ TEST_F(file_pump_test, queued_cancellation_retires_promptly_without_storage_admi
     auto cancelled = enqueue(stop.get_token());
     stop.request_stop();
     ASSERT_TRUE(cancelled.wait_for(std::chrono::seconds{3}));
-    EXPECT_NO_THROW(cancelled.get());
+    EXPECT_TRUE(cancelled.get().delivered());
     {
         const std::lock_guard lock{files->mutex};
         EXPECT_EQ(files->starts, 2);

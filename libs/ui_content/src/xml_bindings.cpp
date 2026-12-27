@@ -44,7 +44,8 @@ void property_fields(fields& xml, property_binding& data)
     xml.value("field", data.binding.source, true);
     if (xml.reading() && !xml.node().attribute("property"))
     {
-        throw std::invalid_argument("Missing UI binding property");
+        xml.reject();
+        return;
     }
 
     auto target = data.binding.target == ui::property::text
@@ -103,7 +104,7 @@ void behavior_fields(fields& xml, behavior& data)
 }
 
 /// @brief Admit a bounded ordered list of exact action arguments.
-void read_arguments(pugi::xml_node node, std::vector<mvvm::value>& target)
+bool read_arguments(pugi::xml_node node, std::vector<mvvm::value>& target)
 {
     for (auto child : node.children())
     {
@@ -115,24 +116,33 @@ void read_arguments(pugi::xml_node node, std::vector<mvvm::value>& target)
         if (child.type() != pugi::node_element || std::string_view{child.name()} != "arg" ||
             target.size() == 32)
         {
-            throw std::invalid_argument("Unexpected UI action argument or argument limit exceeded");
+            return false;
         }
 
         fields xml{child, true};
         if (!child.attribute("type"))
         {
-            throw std::invalid_argument("Missing UI action argument type");
+            return false;
         }
 
         argument(xml, target.emplace_back());
-        xml.finish();
-        expect_empty(child);
+        if (!xml.finish())
+        {
+            return false;
+        }
+
+        if (!expect_empty(child))
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 } // namespace
 
 /// @brief Reject unknown sections and enforce per-element descriptor limits before appending.
-void read_binding(pugi::xml_node node, element& target)
+bool read_binding(pugi::xml_node node, element& target)
 {
     fields xml{node, true};
     const std::string_view name = node.name();
@@ -144,9 +154,12 @@ void read_binding(pugi::xml_node node, element& target)
     {
         auto& action = target.actions.emplace_back();
         action_fields(xml, action);
-        read_arguments(node, action.binding.arguments);
-        xml.finish();
-        return;
+        if (!read_arguments(node, action.binding.arguments))
+        {
+            return false;
+        }
+
+        return xml.finish();
     }
     else if (name == "behavior" && !target.script)
     {
@@ -156,31 +169,52 @@ void read_binding(pugi::xml_node node, element& target)
     {
         auto& event = target.events.emplace_back();
         event_fields(xml, event);
-        read_arguments(node, event.arguments);
-        xml.finish();
-        return;
+        if (!read_arguments(node, event.arguments))
+        {
+            return false;
+        }
+
+        return xml.finish();
     }
     else
     {
-        throw std::invalid_argument("Unexpected or excess UI descriptor: " + std::string{name});
+        return false;
     }
 
-    xml.finish();
-    expect_empty(node);
+    if (!xml.finish())
+    {
+        return false;
+    }
+
+    if (!expect_empty(node))
+    {
+        return false;
+    }
+
+    return true;
 }
 
 /// @brief Emit declarations without runtime schema slots or Lua registry references.
-void write_bindings(pugi::xml_node node, const element& source)
+bool write_bindings(pugi::xml_node node, const element& source)
 {
     for (auto event : source.events)
     {
         auto target = node.append_child("event-action");
         fields xml{target, false};
         event_fields(xml, event);
+        if (!xml.finish())
+        {
+            return false;
+        }
+
         for (auto& value : event.arguments)
         {
             fields xml_arg{target.append_child("arg"), false};
             argument(xml_arg, value);
+            if (!xml_arg.finish())
+            {
+                return false;
+            }
         }
     }
 
@@ -188,6 +222,10 @@ void write_bindings(pugi::xml_node node, const element& source)
     {
         fields xml{node.append_child("bind"), false};
         property_fields(xml, property);
+        if (!xml.finish())
+        {
+            return false;
+        }
     }
 
     for (auto action : source.actions)
@@ -195,10 +233,19 @@ void write_bindings(pugi::xml_node node, const element& source)
         auto target = node.append_child("action");
         fields xml{target, false};
         action_fields(xml, action);
+        if (!xml.finish())
+        {
+            return false;
+        }
+
         for (auto& value : action.binding.arguments)
         {
             fields xml_arg{target.append_child("arg"), false};
             argument(xml_arg, value);
+            if (!xml_arg.finish())
+            {
+                return false;
+            }
         }
     }
 
@@ -207,6 +254,12 @@ void write_bindings(pugi::xml_node node, const element& source)
         auto script = *source.script;
         fields xml{node.append_child("behavior"), false};
         behavior_fields(xml, script);
+        if (!xml.finish())
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 } // namespace atlas::ui_content::detail

@@ -55,17 +55,7 @@ void flow_panel::inspect_events(std::vector<control>& rows, const document_sessi
                       flow_value(binding_.arguments[i]),
                       [this, i](const std::string& value)
                       {
-                          auto arguments = binding_.arguments;
-                          arguments.at(i) = parse_flow_value(arguments.at(i), value);
-                          const auto descriptor = std::ranges::find(
-                              descriptors_, binding_.action, &scripting::callable_descriptor::id);
-                          if (descriptor == descriptors_.end())
-                          {
-                              throw std::invalid_argument("Action descriptor is unavailable");
-                          }
-
-                          editor_flow::validate_arguments(*descriptor, arguments);
-                          binding_.arguments = std::move(arguments);
+                          set_action_argument(i, value);
                       });
             }
         }
@@ -80,7 +70,8 @@ void flow_panel::inspect_events(std::vector<control>& rows, const document_sessi
                   std::from_chars(value.data(), value.data() + value.size(), result);
               if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
               {
-                  throw std::invalid_argument("Expected an unsigned input action ID");
+                  reject("Expected an unsigned input action ID");
+                  return;
               }
 
               binding_.input_action = result;
@@ -96,5 +87,40 @@ void flow_panel::inspect_events(std::vector<control>& rows, const document_sessi
         button(rows, "Edit binding " + std::to_string(i), "event-edit:" + std::to_string(i));
         button(rows, "Remove binding " + std::to_string(i), "event-remove:" + std::to_string(i));
     }
+}
+
+/// @brief Validate each edited action argument before updating its binding.
+void flow_panel::set_action_argument(std::size_t i, const std::string& value)
+{
+    auto arguments = binding_.arguments;
+    if (i >= arguments.size())
+    {
+        reject("Invalid argument");
+        return;
+    }
+
+    const auto parsed = parse_flow_value(arguments[i], value);
+    if (!parsed)
+    {
+        reject("Invalid argument");
+        return;
+    }
+
+    arguments[i] = *parsed;
+    const auto descriptor =
+        std::ranges::find(descriptors_, binding_.action, &scripting::callable_descriptor::id);
+    if (descriptor == descriptors_.end())
+    {
+        reject("Action descriptor is unavailable");
+        return;
+    }
+
+    if (!editor_flow::validate_arguments(*descriptor, arguments))
+    {
+        reject("Invalid argument");
+        return;
+    }
+
+    binding_.arguments = std::move(arguments);
 }
 } // namespace atlas::editor

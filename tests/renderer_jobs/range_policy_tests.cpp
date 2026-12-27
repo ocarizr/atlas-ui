@@ -13,13 +13,10 @@ class policy_task final : public renderer::recording_task
     std::thread::id thread; ///< Worker identity written by the recording body.
     bool fail = false;      ///< Failure prevents subsequent tasks in a single-task range.
   private:
-    void record() override
+    bool record() noexcept override
     {
         thread = std::this_thread::get_id();
-        if (fail)
-        {
-            throw std::runtime_error{"policy recording failure"};
-        }
+        return !fail;
     } ///< Simulate one exclusive recording operation without a native device.
 };
 
@@ -32,10 +29,10 @@ TEST(recording_range_policy, single_task_uses_one_record_and_preserves_worker_co
     executor adapter{pool.dispatcher(), {1, jobs::range_execution::single_task}};
     std::array<policy_task, 3> work;
     const std::array<renderer::recording_task*, 3> tasks{&work[0], &work[1], &work[2]};
-    adapter.execute(tasks);
+    ASSERT_TRUE(adapter.execute(tasks).has_value());
     for (auto& task : work)
     {
-        EXPECT_NO_THROW(task.verify());
+        EXPECT_TRUE(task.outcome().has_value());
         EXPECT_NE(task.thread, std::this_thread::get_id());
     }
 
@@ -52,8 +49,12 @@ TEST(recording_range_policy, single_task_failure_suppresses_later_recordings)
     policy_task first, second;
     first.fail = true;
     const std::array<renderer::recording_task*, 2> tasks{&first, &second};
-    EXPECT_THROW(adapter.execute(tasks), jobs::job_error);
-    EXPECT_THROW(first.verify(), std::runtime_error);
+    const auto execution = adapter.execute(tasks);
+    ASSERT_NE(execution.error_if(), nullptr);
+    EXPECT_EQ(*execution.error_if(), renderer::recording_errc::failed);
+    const auto result = first.outcome();
+    ASSERT_NE(result.error_if(), nullptr);
+    EXPECT_EQ(*result.error_if(), renderer::recording_errc::failed);
     EXPECT_EQ(second.thread, std::thread::id{});
     EXPECT_EQ(pool.statistics().submitted, 1U);
 }
@@ -62,8 +63,11 @@ TEST(recording_range_policy, single_task_failure_suppresses_later_recordings)
 TEST(recording_range_policy, rejects_zero_grain_before_admission)
 {
     jobs::job_system pool{1};
-    EXPECT_THROW((executor{pool.dispatcher(), {0, jobs::range_execution::single_task}}),
-                 std::invalid_argument);
+    executor invalid{pool.dispatcher(), {0, jobs::range_execution::single_task}};
+    EXPECT_FALSE(invalid.valid());
+    const auto execution = invalid.execute({});
+    ASSERT_NE(execution.error_if(), nullptr);
+    EXPECT_EQ(*execution.error_if(), renderer::recording_errc::invalid_policy);
     EXPECT_EQ(pool.statistics().submitted, 0U);
 }
 } // namespace atlas::renderer_jobs::tests

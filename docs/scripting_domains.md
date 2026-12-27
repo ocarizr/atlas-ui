@@ -23,7 +23,7 @@ auto menu = ui->create({"menu.behavior", "hud"});
 
 model->begin_frame(frame);
 ui->begin_frame(frame);
-ui->call(menu, "enable");
+if (!ui->try_call(menu, "enable").has_value()) { return false; }
 ui->synchronize();
 ui->dispatch("tick", tick_arguments);
 model->flush();
@@ -133,11 +133,9 @@ External projects/add-ons register `service_definition` signatures and retained
 `native.call(name, ...scalars)`. The boundary validates exact parameter/result
 counts and types, finite values, text bounds and the per-handler service-call
 budget. Implementations return `service_result` with owned scalars or a
-`service_error`. An unexpected implementation exception is translated to
-`failed` before control returns to the VM. Checked calls distinguish that
-service failure from script, instruction, memory and host errors. Legacy
-callers receive a runtime error for a service rejection. Rebuild all
-implementations when adopting this interface.
+`service_error`. Use `service_error::failed` to report an implementation failure.
+Checked calls distinguish service failure from script, instruction, memory
+and host errors.
 
 The editor opens command authority for one routed input phase. A project tool
 can request editing actions. Only the installed shell can request document

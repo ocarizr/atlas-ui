@@ -70,7 +70,7 @@ their terminal identities, statistics and traces describe runners rather than
 logical chunks. A failure is attributed to the runner label, and parent error
 selection uses runner admission order. This differs
 from selecting the earliest failed chunk by chunk admission order. A runner also
-stops processing its remaining assigned chunks when its body throws.
+stops processing its remaining assigned chunks when its body returns a failure.
 
 These observation differences limit what the throughput comparison establishes.
 A production proposal must specify logical chunk identity, failure selection and reporting, descendant

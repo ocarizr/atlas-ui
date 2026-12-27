@@ -10,7 +10,7 @@
 namespace atlas::streaming::tests
 {
 /// @brief Thread-safe test resource tracking payload allocation and release.
-class tracked_resource final : public std::pmr::memory_resource
+class tracked_resource final
 {
   public:
     /// @brief Number of payload allocations served by this resource.
@@ -18,25 +18,19 @@ class tracked_resource final : public std::pmr::memory_resource
     /// @brief Number of matching payload deallocations.
     std::atomic<std::size_t> deallocations{0};
 
-  private:
+  public:
     /// @brief Allocate through the default heap and record the call.
-    void* do_allocate(std::size_t bytes, std::size_t alignment) override
+    void* try_acquire(std::size_t bytes, std::size_t alignment) noexcept
     {
         ++allocations;
-        return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        return ::operator new(bytes, std::align_val_t{alignment}, std::nothrow);
     }
 
     /// @brief Return storage to the same upstream with its original size/alignment.
-    void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override
+    void release(void* pointer, std::size_t bytes, std::size_t alignment) noexcept
     {
         ++deallocations;
-        std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment);
-    }
-
-    /// @brief Resources compare by identity.
-    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
-    {
-        return this == &other;
+        ::operator delete(pointer, bytes, std::align_val_t{alignment});
     }
 };
 
@@ -58,22 +52,25 @@ TEST(buffer_budget_tests, retained_bytes_are_bounded_until_the_last_consumer_rel
         .get();
     EXPECT_EQ(streamer.statistics().resident_bytes, 4);
     std::atomic<bool> rejected{false};
-    EXPECT_THROW(streamer.read({"data", 0, 1},
-                               [&](const read_result&)
-                               {
-                                   rejected = true;
-                               }),
-                 std::overflow_error);
-    EXPECT_FALSE(rejected.load());
+    const auto denied = streamer.try_read({"data", 0, 1},
+                                          [&](const read_result&)
+                                          {
+                                              rejected = true;
+                                          });
+    ASSERT_NE(denied.error_if(), nullptr);
+    EXPECT_EQ(*denied.error_if(), admission_errc::resident_limit);
+    EXPECT_EQ(streamer.statistics().resident_bytes, 4U);
+    EXPECT_EQ(streamer.statistics().pending, 0U);
     held.reset();
-    EXPECT_EQ(streamer.statistics().resident_bytes, 0);
-    streamer
-        .read({"data", 0, 4},
-              [](const read_result&)
-              {
-              })
-        .get();
-    EXPECT_EQ(streamer.statistics().resident_bytes, 0);
+    EXPECT_EQ(streamer.statistics().resident_bytes, 0U);
+    auto accepted = streamer.try_read({"data", 0, 4},
+                                      [](const read_result&)
+                                      {
+                                      });
+    ASSERT_TRUE(accepted.has_value());
+    EXPECT_TRUE(accepted.value_if()->wait().delivered());
+    EXPECT_FALSE(rejected.load());
+    EXPECT_EQ(streamer.statistics().resident_bytes, 0U);
     EXPECT_EQ(streamer.statistics().peak_resident_bytes, 4);
 }
 
@@ -98,12 +95,13 @@ TEST(buffer_budget_tests, expired_weak_results_do_not_keep_the_byte_reservation)
     held.reset();
     EXPECT_TRUE(observer.expired());
     EXPECT_EQ(streamer.statistics().resident_bytes, 0);
-    EXPECT_NO_THROW(streamer
-                        .read({"data", 0, 2},
-                              [](const read_result&)
-                              {
-                              })
-                        .get());
+    EXPECT_TRUE(streamer
+                    .read({"data", 0, 2},
+                          [](const read_result&)
+                          {
+                          })
+                    .get()
+                    .delivered());
 }
 
 /// @brief Allocator ownership follows retained buffers beyond streamer destruction.
@@ -146,11 +144,12 @@ TEST(buffer_budget_tests, failed_read_and_callback_do_not_leak_budget)
     limits.max_resident_bytes = 1;
     asset_streamer streamer{jobs, {}, limits};
     auto failed = streamer.read({"unknown", 0, 1},
-                                [](const read_result&)
+                                [](const read_result&) noexcept
                                 {
-                                    throw std::runtime_error{"callback failed"};
+                                    return jobs::job_result::failure(
+                                        jobs::job_failure{jobs::job_errc::callback_failed, 73});
                                 });
-    EXPECT_THROW(failed.get(), std::runtime_error);
+    EXPECT_EQ(failed.get().delivery, delivery_status::callback_failed);
     EXPECT_EQ(streamer.statistics().resident_bytes, 0);
     EXPECT_EQ(streamer.statistics().pending, 0);
     EXPECT_EQ(streamer.statistics().failed, 1);

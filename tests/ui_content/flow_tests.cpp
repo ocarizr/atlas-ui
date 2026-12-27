@@ -1,4 +1,5 @@
 /** @file @brief Owner-phase menu navigation and Flow document tests. */
+#include "prepared_support.hpp"
 #include <atlas/ui_content/flow.hpp>
 #include <atlas/ui_content/prepared.hpp>
 #include <gtest/gtest.h>
@@ -15,10 +16,24 @@ TEST(menu_flow, ParsesAndTraversesDeclarativeGraph)
       <transition id="open-settings" from="home" to="settings" operation="push"/>
       <transition id="close-settings" from="settings" operation="back"/>
     </flow>)";
-    const auto graph = parse_flow_xml({xml});
+    const auto parsed = parse_flow_xml({xml});
+    if (!parsed)
+    {
+        FAIL() << "Invalid Flow";
+        return;
+    }
+
+    const auto& graph = *parsed;
     EXPECT_EQ(plan_flow_path(graph, "home", "settings"),
               (std::vector<std::string>{"open-settings"}));
-    EXPECT_EQ(write_flow_xml(parse_flow_xml({write_flow_xml(graph)})), write_flow_xml(graph));
+    const auto reopened = parse_flow_xml({write_flow_xml(graph)});
+    if (!reopened)
+    {
+        FAIL() << "Flow did not round trip";
+        return;
+    }
+
+    EXPECT_EQ(write_flow_xml(*reopened), write_flow_xml(graph));
     const auto id = [](std::uint64_t number, assets::asset_type type)
     {
         return assets::asset_ref{
@@ -29,23 +44,43 @@ TEST(menu_flow, ParsesAndTraversesDeclarativeGraph)
         graph,
         {{id(1, assets::asset_type::ui), {{id(1, assets::asset_type::ui), 1}}},
          {id(2, assets::asset_type::ui), {{id(2, assets::asset_type::ui), 1}}}}};
-    const auto bytes = encode_prepared(cooked);
+    const auto bytes = encoded_bytes(cooked);
     EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 1U);
-    EXPECT_EQ(write_flow_xml(decode_prepared_flow(bytes).graph), write_flow_xml(graph));
+    const auto decoded = try_decode_prepared_flow(bytes);
+    if (!decoded)
+    {
+        FAIL() << "Missing decoded";
+        return;
+    }
+
+    EXPECT_EQ(write_flow_xml(decoded->graph), write_flow_xml(graph));
     auto broken = graph;
     broken.transitions.front().to = "missing";
-    EXPECT_THROW(validate_flow(broken), std::invalid_argument);
+    EXPECT_FALSE(validate_flow(broken));
     broken = graph;
     broken.transitions.erase(broken.transitions.begin());
-    EXPECT_THROW(validate_flow(broken), std::invalid_argument);
+    EXPECT_FALSE(validate_flow(broken));
     broken = graph;
     broken.regions.front().owner = "settings";
-    EXPECT_THROW(validate_flow(broken), std::invalid_argument);
+    EXPECT_FALSE(validate_flow(broken));
     broken = graph;
     broken.parameters.push_back({"allowed", false});
     broken.transitions.front().guard = flow_guard{"allowed", true};
-    EXPECT_THROW((void)plan_flow_path(broken, "home", "settings"), std::out_of_range);
+    EXPECT_FALSE(plan_flow_path(broken, "home", "settings"));
     broken.transitions.front().guard = flow_guard{"allowed", std::int64_t{1}};
-    EXPECT_THROW(validate_flow(broken), std::invalid_argument);
+    EXPECT_FALSE(validate_flow(broken));
+}
+
+/// @brief Reject malformed shape, invalid declarations and unknown transition types explicitly.
+TEST(menu_flow, RejectsIncompleteGraphsAndMalformedFields)
+{
+    EXPECT_FALSE(parse_flow_xml({"<flow"}));
+    EXPECT_FALSE(parse_flow_xml({"<flow version='1'><unknown/></flow>"}));
+    EXPECT_FALSE(
+        parse_flow_xml({"<flow version='1'><region id='main' initial='missing'/></flow>"}));
+    EXPECT_FALSE(parse_flow_xml(
+        {"<flow version='1'><transition id='bad' from='missing' operation='unknown'/></flow>"}));
+    EXPECT_TRUE(write_flow_xml({}).empty());
+    EXPECT_FALSE(plan_flow_path({}, "unknown", "unknown"));
 }
 } // namespace atlas::ui_content::tests

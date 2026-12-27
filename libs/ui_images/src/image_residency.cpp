@@ -1,7 +1,7 @@
 /** @file @brief Bounded upload admission and fence-safe reclamation of unwanted image owners. */
 #include "residency_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui_images
 {
@@ -11,27 +11,35 @@ image_renderer::impl::impl(renderer::resource_store& store, renderer::pass_rende
                            std::shared_ptr<std::pmr::memory_resource> resource,
                            diagnostics::services services)
     : resources(store), limits(policy), memory(std::move(resource)),
-      destinations(std::move(services)), painter(resources, passes, memory, destinations),
-      entries(0, memory.get()), wanted(0, memory.get())
+      destinations(std::move(services)), entries(0, memory.get()), wanted(0, memory.get())
 {
+    auto created = ui_renderer::paint_renderer::create(resources, passes, memory, destinations);
+    if (!created.has_value())
+    {
+        return;
+    }
+
+    painter = std::move(*created.value_if());
     entries.reserve(limits.max_images);
     wanted.reserve(limits.max_images);
     auto image = std::make_shared<renderer_content::image_data>(memory);
     image->width = image->height = 1;
     image->pixels = {std::byte{128}, std::byte{128}, std::byte{128}, std::byte{255}};
-    fallback = std::make_unique<renderer_content::texture_upload>(resources, std::move(image),
-                                                                  destinations);
+    auto placeholder =
+        renderer_content::texture_upload::create(resources, std::move(image), destinations);
+    if (!placeholder.has_value())
+    {
+        return;
+    }
+
+    fallback = std::move(*placeholder.value_if());
     stats.resident_bytes = stats.peak_resident_bytes = 4;
 }
 
 /// @brief Wrong-thread callers never touch the native store or mutable admission metadata.
-void image_renderer::impl::check() const
+bool image_renderer::impl::check() const noexcept
 {
-    jobs::require_coordinator_thread();
-    if (owner != std::this_thread::get_id() || busy)
-    {
-        throw std::logic_error("UI image renderer requires its non-reentrant GPU owner");
-    }
+    return jobs::is_coordinator_thread() && owner == std::this_thread::get_id() && !busy;
 }
 
 /// @brief Bounded linear metadata search avoids per-widget GPU ownership/control blocks.
@@ -46,19 +54,26 @@ resident_image* image_renderer::impl::find(std::uint64_t key)
 }
 
 /// @brief Retiring logical budget cannot be reused while an upload or sampled frame is in flight.
-void image_renderer::impl::collect()
+bool image_renderer::impl::collect()
 {
-    const diagnostics::operation_scope scope{destinations, {"ui.images.gpu.collect", "ui.cpu"}};
+    diagnostics::operation_measurement scope{destinations, {"ui.images.gpu.collect", "ui.cpu"}};
     for (auto it = entries.begin(); it != entries.end();)
     {
         if (it->upload && it->view.owner == 0 && it->upload->ready())
         {
-            it->view = it->upload->binding().view;
+            const auto binding = it->upload->binding();
+            if (!binding.has_value())
+            {
+                scope.fail();
+                return false;
+            }
+
+            it->view = binding.value_if()->view;
         }
 
         const bool initialized = !it->upload || it->view.owner != 0;
         if (!it->wanted && initialized &&
-            (it->last_use.value == 0 || resources.completed(it->last_use)))
+            (it->last_use.value == 0 || resources.try_collect(it->last_use).has_value()))
         {
             stats.resident_bytes -= it->bytes;
             it = entries.erase(it);
@@ -69,13 +84,19 @@ void image_renderer::impl::collect()
         }
     }
 
-    resources.collect();
+    if (!resources.try_collect().has_value())
+    {
+        scope.fail();
+        return false;
+    }
+
+    return true;
 }
 
 /// @brief Unknown/pending/failed CPU keys need no upload: submission resolves them to fallback.
-void image_renderer::impl::prepare(const frame_payload& frame)
+bool image_renderer::impl::prepare(const frame_payload& frame)
 {
-    const diagnostics::operation_scope scope{destinations, {"ui.images.gpu.prepare", "ui.cpu"}};
+    diagnostics::operation_measurement scope{destinations, {"ui.images.gpu.prepare", "ui.cpu"}};
     wanted.clear();
     for (const auto& quad : frame.geometry().quads)
     {
@@ -94,7 +115,12 @@ void image_renderer::impl::prepare(const frame_payload& frame)
                        std::binary_search(wanted.begin(), wanted.end(), entry.key);
     }
 
-    collect();
+    if (!collect())
+    {
+        scope.fail();
+        return false;
+    }
+
     stats.deferred = 0;
     std::size_t admitted = 0;
     for (const auto key : wanted)
@@ -114,33 +140,29 @@ void image_renderer::impl::prepare(const frame_payload& frame)
         }
 
         ++admitted;
-        try
+        auto upload =
+            renderer_content::texture_upload::create(resources, source->pixels, destinations);
+        if (upload.has_value())
         {
-            auto upload = std::make_unique<renderer_content::texture_upload>(
-                resources, source->pixels, destinations);
-            entries.push_back({key, std::move(upload), bytes, {}, true, false});
+            entries.push_back({key, std::move(*upload.value_if()), bytes, {}, true, false});
             stats.resident_bytes += bytes;
             stats.peak_resident_bytes = std::max(stats.peak_resident_bytes, stats.resident_bytes);
         }
-        catch (const renderer::device_lost&)
-        {
-            throw;
-        }
-        catch (const std::overflow_error&)
+        else if (*upload.error_if() == renderer::resource_errc::capacity_exceeded ||
+                 *upload.error_if() == renderer::resource_errc::allocation_budget)
         {
             ++stats.deferred;
         }
-        catch (const std::exception& error)
+        else if (*upload.error_if() == renderer::resource_errc::backend_failed)
         {
-            entries.push_back({key, {}, 0, {}, true, true});
-            diagnostics::write(destinations, diagnostics::log_level::warning, "ui.images",
-                               error.what());
+            scope.fail();
+            return false;
         }
-        catch (...)
+        else
         {
             entries.push_back({key, {}, 0, {}, true, true});
             diagnostics::write(destinations, diagnostics::log_level::warning, "ui.images",
-                               "image GPU upload failed; placeholder retained");
+                               "Image upload rejected, retaining placeholder");
         }
     }
 
@@ -150,5 +172,6 @@ void image_renderer::impl::prepare(const frame_payload& frame)
                                                           {
                                                               return entry.failed;
                                                           }));
+    return true;
 }
 } // namespace atlas::ui_images

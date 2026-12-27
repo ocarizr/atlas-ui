@@ -126,10 +126,15 @@ void material_inspector::append(panel_plan& plan, ui::layout_rect bounds) const
                changing ? "Cancel" : "Shader", changing ? "cancel-picker" : "shader",
                changing || !state->current.parent);
     auto source = status_;
+    const auto path = [this](assets::asset_ref ref)
+    {
+        const auto* entry = record(ref);
+        return entry ? entry->source.path : std::string{"Source unavailable"};
+    };
     if (source.empty())
     {
-        source = state->current.parent ? "Template: " + record(*state->current.parent).source.path
-                 : state->current.value.shader ? record(*state->current.value.shader).source.path
+        source = state->current.parent         ? "Template: " + path(*state->current.parent)
+                 : state->current.value.shader ? path(*state->current.value.shader)
                                                : "Built-in shader";
     }
 
@@ -199,9 +204,10 @@ void material_inspector::append_parameters(panel_plan& plan, ui::layout_rect bou
     if (material.kind == ui::material_kind::texture)
     {
         const auto texture = state.current.texture();
-        const auto label = texture ? (material.texture ? "Texture: " : "Default texture: ") +
-                                         record(*texture).source.path
-                                   : "Texture: Unassigned (required)";
+        const auto* entry = texture ? record(*texture) : nullptr;
+        const auto label =
+            entry ? (material.texture ? "Texture: " : "Default texture: ") + entry->source.path
+                  : "Texture: Unassigned (required)";
         control_at(plan, {bounds.x, bounds.y + top, bounds.width - 65, 23}, label, "texture");
         control_at(plan, {bounds.x + bounds.width - 65, bounds.y + top, 65, 23}, "Reset",
                    "clear-texture", material.texture.has_value());
@@ -249,12 +255,18 @@ void material_inspector::append_parameters(panel_plan& plan, ui::layout_rect bou
     for (auto index = begin; index < std::min(begin + per_page, fields.size()); ++index)
     {
         const auto& [slot, name] = fields.at(index);
+        const auto* value = values ? ui::try_material_value(*values, slot) : nullptr;
+        if (!value)
+        {
+            continue;
+        }
+
         const auto assigned =
             std::ranges::find(material.parameters, slot, &ui::material_override::slot) !=
             material.parameters.end();
         control_at(plan, {bounds.x, bounds.y + top, bounds.width, 23},
                    name + (assigned ? " | Assigned " : " | Default ") +
-                       std::format("{:.6g}", ui::material_value(values, slot)),
+                       std::format("{:.6g}", *value),
                    "field/" + std::to_string(static_cast<unsigned>(slot)));
         top += row_height;
     }
@@ -314,7 +326,13 @@ void material_inspector::append_preview(panel_plan& plan, ui::layout_rect bounds
         plan.inspector_pixels = pixels;
     }
 
-    auto style = state.resolved();
+    auto resolved = state.resolved();
+    if (!resolved)
+    {
+        return;
+    }
+
+    auto& style = *resolved;
     style.shader_source = state.shader.source;
     style.shader = state.shader.key;
     for (auto& vertex : sample.vertices)

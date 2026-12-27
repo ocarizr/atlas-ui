@@ -3,15 +3,47 @@
  * @brief Immutable ordered phase output retaining its frame identity and allocation policy.
  */
 #pragma once
+#include <atlas/jobs/job_result.hpp>
 #include <cstdint>
 #include <memory>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <vector>
 
 namespace atlas::ui
 {
 class frame_executor; ///< Owner-thread coordinator publishing joined results.
+
+/// @brief The frame remains usable after preflight refusal. An admitted failure latches it.
+enum class frame_errc : std::uint8_t
+{
+    none,                ///< Accepted and complete.
+    invalid_request,     ///< Invalid limits, phase name, callback, identity or priority.
+    wrong_thread,        ///< Worker, foreign owner or reentrant access.
+    invalid_state,       ///< No open successful frame for this operation.
+    arithmetic_overflow, ///< A geometry value or extent cannot be represented.
+    capacity_exceeded,   ///< Item, output, phase or scheduler admission limit.
+    stopped,             ///< Worker pool no longer accepting work.
+    storage_exhausted,   ///< Private storage unavailable.
+    cancelled,           ///< Cooperative cancellation observed.
+    callback_failed      ///< Kernel, notification or declared-access failure.
+};
+
+/// @brief Preserve the scheduler's numeric cause when the failure arose during execution.
+struct frame_status
+{
+    frame_errc code{frame_errc::none};        ///< Stable domain category.
+    std::optional<jobs::job_failure> cause{}; ///< Absent for frame preflight failures.
+
+    /// @brief Map scheduler refusals while preserving their original cause.
+    [[nodiscard]] static frame_status from_job(const jobs::job_failure& failure) noexcept;
+
+    [[nodiscard]] explicit operator bool() const noexcept
+    {
+        return code == frame_errc::none;
+    } ///< Success only after all accepted callbacks joined.
+};
 
 /// @brief Explicit publication identity; zero denotes an empty or moved-from result.
 struct phase_identity
@@ -47,6 +79,11 @@ template <typename T> class phase_results
   public:
     phase_results() = default; ///< Empty identity-zero result, never a failed partial publication.
 
+    [[nodiscard]] frame_status status() const noexcept
+    {
+        return status_;
+    } ///< A rejected phase exposes no partial output.
+
     phase_identity identity() const noexcept
     {
         return data_ ? data_->identity : phase_identity{};
@@ -59,11 +96,16 @@ template <typename T> class phase_results
   private:
     friend class frame_executor; ///< Only a completed execution can publish mutable storage.
 
+    explicit phase_results(frame_status status) : status_{status}
+    {
+    } ///< Preserve refusal without retaining work storage.
+
     explicit phase_results(std::shared_ptr<const detail::phase_storage<T>> data)
         : data_(std::move(data))
     {
     } ///< Retain the prepared allocation and its immutable identity.
 
+    frame_status status_;                                  ///< Preflight or joined outcome.
     std::shared_ptr<const detail::phase_storage<T>> data_; ///< Shared immutable payload ownership.
 };
 } // namespace atlas::ui

@@ -12,30 +12,30 @@
 namespace atlas::editor
 {
 /// @brief Resolve a logical source key to the type used by the browser filters.
-[[nodiscard]] assets::asset_type content_root_type(std::string_view key);
+[[nodiscard]] std::optional<assets::asset_type> content_root_type(std::string_view key);
 /// @brief Identify loose sources recognized by the selected type.
 [[nodiscard]] bool supports_content_source(assets::asset_type type,
                                            const std::filesystem::path& path);
 /// @brief Validate a destination before starting acquisition.
-[[nodiscard]] asset_transfer plan_content_import(const asset_repository& repository,
-                                                 std::string_view folder,
-                                                 const std::filesystem::path& source);
+[[nodiscard]] std::optional<asset_transfer>
+plan_content_import(const asset_repository& repository, std::string_view folder,
+                    const std::filesystem::path& source);
 
 /// @brief Asset authoring remains separate from document and tool contribution state.
 class asset_panel
 {
   public:
     /// @brief Testable native editor launch, receiving the workspace and optional source paths.
-    using code_launcher = std::function<void(std::span<const std::filesystem::path>)>;
+    using code_launcher = std::function<bool(std::span<const std::filesystem::path>)>;
     /// @brief Borrow a repository that outlives the panel.
     asset_panel(asset_repository& repository, std::filesystem::path root,
                 code_launcher launch_code = launch_project_code);
     /// @brief Resolve a shader or widget Lua source from the current project catalog.
-    void open_code(std::optional<assets::asset_ref> source = {}) const;
+    bool open_code(std::optional<assets::asset_ref> source = {}) const;
     /// @brief Allocate a readable collision-free filename for a proposed widget script.
     [[nodiscard]] std::string widget_script_destination(std::string_view stem) const;
     /// @brief Create and attach a script to the current document, independent of its selection.
-    void create_widget_script(document_session& widget, std::string destination,
+    bool create_widget_script(document_session& widget, std::string destination,
                               std::string context, jobs::job_system& jobs,
                               const diagnostics::services& sinks);
 
@@ -76,31 +76,35 @@ class asset_panel
     bool poll(document_workspace* documents, jobs::job_system& jobs,
               const diagnostics::services&
                   sinks); ///< Complete ready inspection and update visible status.
-    void
+    bool
     drop(assets::asset_id identity, std::string_view target, document_session& document,
          jobs::job_system& jobs,
          const diagnostics::services& sinks); ///< Copy a reference in one document transaction.
     bool visible = false;                     ///< Toggle browser against the document preview.
   private:
-    assets::asset_ref selected() const; ///< Reject stale or absent selection.
+    std::optional<assets::asset_ref> selected() const; ///< Reject stale or absent selection.
     /// @brief Resolve the selected asset by its stable ID.
-    void select_asset(std::string_view identity);
+    bool select_asset(std::string_view identity);
+    bool
+    select_shader(std::string_view identity); ///< Resolve repeated clicks before opening a source.
     /// @brief Apply catalog history and deletion with document reference protection.
     bool mutate(control_kind kind, document_workspace* documents);
-    void transfer(control_kind kind); ///< Resolve file selection and begin preparation.
+    bool transfer(control_kind kind); ///< Resolve file selection and begin preparation.
     /// @brief Render one result with its optional drag offer.
     void append_asset_row(panel_plan& plan, ui::layout_rect bounds,
                           const assets::asset_record& record, bool missing,
                           const std::string& label);
     /// @brief List folders and filtered sources in the dock.
     void append_content_results(panel_plan& plan, ui::layout_rect bounds);
+    /// @brief Verify that the requested content folder is reachable from the current selection.
+    void open_folder(std::string_view destination);
     /// @brief Dispatch a routed browser action.
     void content_command(std::string_view command);
     /// @brief Route Content Browser forms and prepare dependent document publication.
     void execute_content(std::string_view target, document_workspace* documents,
                          jobs::job_system& jobs, const diagnostics::services& sinks);
     /// @brief Resolve the current stable selection and route either source or document opening.
-    void open_selected(std::string_view target, document_workspace* documents,
+    bool open_selected(std::string_view target, document_workspace* documents,
                        jobs::job_system& jobs, const diagnostics::services& sinks);
     /// @brief Choose a source and stage the import destination.
     void prepare_content_import();
@@ -110,6 +114,8 @@ class asset_panel
     bool shader_creation_command(std::string_view command);
     /// @brief Reparse the query and rewind the results page.
     void change_content_query();
+    void
+    replace_content_query(std::string_view value); ///< Admit a generated filter before applying it.
     void prepare_document_images(
         std::vector<std::pair<assets::asset_ref, std::uint64_t>> revisions, jobs::job_system& jobs,
         const diagnostics::services& sinks); ///< Replace the active document's image requests.
@@ -132,7 +138,8 @@ class asset_panel
     std::chrono::steady_clock::time_point shader_click_{}; ///< Prior shader row release.
     std::size_t page_ = 0;                                 ///< Bounded list page.
     std::string query_;                                    ///< ASCII path search.
-    input::text_entry dock_query_{512};                    ///< Focused committed-Unicode search.
+    input::text_entry dock_query_ =
+        input::text_entry::bounded<512>(); ///< Focused committed-Unicode search.
     content_query content_query_;          ///< Parsed predicates and type selection.
     std::string folder_;                   ///< Relative to the writable workspace.
     std::optional<content_listing> files_; ///< Bounded scan for the displayed folder.

@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_lua_behavior_tests main.cpp fixture.cpp fixture_api.cpp)
 target_link_libraries(atlas_lua_behavior_tests PRIVATE atlas::scripting unofficial::lua::lua-cpp)
 atlas_configure_target(atlas_lua_behavior_tests)

@@ -19,11 +19,16 @@ void fields::optional_bool(const char* name, std::optional<bool>& data)
 }
 
 /// @brief Unknown attributes and duplicate spellings are rejected rather than silently discarded.
-void fields::finish() const
+bool fields::finish() const
 {
+    if (!valid_ || !node_)
+    {
+        return false;
+    }
+
     if (!reading_)
     {
-        return;
+        return true;
     }
 
     std::set<std::string_view> seen;
@@ -31,46 +36,42 @@ void fields::finish() const
     {
         if (!known_.contains(attr.name()) || !seen.insert(attr.name()).second)
         {
-            throw std::invalid_argument("Unknown or duplicate Flow draft attribute");
+            return false;
         }
     }
+
+    return true;
 }
 
 /// @brief Whitespace is skipped by parsing; other non-comment children are rejected.
-void empty(pugi::xml_node node)
+bool empty(pugi::xml_node node)
 {
     for (const auto child : node.children())
     {
         if (child.type() != pugi::node_comment)
         {
-            throw std::invalid_argument("Unexpected Flow draft content");
+            return false;
         }
     }
+
+    return true;
 }
 
-namespace
+/// @brief Admit only bounded, valid text.
+bool validate_draft_text(std::string_view text, std::size_t limit)
 {
-/// @brief Input and output exhaust the same draft budget, including individual fields.
-void require_bytes(std::size_t size, std::size_t available)
-{
-    if (size > available)
-    {
-        throw std::length_error("Flow draft XML byte budget exhausted");
-    }
-}
-} // namespace
-
-/// @brief Apply the draft limit before the shared UTF-8 validator reports a scalar overflow.
-void validate_draft_text(std::string_view text, std::size_t limit)
-{
-    require_bytes(text.size(), limit);
-    mvvm::validate_text(text, limit);
+    return text.size() <= limit && mvvm::validate_text(text, limit);
 }
 
-/// @brief Reject oversize output before appending another XML chunk.
+/// @brief Preserve an explicit byte-budget failure across serializer callbacks.
 void writer::write(const void* chunk, std::size_t size)
 {
-    require_bytes(size, max_bytes - bytes.size());
+    if (!valid || size > max_bytes - bytes.size())
+    {
+        valid = false;
+        return;
+    }
+
     bytes.append(static_cast<const char*>(chunk), size);
 }
 
@@ -81,7 +82,8 @@ void scalar_fields(fields& codec, mvvm::value& value)
     codec.value("type", type);
     if (type > 3)
     {
-        throw std::invalid_argument("Invalid Flow draft scalar type");
+        codec.reject();
+        return;
     }
 
     if (codec.reading())
@@ -118,7 +120,8 @@ void reference_fields(fields& codec, item_ref& item)
     codec.value("kind", kind);
     if (kind > static_cast<unsigned>(item_kind::transition))
     {
-        throw std::invalid_argument("Invalid Flow draft item kind");
+        codec.reject();
+        return;
     }
 
     item.kind = static_cast<item_kind>(kind);

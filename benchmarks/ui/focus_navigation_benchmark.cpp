@@ -36,15 +36,27 @@ class focus_probe
         const auto root = tree.create();
         grid_definition grid;
         grid.columns.assign(side, {grid_unit::fixed, 16});
-        tree.set_panel(root, grid_layout{std::move(grid)});
+        if (!tree.set_panel(root, grid_layout{std::move(grid)}))
+        {
+            return;
+        }
+
         auto handler = std::make_shared<focus_handler>();
         for (unsigned i = 0; i < side * side; ++i)
         {
             const auto node = tree.create(root);
             layout_style style;
             style.intrinsic = {16, 16};
-            tree.set_layout(node, style);
-            input.bind(node, handler, {.focusable = true});
+            if (!tree.set_layout(node, style))
+            {
+                return;
+            }
+
+            if (!input.bind(node, handler, {.focusable = true}))
+            {
+                return;
+            }
+
             if (i == 0)
             {
                 first = node;
@@ -59,27 +71,56 @@ class focus_probe
         {
             focus_navigation_options options;
             options.destinations[1] = second;
-            input.configure_navigation(first, options);
+            if (!input.configure_navigation(first, options))
+            {
+                return;
+            }
+
             options = {};
             options.destinations[0] = first;
-            input.configure_navigation(second, options);
+            if (!input.configure_navigation(second, options))
+            {
+                return;
+            }
         }
 
-        tree.set_viewport({0, 0, 1024, 1024});
+        if (!tree.set_viewport({0, 0, 1024, 1024}))
+        {
+            return;
+        }
+
         const auto source = tree.snapshot();
-        input.begin_frame(1, source, layout.calculate(source));
-        input.process({});
-        input.focus(first);
+        if (!input.begin_frame(1, source, layout.calculate(source)))
+        {
+            return;
+        }
+
+        if (!input.process({}))
+        {
+            return;
+        }
+
+        if (!input.focus(first))
+        {
+            return;
+        }
+
+        ready = true;
     } ///< Startup, geometry preparation and callback registration are outside the timing window.
 
-    void step(unsigned iteration)
+    bool ready = false; ///< Setup completed.
+
+    bool step(unsigned iteration)
     {
         const bool backward = (iteration % 2) != 0;
-        if (!input.navigate(backward ? focus_direction::left : focus_direction::right) ||
+        if (!ready || !input.navigate(backward ? focus_direction::left : focus_direction::right) ||
             input.focused() != (backward ? first : second))
         {
-            throw std::runtime_error("focus reference mismatch");
+            std::cerr << "focus reference mismatch" << "\n";
+            return false;
         }
+
+        return true;
     } ///< Both policies must produce the same requested focus sequence.
 
     element_tree tree;                ///< Exact capacity, reused for all observations.
@@ -92,8 +133,17 @@ class focus_probe
 /// @brief No speed threshold; warmed navigation must not allocate with no-op handlers/destinations.
 int run_focus_benchmark(bool smoke)
 {
-    jobs::workloads::verify_allocation_counter();
+    if (!jobs::workloads::verify_allocation_counter())
+    {
+        return 1;
+    }
+
     jobs::job_system workers{2};
+    if (!workers.initialization().has_value())
+    {
+        return 1;
+    }
+
     std::cout << "<focus_benchmark profiling_compiled=\"" << diagnostics::instrumentation_enabled
               << "\">\n";
     for (unsigned side : {8U, 32U})
@@ -103,7 +153,10 @@ int run_focus_benchmark(bool smoke)
             focus_probe probe{workers.dispatcher(), side, explicit_edges};
             for (unsigned i = 0; i < 32; ++i)
             {
-                probe.step(i);
+                if (!probe.step(i))
+                {
+                    return 1;
+                }
             }
 
             const unsigned samples = smoke ? 16 : 200;
@@ -111,7 +164,10 @@ int run_focus_benchmark(bool smoke)
             const auto start = std::chrono::steady_clock::now();
             for (unsigned i = 0; i < samples; ++i)
             {
-                probe.step(i);
+                if (!probe.step(i))
+                {
+                    return 1;
+                }
             }
 
             const auto elapsed =
@@ -119,22 +175,28 @@ int run_focus_benchmark(bool smoke)
                     .count();
             const auto scanned = probe.input.statistics().navigation_candidates - visits;
             jobs::workloads::begin_allocation_counting();
-            probe.step(0);
-            probe.step(1);
+            const bool sampled = probe.step(0) && probe.step(1);
             const auto allocations = jobs::workloads::end_allocation_counting();
+            if (!sampled)
+            {
+                return 1;
+            }
+
             if (allocations.calls)
             {
-                throw std::runtime_error("warmed focus navigation allocated");
+                std::cerr << "warmed focus navigation allocated" << "\n";
+                return 1;
             }
 
             std::cout << "  <case focusable=\"" << side * side << "\" policy=\""
                       << (explicit_edges ? "explicit" : "automatic") << "\" mean_us=\""
                       << elapsed / samples << "\" candidates_per_request=\"" << scanned / samples
                       << "\" cpp_calls_two_requests=\"" << allocations.calls << "\"/>\n";
-            probe.input.tick();
-            probe.input.late_tick();
-            probe.input.end_frame();
-            probe.tree.apply(probe.tree.commands().seal());
+            if (!probe.input.tick() || !probe.input.late_tick() || !probe.input.end_frame() ||
+                !probe.tree.apply(probe.tree.commands().seal()))
+            {
+                return 1;
+            }
         }
     }
 

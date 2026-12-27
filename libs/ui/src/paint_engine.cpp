@@ -1,10 +1,30 @@
 /** @file @brief Owner-affine paint lifecycle and failure-atomic immutable packet publication. */
 #include "paint_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include "preparation_limit.hpp"
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/jobs/execution.hpp>
 
 namespace atlas::ui
 {
+namespace
+{
+/// @brief Serialize synchronous paint operations across all early returns and diagnostics.
+struct paint_guard
+{
+    explicit paint_guard(bool& busy) : flag{busy}
+    {
+        flag = true;
+    } ///< Prevent reentrancy before invoking application callbacks.
+
+    ~paint_guard()
+    {
+        flag = false;
+    } ///< Release the coordinator after publishing all observations.
+
+    bool& flag; ///< Engine-owned busy state.
+};
+} // namespace
+
 class paint_engine::impl
 {
   public:
@@ -15,13 +35,14 @@ class paint_engine::impl
     {
     } ///< No pool, graphics objects or persistent packet allocations.
 
-    void check() const
+    bool check() const
     {
-        jobs::require_coordinator_thread();
-        if (owner != std::this_thread::get_id() || busy)
+        if (!jobs::is_coordinator_thread() || owner != std::this_thread::get_id() || busy)
         {
-            throw std::logic_error("UI paint requires its non-reentrant owner coordinator");
+            return false;
         }
+
+        return true;
     } ///< Affinity is checked before observing mutable state.
 
     const std::thread::id owner = std::this_thread::get_id(); ///< Sole coordinator.
@@ -38,13 +59,14 @@ paint_engine::paint_engine(jobs::job_dispatcher dispatcher, paint_limits limits,
                            std::shared_ptr<std::pmr::memory_resource> memory,
                            diagnostics::services destinations)
 {
-    jobs::require_coordinator_thread();
-    if (limits.max_nodes == 0 || limits.max_nodes > 65536 || limits.max_chunks == 0 ||
-        limits.max_chunks > 64 || limits.min_parallel_quads == 0 ||
+    if (!jobs::is_coordinator_thread() || limits.max_nodes == 0 || limits.max_nodes > 65536 ||
+        limits.max_chunks == 0 || limits.max_chunks > 64 || limits.min_parallel_quads == 0 ||
         limits.execution > paint_execution::chunks ||
         limits.assignment > jobs::range_execution::single_task)
     {
-        throw std::invalid_argument("invalid UI paint limits");
+        initialization_ = {jobs::is_coordinator_thread() ? frame_errc::invalid_request
+                                                         : frame_errc::wrong_thread};
+        return;
     }
 
     if (!memory)
@@ -52,6 +74,12 @@ paint_engine::paint_engine(jobs::job_dispatcher dispatcher, paint_limits limits,
         memory = {std::pmr::new_delete_resource(), [](std::pmr::memory_resource*)
                   {
                   }};
+    }
+
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        initialization_ = {frame_errc::storage_exhausted};
+        return;
     }
 
     impl_ = std::make_unique<impl>(std::move(dispatcher), limits, std::move(memory),
@@ -65,9 +93,9 @@ paint_engine::paint_engine(jobs::job_dispatcher dispatcher, paint_limits limits,
 /// @brief Mutable services must not be released from workers or diagnostic callbacks.
 paint_engine::~paint_engine()
 {
-    if (impl_->owner != std::this_thread::get_id() || impl_->busy)
+    if (!impl_ || !impl_->check())
     {
-        std::terminate();
+        return;
     }
 
     impl_->busy = true;
@@ -80,69 +108,114 @@ paint_snapshot paint_engine::calculate(const element_snapshot& input,
                                        const layout_snapshot& geometry,
                                        const jobs::job_options& options)
 {
-    impl_->check();
-    impl_->busy = true;
-
-    /// @brief Restore the non-reentrant owner scope on every exit.
-    struct reset
+    if (!impl_ || !impl_->check())
     {
-        bool& value; ///< Guard reset before returning or throwing.
+        paint_snapshot rejected;
+        rejected.status_ = impl_ ? frame_status{frame_errc::wrong_thread} : initialization_;
+        return rejected;
+    }
 
-        ~reset()
-        {
-            value = false;
-        } ///< Exception-safe owner restoration.
-    } guard{impl_->busy};
-
+    const paint_guard guard{impl_->busy};
     impl_->stats = {};
-    const diagnostics::operation_scope scope{impl_->destinations,
+    diagnostics::operation_measurement scope{impl_->destinations,
                                              {"ui.paint.calculate", "ui.phase"}};
-    try
+    const auto reject = [&](frame_status status)
     {
-        detail::check_paint_cancel(options.cancellation);
-        if (input.elements().size() > impl_->limits.max_nodes)
-        {
-            throw std::length_error("UI paint node budget exceeded");
-        }
-
-        impl_->stats.visited_nodes = input.elements().size();
-        detail::paint_preparation prepared{impl_->memory.get()};
-        {
-            const diagnostics::operation_scope prepare{impl_->destinations,
-                                                       {"ui.paint.order_clip", "ui.cpu"}};
-            detail::prepare_paint(input, geometry, impl_->memory.get(), options.cancellation,
-                                  prepared);
-        }
-        auto data = std::make_shared<detail::paint_data>(impl_->memory);
-        data->session = input.session();
-        data->revision = input.revision();
-        data->viewport = input.viewport();
-        data->values.resize(prepared.inputs.size());
-        {
-            const diagnostics::operation_scope numeric{impl_->destinations,
-                                                       {"ui.paint.tessellate", "ui.cpu"}};
-            detail::execute_paint(prepared, *data, impl_->dispatcher, impl_->limits, options,
-                                  impl_->stats, impl_->destinations);
-        }
-        detail::check_paint_cancel(options.cancellation);
-        impl_->stats.quads = data->values.size();
-        paint_snapshot result;
-        result.data_ = std::move(data);
-        return result;
-    }
-    catch (...)
-    {
+        scope.fail();
         impl_->stats.failed = true;
+        impl_->stats.status = status;
         diagnostics::write(impl_->destinations, diagnostics::log_level::warning, "ui.paint",
-                           "paint preparation failed; no packet published");
-        throw;
+                           "paint preparation failed");
+        paint_snapshot rejected;
+        rejected.status_ = status;
+        return rejected;
+    };
+    if (options.cancellation.stop_requested())
+    {
+        return reject({frame_errc::cancelled});
     }
+
+    if (!impl_->dispatcher.try_with_options(options))
+    {
+        return reject({frame_errc::invalid_request});
+    }
+
+    if (input.elements().size() > impl_->limits.max_nodes)
+    {
+        return reject({frame_errc::capacity_exceeded});
+    }
+
+    impl_->stats.visited_nodes = input.elements().size();
+    if (!detail::preparation_limit::admit(impl_->memory.get()))
+    {
+        return reject({frame_errc::storage_exhausted});
+    }
+
+    detail::paint_preparation prepared{impl_->memory.get()};
+    {
+        diagnostics::operation_measurement prepare{impl_->destinations,
+                                                   {"ui.paint.order_clip", "ui.cpu"}};
+        if (const auto status = detail::prepare_paint(input, geometry, impl_->memory.get(),
+                                                      options.cancellation, prepared);
+            !status)
+        {
+            prepare.fail();
+            return reject(status);
+        }
+    }
+    if (options.cancellation.stop_requested())
+    {
+        return reject({frame_errc::cancelled});
+    }
+
+    if (!detail::preparation_limit::admit(impl_->memory.get()))
+    {
+        return reject({frame_errc::storage_exhausted});
+    }
+
+    auto data = std::make_shared<detail::paint_data>(impl_->memory);
+    data->session = input.session();
+    data->revision = input.revision();
+    data->viewport = input.viewport();
+    if (!detail::preparation_limit::admit(impl_->memory.get()))
+    {
+        return reject({frame_errc::storage_exhausted});
+    }
+
+    data->values.resize(prepared.inputs.size());
+    {
+        diagnostics::operation_measurement numeric{impl_->destinations,
+                                                   {"ui.paint.tessellate", "ui.cpu"}};
+        const auto status = detail::execute_paint(prepared, *data, impl_->dispatcher, impl_->limits,
+                                                  options, impl_->stats, impl_->destinations);
+        if (!status)
+        {
+            numeric.fail();
+            return reject(status);
+        }
+    }
+    if (options.cancellation.stop_requested())
+    {
+        return reject({frame_errc::cancelled});
+    }
+
+    impl_->stats.quads = data->values.size();
+    paint_snapshot result;
+    result.data_ = std::move(data);
+    return result;
 }
 
 /// @brief No unsynchronized access to the coordinator's statistics is supported.
 paint_statistics paint_engine::statistics() const
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        paint_statistics rejected;
+        rejected.failed = true;
+        rejected.status = impl_ ? frame_status{frame_errc::wrong_thread} : initialization_;
+        return rejected;
+    }
+
     return impl_->stats;
 }
 

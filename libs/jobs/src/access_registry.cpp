@@ -9,52 +9,30 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+#include <optional>
 
 namespace atlas::jobs::detail
 {
 namespace
 {
 /// @brief Reject invalid or overflowing declared-memory descriptors before registering them.
-access_region checked_region(const memory_access& request)
+std::optional<access_region> checked_region(const memory_access& request)
 {
     const auto begin = reinterpret_cast<std::uintptr_t>(request.data);
     if (!request.data || request.bytes > std::numeric_limits<std::uintptr_t>::max() - begin ||
         (request.mode != access_mode::read && request.mode != access_mode::write))
     {
-        throw std::invalid_argument{
-            "A declared access needs a valid, non-overflowing memory region"};
+        return std::nullopt;
     }
 
-    return {begin, begin + request.bytes, request.mode};
+    return access_region{begin, begin + request.bytes, request.mode};
 }
 
-#if ATLAS_JOBS_SANITIZER
-/// @brief Normalize one borrowed span descriptor into a validated byte-address range.
-std::vector<access_region> normalize(std::span<const memory_access> requests)
-{
-    std::vector<access_region> result;
-    result.reserve(requests.size());
-    for (const auto& request : requests)
-    {
-        if (request.bytes != 0)
-        {
-            result.push_back(checked_region(request));
-        }
-    }
-
-    return result;
-}
-#endif
 } // namespace
 
-/// @brief Configure bounded live-access diagnostics and validate the cache-line heuristic.
+/// @brief Retain the scheduler configuration for live-access diagnostics.
 access_registry::access_registry(job_sanitizer_options options) : options_{options}
 {
-    if (!std::has_single_bit(options.cache_line_size))
-    {
-        throw std::invalid_argument{
-            "The sanitizer cache-line size must be a positive power of two"};
-    }
 }
 
 /// @brief Retain a bounded access finding and account for report overflow.
@@ -76,7 +54,7 @@ void access_registry::record(diagnostic_kind kind, const std::string& name,
 
 /// @brief Reject incompatible overlapping live declarations and record cache-line heuristic
 /// warnings.
-void access_registry::check(const active_access& incoming)
+bool access_registry::check(const active_access& incoming)
 {
     bool warned = false;
     for (const auto& existing : active_)
@@ -98,8 +76,7 @@ void access_registry::check(const active_access& incoming)
                 if (left.begin < right.end && right.begin < left.end)
                 {
                     record(diagnostic_kind::conflicting_access, incoming.name, existing.name);
-                    throw job_sanitizer_error{"Conflicting declared access: " + incoming.name +
-                                              " / " + existing.name};
+                    return false;
                 }
 
                 const auto line = options_.cache_line_size;
@@ -112,57 +89,70 @@ void access_registry::check(const active_access& incoming)
             }
         }
     }
+
+    return true;
 }
 
 /// @brief Validate and register simultaneous declared memory scopes, rejecting conflicting access.
-std::size_t access_registry::acquire(const task_state& owner,
-                                     std::span<const memory_access> requests)
+access_registry::registration access_registry::acquire(const task_state& owner,
+                                                       std::span<const memory_access> requests)
 {
 #if ATLAS_JOBS_SANITIZER
-    auto regions = normalize(requests);
+    std::vector<access_region> regions;
+    regions.reserve(requests.size());
+#else
+    (void)owner;
+#endif
+    for (const auto& request : requests)
+    {
+        if (request.bytes == 0)
+        {
+            continue;
+        }
+
+        const auto region = checked_region(request);
+        if (!region)
+        {
+            return registration::failure(job_failure{job_errc::invalid_access});
+        }
+
+#if ATLAS_JOBS_SANITIZER
+        regions.push_back(*region);
+#endif
+    }
+
+#if ATLAS_JOBS_SANITIZER
     if (!regions.empty())
     {
         active_access incoming{0, &owner, owner.name, std::move(regions)};
         const std::lock_guard lock{mutex_};
         if (next_token_ == std::numeric_limits<std::size_t>::max())
         {
-            throw std::overflow_error{"Sanitizer access tokens exhausted"};
+            return registration::failure(job_failure{job_errc::identity_exhausted});
         }
 
-        check(incoming);
+        if (!check(incoming))
+        {
+            return registration::failure(job_failure{job_errc::conflicting_access});
+        }
+
         incoming.token = next_token_++;
         active_.push_back(std::move(incoming));
-        return active_.back().token;
-    }
-#else
-    (void)owner;
-    for (const auto& request : requests)
-    {
-        if (request.bytes != 0)
-        {
-            (void)checked_region(request);
-        }
+        return registration::success(active_.back().token);
     }
 #endif
-    return 0;
+    return registration::success(std::size_t{0});
 }
 
 /// @brief Retire owned registration state; scoped cleanup must not throw.
 void access_registry::release(std::size_t token) noexcept
 {
-    try
-    {
-        const std::lock_guard lock{mutex_};
-        std::erase_if(active_,
-                      [token](const auto& item)
-                      {
-                          return item.token == token;
-                      });
-    }
-    catch (...)
-    {
-        std::terminate();
-    }
+    const std::lock_guard lock{mutex_};
+    std::erase_if(active_,
+                  [token](const auto& item)
+                  {
+                      return item.token == token;
+                  });
 }
 
 /// @brief Retire callback-scoped access registrations and report guards escaping their scope.

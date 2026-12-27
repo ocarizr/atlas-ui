@@ -21,7 +21,7 @@ TEST(callback_lifecycle_tests, bounded_pumping_and_shutdown_deliver_pending_noti
                            [](job_context&)
                            {
                            });
-    source.wait();
+    EXPECT_TRUE(source.wait_result().has_value());
     int calls = 0;
     for (int index = 0; index < 3; ++index)
     {
@@ -63,20 +63,13 @@ TEST_F(job_system_fixture, an_exiting_owner_fails_delivery_without_invoking_on_a
     }
     gate.open();
     auto handle = notification.get();
-    EXPECT_THROW(handle.wait(), job_error);
+    EXPECT_FALSE(handle.wait_result().has_value());
     EXPECT_EQ(handle.status(), job_status::failed);
     const auto delivery = handle.outcome();
     ASSERT_NE(delivery.error_if(), nullptr);
     EXPECT_EQ(delivery.error_if()->code, job_errc::delivery_failed);
     EXPECT_EQ(delivery.error_if()->origin, handle.id());
-    try
-    {
-        std::rethrow_exception(handle.exception());
-    }
-    catch (const std::runtime_error& error)
-    {
-        EXPECT_STREQ(error.what(), "Callback owner thread exited before delivery");
-    }
+    EXPECT_EQ(handle.failure_name(), "abandoned");
 }
 
 /// @brief Verify caller callbacks have explicit trace identity.
@@ -94,7 +87,7 @@ TEST(callback_lifecycle_tests, caller_callbacks_have_explicit_trace_identity)
                                                      [](job_context&, const task_handle&)
                                                      {
                                                      });
-    notification.wait();
+    EXPECT_TRUE(notification.wait_result().has_value());
     const auto report = system.trace_report();
     ASSERT_EQ(report.tasks.size(), 2U);
     EXPECT_FALSE(report.tasks[0].caller_thread);
@@ -118,7 +111,7 @@ TEST(callback_lifecycle_tests, already_queued_notifications_fail_when_the_owner_
                                        [](job_context&)
                                        {
                                        });
-                source.wait();
+                EXPECT_TRUE(source.wait_result().has_value());
                 result.set_value(jobs.callbacks().on_complete(source, "undelivered",
                                                               [](job_context&, const task_handle&)
                                                               {
@@ -127,7 +120,11 @@ TEST(callback_lifecycle_tests, already_queued_notifications_fail_when_the_owner_
             }};
     }
     auto notification = future.get();
-    EXPECT_THROW(notification.wait(), job_error);
+    const auto delivery = notification.wait_result();
+    ASSERT_NE(delivery.error_if(), nullptr);
+    EXPECT_EQ(delivery.error_if()->code, job_errc::delivery_failed);
+    EXPECT_EQ(delivery.error_if()->origin, notification.id());
+    EXPECT_EQ(notification.failure_name(), "undelivered");
     EXPECT_EQ(system.statistics().queued, 0U);
 }
 

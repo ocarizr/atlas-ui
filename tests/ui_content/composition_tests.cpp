@@ -1,5 +1,7 @@
 /** @file @brief Streamed, interpreted, and generated authored UI composition. */
 #include "composition_fixture.hpp"
+#include "prepared_support.hpp"
+#include "xml_support.hpp"
 #include <atlas/ui/layout_engine.hpp>
 #include <atlas/ui_content/prepared.hpp>
 
@@ -9,13 +11,13 @@ namespace atlas::ui_content::tests
 TEST_F(composition_fixture, ComposesTheSameViewFromPreparedBytes)
 {
     const construction options{*storage};
-    const auto cooked = prepare_view(ui_asset, options);
-    const auto bytes = encode_prepared(cooked);
-    const auto rebuilt = decode_prepared(bytes);
+    const auto cooked = prepared_fixture(ui_asset, options);
+    const auto bytes = encoded_bytes(cooked);
+    const auto rebuilt = decoded_view(bytes);
     ASSERT_EQ(rebuilt.models.size(), 1U);
     EXPECT_EQ(rebuilt.models.front().source, vm_asset);
-    EXPECT_EQ(write_xml(rebuilt.view), write_xml(load(ui_asset, options)));
-    EXPECT_EQ(encode_prepared(rebuilt), bytes);
+    EXPECT_EQ(write_xml(rebuilt.view), write_xml(loaded_document(ui_asset, options)));
+    EXPECT_EQ(encoded_bytes(rebuilt), bytes);
     const auto view = build_prepared(rebuilt, options);
     EXPECT_EQ(view->texture("sibling"), instance::build(cooked.view, options)->texture("sibling"));
 }
@@ -23,7 +25,7 @@ TEST_F(composition_fixture, ComposesTheSameViewFromPreparedBytes)
 /// @brief Embedded collection schemas require v12 and survive prepared runtime construction.
 TEST_F(composition_fixture, PreparedModelsRetainTypedCollections)
 {
-    auto cooked = prepare_view(ui_asset, {*storage});
+    auto cooked = prepared_fixture(ui_asset, {*storage});
     ASSERT_EQ(cooked.models.size(), 1);
     const auto& schema = cooked.models[0].value;
     if (!schema.has_value())
@@ -36,12 +38,12 @@ TEST_F(composition_fixture, PreparedModelsRetainTypedCollections)
     definition.collections.push_back(
         {"prepared_items", {{"count", std::int64_t{0}}}, {{42, {std::int64_t{7}}}}});
     cooked.models[0].value = mvvm::compile(definition);
-    const auto bytes = encode_prepared(cooked);
+    const auto bytes = encoded_bytes(cooked);
     EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 12U);
-    const auto rebuilt = decode_prepared(bytes);
-    EXPECT_EQ(encode_prepared(rebuilt), bytes);
+    const auto rebuilt = decoded_view(bytes);
+    EXPECT_EQ(encoded_bytes(rebuilt), bytes);
     auto view = build_prepared(rebuilt, {*storage});
-    const auto& model = view->model("hud");
+    const auto& model = *view->try_model("hud");
     const auto slot = model.description().collection("prepared_items");
     const auto captured = model.capture(slot);
     ASSERT_EQ(captured.size(), 1);
@@ -52,7 +54,7 @@ TEST_F(composition_fixture, PreparedModelsRetainTypedCollections)
 /// @brief Scalar-only models retain the v2 layout and decode without a collection table.
 TEST_F(composition_fixture, ScalarPreparedModelsRetainVersionTwoCompatibility)
 {
-    auto cooked = prepare_view(ui_asset, {*storage});
+    auto cooked = prepared_fixture(ui_asset, {*storage});
     ASSERT_EQ(cooked.models.size(), 1);
     const auto& schema = cooked.models[0].value;
     if (!schema.has_value())
@@ -64,9 +66,9 @@ TEST_F(composition_fixture, ScalarPreparedModelsRetainVersionTwoCompatibility)
     auto definition = schema->describe();
     definition.collections.clear();
     cooked.models[0].value = mvvm::compile(definition);
-    const auto bytes = encode_prepared(cooked);
+    const auto bytes = encoded_bytes(cooked);
     EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 2U);
-    const auto rebuilt = decode_prepared(bytes);
+    const auto rebuilt = decoded_view(bytes);
     ASSERT_EQ(rebuilt.models.size(), 1);
     const auto& rebuilt_schema = rebuilt.models[0].value;
     if (!rebuilt_schema.has_value())
@@ -76,15 +78,16 @@ TEST_F(composition_fixture, ScalarPreparedModelsRetainVersionTwoCompatibility)
     }
 
     EXPECT_TRUE(rebuilt_schema->describe().collections.empty());
-    EXPECT_EQ(encode_prepared(rebuilt), bytes);
+    EXPECT_EQ(encoded_bytes(rebuilt), bytes);
     auto view = build_prepared(rebuilt, {*storage});
-    EXPECT_EQ(view->model("hud").integer(view->model("hud").description().field("xp")), 7);
+    EXPECT_EQ(view->try_model("hud")->integer(view->try_model("hud")->description().field("xp")),
+              7);
 }
 
 /// @brief Text follows its model in prepared runtime content and preserves the authored caption.
 TEST_F(composition_fixture, PreparedTextBindingPublishesUpdatesAndKeepsTheLiteral)
 {
-    auto cooked = prepare_view(ui_asset, {*storage});
+    auto cooked = prepared_fixture(ui_asset, {*storage});
     auto& model = cooked.models.front();
     if (!model.value)
     {
@@ -98,9 +101,9 @@ TEST_F(composition_fixture, PreparedTextBindingPublishesUpdatesAndKeepsTheLitera
     auto& root = cooked.view.elements.front();
     root.caption = "Authored";
     root.properties.push_back({"hud", {"caption", ui::property::text}});
-    const auto bytes = encode_prepared(cooked);
+    const auto bytes = encoded_bytes(cooked);
     EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 17U);
-    const auto prepared = decode_prepared(bytes);
+    const auto prepared = decoded_view(bytes);
     EXPECT_EQ(write_xml(prepared.view), write_xml(cooked.view));
     const auto live = build_prepared(prepared, {*storage});
     auto& tree = live->tree();
@@ -113,7 +116,7 @@ TEST_F(composition_fixture, PreparedTextBindingPublishesUpdatesAndKeepsTheLitera
     tree.apply(tree.commands().seal());
     EXPECT_EQ(tree.text(target), "Initial");
 
-    auto& instance_model = live->model("hud");
+    auto& instance_model = *live->try_model("hud");
     const auto slot = instance_model.description().field("caption");
     live->begin_models(3);
     tree.commands().begin_frame(3);
@@ -122,24 +125,23 @@ TEST_F(composition_fixture, PreparedTextBindingPublishesUpdatesAndKeepsTheLitera
     tree.apply(tree.commands().seal());
     EXPECT_TRUE(tree.text(target).empty());
     EXPECT_EQ(prepared.view.elements.front().caption, "Authored");
-    EXPECT_THROW(live->write_back(root.id, ui::property::text, {}), std::invalid_argument);
+    EXPECT_FALSE(live->write_back(root.id, ui::property::text, {}));
 }
 
 /// @brief Corruption and unsupported envelopes never reach the runtime constructor.
 TEST_F(composition_fixture, PreparedBytesRejectCorruptionAndUnsupportedVersion)
 {
-    const auto bytes = encode_prepared(prepare_view(ui_asset, {*storage}));
+    const auto bytes = encoded_bytes(prepared_fixture(ui_asset, {*storage}));
     auto changed = bytes;
     changed.at(4) = std::byte{255};
-    EXPECT_THROW((void)decode_prepared(changed), std::invalid_argument);
+    EXPECT_FALSE(try_decode_prepared(changed).has_value());
     changed = bytes;
     changed.back() ^= std::byte{1};
-    EXPECT_THROW((void)decode_prepared(changed), std::invalid_argument);
-    EXPECT_THROW((void)decode_prepared(std::span{bytes}.first(bytes.size() - 1)),
-                 std::invalid_argument);
+    EXPECT_FALSE(try_decode_prepared(changed).has_value());
+    EXPECT_FALSE(try_decode_prepared(std::span{bytes}.first(bytes.size() - 1)).has_value());
     changed = bytes;
     changed.push_back(std::byte{0});
-    EXPECT_THROW((void)decode_prepared(changed), std::invalid_argument);
+    EXPECT_FALSE(try_decode_prepared(changed).has_value());
 }
 
 namespace
@@ -149,9 +151,10 @@ class action_probe final : public mvvm::observer
 {
   public:
     /// @brief Observe the action after the owner publishes the model queue.
-    void on_notify(const mvvm::notification& note, mvvm::view_model&) override
+    bool on_notify(const mvvm::notification& note, mvvm::view_model&) override
     {
         amount = std::get<std::int64_t>(note.arguments.front());
+        return true;
     }
 
     std::int64_t amount = 0; ///< Last action payload.
@@ -160,8 +163,8 @@ class action_probe final : public mvvm::observer
 /// @brief Use the normal owner-frame phases and the same layout/command contracts.
 void exercise(instance& ui, jobs::job_system& jobs)
 {
-    auto& model = ui.model("hud");
-    auto& second = ui.model("secondary");
+    auto& model = *ui.try_model("hud");
+    auto& second = *ui.try_model("secondary");
     auto action = std::make_shared<action_probe>();
     (void)model.subscribe(model.description().action("gain"), action);
     ui::layout_engine layout{jobs.dispatcher()};
@@ -193,12 +196,12 @@ void exercise(instance& ui, jobs::job_system& jobs)
 /// @brief Source and generated model forms drive the same authored tree and bindings.
 TEST_F(composition_fixture, StreamedAndGeneratedModelsHaveEquivalentWiring)
 {
-    const auto document = load(ui_asset, {*storage});
+    const auto document = loaded_document(ui_asset, {*storage});
     const auto bytes = write_xml(document);
-    auto interpreted = instance::build(parse_xml({bytes}), {*storage});
+    auto interpreted = instance::build(parsed_document({bytes}), {*storage});
     const std::array factories{prepared_model{vm_asset, 1, generated::make_ui_content_fixture}};
     auto prepared = instance::build(document, {*storage, factories});
-    const auto binary = decode_prepared(encode_prepared(prepare_view(ui_asset, {*storage})));
+    const auto binary = decoded_view(encoded_bytes(prepared_fixture(ui_asset, {*storage})));
     auto cooked = build_prepared(binary, {*storage});
     EXPECT_NE(interpreted->find("button"), prepared->find("button"));
     EXPECT_EQ(prepared->texture("button"), texture_asset);
@@ -210,7 +213,7 @@ TEST_F(composition_fixture, StreamedAndGeneratedModelsHaveEquivalentWiring)
 /// @brief The whole-widget script receives its local Event without an input handler on the root.
 TEST_F(composition_fixture, WidgetBehaviorRoutesAreLocalToEachComposedInstance)
 {
-    auto source = load(ui_asset, {*storage});
+    auto source = loaded_document(ui_asset, {*storage});
     for (auto& element : source.elements)
     {
         element.script.reset();
@@ -221,34 +224,34 @@ TEST_F(composition_fixture, WidgetBehaviorRoutesAreLocalToEachComposedInstance)
     auto sibling = instance::build(source, {*storage});
     first->begin_models(2);
     sibling->begin_models(2);
-    auto& emitter = first->model("hud");
+    auto& emitter = *first->try_model("hud");
     emitter.emit(emitter.description().event("closed"));
     emitter.flush();
     EXPECT_EQ(emitter.integer(emitter.description().field("xp")), 8);
-    auto& other = sibling->model("hud");
+    auto& other = *sibling->try_model("hud");
     EXPECT_EQ(other.integer(other.description().field("xp")), 7);
 
     source.script->events.front().handler = "unregistered";
-    EXPECT_THROW((void)instance::build(source, {*storage}), std::invalid_argument);
+    EXPECT_FALSE(instance::build(source, {*storage}));
     ui_content::construction design{*storage};
     design.activate_widget_behavior = false;
-    EXPECT_NO_THROW((void)instance::build(source, design));
+    EXPECT_TRUE(instance::build(source, design));
 }
 
 /// @brief Removing a live element never redirects its authored ID to another slot.
 TEST_F(composition_fixture, RemovedElementDoesNotResolveAfterReplacement)
 {
-    auto composed = instance::build(load(ui_asset, {*storage}), {*storage});
+    auto composed = instance::build(loaded_document(ui_asset, {*storage}), {*storage});
     composed->tree().remove(composed->find("sibling"));
     (void)composed->tree().create(composed->find("root"));
-    EXPECT_THROW((void)composed->find("sibling"), std::out_of_range);
+    EXPECT_EQ(composed->find("sibling").generation, 0U);
 }
 
 /// @brief Retiring an instance cancels its native work without exposing old results to its
 /// replacement.
 TEST_F(composition_fixture, ReplacementRetiresOldBehaviorWork)
 {
-    const auto source = load(ui_asset, {*storage});
+    const auto source = loaded_document(ui_asset, {*storage});
     auto active = instance::build(source, {*storage});
     exercise(*active, jobs);
     auto requests = active->scripts().take_requests();

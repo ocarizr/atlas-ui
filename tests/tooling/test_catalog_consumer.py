@@ -49,7 +49,7 @@ install(DIRECTORY "{root}/libs/localization/include/" DESTINATION include)
                 flags
             )
             if build == producer:
-                assert not any("_HAS_EXCEPTIONS" in flag for flag in flags)
+                assert any("_HAS_EXCEPTIONS=0" in flag for flag in flags) == (compiler == "cl")
             assert "/EHsc" not in flags
         subprocess.run(["cmake", "--build", build], check=True)
         if build == producer:

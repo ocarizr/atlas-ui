@@ -1,100 +1,114 @@
 /** @file @brief Copy-on-write publication of bounded, already prepared authoring output. */
 #include "asset_repository.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
-#include <exception>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::editor
 {
 /// @brief Validate metadata and reserve history before creating a source owned by this transaction.
-assets::asset_ref asset_repository::write_authored(const assets::source_locator& target,
-                                                   assets::asset_type type, asset_payload payload,
-                                                   std::optional<assets::asset_ref> asset,
-                                                   const authored_publication& publish)
+std::optional<assets::asset_ref>
+asset_repository::write_authored(const assets::source_locator& target, assets::asset_type type,
+                                 asset_payload payload, std::optional<assets::asset_ref> asset,
+                                 const authored_publication& publish)
 {
-    const diagnostics::operation_scope scope{sinks_, {"editor.assets.write", "editor.assets"}};
-    if (pending_)
+    diagnostics::operation_measurement scope{sinks_, {"editor.assets.write", "editor.assets"}};
+    if (!valid() || pending_)
     {
-        throw std::logic_error("Collect or cancel the pending asset preparation before saving");
+        scope.fail();
+        return {};
     }
 
     if (!payload.bytes || payload.bytes->size() > std::size_t{16} * 1024 * 1024 ||
         payload.digest.size() != 64 || target.root != assets::format_type(type) ||
         (asset && asset->type != type))
     {
-        throw std::invalid_argument("Invalid prepared authoring payload or asset type");
+        scope.fail();
+        return {};
     }
 
     auto draft = current_.document();
     draft.next_local = watermark_;
     if (asset)
     {
-        (void)record(draft, *asset);
-        invalidate(draft, *asset);
+        if (!record(draft, *asset) || !invalidate(draft, *asset))
+        {
+            scope.fail();
+            return {};
+        }
     }
     else
     {
         if (draft.records.size() == 1024)
         {
-            throw std::length_error("Editor asset record capacity exhausted");
+            scope.fail();
+            return {};
         }
 
-        asset = assets::asset_ref{assets::allocate_id(draft), type};
+        const auto id = assets::try_allocate_id(draft);
+        if (!id.has_value())
+        {
+            scope.fail();
+            return {};
+        }
+
+        asset = assets::asset_ref{*id.value_if(), type};
         draft.records.push_back({*asset, target});
     }
 
     std::ranges::sort(payload.dependencies);
-    auto& entry = record(draft, *asset);
+    auto* found = record(draft, *asset);
+    if (!found)
+    {
+        scope.fail();
+        return {};
+    }
+
+    auto& entry = *found;
     entry.source = target;
     entry.source_hash = std::move(payload.digest);
     entry.byte_size = payload.bytes->size();
     entry.dependencies = std::move(payload.dependencies);
-    const auto candidate = assets::catalog::compile(draft, sinks_);
-    (void)storage_->locate(target);
-    if (storage_->exists(target))
+    const auto candidate = assets::try_compile(draft, sinks_);
+    if (!candidate.has_value() || storage_->locate(target).empty() || storage_->exists(target) ||
+        !storage_->create(target, *payload.bytes))
     {
-        throw std::invalid_argument("Authored revision destination is occupied");
+        scope.fail();
+        return {};
     }
 
-    storage_->create(target, *payload.bytes);
     bool committed = false;
+    bool attempted = false;
     const auto persist = [&]
     {
-        if (committed)
+        if (attempted)
         {
-            throw std::logic_error("Authored source was already published");
+            scope.fail();
+            return false;
         }
 
-        commit(std::move(draft));
-        committed = true;
+        attempted = true;
+        committed = commit(std::move(draft));
+        return committed;
     };
-    try
+    const bool accepted = publish ? publish(*asset, *candidate.value_if(), persist) : persist();
+    if (!committed)
     {
-        if (publish)
+        if (!storage_->rollback(target))
         {
-            publish(*asset, candidate, persist);
-        }
-        else
-        {
-            persist();
+            diagnostics::write(sinks_, diagnostics::log_level::error, "editor.assets",
+                               "Failed to remove staged authored source");
         }
 
-        if (!committed)
-        {
-            throw std::logic_error("Dependent edit did not publish its authored source");
-        }
-    }
-    catch (...)
-    {
-        const auto failure = std::current_exception();
-        if (!committed)
-        {
-            storage_->rollback(target);
-        }
-
-        std::rethrow_exception(failure);
+        scope.fail();
+        return {};
     }
 
-    return *asset;
+    if (!accepted)
+    {
+        diagnostics::write(sinks_, diagnostics::log_level::error, "editor.assets",
+                           "Dependent rejected an already committed source");
+    }
+
+    return asset;
 }
 } // namespace atlas::editor

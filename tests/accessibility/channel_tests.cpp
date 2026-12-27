@@ -216,7 +216,7 @@ TEST_F(channel_test, RejectedPublicationReportsFailure)
     channel observed{diagnostics::services{{}, profile}};
     expect_failure(observed.publish({root, root}), channel_error::duplicate_identity);
     std::ostringstream trace;
-    profile->write_chrome_trace(trace);
+    EXPECT_TRUE(profile->write_chrome_trace(trace));
     EXPECT_EQ(trace.str().find("accessibility.publish") != std::string::npos,
               diagnostics::instrumentation_enabled);
     EXPECT_EQ(trace.str().find("failed") != std::string::npos,

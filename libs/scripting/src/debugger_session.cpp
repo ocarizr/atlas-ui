@@ -1,7 +1,6 @@
 /** @file @brief Guarded development attachment never exposes a Lua pointer to consumers. */
 #include "session_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
-#include <stdexcept>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::scripting
 {
@@ -16,26 +15,35 @@ bool session::debugger_available() noexcept
 }
 
 /// @brief Attach only to a loaded, healthy owner session outside event dispatch.
-void session::attach_debugger(debugger_options options)
+script_result<void> session::attach_debugger(debugger_options options) noexcept
 {
-    impl_->check();
-    if (!impl_->vm || impl_->stats.failed)
+    if (!impl_->available() || !impl_->vm || impl_->stats.failed)
     {
-        throw std::logic_error("debugger requires a loaded healthy session");
+        return script_result<void>::failure();
     }
 
     const detail::busy_guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations,
+    diagnostics::operation_measurement scope{impl_->destinations,
                                              {"script.debugger.attach", "script.debugger"}};
-    impl_->vm->attach(std::move(options));
+    auto attached = impl_->vm->attach(std::move(options));
+    if (!attached.has_value())
+    {
+        return attached;
+    }
+
     diagnostics::write(impl_->destinations, diagnostics::log_level::info, "scripting",
                        "development debugger attached; debug timings include pauses");
+    return attached;
 }
 
 /// @brief Detach before closing application state; no Lua callback is required.
-void session::detach_debugger()
+script_result<void> session::detach_debugger() noexcept
 {
-    impl_->check();
+    if (!impl_->available())
+    {
+        return script_result<void>::failure();
+    }
+
     const detail::busy_guard guard{impl_->busy};
     if (impl_->vm)
     {
@@ -44,5 +52,6 @@ void session::detach_debugger()
 
     diagnostics::write(impl_->destinations, diagnostics::log_level::info, "scripting",
                        "development debugger detached");
+    return script_result<void>::success();
 }
 } // namespace atlas::scripting

@@ -39,12 +39,14 @@ template <class Archive> void panel_fields(Archive& format, ui::panel_layout& pa
             case 7:
                 if (!grids)
                 {
-                    throw std::invalid_argument("Grid requires prepared UI version 7");
+                    format.reject();
+                    return;
                 }
                 panel = ui::grid_layout{};
                 break;
             default:
-                throw std::invalid_argument("Unknown prepared UI panel");
+                format.reject();
+                return;
         }
     }
 
@@ -72,7 +74,8 @@ template <class Archive> void panel_fields(Archive& format, ui::panel_layout& pa
             {
                 if (!grids)
                 {
-                    throw std::invalid_argument("Grid requires prepared UI version 7");
+                    format.reject();
+                    return;
                 }
 
                 grid_fields(format, value);

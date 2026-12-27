@@ -7,9 +7,13 @@
 namespace atlas::jobs::workloads
 {
 /// @brief Emit checked samples for roots, single-predecessor chains and registered callbacks.
-void write_task_storage_study(std::ostream& output, bool smoke)
+bool write_task_storage_study(std::ostream& output, bool smoke)
 {
-    verify_allocation_counter();
+    if (!verify_allocation_counter())
+    {
+        return false;
+    }
+
     output << "<job_task_storage_study schema_version=\"1\" compiler=\"" << ATLAS_BENCHMARK_COMPILER
            << "\" configuration=\"" << ATLAS_BENCHMARK_CONFIGURATION << "\" job_sanitizer=\""
            << ATLAS_JOBS_SANITIZER << "\" tasks_per_producer=\"" << storage_detail::tasks
@@ -27,7 +31,10 @@ void write_task_storage_study(std::ostream& output, bool smoke)
                         {workers, count, rounds, static_cast<storage_detail::topology>(kind)}};
                     for (int warmup = 0; warmup < 3; ++warmup)
                     {
-                        (void)origins.wave();
+                        if (!origins.wave())
+                        {
+                            return false;
+                        }
                     }
 
                     output << " <case topology=\"" << names[kind] << "\" workers=\"" << workers
@@ -35,11 +42,22 @@ void write_task_storage_study(std::ostream& output, bool smoke)
                     for (int sample = 0; sample < (smoke ? 2 : 100); ++sample)
                     {
                         const auto result = origins.wave();
-                        output << "  <sample elapsed_ns=\"" << result.elapsed
-                               << "\" submission_ns=\"" << result.submission << "\"/>\n";
+                        if (!result)
+                        {
+                            return false;
+                        }
+
+                        output << "  <sample elapsed_ns=\"" << result->elapsed
+                               << "\" submission_ns=\"" << result->submission << "\"/>\n";
                     }
 
-                    const auto census = origins.wave(true).allocations;
+                    const auto measured = origins.wave(true);
+                    if (!measured)
+                    {
+                        return false;
+                    }
+
+                    const auto census = measured->allocations;
                     output << "  <census requests=\"" << census.calls << "\" requested_bytes=\""
                            << census.requested_bytes << "\"/>\n </case>\n";
                 }
@@ -48,5 +66,6 @@ void write_task_storage_study(std::ostream& output, bool smoke)
     }
 
     output << "</job_task_storage_study>\n";
+    return output.good();
 }
 } // namespace atlas::jobs::workloads

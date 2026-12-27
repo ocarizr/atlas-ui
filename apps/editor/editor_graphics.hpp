@@ -11,23 +11,32 @@ namespace atlas::editor
 using editor_frames = render_host::frame_channel<editor_frame>; ///< Typed presentation channel.
 
 /// @brief Own the native surface and atlas revisions on the render coordinator.
-class editor_graphics final : public editor_frames::handler
+class editor_graphics final
 {
   public:
     /// @brief Initialize WARP or hardware with the application job dispatcher.
     editor_graphics(const window::presentation_target& target, jobs::job_system& jobs,
                     bool software, const diagnostics::services& sinks,
                     std::atomic<std::uint64_t>& presented);
-    void render(const editor_frames::snapshot& frame) override; ///< Consume one immutable frame.
-    void drain() override;    ///< Wait for outstanding device use.
-    void shutdown() override; ///< Check native validation after draining.
+
+    bool ready() const noexcept
+    {
+        return device_.initialization().has_value() && surface_.initialization().has_value() &&
+               resources_.initialization().has_value() && passes_.try_access().has_value();
+    } ///< Admission requires complete graphics ownership.
+
+    [[nodiscard]] bool
+    render(const editor_frames::snapshot& frame); ///< Consume one immutable frame.
+    [[nodiscard]] bool drain();                   ///< Wait for outstanding device use.
+    [[nodiscard]] bool shutdown();                ///< Check native validation after draining.
 
   private:
-    void
+    [[nodiscard]] bool
     update_atlas(std::shared_ptr<const editor_frame> incoming); ///< Poll then admit one revision.
-    void prepare_target(renderer::surface_extent extent); ///< Replace the offscreen color target.
+    [[nodiscard]] bool
+    prepare_target(renderer::surface_extent extent); ///< Replace the offscreen color target.
     /// @brief Retain only GPU textures used by the current immutable packet.
-    void update_material_textures();
+    [[nodiscard]] bool update_material_textures();
 
     /// @brief Sampled image resources owned by the graphics coordinator.
     struct resident_image
@@ -38,7 +47,8 @@ class editor_graphics final : public editor_frames::handler
     };
 
     /// @brief Bind one decoded image without modifying its CPU buffer.
-    void bind_image(std::uint64_t key, std::shared_ptr<const renderer_content::image_data> image);
+    [[nodiscard]] bool bind_image(std::uint64_t key,
+                                  std::shared_ptr<const renderer_content::image_data> image);
 
     diagnostics::services sinks_;            ///< Optional graphics instrumentation.
     renderer::device device_;                ///< Sole graphics-device owner.
@@ -46,8 +56,9 @@ class editor_graphics final : public editor_frames::handler
     renderer::resource_store resources_;     ///< Retains queued GPU objects by fence.
     renderer::pass_renderer passes_;         ///< Shared ordered UI rendering path.
     renderer_jobs::executor recording_;      ///< Application pool for eligible recording.
-    ui_renderer::paint_renderer painter_;    ///< Atlas chrome and preview share one pass.
-    renderer::texture_handle target_;        ///< Resizable offscreen output.
+    std::unique_ptr<ui_renderer::paint_renderer>
+        painter_;                     ///< Atlas chrome and preview share one pass.
+    renderer::texture_handle target_; ///< Resizable offscreen output.
     std::map<std::uint64_t, resident_image> material_textures_; ///< Active sampled GPU images.
     std::vector<ui_renderer::texture_binding> bindings_;     ///< Atlas and optional Inspector view.
     renderer::surface_extent extent_;                        ///< Current physical output extent.

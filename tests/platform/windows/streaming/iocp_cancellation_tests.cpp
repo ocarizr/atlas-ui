@@ -53,8 +53,10 @@ TEST_F(iocp_test, cancelled_admission_has_no_native_side_effects)
 {
     std::stop_source stop;
     stop.request_stop();
-    EXPECT_THROW(backend->start(operation(4, stop.get_token()), loose_file_asset{"unused"}),
-                 jobs::job_cancelled);
+    const auto stopped = backend->start(operation(4, stop.get_token()), loose_file_asset{"unused"});
+    ASSERT_TRUE(stopped);
+    ASSERT_TRUE(std::holds_alternative<read_failure>(*stopped));
+    EXPECT_EQ(std::get<read_failure>(*stopped).code, read_errc::cancelled);
     EXPECT_EQ(api->reads, 0);
     EXPECT_TRUE(api->handles.empty());
 }

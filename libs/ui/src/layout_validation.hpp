@@ -4,8 +4,7 @@
 
 namespace atlas::ui::detail
 {
-void validate_style(
+bool validate_style(
     const layout_style& value);            ///< Reject invalid enums, extents, insets and bounds.
-void validate_viewport(layout_rect value); ///< Reject negative extents and unrepresentable edges.
-float layout_float(double value); ///< Reject arithmetic overflow instead of emitting NaN/infinity.
+bool validate_viewport(layout_rect value); ///< Reject negative extents and unrepresentable edges.
 } // namespace atlas::ui::detail

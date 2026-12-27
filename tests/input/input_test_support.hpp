@@ -10,22 +10,22 @@ namespace atlas::input::tests
 class recorder final : public input_listener
 {
   public:
-    std::vector<action_event> actions;               ///< Owned semantic event observations.
-    std::vector<event> raw;                          ///< Owned normalized event observations.
-    std::function<void(const action_event&)> action; ///< Optional serial callback demand/failure.
+    std::vector<action_event> actions;         ///< Owned semantic event observations.
+    input_status raw_status{input_status::ok}; ///< Optional refusal on raw delivery.
+    std::vector<event> raw;                    ///< Owned normalized event observations.
+    std::function<input_status(const action_event&)>
+        action; ///< Optional serial callback demand/failure.
 
-    void on_action(const action_event& value) override
+    input_status on_action(const action_event& value) noexcept override
     {
         actions.push_back(value);
-        if (action)
-        {
-            action(value);
-        }
+        return action ? action(value) : input_status::ok;
     } ///< Record before invoking test behavior.
 
-    void on_input(const event& value) override
+    input_status on_input(const event& value) noexcept override
     {
         raw.push_back(value);
+        return raw_status;
     } ///< Preserve arrival order.
 };
 

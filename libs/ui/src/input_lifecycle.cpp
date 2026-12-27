@@ -1,6 +1,6 @@
 /** @file @brief Safe cleanup and bounded serial callback delivery. */
 #include "input_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui
 {
@@ -51,6 +51,11 @@ bool input_session::impl::eligible(element_handle target) const
 event_response input_session::impl::send(element_handle current, event_kind kind, route_phase phase,
                                          element_handle target, input_event raw)
 {
+    if (stats.failed && !closing)
+    {
+        return {.stop = true, .rejected = true};
+    }
+
     auto* binding = find(current);
     if (!binding)
     {
@@ -59,7 +64,8 @@ event_response input_session::impl::send(element_handle current, event_kind kind
 
     if (stats.callbacks == limits.max_callbacks)
     {
-        throw std::overflow_error("UI input callback limit exhausted");
+        reject(frame_errc::capacity_exceeded);
+        return {.stop = true, .rejected = true};
     }
 
     ++stats.callbacks;
@@ -69,7 +75,14 @@ event_response input_session::impl::send(element_handle current, event_kind kind
     {
         current_bounds = value->bounds;
         clip = value->clip;
-        local = value->transform.local(value->border, raw.position);
+        const auto position = value->transform.try_local(value->border, raw.position);
+        if (!position)
+        {
+            reject(frame_errc::arithmetic_overflow);
+            return {.stop = true, .rejected = true};
+        }
+
+        local = *position;
     }
 
     if (const auto* value = region(target))
@@ -77,14 +90,22 @@ event_response input_session::impl::send(element_handle current, event_kind kind
         target_bounds = value->bounds;
     }
 
-    const diagnostics::operation_scope scope{destinations, {"ui.input.callback", "ui.dispatch"}};
-    return binding->handler->on_event({kind, phase, target, current, raw.position, local,
-                                       target_bounds, current_bounds, clip, raw.key, stats.frame,
-                                       delta, tree.contains(target), raw.action, raw.scroll},
-                                      tree.commands());
+    diagnostics::operation_measurement scope{destinations, {"ui.input.callback", "ui.dispatch"}};
+    auto response = binding->handler->on_event(
+        {kind, phase, target, current, raw.position, local, target_bounds, current_bounds, clip,
+         raw.key, stats.frame, delta, tree.contains(target), raw.action, raw.scroll},
+        tree.commands());
+    if (response.rejected)
+    {
+        scope.fail();
+        reject(frame_errc::callback_failed);
+        return {.stop = true, .rejected = true};
+    }
+
+    return response;
 }
 
-/// @brief State is invalidated before a possibly throwing cleanup callback.
+/// @brief State is invalidated before a cleanup callback can reject delivery.
 void input_session::impl::clear_capture()
 {
     dragging.reset();
@@ -171,21 +192,44 @@ void input_session::impl::broadcast(event_kind kind)
 }
 
 /// @brief Earlier sealed publications survive; unsealed commands and stale input ownership do not.
+void input_session::impl::reject(frame_errc code) noexcept
+{
+    if (stats.status)
+    {
+        stats.status = {code};
+    }
+
+    stats.failed = true;
+}
+
+/// @brief Finish cleanup exactly once after exiting the nested route.
+frame_status input_session::impl::complete() noexcept
+{
+    if (stats.failed)
+    {
+        fail();
+    }
+
+    return stats.status;
+}
+
+/// @brief A failed frame loses unsealed writes and transient interaction state.
 void input_session::impl::fail() noexcept
 {
     activation_target = {};
     activation_key = 0;
     focus_shift = false;
     stats.failed = true;
+    if (stats.status)
+    {
+        stats.status = {frame_errc::callback_failed};
+    }
+
     stage = 5;
     focus_target = capture_target = hover_target = {};
     dragging.reset();
     scrolling.reset();
-    try
-    {
-        tree.commands().discard_pending();
-    }
-    catch (...)
+    if (!tree.commands().discard_pending())
     {
         diagnostics::write(destinations, diagnostics::log_level::warning, "ui.input",
                            "unsealed input command cleanup also failed");

@@ -22,7 +22,7 @@ target_include_directories(atlas_ui_content PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 target_link_libraries(atlas_ui_content PUBLIC atlas::streaming atlas::ui_mvvm atlas::ui_scripting atlas::result
     PRIVATE atlas::mvvm_content pugixml::pugixml)
-atlas_configure_target(atlas_ui_content)
+atlas_configure_target(atlas_ui_content NO_EXCEPTIONS)
 atlas_export_library(atlas_ui_content ui_content ui_content)
 
 target_sources(atlas_ui_content PRIVATE src/drag_content.cpp)

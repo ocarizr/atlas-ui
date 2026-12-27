@@ -5,6 +5,17 @@
 
 namespace atlas::editor
 {
+namespace
+{
+/// @brief Keep pointer and reset events while an editor owns ordinary keyboard entry.
+bool forward_during_edit(const input::event& event) noexcept
+{
+    return event.device.kind != input::device_kind::keyboard ||
+           event.kind == input::event_kind::focus_lost ||
+           event.kind == input::event_kind::source_reset;
+}
+} // namespace
+
 /// @brief Attach the active window channel and an owner-only text resolver.
 void editor_view::bind_accessibility(std::shared_ptr<accessibility::channel> source,
                                      ui::accessible_text resolve)
@@ -87,7 +98,7 @@ bool editor_view::impl::route_inspection_input(std::span<const input::event>& ev
 }
 
 /// @brief Retire the old chrome identities while retaining the window's focus owner.
-void editor_view::impl::rebuild_after_input(ui::layout_rect bounds, float scale,
+bool editor_view::impl::rebuild_after_input(ui::layout_rect bounds, float scale,
                                             ui::accessibility_frame* frame, std::size_t checkpoint)
 {
     if (frame)
@@ -98,15 +109,23 @@ void editor_view::impl::rebuild_after_input(ui::layout_rect bounds, float scale,
     rebuild(bounds, scale);
     if (!frame)
     {
-        return;
+        return true;
     }
 
-    frame->rollback(checkpoint);
+    if (!frame->rollback(checkpoint))
+    {
+        return false;
+    }
+
     frame->focus_owner(focus_owner);
-    (void)chrome->begin_input({});
-    frame->route(chrome->input());
-    frame->capture(chrome->input(), accessible_text);
-    (void)chrome->finish_input();
+    if (!chrome->begin_input({}))
+    {
+        return false;
+    }
+
+    const bool captured =
+        frame->route(chrome->input()) && frame->capture(chrome->input(), accessible_text);
+    return chrome->finish_input() && captured;
 }
 
 /// @brief Update layout for window changes, then route input and publish any resulting changes.
@@ -173,13 +192,7 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
     std::vector<input::event> filtered;
     if (editing)
     {
-        std::ranges::copy_if(events, std::back_inserter(filtered),
-                             [](const input::event& event)
-                             {
-                                 return event.device.kind != input::device_kind::keyboard ||
-                                        event.kind == input::event_kind::focus_lost ||
-                                        event.kind == input::event_kind::source_reset;
-                             });
+        std::ranges::copy_if(events, std::back_inserter(filtered), forward_during_edit);
         events = filtered;
     }
 
@@ -188,20 +201,33 @@ std::shared_ptr<const editor_frame> editor_view::snapshot(const window::window_s
         impl_->flow->pump_preview(events, density, frame, impl_->accessible_text);
     const auto checkpoint = frame ? frame->checkpoint() : 0;
     const bool changed = (!events.empty() || frame) && impl_->dispatch(events, frame);
+    if ((!events.empty() || frame) && impl_->rejected_input)
+    {
+        return {};
+    }
+
     // A runtime frame must not retire a chrome control between press and release.
     if (changed || (preview_changed && !impl_->chrome->input().captured().generation) || editing ||
         searching || layout_editing || prompt_changed || designer_changed ||
         project_build_changed || translating || inspection_changed)
     {
-        impl_->rebuild_after_input(bounds, density, frame, checkpoint);
+        if (!impl_->rebuild_after_input(bounds, density, frame, checkpoint))
+        {
+            return {};
+        }
     }
 
-    if (frame)
+    if (!frame)
     {
-        frame->publish();
-        impl_->focus_owner = frame->focus_owner();
+        return impl_->presentation();
     }
 
+    if (!frame->publish())
+    {
+        return {};
+    }
+
+    impl_->focus_owner = frame->focus_owner();
     return impl_->presentation();
 }
 } // namespace atlas::editor

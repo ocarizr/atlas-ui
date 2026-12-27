@@ -19,58 +19,75 @@ void report(std::ostream& output, std::string_view path, jobs::workloads::alloca
 }
 
 /// @brief Observe scheduler/edge storage without caller payload or long-label allocations.
-void tasks(std::ostream& output, std::string_view kind)
+bool tasks(std::ostream& output, std::string_view kind)
 {
     jobs::job_system pool{1};
+    if (!pool.initialization().has_value())
+    {
+        return false;
+    }
+
     std::array<jobs::task_handle, count> handles;
     std::array<jobs::task_handle, count> prerequisites;
     for (auto& input : prerequisites)
     {
-        input = pool.dispatcher().fence("prerequisite", {});
-    }
-
-    pool.wait_idle();
-    jobs::workloads::begin_allocation_counting();
-    try
-    {
-        for (auto& handle : handles)
+        input = pool.dispatcher().try_fence("prerequisite", {});
+        if (!input.admission().has_value())
         {
-            if (kind == "root-task")
-            {
-                handle = pool.dispatcher().fence("root", {});
-            }
-            else if (kind == "one-edge")
-            {
-                handle = pool.dispatcher().fence("dependent", std::span{prerequisites}.first(1));
-            }
-            else
-            {
-                handle = pool.dispatcher().fence("fan-in", prerequisites);
-            }
+            return false;
         }
-
-        pool.wait_idle();
     }
-    catch (...)
+
+    if (!pool.try_wait_idle().has_value())
     {
-        (void)jobs::workloads::end_allocation_counting();
-        throw;
+        return false;
     }
 
+    jobs::workloads::begin_allocation_counting();
+    for (auto& handle : handles)
+    {
+        if (kind == "root-task")
+        {
+            handle = pool.dispatcher().try_fence("root", {});
+        }
+        else if (kind == "one-edge")
+        {
+            handle = pool.dispatcher().try_fence("dependent", std::span{prerequisites}.first(1));
+        }
+        else
+        {
+            handle = pool.dispatcher().try_fence("fan-in", prerequisites);
+        }
+    }
+
+    const auto idle = pool.try_wait_idle();
     const auto census = jobs::workloads::end_allocation_counting();
+    if (!idle.has_value())
+    {
+        return false;
+    }
+
     for (const auto& task : handles)
     {
-        task.wait();
+        if (!task.wait_result().has_value())
+        {
+            return false;
+        }
     }
 
     report(output, kind, census);
+    return output.good();
 }
 } // namespace
 
 /// @brief Keep binding independent from admission, then compare zero/one/many prerequisite paths.
-void allocation_paths(std::ostream& output)
+bool allocation_paths(std::ostream& output)
 {
-    jobs::workloads::verify_allocation_counter();
+    if (!jobs::workloads::verify_allocation_counter())
+    {
+        return false;
+    }
+
     output << "<job_allocation_paths schema_version=\"1\" operations=\"" << count << "\">\n";
     std::array<jobs::detail::task_body, count> bodies;
     jobs::workloads::begin_allocation_counting();
@@ -87,9 +104,13 @@ void allocation_paths(std::ostream& output)
     bodies = {};
     for (const auto kind : {"root-task", "one-edge", "fan-in-64"})
     {
-        tasks(output, kind);
+        if (!tasks(output, kind))
+        {
+            return false;
+        }
     }
 
     output << "</job_allocation_paths>\n";
+    return output.good();
 }
 } // namespace atlas::jobs_diagnostics::benchmarks

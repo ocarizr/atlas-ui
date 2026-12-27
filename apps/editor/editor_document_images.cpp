@@ -76,26 +76,24 @@ void asset_panel::prepare_document_images(
     for (const auto& [ref, revision] : document_image_revisions_)
     {
         const auto record = std::ranges::find(records, ref, &assets::asset_record::reference);
-        try
+        if (record == records.end())
         {
-            const streaming::file_snapshot snapshot{repository_.locate(record->source)};
-            if (revision != record->revision || !snapshot.size() || snapshot.size() > max_encoded ||
-                (record->byte_size && snapshot.size() != record->byte_size))
-            {
-                continue;
-            }
+            continue;
+        }
 
-            auto key = assets::format_id(ref.id);
-            routes.emplace(key, snapshot);
-            requests.emplace_back(
-                ref, streaming::read_request{std::move(key), 0,
-                                             static_cast<std::size_t>(snapshot.size())});
-        }
-        catch (const std::exception& error)
+        const streaming::file_snapshot snapshot{repository_.locate(record->source)};
+        if (!snapshot.valid() || revision != record->revision || !snapshot.size() ||
+            snapshot.size() > max_encoded ||
+            (record->byte_size && snapshot.size() != record->byte_size))
         {
-            diagnostics::write(sinks, diagnostics::log_level::warning, "editor.images",
-                               error.what());
+            continue;
         }
+
+        auto key = assets::format_id(ref.id);
+        routes.emplace(key, snapshot);
+        requests.emplace_back(
+            ref,
+            streaming::read_request{std::move(key), 0, static_cast<std::size_t>(snapshot.size())});
     }
 
     if (routes.empty())
@@ -107,12 +105,27 @@ void asset_panel::prepare_document_images(
     limits.max_read_bytes = max_encoded;
     document_image_source_ = std::make_unique<streaming::asset_streamer>(jobs, std::move(routes),
                                                                          limits, nullptr, sinks);
+    if (!document_image_source_->valid())
+    {
+        document_image_source_.reset();
+        return;
+    }
+
     document_image_cache_ = std::make_unique<ui_images::image_cache>(
         *document_image_source_, renderer_content::make_image_decoder());
     for (const auto& [ref, request] : requests)
     {
-        constexpr renderer_content::image_limits bounds{1024, 4ULL * 1024 * 1024};
-        document_image_keys_.emplace(ref, document_image_cache_->request(request, bounds));
+        const renderer_content::image_limits bounds{1024, 4ULL * 1024 * 1024};
+        const auto admitted = document_image_cache_->request(request, bounds);
+        if (admitted.has_value())
+        {
+            document_image_keys_.emplace(ref, *admitted.value_if());
+        }
+        else
+        {
+            diagnostics::write(sinks, diagnostics::log_level::warning, "editor.images",
+                               "Image cache refused document preview");
+        }
     }
 }
 

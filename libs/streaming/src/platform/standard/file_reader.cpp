@@ -17,10 +17,11 @@ class standard_file_reader final : public file_reader
     {
         if (!file_ || file_.tellg() < 0)
         {
-            throw std::runtime_error{"Cannot open or determine the registered asset length"};
+            return;
         }
 
         size_ = static_cast<std::uint64_t>(file_.tellg());
+        valid_ = true;
     }
 
     /// @brief Return the captured source length.
@@ -30,7 +31,7 @@ class standard_file_reader final : public file_reader
     }
 
     /// @brief Read exactly the validated range or reject partial bytes.
-    void read(std::uint64_t offset, std::span<std::uint8_t> destination) override
+    bool read(std::uint64_t offset, std::span<std::uint8_t> destination) override
     {
         file_.seekg(static_cast<std::streamoff>(offset));
         if (!destination.empty())
@@ -39,13 +40,15 @@ class standard_file_reader final : public file_reader
                        static_cast<std::streamsize>(destination.size()));
         }
 
-        if (!file_)
-        {
-            throw std::runtime_error{"Asset read did not complete; partial data was discarded"};
-        }
+        return static_cast<bool>(file_);
     }
 
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return valid_;
+    } ///< Length was captured.
   private:
+    bool valid_{}; ///< Registration status.
     /// @brief Owned input stream, never accessed by CPU workers.
     std::ifstream file_;
     /// @brief Captured nonnegative file length.
@@ -55,6 +58,12 @@ class standard_file_reader final : public file_reader
 /// @brief Select the SDK-free reference implementation through the same storage interface.
 std::unique_ptr<file_reader> open_file(const std::filesystem::path& path)
 {
-    return std::make_unique<standard_file_reader>(path);
+    auto file = std::make_unique<standard_file_reader>(path);
+    if (!file->valid())
+    {
+        return {};
+    }
+
+    return file;
 }
 } // namespace atlas::streaming::detail

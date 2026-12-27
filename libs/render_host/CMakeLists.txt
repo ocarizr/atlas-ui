@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 find_package(Threads REQUIRED)
 add_library(atlas_render_host STATIC src/render_loop.cpp src/render_worker.cpp)
 add_library(atlas::render_host ALIAS atlas_render_host)

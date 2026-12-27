@@ -23,11 +23,14 @@ int main()
     const auto transform = graph.add("transform", [&] { value *= 2; });
     const auto consume = graph.add("consume", [&] { std::cout << value << '\n'; });
 
-    graph.precedes(produce, transform);
-    graph.precedes(transform, consume);
+    if (!graph.precedes(produce, transform).has_value() ||
+        !graph.precedes(transform, consume).has_value())
+    {
+        return 1;
+    }
 
     const auto execution = scheduler.submit_graph(graph);
-    scheduler.wait(execution); // Prints 42. Only the coordinator waits.
+    return scheduler.wait_result(execution).has_value() ? 0 : 2;
 }
 ```
 
@@ -41,10 +44,13 @@ For fan-out, make multiple jobs depend on the same prerequisite. For fan-in, mak
 one job depend on multiple prerequisites:
 
 ```cpp
-graph.precedes(produce, transform_left);
-graph.precedes(produce, transform_right);
-graph.precedes(transform_left, combine);
-graph.precedes(transform_right, combine);
+if (!graph.precedes(produce, transform_left).has_value() ||
+    !graph.precedes(produce, transform_right).has_value() ||
+    !graph.precedes(transform_left, combine).has_value() ||
+    !graph.precedes(transform_right, combine).has_value())
+{
+    return 1;
+}
 ```
 
 Here `transform_left`, `transform_right` and `combine` are IDs returned by `add()`.
@@ -52,36 +58,38 @@ The transforms can run concurrently; `combine` waits for both results.
 
 ## Errors and diagnostics
 
-Each job needs a nonempty diagnostic name and a callback. Names need not be unique;
-IDs, rather than names, identify jobs. Default IDs and IDs from another graph are
-rejected. Duplicate edges are ignored. Self-dependencies and longer cycles are
-rejected at submission, with a diagnostic naming a blocked job. A rejected graph
-publishes no callbacks and adds no submitted, queued or waiting work.
-Admission peak or rejection counters can still change during a rejected attempt.
+Use `id.validation()` to check the result of `add()`. An empty name, missing
+callback or moved builder leaves the graph unchanged. Names may repeat. Each
+accepted node has a distinct one-based ID. `precedes()` rejects default or
+foreign IDs and leaves duplicate edges unchanged.
 
-A callback exception marks that job `failed`. Its transitive dependents become
-`skipped` once their prerequisites have all reached terminal states. Their
-callbacks never run. Independent branches continue, and graph completion waits
-for every branch. The scheduler remains usable.
+Check `execution.admission()` for a rejected submission. A cycle reports
+`dependency_cycle` with the first blocked node's ID as the origin. The same
+rejection is available from `wait_result()`. Rejected graphs publish no
+callbacks and add no submitted, queued or waiting work. The admission peak or
+rejection counters can still change.
+
+When a callback returns a failure, its transitive dependents become `skipped`
+once their prerequisites have all reached terminal states. Their callbacks
+never run. Independent branches continue and graph completion waits for
+every branch.
 
 ```cpp
-try
+const auto result = scheduler.wait_result(execution);
+if (const auto* failure = result.error_if())
 {
-    scheduler.wait(execution);
-}
-catch (const atlas::jobs::graph_error& error)
-{
-    std::cerr << error.what() << '\n'; // Includes the failed job's name.
-    std::rethrow_exception(error.cause()); // Original exception and type.
+    std::cerr << "node " << failure->origin << " failed with detail " << failure->detail;
 }
 ```
 
-When several callbacks fail, `wait(execution)` reports the first failed job in
-builder insertion order, independent of completion order. Inspect other failures
-with `execution.exception(id)`; it returns an empty pointer for jobs that did not
-directly fail. `execution.status(id)` safely reports `pending`, `ready`, `running`,
-`succeeded`, `failed` or `skipped`. Polling diagnostics is optional; it is not a
-dependency mechanism. Waiting on the same execution again repeats its outcome.
+A real failure takes precedence over cancellation. Within each category,
+`wait_result(execution)` selects the earliest declared source independently
+of completion order. Use `execution.outcome(id)` and
+`execution.failure_name(id)` to inspect each failure. Skipped nodes report
+their blocking cause. The name view borrows the immutable snapshot.
+`execution.status(id)` is empty for invalid or foreign IDs. Repeated waits
+return the same outcome. Workers and callbacks receive `wrong_thread`
+before any blocking operation.
 
 ## Ownership and lifecycle
 
@@ -96,7 +104,7 @@ dependency mechanism. Waiting on the same execution again repeats its outcome.
 - Captures and referenced objects must remain valid until their consumers finish.
   The scheduler does not infer ownership or resolve conflicting writes.
 - Dropping a handle does not cancel accepted work. Completed handles retain their
-  statuses, exceptions and admission reservations even after scheduler destruction.
+  statuses, typed outcomes and admission reservations even after scheduler destruction.
   Copies share the same reservation. Scheduler waits require
   a live originating scheduler; diagnostic reads do not.
 - Workers may submit independent jobs or entire graphs. They must not wait,
@@ -114,11 +122,11 @@ dependency mechanism. Waiting on the same execution again repeats its outcome.
   With a record limit, `wait_idle()` also drains dispatch storage cleanup;
   retained execution handles still consume capacity.
 
-Preparation may allocate and copy callbacks. If preparation throws, no part of
+Preparation may allocate and copy callbacks. If preparation is rejected, no part of
 that execution is accepted. Ready-queue links and failure-propagation storage are
 prepared before publication; making successors ready or skipped does not require
 new scheduler queue allocations. This is not a zero-allocation scheduler: callback
-code, exception machinery and diagnostic exception construction may allocate.
+code and diagnostic construction may allocate.
 
 ## Statistics and limits
 
@@ -132,8 +140,8 @@ submitted = queued + running + waiting + completed
 ```
 
 `max_admission_records` applies to the entire snapshot: `max(1, node_count)` plus
-unique edges. `submit_graph()` throws `job_capacity_exceeded` if that reservation
-does not fit; no subset executes. Even an empty execution retains one record.
+unique edges. If the reservation does not fit, `execution.admission()` reports
+`capacity_exceeded` and no subset executes. Even an empty execution retains one record.
 The builder itself is caller-owned and outside this budget. See the
 [admission contract](job_admission.md) for release lifetime and memory exclusions.
 

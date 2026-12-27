@@ -12,12 +12,12 @@ class native_assets_test : public testing::Test
 {
   protected:
     /// @brief Poll on the owner with a diagnostic deadline, without assuming worker timing.
-    static bool finish(asset_repository& repository)
+    static bool finish(asset_repository& repository, inspection_issue* issue = nullptr)
     {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
         while (repository.busy() && std::chrono::steady_clock::now() < deadline)
         {
-            if (repository.poll())
+            if (repository.poll(issue))
             {
                 return true;
             }
@@ -27,7 +27,7 @@ class native_assets_test : public testing::Test
 
         if (repository.busy())
         {
-            throw std::runtime_error("Timed out collecting editor asset import");
+            ADD_FAILURE() << "Timed out collecting editor asset import";
         }
 
         return false;

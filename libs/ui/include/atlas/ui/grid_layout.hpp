@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/ui/layout_types.hpp>
+#include <atlas/ui/phase_results.hpp>
 #include <optional>
 #include <vector>
 
@@ -41,10 +42,17 @@ class grid_layout
   public:
     grid_layout() = default; ///< One weighted column with implicit automatic rows.
     explicit grid_layout(grid_definition definition); ///< Validate before retaining immutable data.
-    const grid_definition& definition() const;        ///< Stable borrowed immutable track input.
+
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return valid_;
+    } ///< Reject malformed track definitions before use.
+
+    const grid_definition& definition() const; ///< Stable borrowed immutable track input.
     bool
     operator==(const grid_layout& other) const; ///< Exact value equality, with identity fast path.
   private:
+    bool valid_{true}; ///< Distinguish rejected and default policies.
     std::shared_ptr<const grid_definition>
         definition_; ///< Shared source data, never mutable tracks.
 };
@@ -75,9 +83,10 @@ struct grid_slot_record
 };
 
 /// @brief Validate local coordinates/spans against the parent's explicit and implicit axes.
-void validate_grid_slot(const grid_slot& slot, const grid_layout& parent);
+[[nodiscard]] bool validate_grid_slot(const grid_slot& slot, const grid_layout& parent);
 /// @brief Resolve stable sparse auto-placement atomically; input/output spans may alias.
-void resolve_grid_slots(const grid_layout& parent, std::span<const grid_slot> authored,
-                        std::span<grid_slot> output,
-                        std::pmr::memory_resource* memory = std::pmr::get_default_resource());
+[[nodiscard]] frame_status
+resolve_grid_slots(const grid_layout& parent, std::span<const grid_slot> authored,
+                   std::span<grid_slot> output,
+                   std::pmr::memory_resource* memory = std::pmr::get_default_resource());
 } // namespace atlas::ui

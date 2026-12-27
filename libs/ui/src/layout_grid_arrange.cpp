@@ -72,7 +72,7 @@ void arrange_grid(arranged_branch& result, std::uint32_t parent, slot_rect conte
     {
         if (stop.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return;
         }
 
         const auto& slot = source.grid_slots[source.nodes[child].slot];
@@ -85,9 +85,9 @@ void arrange_grid(arranged_branch& result, std::uint32_t parent, slot_rect conte
             right == tracks.columns.size() ? width : tracks.columns[right] - policy.column_gap;
         const auto end_y =
             bottom == tracks.rows.size() ? height : tracks.rows[bottom] - policy.row_gap;
-        result.items[child].geometry.bounds = {layout_float(content.x + x),
-                                               layout_float(content.y + y), layout_float(end_x - x),
-                                               layout_float(end_y - y)};
+        result.items[child].geometry.bounds = {
+            result.geometry.narrow(content.x + x), result.geometry.narrow(content.y + y),
+            result.geometry.narrow(end_x - x), result.geometry.narrow(end_y - y)};
     }
 }
 } // namespace atlas::ui::detail

@@ -71,22 +71,21 @@ TEST(read_tickets, rejects_waits_even_when_ready_and_allows_worker_continuations
                 {
                     signalled->store(outcome.delivered());
                 }));
-            (void)ticket.wait();
+            EXPECT_EQ(ticket.wait().delivery, delivery_status::wrong_thread);
+            EXPECT_FALSE(ticket.wait_for(std::chrono::milliseconds{1}));
         });
     const auto waiting = jobs.wait_result(submit);
-    ASSERT_TRUE(waiting.error_if());
-    EXPECT_EQ(waiting.error_if()->code, jobs::job_errc::legacy_exception);
+    EXPECT_TRUE(waiting.has_value());
     streamer.shutdown();
     EXPECT_TRUE(signalled->load());
     const auto observe = jobs.submit(
         [&]
         {
             EXPECT_TRUE(ticket.ready());
-            ticket.get();
+            EXPECT_EQ(ticket.get().delivery, delivery_status::wrong_thread);
         });
     const auto getting = jobs.wait_result(observe);
-    ASSERT_TRUE(getting.error_if());
-    EXPECT_EQ(getting.error_if()->code, jobs::job_errc::legacy_exception);
+    EXPECT_TRUE(getting.has_value());
     EXPECT_TRUE(ticket.valid());
     ticket.get();
 }
@@ -143,7 +142,9 @@ class mounted_read_tickets : public testing::TestWithParam<std::string>
         {
             std::ofstream{files.path(), std::ios::binary} << logical;
             const std::array roots{source_root{"localization", directory}};
-            mount = prepare_loose_mount(catalog, roots);
+            auto prepared = prepare_loose_mount(catalog, roots);
+            ASSERT_TRUE(prepared);
+            mount = std::move(*prepared);
         }
         else
         {

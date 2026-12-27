@@ -46,23 +46,23 @@ class profiled_iocp final : public detail::iocp_api
 {
   public:
     /// @copydoc detail::iocp_api::create_port
-    HANDLE create_port() override
+    detail::handle_result create_port() override
     {
         return native_->create_port();
     }
 
     /// @copydoc detail::iocp_api::open_file
-    HANDLE open_file(const asset_source& source, read_errc& code) override
+    detail::handle_result open_file(const asset_source& source) override
     {
         return open.measure(
             [&]
             {
-                return native_->open_file(source, code);
+                return native_->open_file(source);
             });
     }
 
     /// @copydoc detail::iocp_api::file_size
-    std::uint64_t file_size(HANDLE file) override
+    detail::extent_result file_size(HANDLE file) override
     {
         return size.measure(
             [&]
@@ -72,12 +72,12 @@ class profiled_iocp final : public detail::iocp_api
     }
 
     /// @copydoc detail::iocp_api::associate
-    void associate(HANDLE file, HANDLE port) override
+    DWORD associate(HANDLE file, HANDLE port) override
     {
-        association.measure(
+        return association.measure(
             [&]
             {
-                native_->associate(file, port);
+                return native_->associate(file, port);
             });
     }
 

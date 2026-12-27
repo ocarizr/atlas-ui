@@ -6,7 +6,6 @@
 #include "job_system_fixture.hpp"
 
 #include <atomic>
-#include <stdexcept>
 #include <utility>
 
 namespace atlas::jobs::tests
@@ -33,13 +32,13 @@ TEST_F(job_system_fixture, accepted_graph_owns_a_snapshot_after_builder_changes_
                               ++executed;
                           });
         // Even a subsequent invalid edit must not affect accepted work.
-        graph.precedes(later, later);
+        EXPECT_TRUE(graph.precedes(later, later).has_value());
     }
     gate.open();
-    system.wait(execution);
+    EXPECT_TRUE(system.wait_result(execution).has_value());
     EXPECT_EQ(executed.load(), 1);
     EXPECT_EQ(execution.status(root), job_status::succeeded);
-    EXPECT_THROW((void)execution.status(later), std::invalid_argument);
+    EXPECT_FALSE(execution.status(later).has_value());
 }
 
 /// @brief Verify graph can be submitted repeatedly and from an independent job.
@@ -57,13 +56,15 @@ TEST_F(job_system_fixture, graph_can_be_submitted_repeatedly_and_from_an_indepen
                                 {
                                     ++executed;
                                 });
-    graph.precedes(root, leaf);
-    system.wait(system.submit(
-        [&]
-        {
-            system.submit_graph(graph);
-        }));
-    system.wait(system.submit_graph(graph));
+    EXPECT_TRUE(graph.precedes(root, leaf).has_value());
+    ASSERT_TRUE(system
+                    .wait_result(system.submit(
+                        [&]
+                        {
+                            EXPECT_TRUE(system.submit_graph(graph).admission().has_value());
+                        }))
+                    .has_value());
+    EXPECT_TRUE(system.wait_result(system.submit_graph(graph)).has_value());
     system.wait_idle();
     EXPECT_EQ(executed.load(), 4);
 }
@@ -85,7 +86,7 @@ TEST_F(job_system_fixture, shutdown_drains_dependency_waiting_jobs_and_rejects_l
                                     {
                                         ++executed;
                                     });
-        graph.precedes(previous, next);
+        EXPECT_TRUE(graph.precedes(previous, next).has_value());
         previous = next;
     }
 
@@ -93,10 +94,14 @@ TEST_F(job_system_fixture, shutdown_drains_dependency_waiting_jobs_and_rejects_l
     system.shutdown();
     EXPECT_EQ(executed.load(), 101);
     EXPECT_EQ(execution.status(previous), job_status::succeeded);
-    EXPECT_NO_THROW(system.wait(execution));
-    EXPECT_THROW(system.submit_graph(graph), std::logic_error);
+    EXPECT_TRUE(system.wait_result(execution).has_value());
+    const auto rejected_graph = system.submit_graph(graph).admission();
+    ASSERT_NE(rejected_graph.error_if(), nullptr);
+    EXPECT_EQ(rejected_graph.error_if()->code, job_errc::stopped);
     job_graph empty;
-    EXPECT_THROW(system.submit_graph(empty), std::logic_error);
+    const auto rejected_empty = system.submit_graph(empty).admission();
+    ASSERT_NE(rejected_empty.error_if(), nullptr);
+    EXPECT_EQ(rejected_empty.error_if()->code, job_errc::stopped);
 }
 
 /// @brief Verify dropping handles and builder does not abandon accepted graphs.
@@ -117,8 +122,8 @@ TEST(graph_lifecycle_tests, dropping_handles_and_builder_does_not_abandon_accept
                                         {
                                             ++executed;
                                         });
-            graph.precedes(root, leaf);
-            scheduler.submit_graph(graph);
+            EXPECT_TRUE(graph.precedes(root, leaf).has_value());
+            EXPECT_TRUE(scheduler.submit_graph(graph).admission().has_value());
         }
     }
     EXPECT_EQ(executed.load(), 2);
@@ -139,7 +144,7 @@ TEST(graph_lifecycle_tests, completed_handle_keeps_diagnostics_after_scheduler_d
         execution = scheduler.submit_graph(graph);
     }
     EXPECT_EQ(execution.status(job), job_status::succeeded);
-    EXPECT_FALSE(execution.exception(job));
+    EXPECT_TRUE(execution.failure_name(job).empty());
 }
 
 /// @brief Verify moving a builder preserves ids and rejects moved from use.
@@ -155,18 +160,25 @@ TEST_F(job_system_fixture, moving_a_builder_preserves_ids_and_rejects_moved_from
                                 []
                                 {
                                 });
-    moved.precedes(root, leaf);
-    system.wait(system.submit_graph(moved));
+    EXPECT_TRUE(moved.precedes(root, leaf).has_value());
+    EXPECT_TRUE(system.wait_result(system.submit_graph(moved)).has_value());
     // The public contract explicitly rejects moved-from builder operations.
     // NOLINTNEXTLINE(clang-analyzer-cplusplus.Move,bugprone-use-after-move)
-    EXPECT_THROW(graph.add("invalid",
-                           []
-                           {
-                           }),
-                 std::logic_error);
+    const auto rejected = graph
+                              .add("invalid",
+                                   []
+                                   {
+                                   })
+                              .validation();
+    ASSERT_NE(rejected.error_if(), nullptr);
+    EXPECT_EQ(rejected.error_if()->code, job_errc::invalid_builder);
     // NOLINTNEXTLINE(clang-analyzer-cplusplus.Move,bugprone-use-after-move)
-    EXPECT_THROW(graph.precedes(root, leaf), std::logic_error);
-    EXPECT_THROW(system.submit_graph(graph), std::logic_error);
+    const auto invalid_edge = graph.precedes(root, leaf);
+    ASSERT_NE(invalid_edge.error_if(), nullptr);
+    EXPECT_EQ(invalid_edge.error_if()->code, job_errc::invalid_builder);
+    const auto invalid_snapshot = system.submit_graph(graph).admission();
+    ASSERT_NE(invalid_snapshot.error_if(), nullptr);
+    EXPECT_EQ(invalid_snapshot.error_if()->code, job_errc::invalid_builder);
     job_graph destination;
     const auto replaced = destination.add("replaced",
                                           []
@@ -174,9 +186,9 @@ TEST_F(job_system_fixture, moving_a_builder_preserves_ids_and_rejects_moved_from
                                           });
     destination = std::move(moved);
     const auto execution = system.submit_graph(destination);
-    system.wait(execution);
+    EXPECT_TRUE(system.wait_result(execution).has_value());
     EXPECT_EQ(execution.status(root), job_status::succeeded);
-    EXPECT_THROW((void)execution.status(replaced), std::invalid_argument);
+    EXPECT_FALSE(execution.status(replaced).has_value());
 }
 
 /// @brief Verify skipped callback captures are released outside scheduler locks.
@@ -193,21 +205,22 @@ TEST_F(job_system_fixture, skipped_callback_captures_are_released_outside_schedu
                                                  delete value;
                                                  ++released;
                                              });
-        const auto root = graph.add("failure",
-                                    [&]
-                                    {
-                                        gate.wait();
-                                        throw 1;
-                                    });
+        const auto root =
+            graph.add("failure",
+                      [&]() noexcept
+                      {
+                          gate.wait();
+                          return job_result::failure(job_failure{job_errc::callback_failed, 1});
+                      });
         const auto leaf = graph.add("skipped",
                                     [resource]
                                     {
                                     });
-        graph.precedes(root, leaf);
+        EXPECT_TRUE(graph.precedes(root, leaf).has_value());
         execution = system.submit_graph(graph);
     }
     gate.open();
-    EXPECT_THROW(system.wait(execution), graph_error);
+    EXPECT_FALSE(system.wait_result(execution).has_value());
     system.shutdown();
     EXPECT_EQ(released.load(), 1);
 }

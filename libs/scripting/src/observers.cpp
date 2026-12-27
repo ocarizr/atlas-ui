@@ -2,7 +2,6 @@
 #include "session_state.hpp"
 #include <algorithm>
 #include <limits>
-#include <stdexcept>
 
 namespace atlas::scripting
 {
@@ -12,18 +11,26 @@ session::impl::watch(std::variant<mvvm::field_handle, mvvm::action_handle, mvvm:
                      std::string_view handler, std::uint64_t reserved_token,
                      std::shared_ptr<mvvm::view_model> source, bool authored)
 {
-    check();
+    if (!available())
+    {
+        return 0;
+    }
+
     if (!vm || stats.failed || watches.size() == 1024 ||
         (!reserved_token && sequence == std::numeric_limits<std::uint64_t>::max()))
     {
-        throw std::logic_error("invalid scripting observer admission");
+        return {};
     }
 
-    mvvm::validate_text(handler, 128);
+    if (!mvvm::validate_text(handler, 128))
+    {
+        return 0;
+    }
+
     const detail::busy_guard guard{busy};
     if (!vm->has(handler))
     {
-        throw std::invalid_argument("script observer handler is missing");
+        return {};
     }
 
     if (!source)
@@ -53,12 +60,16 @@ session::impl::watch(std::variant<mvvm::field_handle, mvvm::action_handle, mvvm:
         std::string handler;       ///< Copied stable handler identity.
 
         /// @brief Copy values through the protected serial behavior boundary.
-        void on_notify(const mvvm::notification& event, mvvm::view_model&) override
+        bool on_notify(const mvvm::notification& event, mvvm::view_model&) override
         {
             if (const auto state = owner.lock())
             {
-                (void)state->call(handler, event.arguments);
+                std::optional<script_failure> failure;
+                (void)state->call(handler, event.arguments, 0, {}, {}, &failure);
+                return !failure;
             }
+
+            return true;
         }
     };
 
@@ -73,6 +84,11 @@ session::impl::watch(std::variant<mvvm::field_handle, mvvm::action_handle, mvvm:
             return source->subscribe(handle, observer);
         },
         slot);
+    if (!token.sequence)
+    {
+        return 0;
+    }
+
     const auto identity = reserved_token ? reserved_token : ++sequence;
     watches.push_back({identity, token, std::move(source),
                        event ? std::optional{*event} : std::nullopt, std::move(name), authored});
@@ -98,9 +114,14 @@ std::uint64_t session::watch(mvvm::event_handle event, std::string_view handler)
 }
 
 /// @brief Idempotently release a model subscription before script state is destroyed.
-void session::unwatch(std::uint64_t token)
+bool session::unwatch(std::uint64_t token)
 {
-    impl_->check();
+
+    if (!valid())
+    {
+        return false;
+    }
+
     const detail::busy_guard guard{impl_->busy};
     const auto found = std::find_if(impl_->watches.begin(), impl_->watches.end(),
                                     [&](const auto& entry)
@@ -112,5 +133,7 @@ void session::unwatch(std::uint64_t token)
         found->source->unsubscribe(found->token);
         impl_->watches.erase(found);
     }
+
+    return true;
 }
 } // namespace atlas::scripting

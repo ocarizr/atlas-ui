@@ -405,8 +405,9 @@ void view_model_panel::scalar_fields(panel_plan& plan, ui::layout_rect bounds, b
                         auto& initial = select(source).initial;
                         if (collection && !source.collections[row_].items.empty())
                         {
-                            throw std::invalid_argument("Remove or migrate the initial records "
-                                                        "before changing an item Field type");
+                            status_ = "Remove or migrate the initial records "
+                                      "before changing an item Field type";
+                            return;
                         }
 
                         initial = default_value(next_type(mvvm::type_of(initial)));
@@ -419,7 +420,14 @@ void view_model_panel::scalar_fields(panel_plan& plan, ui::layout_rect bounds, b
                   [&](auto& source)
                   {
                       auto& initial = select(source).initial;
-                      initial = parse_flow_value(initial, text);
+                      auto parsed = parse_flow_value(initial, text);
+                      if (!parsed)
+                      {
+                          status_ = "Invalid field value";
+                          return;
+                      }
+
+                      initial = std::move(*parsed);
                   });
           });
 }

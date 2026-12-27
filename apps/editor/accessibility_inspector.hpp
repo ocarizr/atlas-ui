@@ -31,7 +31,7 @@ class accessibility_inspector
         std::string_view value; ///< Complete draft value; borrowed during assignment only.
     };
 
-    void assign(field_edit edit);  ///< Validate a scalar draft edit.
+    bool assign(field_edit edit);  ///< Validate a scalar draft edit.
     ui::accessible_element draft_; ///< Editable descriptor, separate from the source document.
     std::string element_;          ///< Stable selected asset-local identity.
     std::uint64_t revision_ = 0;   ///< Prevent stale drafts from overwriting intervening edits.

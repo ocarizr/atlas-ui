@@ -16,12 +16,14 @@ class local_dirty_observer final : public mvvm::observer
     {
     } ///< Borrow the realization owner weakly.
 
-    void on_notify(const mvvm::notification&, mvvm::view_model&) override
+    bool on_notify(const mvvm::notification&, mvvm::view_model&) override
     {
         if (const auto state = control_.lock(); state && state->active)
         {
             state->session->invalidate(host_);
         }
+
+        return true;
     } ///< Preserve the model dispatch boundary and source/UI ownership separation.
   private:
     std::weak_ptr<generation_control> control_; ///< Inert after the owning composition retires.
@@ -40,7 +42,7 @@ class local_animation_trigger final : public mvvm::observer
     }
 
     /// @brief Ignore deferred notifications once their source placement has retired.
-    void on_notify(const mvvm::notification&, mvvm::view_model&) override
+    bool on_notify(const mvvm::notification&, mvvm::view_model&) override
     {
         if (const auto control = control_.lock(); control && control->active &&
                                                   control->session->accepts(entry_) &&
@@ -48,6 +50,8 @@ class local_animation_trigger final : public mvvm::observer
         {
             control->play_animation(entry_, clip_);
         }
+
+        return true;
     }
 
   private:
@@ -74,7 +78,8 @@ generation_model_lease::generation_model_lease(std::shared_ptr<generation_contro
 {
     if (count > control->limits.max_local_models - control->models)
     {
-        throw std::overflow_error("generated local model admission exhausted");
+        count = 0;
+        return;
     }
 
     control->models += count;
@@ -91,6 +96,11 @@ local_entry::local_entry(std::shared_ptr<compiled_entry> source, entry_ticket bi
     : compiled(std::move(source)), reservation(compiled->control, compiled->models.size()),
       ticket(binding)
 {
+    if (reservation.count != compiled->models.size())
+    {
+        return;
+    }
+
     const auto& control = *compiled->control;
     for (const auto& spec : compiled->models)
     {
@@ -100,12 +110,15 @@ local_entry::local_entry(std::shared_ptr<compiled_entry> source, entry_ticket bi
                                                               control.memory, control.diagnostics);
         if (!model || model->inspect().frame || model->inspect().failed)
         {
-            throw std::invalid_argument("entry model factory must return a fresh instance");
+            return;
         }
 
         if (control.frame)
         {
-            model->begin_frame(control.frame);
+            if (!model->try_begin_frame(control.frame).has_value())
+            {
+                return;
+            }
         }
 
         models.emplace(spec.name, std::move(model));
@@ -119,10 +132,20 @@ local_entry::local_entry(std::shared_ptr<compiled_entry> source, entry_ticket bi
         {
             const auto model = models.at(property.model);
             const auto field = model->description().field(property.binding.source);
-            (void)ui_mvvm::convert_property(model->read(field), property.binding.target);
+            const auto value = model->read(field);
+            if (!value || !ui_mvvm::convert_property(*value, property.binding.target))
+            {
+                return;
+            }
+
             if (observed.emplace(property.model, field.index).second)
             {
                 subscriptions.emplace_back(model, model->subscribe(field, observer));
+                if (!subscriptions.back().second.sequence)
+                {
+                    subscriptions.pop_back();
+                    return;
+                }
             }
 
             properties.push_back(
@@ -144,8 +167,15 @@ local_entry::local_entry(std::shared_ptr<compiled_entry> source, entry_ticket bi
             auto trigger =
                 std::make_shared<local_animation_trigger>(compiled->control, ticket, clip.id);
             subscriptions.emplace_back(model, model->subscribe(action, std::move(trigger)));
+            if (!subscriptions.back().second.sequence)
+            {
+                subscriptions.pop_back();
+                return;
+            }
         }
     }
+
+    ready = true;
 }
 
 /// @brief Input cleanup retains this state until every handler has completed disable/end.

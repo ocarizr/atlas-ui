@@ -50,12 +50,28 @@ bool reaches(const std::shared_ptr<task_state>& start, const task_state* target)
 
 /// @brief Validate direct-task inputs and allocate publication storage before taking the commit
 /// lock.
-void scheduler::prepare_task(task_submission& prepared, job_label label, task_body body,
-                             std::span<const task_handle> prerequisites, job_options options)
+job_result scheduler::prepare_task(task_submission& prepared, job_label label, task_body body,
+                                   std::span<const task_handle> prerequisites, job_options options,
+                                   admission_lease reservation)
 {
     if (label.name.empty() || !body)
     {
-        throw std::invalid_argument{"A task needs a nonempty name and function"};
+        return job_result::failure(
+            job_failure{label.name.empty() ? job_errc::invalid_name : job_errc::invalid_callback});
+    }
+
+    for (const auto& handle : prerequisites)
+    {
+        if (!handle.state_ || handle.state_->owner.lock() != identity)
+        {
+            return job_result::failure(job_failure{job_errc::invalid_handle});
+        }
+    }
+
+    const auto creator = current_thread_identity();
+    if (creator == 0)
+    {
+        return job_result::failure(job_failure{job_errc::identity_exhausted});
     }
 
     {
@@ -63,58 +79,74 @@ void scheduler::prepare_task(task_submission& prepared, job_label label, task_bo
                                                   scheduler_metric::task_preparation};
         prepared.task = std::make_shared<task_state>();
         auto& task = prepared.task;
+        // Charge partially prepared work before adopting payloads, labels or queue links.
+        task->marker->admission = std::move(reservation);
         task->marker->task = task;
         task->name = std::move(label.name);
         task->category = std::move(label.category);
         task->body = std::move(body);
         task->owner = identity;
         task->runtime = weak_from_this();
-        task->creator_thread = current_thread_identity();
+        task->creator_thread = creator;
         task->options = std::move(options);
-        if (task->options.cancellation.stop_possible())
+        if (!task->entry.emplace_back())
         {
-            task->cancellation_error = std::make_exception_ptr(job_cancelled{});
+            return job_result::failure(job_failure{job_errc::storage_exhausted});
         }
-
-        task->entry.emplace_back();
     }
     const auto& task = prepared.task;
     const scheduler_profile_scope measurement{profile.get(),
                                               scheduler_metric::prerequisite_preparation};
     if (prerequisites.empty())
     {
-        return;
+        return job_result::success();
     }
 
     if (prerequisites.size() == 1)
     {
         const auto& handle = prerequisites.front();
-        if (!handle.state_ || handle.state_->owner.lock() != identity)
+        prepared.single_dependency = handle.state_;
+        if (!prepared.links.push_back({task, 0, {}}) ||
+            !task->waits_for.push_back(handle.state_->marker))
         {
-            throw std::invalid_argument{"Prerequisites must be valid tasks from this runtime"};
+            return job_result::failure(job_failure{job_errc::storage_exhausted});
         }
 
-        prepared.single_dependency = handle.state_;
-        prepared.links.push_back({task, 0, {}});
-        task->waits_for.push_back(handle.state_->marker);
-        return;
+        return job_result::success();
     }
 
     std::unordered_set<const task_state*> unique;
     for (const auto& handle : prerequisites)
     {
-        if (!handle.state_ || handle.state_->owner.lock() != identity)
-        {
-            throw std::invalid_argument{"Prerequisites must be valid tasks from this runtime"};
-        }
-
         if (unique.insert(handle.state_.get()).second)
         {
-            prepared.links.push_back({task, prepared.dependencies.size(), {}});
+            if (!prepared.links.push_back({task, prepared.dependencies.size(), {}}) ||
+                !task->waits_for.push_back(handle.state_->marker))
+            {
+                return job_result::failure(job_failure{job_errc::storage_exhausted});
+            }
+
             prepared.dependencies.push_back(handle.state_);
-            task->waits_for.push_back(handle.state_->marker);
         }
     }
+
+    return job_result::success();
+}
+
+/// @brief Distinguish temporary admission pressure from permanent closure.
+job_errc scheduler::capacity_refusal(bool attached)
+{
+    // Saturated retained handles can outlive shutdown. Only roots must stop retrying.
+    if (!attached)
+    {
+        const std::lock_guard lock{mutex};
+        if (!accepting)
+        {
+            return job_errc::stopped;
+        }
+    }
+
+    return job_errc::capacity_exceeded;
 }
 
 /// @brief Prepare a direct task and publish its prerequisite links as one admission operation.
@@ -123,28 +155,44 @@ task_handle scheduler::submit_task(job_label label, task_body body,
                                    const std::shared_ptr<task_state>& parent, job_options options,
                                    std::shared_ptr<callback_mailbox> target)
 {
-    if (prerequisites.size() > std::numeric_limits<std::size_t>::max() - (parent ? 2U : 1U))
+    if (initialization_error)
     {
-        throw job_capacity_exceeded{};
+        return task_handle{*initialization_error};
     }
 
-    auto reservation = admission->reserve_direct(prerequisites.size() + (parent ? 2U : 1U));
+    const auto records = parent ? 2U : 1U;
+    auto reservation = prerequisites.size() > std::numeric_limits<std::size_t>::max() - records
+                           ? std::nullopt
+                           : admission->try_reserve_direct(prerequisites.size() + records);
+    if (!reservation)
+    {
+        return task_handle{capacity_refusal(static_cast<bool>(parent))};
+    }
+
     task_submission prepared;
-    prepare_task(prepared, std::move(label), std::move(body), prerequisites, std::move(options));
-    prepared.task->marker->admission = std::move(reservation);
+    const auto status = prepare_task(prepared, std::move(label), std::move(body), prerequisites,
+                                     std::move(options), std::move(*reservation));
+    if (const auto* error = status.error_if())
+    {
+        return task_handle{error->code};
+    }
+
     prepared.task->creator = parent ? parent->id : 0;
     if (target)
     {
-        prepared.task->notification = std::make_unique<notification_state>();
+        prepared.task->notification = preparation_limit::allocate<notification_state>();
+        if (!prepared.task->notification)
+        {
+            return task_handle{job_errc::storage_exhausted};
+        }
+
         prepared.task->notification->target = std::move(target);
-        prepared.task->notification->delivery_error = std::make_exception_ptr(
-            std::runtime_error{"Callback owner thread exited before delivery"});
     }
 
     prepare_trace(prepared, parent);
-    if (parent)
+    if (parent && !prepared.parent_edge.push_back(prepared.task->marker))
     {
-        prepared.parent_edge.push_back(prepared.task->marker);
+        return task_handle{job_errc::storage_exhausted};
     }
 
     {
@@ -156,26 +204,25 @@ task_handle scheduler::submit_task(job_label label, task_body body,
             {
                 if (!parent->body_open)
                 {
-                    throw std::logic_error{"The parent job body has already closed"};
+                    return task_handle{job_errc::wrong_thread};
                 }
 
                 for (const auto& prerequisite : prepared.prerequisites())
                 {
                     if (reaches(prerequisite, parent.get()))
                     {
-                        throw std::invalid_argument{
-                            "Child dependency would create a completion cycle"};
+                        return task_handle{job_errc::dependency_cycle};
                     }
                 }
             }
             else if (!accepting)
             {
-                throw std::logic_error{"The job system is shutting down"};
+                return task_handle{job_errc::stopped};
             }
 
             if (next_task_id == std::numeric_limits<std::uint64_t>::max())
             {
-                throw std::overflow_error{"Task identities exhausted"};
+                return task_handle{job_errc::identity_exhausted};
             }
         }
         const auto ready_before = queue.size();

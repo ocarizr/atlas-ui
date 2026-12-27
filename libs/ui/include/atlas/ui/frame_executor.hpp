@@ -32,6 +32,7 @@ struct frame_statistics
     std::uint32_t parallel_phases = 0; ///< Work phases attempting worker admission.
     std::size_t admitted_jobs = 0;     ///< Actual accepted roots/children, including failed scopes.
     bool failed = false;               ///< Later phases are forbidden until a newer frame begins.
+    frame_status status{};             ///< Refused observations carry no borrowed state.
     bool closed = true;                ///< End-frame completed successfully, or no frame has begun.
 };
 
@@ -46,21 +47,33 @@ class frame_executor
     ~frame_executor(); ///< Destroy on the owner after returning from all callbacks.
     frame_executor(const frame_executor&) = delete;            ///< A frame has one coordinator.
     frame_executor& operator=(const frame_executor&) = delete; ///< Never alias mutable frame state.
-    void begin_frame(std::uint64_t frame,
-                     jobs::job_options options = {}); ///< Explicit per-frame priority/token.
-    void end_frame(); ///< Require all attempted phases succeeded; no job can escape this boundary.
+
+    [[nodiscard]] frame_status initialization() const noexcept
+    {
+        return initial_;
+    } ///< Invalid construction never reserves storage or starts worker work.
+
+    frame_status
+    begin_frame(std::uint64_t frame,
+                jobs::job_options options = {}); ///< Explicit per-frame priority/token.
+    frame_status
+    end_frame(); ///< Require all attempted phases succeeded; no job can escape this boundary.
     frame_statistics statistics() const; ///< Owner-only, non-reentrant observations.
 
     template <typename Function>
         requires std::invocable<Function&> && std::destructible<Function>
-    void dispatch(std::string_view name, Function function)
+    frame_status dispatch(std::string_view name, Function function)
     {
-        detail::require_phase_function(function);
-        serial(name, static_cast<void*>(&function),
-               [](void* payload)
-               {
-                   std::invoke(*static_cast<Function*>(payload));
-               });
+        if (!detail::valid_phase_function(function))
+        {
+            return {frame_errc::invalid_request};
+        }
+
+        return serial(name, static_cast<void*>(&function),
+                      [](void* payload)
+                      {
+                          return detail::invoke_phase(*static_cast<Function*>(payload));
+                      });
     } ///< Run lightweight command/event production or publication on the calling owner.
 
     template <typename Output, typename Input, typename Function>
@@ -68,23 +81,31 @@ class frame_executor
                  (std::is_empty_v<Function> ||
                   (std::is_pointer_v<Function> &&
                    std::is_function_v<std::remove_pointer_t<Function>>)) &&
-                 std::invocable<Function&, const phase_range<Input, Output>&> &&
-                 std::same_as<std::invoke_result_t<Function&, const phase_range<Input, Output>&>,
-                              void>
+                 std::invocable<Function&, const phase_range<Input, Output>&>
     phase_results<Output> run_phase(std::string_view name, std::span<const Input> inputs,
                                     Function function)
     {
-        detail::require_phase_function(function);
+        if (!detail::valid_phase_function(function))
+        {
+            return phase_results<Output>{frame_status{frame_errc::invalid_request}};
+        }
+
         detail::typed_phase_task<Input, Output, Function> work{inputs, std::move(function)};
-        execute(name, inputs.size(), sizeof(Output), work);
+        if (const auto result = execute(name, inputs.size(), sizeof(Output), work); !result)
+        {
+            return phase_results<Output>{result};
+        }
+
         return phase_results<Output>{std::move(work.output)};
     } ///< Allocate privately, join accepted ranges, then publish immutable ordered outputs.
   private:
-    void serial(std::string_view name, void* payload,
-                void (*function)(void*)); ///< Checked serial scope.
-    void execute(std::string_view name, std::size_t count, std::size_t output_size,
-                 detail::phase_task& task); ///< Private erased execution with complete cleanup.
+    frame_status serial(std::string_view name, void* payload,
+                        jobs::job_result (*function)(void*)); ///< Checked serial scope.
+    frame_status
+    execute(std::string_view name, std::size_t count, std::size_t output_size,
+            detail::phase_task& task); ///< Private erased execution with complete cleanup.
     class impl; ///< Owner/phase guards, bounded names and injected non-owning dispatcher.
+    frame_status initial_;       ///< Construction refusal retained for all operations.
     std::unique_ptr<impl> impl_; ///< No hidden scheduler or asynchronous lifetime.
 };
 } // namespace atlas::ui

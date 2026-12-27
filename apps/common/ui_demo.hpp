@@ -16,13 +16,25 @@ class ui_demo
             std::shared_ptr<std::pmr::memory_resource> memory, diagnostics::services destinations,
             ui_images::image_cache& images, std::uint64_t key)
         : images_(images), key_(key), tree_({}, memory, destinations),
-          actions_({}, memory, destinations),
+          action_storage_(input::input_system::storage_bytes(),
+                          memory ? memory.get() : std::pmr::new_delete_resource()),
+          actions_({}, action_storage_, destinations),
           input_(tree_, {.max_events = 4096}, memory, destinations), routed_(memory.get()),
           layout_(dispatcher, {}, memory, destinations),
           paint_(dispatcher, {}, std::move(memory), std::move(destinations))
     {
-        actions_.define_action({1, "confirm"});
-        actions_.define_action({2, "cancel"});
+        input_status_ = actions_.define_action({1, "confirm"});
+        if (input_status_ != input::input_status::ok)
+        {
+            return;
+        }
+
+        input_status_ = actions_.define_action({2, "cancel"});
+        if (input_status_ != input::input_status::ok)
+        {
+            return;
+        }
+
         const std::array bindings{
             input::binding{
                 1, {input::device_kind::keyboard, static_cast<std::uint32_t>(input::key::enter)}},
@@ -30,8 +42,13 @@ class ui_demo
                 1, {input::device_kind::keyboard, static_cast<std::uint32_t>(input::key::space)}},
             input::binding{
                 2, {input::device_kind::keyboard, static_cast<std::uint32_t>(input::key::escape)}}};
-        actions_.define_context(
+        input_status_ = actions_.define_context(
             {1, "viewport", 0, true, input::activation_policy::require_neutral, bindings});
+        if (input_status_ != input::input_status::ok)
+        {
+            return;
+        }
+
         const auto canvas = tree_.create();
         tree_.set_panel(canvas, ui::canvas_layout{});
         for (unsigned column = 0; column < 3; ++column)
@@ -95,6 +112,11 @@ class ui_demo
     snapshot(const window::window_state& window, std::span<const input::event> events,
              ui::accessibility_frame* accessible = nullptr)
     {
+        if (input_status_ != input::input_status::ok)
+        {
+            return {};
+        }
+
         const ui::layout_rect viewport{0, 0, static_cast<float>(window.width),
                                        static_cast<float>(window.height)};
         images_.poll();
@@ -108,7 +130,8 @@ class ui_demo
             {
                 auto style = tree_.layout(target);
                 style.intrinsic =
-                    image ? ui_images::intrinsic_size(*image) : ui::layout_extent{32, 32};
+                    image ? ui_images::intrinsic_size(*image).value_or(ui::layout_extent{32, 32})
+                          : ui::layout_extent{32, 32};
                 tree_.set_layout(target, style);
                 auto appearance = tree_.paint(target);
                 if (appearance.image)
@@ -122,27 +145,37 @@ class ui_demo
             tree_.set_viewport(viewport);
             source_ = tree_.snapshot();
             geometry_ = layout_.calculate(source_);
+            if (!geometry_.status())
+            {
+                return reject_frame();
+            }
         }
 
         const auto now = std::chrono::steady_clock::now();
         const auto delta = std::chrono::duration<float>(now - previous_tick_).count();
         previous_tick_ = now;
-        input_.begin_frame(++frame_, source_, geometry_, delta);
         input_time_ += delta;
         routed_.clear();
-        actions_.dispatch(frame_, input_time_, events, routed_);
-        input_.process(routed_.values());
-        if (accessible)
+        input_status_ = actions_.dispatch(++frame_, input_time_, events, routed_);
+        if (input_status_ != input::input_status::ok)
         {
-            accessible->route(input_);
-            accessible->capture(input_);
+            return {};
         }
 
-        input_.tick();
-        input_.late_tick();
-        input_.end_frame();
+        if (!input_.begin_frame(frame_, source_, geometry_, delta) ||
+            !input_.process(routed_.values()) ||
+            (accessible && (!accessible->route(input_) || !accessible->capture(input_))) ||
+            !input_.tick() || !input_.late_tick() || !input_.end_frame())
+        {
+            return reject_frame();
+        }
+
         const bool appearance_changed = tree_.commands().pending() != 0;
-        tree_.apply(tree_.commands().seal());
+        if (!tree_.apply(tree_.commands().seal()))
+        {
+            return reject_frame();
+        }
+
         if (appearance_changed)
         {
             source_ = tree_.snapshot();
@@ -151,6 +184,11 @@ class ui_demo
         if (geometry_changed || appearance_changed)
         {
             auto result = paint_.calculate(source_, geometry_);
+            if (!result.status())
+            {
+                return reject_frame();
+            }
+
             last_ = std::make_shared<const ui_images::frame_payload>(std::move(result), images);
             viewport_ = viewport;
             last_status_ = status;
@@ -159,21 +197,35 @@ class ui_demo
         return last_;
     } ///< Main owns authoring; render receives only retained immutable CPU values.
 
-    void shutdown()
+    /// @brief Failed action admission prevents publication of a partial semantics frame.
+    [[nodiscard]] input::input_status input_failure() const noexcept
     {
-        tree_.commands().discard_pending();
-        input_.shutdown(++frame_);
-        tree_.apply(tree_.commands().seal());
+        return input_status_;
+    }
+
+    bool shutdown()
+    {
+        (void)tree_.commands().discard_pending();
+        return input_.shutdown(++frame_) && tree_.apply(tree_.commands().seal());
     } ///< Deliver ordered final lifecycle while the tree and its command producer remain alive.
   private:
+    /// @brief Prevent stale geometry or partially processed actions reaching the coordinator.
+    std::shared_ptr<const ui_images::frame_payload> reject_frame() noexcept
+    {
+        input_status_ = input::input_status::invalid_action;
+        return {};
+    }
+
     ui_images::image_cache& images_; ///< Main-thread nonblocking image state.
     std::uint64_t key_;              ///< One shared image identity used by all thumbnail widgets.
     std::vector<ui::element_handle> image_handles_; ///< Bound leaf elements, not resource owners.
     ui_images::image_status last_status_ =
-        ui_images::image_status::pending; ///< Last published state.
-    ui::element_tree tree_;               ///< Main-thread authoring state.
-    input::input_system actions_;         ///< Independent semantic action mapping owner.
-    double input_time_ = 0;               ///< Caller clock for nonwaiting trigger recognition.
+        ui_images::image_status::pending;                       ///< Last published state.
+    ui::element_tree tree_;                                     ///< Main-thread authoring state.
+    std::pmr::vector<std::byte> action_storage_;                ///< Exclusive mapper reservation.
+    input::input_status input_status_{input::input_status::ok}; ///< Observe before publication.
+    input::input_system actions_;  ///< Independent semantic action mapping owner.
+    double input_time_ = 0;        ///< Caller clock for nonwaiting trigger recognition.
     ui::input_session input_;      ///< Serial routing; never dispatch from recording workers.
     ui_input_batch routed_;        ///< PMR scratch reused across owner frames.
     ui::element_snapshot source_;  ///< Current immutable presentation inputs.

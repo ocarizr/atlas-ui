@@ -2,7 +2,8 @@
  * @brief Ready-job dispatch, exact retirement and persistent disk acquisition.
  */
 #include "streamer_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
+#include <atlas/jobs/execution.hpp>
 #include <ios>
 #include <limits>
 #include <stdexcept>
@@ -11,22 +12,22 @@ namespace atlas::streaming::detail
 {
 /// @brief Validate budgets and retain a client of the application-owned pool.
 streamer_state::streamer_state(jobs::job_system& scheduler, asset_catalog assets,
-                               streamer_limits budgets,
-                               std::shared_ptr<std::pmr::memory_resource> resource,
+                               streamer_limits budgets, buffer_provider resource,
                                std::unique_ptr<file_io> storage, diagnostics::services destinations)
     : jobs{scheduler}, destinations{std::move(destinations)}, dispatcher{scheduler.dispatcher()},
       catalog{std::move(assets)}, limits{budgets},
       memory{std::make_shared<buffer_memory>(resource)},
       bundle_memory{std::make_shared<buffer_memory>(std::move(resource))}, files{std::move(storage)}
 {
-    if (limits.max_read_bytes == 0 || limits.max_pending_requests == 0 ||
-        limits.max_resident_bytes == 0 || limits.max_io_requests == 0 ||
-        limits.copy_grain_bytes == 0 || limits.copy_grain_bytes % 64 != 0 ||
+    if (!jobs::is_coordinator_thread() || limits.max_read_bytes == 0 ||
+        limits.max_pending_requests == 0 || limits.max_resident_bytes == 0 ||
+        limits.max_io_requests == 0 || limits.copy_grain_bytes == 0 ||
+        limits.copy_grain_bytes % 64 != 0 ||
         limits.max_read_bytes >
             static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max()))
     {
-        throw std::invalid_argument{
-            "Streamer limits must be positive, representable and use cache-line grains"};
+        accepting = false;
+        return;
     }
 
     if (!files)
@@ -36,17 +37,11 @@ streamer_state::streamer_state(jobs::job_system& scheduler, asset_catalog assets
 }
 
 /// @brief Release internal ownership and retire admission before signaling the ticket.
-void streamer_state::retire(const std::shared_ptr<read_operation>& operation,
-                            const std::exception_ptr& failure, bool read_failed)
+void streamer_state::retire(const std::shared_ptr<read_operation>& operation)
 {
-    auto& outcome = operation->signal->outcome;
-    if (outcome.delivery == delivery_status::invalid_ticket)
-    {
-        outcome.delivery = delivery_status::dispatch_rejected;
-        outcome.delivery_error = jobs::job_failure{jobs::job_errc::delivery_failed};
-    }
-
-    if (failure || read_failed)
+    const auto& outcome = operation->signal->outcome;
+    const bool read_failed = outcome.failure.has_value() || !outcome.delivered();
+    if (read_failed)
     {
         diagnostics::write(destinations, diagnostics::log_level::warning, "streaming",
                            "Read or delivery failed or was cancelled");
@@ -56,7 +51,7 @@ void streamer_state::retire(const std::shared_ptr<read_operation>& operation,
     if (destinations.profile)
     {
         diagnostics::event_context context;
-        context.result = failure || read_failed ? "failed_or_cancelled" : "succeeded";
+        context.result = read_failed ? "failed_or_cancelled" : "succeeded";
         (void)destinations.profile->duration(
             "read.lifetime", "streaming.async", operation->submitted,
             diagnostics::profiler::clock::now(), context, operation->submitting_thread);
@@ -76,17 +71,13 @@ void streamer_state::retire(const std::shared_ptr<read_operation>& operation,
     --pending;
     ++completed;
     ++notifying;
-    failed += static_cast<std::size_t>(read_failed || static_cast<bool>(failure));
-    if (failure)
+    failed += static_cast<std::size_t>(read_failed);
     {
-        operation->finished.set_exception(failure);
+        const std::lock_guard publish{operation->signal->mutex};
+        operation->signal->ready.store(true, std::memory_order_release);
     }
-    else
-    {
-        operation->finished.set_value();
-    }
-
     lock.unlock();
+    operation->signal->finished.notify_all();
     operation->signal->notify();
     lock.lock();
     --notifying;
@@ -96,41 +87,32 @@ void streamer_state::retire(const std::shared_ptr<read_operation>& operation,
 /// @brief Invoke a consumer once on a CPU worker, then release result ownership before retirement.
 void streamer_state::deliver(const std::shared_ptr<read_operation>& operation, acquisition result)
 {
-    const diagnostics::operation_scope scope{destinations, {"read.deliver", "streaming.cpu"}};
+    diagnostics::operation_measurement scope{destinations, {"read.deliver", "streaming.cpu"}};
     if (operation->options.cancellation.stop_requested())
     {
-        operation->failure_code = read_errc::cancelled;
-        result = std::make_exception_ptr(jobs::job_cancelled{});
+        result = read_failure{read_errc::cancelled};
     }
 
-    const bool read_failed = std::holds_alternative<std::exception_ptr>(result);
+    const auto* acquisition_error = std::get_if<read_failure>(&result);
+    const bool read_failed = acquisition_error != nullptr;
     auto& outcome = operation->signal->outcome;
     outcome.delivery = delivery_status::delivered;
     if (read_failed)
     {
-        outcome.failure = operation->failure_code;
+        outcome.failure = acquisition_error->code;
     }
 
-    std::exception_ptr failure;
-    try
     {
-        const auto delivered = operation->completion(
-            read_failed ? read_result{read_failure{operation->failure_code, std::move(result)}}
-                        : read_result{std::move(std::get<0>(result))});
+        const auto delivered = operation->completion(std::move(result));
         if (const auto* error = delivered.error_if())
         {
+            scope.fail();
             outcome.delivery = delivery_status::callback_failed;
             outcome.delivery_error = *error;
         }
     }
-    catch (...)
-    {
-        failure = std::current_exception();
-        outcome.delivery = delivery_status::callback_failed;
-        outcome.delivery_error = jobs::job_failure{jobs::job_errc::legacy_exception};
-    }
 
-    retire(operation, failure, read_failed || !outcome.delivered());
+    retire(operation);
 }
 
 /// @brief Use explicit retained input and a capture-free callback; cancellation never suppresses
@@ -150,51 +132,54 @@ void streamer_state::schedule(const std::shared_ptr<read_operation>& operation,
     };
 
     // A ready storage failure still belongs to the logical read if dispatch later fails.
-    const bool acquisition_failed = prepared && !std::get_if<0>(&*prepared);
-    try
+    std::optional<read_errc> acquisition_failure;
+    if (prepared && std::holds_alternative<read_failure>(*prepared))
     {
-        dispatcher.with_options({operation->options.priority})
-            .run(jobs::job_label{"stream.read", "streaming"},
-                 ready_work{shared_from_this(), operation, std::move(prepared)},
-                 [](jobs::job_context& context, ready_work& work)
-                 {
-                     if (work.operation->bundle_owner || (work.operation->bundle && !work.prepared))
-                     {
-                         work.state->continue_bundle(work.operation, std::move(work.prepared));
-                     }
-                     else if (work.prepared)
-                     {
-                         work.state->deliver(work.operation, std::move(*work.prepared));
-                     }
-                     else
-                     {
-                         work.state->read_memory(context, work.operation);
-                     }
-                 });
+        acquisition_failure = std::get<read_failure>(*prepared).code;
     }
-    catch (...)
+
+    jobs::job_failure refusal{jobs::job_errc::delivery_failed};
     {
-        prepared.reset();
-        const auto& owner = operation->bundle_owner ? operation->bundle_owner : operation;
-        if (operation->options.cancellation.stop_requested())
+        const auto task =
+            dispatcher.with_options({operation->options.priority})
+                .try_run(jobs::job_label{"stream.read", "streaming"},
+                         ready_work{shared_from_this(), operation, std::move(prepared)},
+                         [](jobs::job_context& context, ready_work& work)
+                         {
+                             if (work.operation->bundle_owner ||
+                                 (work.operation->bundle && !work.prepared))
+                             {
+                                 work.state->continue_bundle(work.operation,
+                                                             std::move(work.prepared));
+                             }
+                             else if (work.prepared)
+                             {
+                                 work.state->deliver(work.operation, std::move(*work.prepared));
+                             }
+                             else
+                             {
+                                 work.state->read_memory(context, work.operation);
+                             }
+                         });
+        const auto admitted = task.admission();
+        if (admitted.has_value())
         {
-            owner->signal->outcome.failure = read_errc::cancelled;
-        }
-        else if (acquisition_failed)
-        {
-            owner->signal->outcome.failure = operation->failure_code;
+            return;
         }
 
-        if (operation->bundle_owner)
-        {
-            operation->reservation.reset();
-            retire(operation->bundle_owner, std::current_exception(), true);
-        }
-        else
-        {
-            retire(operation, std::current_exception(), true);
-        }
+        refusal = *admitted.error_if();
     }
+    const auto& owner = operation->bundle_owner ? operation->bundle_owner : operation;
+    auto& outcome = owner->signal->outcome;
+    outcome.delivery = delivery_status::dispatch_rejected;
+    outcome.delivery_error = refusal;
+    outcome.failure = operation->options.cancellation.stop_requested() ? read_errc::cancelled
+                                                                       : acquisition_failure;
+    if (operation->bundle_owner)
+    {
+        operation->reservation.reset();
+    }
+
+    retire(owner);
 }
-
 } // namespace atlas::streaming::detail

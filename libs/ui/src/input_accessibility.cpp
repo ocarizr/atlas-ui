@@ -1,26 +1,18 @@
 /** @file @brief Sparse owner semantic configuration and revalidated action delivery. */
 #include "input_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui
 {
-namespace
-{
-/// @brief Check admission and semantic publication against the same UI constraints.
-void require_accessibility_target(bool valid);
-/// @brief Reject exhausted metadata or publication storage.
-void require_accessibility_capacity(bool available);
-} // namespace
-
 /// @brief Reuse the independent semantic validator for bounded UTF-8 and role checking.
-void validate_accessibility(const accessible_element& source)
+bool validate_accessibility(const accessible_element& source)
 {
     for (const auto* text : {&source.name, &source.description, &source.name_key,
                              &source.description_key, &source.value})
     {
         if (text->size() > 65536)
         {
-            throw std::length_error("accessible descriptor text exceeds prepared content limit");
+            return false;
         }
     }
 
@@ -34,49 +26,57 @@ void validate_accessibility(const accessible_element& source)
     if ((source.role == accessibility::role::tab && !source.select_action) ||
         (source.role == accessibility::role::checkbox && !source.invoke_action))
     {
-        throw std::invalid_argument("accessible tab or checkbox requires its semantic action");
+        return false;
     }
 
     const std::array values{value};
-    require_accessibility(accessibility::validate(values, {}));
+    if (!accessibility::validate(values, {}).has_value())
+    {
+        return false;
+    }
+
     for (const auto& key : {source.name_key, source.description_key})
     {
         const std::array keys{accessibility::node{{0, 1, 1}, {}, accessibility::role::text, key}};
-        require_accessibility(accessibility::validate(keys, {}));
+        if (!accessibility::validate(keys, {}).has_value())
+        {
+            return false;
+        }
     }
 
     if ((!source.name.empty() && !source.name_key.empty()) ||
         (!source.description.empty() && !source.description_key.empty()))
     {
-        throw std::invalid_argument("accessible text must use a literal or a localization key");
+        return false;
     }
+
+    return true;
 }
 
 /// @brief Configuration is atomic and does not require decorative containers to bind handlers.
-void input_session::configure_accessibility(element_handle target, accessible_element value)
+frame_status input_session::configure_accessibility(element_handle target, accessible_element value)
 {
-    impl_->idle();
-    require_accessibility_target(impl_->tree.contains(target));
-    impl_->set_accessibility(target, std::move(value));
-}
-
-namespace
-{
-/// @brief A target must identify a valid semantic element.
-void require_accessibility_target(bool valid)
-{
-    if (!valid)
+    if (const auto status = impl_ ? impl_->idle() : initialization_; !status)
     {
-        throw std::invalid_argument("invalid accessibility target");
+        return status;
     }
-}
 
-} // namespace
+    if (!impl_->tree.contains(target))
+    {
+        return {frame_errc::invalid_request};
+    }
+
+    return impl_->set_accessibility(target, std::move(value));
+}
 
 /// @brief Replace an existing descriptor or admit a new one within the session budget.
-void input_session::impl::set_accessibility(element_handle target, accessible_element value)
+frame_status input_session::impl::set_accessibility(element_handle target, accessible_element value)
 {
-    validate_accessibility(value);
+    if (!validate_accessibility(value))
+    {
+        return {frame_errc::invalid_request};
+    }
+
     if ((value.invoke_action || value.select_action) && value.name.empty() &&
         value.name_key.empty())
     {
@@ -97,39 +97,43 @@ void input_session::impl::set_accessibility(element_handle target, accessible_el
     if (found != accessible.end() && found->first == target)
     {
         found->second = std::move(value);
-        return;
+        return {};
     }
 
-    require_accessibility_capacity(accessible.size() < limits.max_nodes);
-    accessible.insert(found, std::pair{target, std::move(value)});
-}
-
-namespace
-{
-/// @brief Apply the same limit failure to active metadata and published entries.
-void require_accessibility_capacity(bool available)
-{
-    if (!available)
+    if (accessible.size() >= limits.max_nodes)
     {
-        throw std::length_error("UI accessibility metadata limit exhausted");
+        return {frame_errc::capacity_exceeded};
     }
+
+    accessible.insert(found, std::pair{target, std::move(value)});
+    return {};
 }
 
-} // namespace
-
-/// @brief Preserve the existing UI boundary until the input session adopts checked results.
-void require_accessibility(const accessibility::channel_result<void>& outcome)
+/// @brief Translate checked semantic channel failure without publishing partial metadata.
+frame_status accessibility_status(const accessibility::channel_result<void>& outcome)
 {
     using accessibility::channel_error;
     if (const auto* reason = outcome.error_if())
     {
-        require_input_owner(*reason != channel_error::wrong_thread);
-        require_open_input(*reason != channel_error::closed);
-        require_accessibility_capacity(*reason != channel_error::node_limit &&
-                                       *reason != channel_error::text_limit);
+        if (*reason == channel_error::wrong_thread)
+        {
+            return {frame_errc::wrong_thread};
+        }
+
+        if (*reason == channel_error::closed)
+        {
+            return {frame_errc::invalid_state};
+        }
+
+        if (*reason == channel_error::node_limit || *reason == channel_error::text_limit)
+        {
+            return {frame_errc::capacity_exceeded};
+        }
+
+        return {frame_errc::invalid_request};
     }
 
-    require_accessibility_target(outcome.has_value());
+    return {};
 }
 
 /// @brief Sorted sparse metadata needs no map allocation in the input/capture hot paths.
@@ -144,35 +148,43 @@ const accessible_element* input_session::impl::accessibility_for(element_handle 
 }
 
 /// @brief Omitting a container does not remove its meaningful descendants.
-void input_session::reset_accessibility(element_handle target)
+frame_status input_session::reset_accessibility(element_handle target)
 {
-    impl_->idle();
+    if (const auto status = impl_ ? impl_->idle() : initialization_; !status)
+    {
+        return status;
+    }
+
     std::erase_if(impl_->accessible,
                   [&](const auto& entry)
                   {
                       return entry.first == target;
                   });
+    return {};
 }
 
 /// @brief Execution is serial, does not manufacture pointer packets, and rechecks live state.
-void input_session::process_accessibility(std::span<const accessibility::request> requests,
-                                          element_handle modal_root)
+frame_status input_session::process_accessibility(std::span<const accessibility::request> requests,
+                                                  element_handle modal_root)
 {
-    impl_->open();
+    if (const auto status = impl_ ? impl_->open() : initialization_; !status)
+    {
+        return status;
+    }
+
     if (modal_root.generation && !impl_->tree.contains(modal_root))
     {
-        throw std::invalid_argument("invalid accessibility modal root");
+        return {frame_errc::invalid_request};
     }
 
     if (impl_->stage > 2 || requests.size() > impl_->limits.max_callbacks)
     {
-        throw std::invalid_argument("accessibility requests require the bounded input phase");
+        return {frame_errc::invalid_request};
     }
 
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope trace{impl_->destinations,
-                                             {"ui.accessibility.actions", "ui.dispatch"}};
-    try
+    const diagnostics::operation_measurement trace{impl_->destinations,
+                                                   {"ui.accessibility.actions", "ui.dispatch"}};
     {
         for (const auto& request : requests)
         {
@@ -231,10 +243,7 @@ void input_session::process_accessibility(std::span<const accessibility::request
             impl_->reconcile();
         }
     }
-    catch (...)
-    {
-        impl_->fail();
-        throw;
-    }
+
+    return impl_->complete();
 }
 } // namespace atlas::ui

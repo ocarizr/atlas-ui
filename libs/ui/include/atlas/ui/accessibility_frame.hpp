@@ -13,19 +13,28 @@ class accessibility_frame
   public:
     accessibility_frame(accessibility::channel& channel, accessibility_view coordinates = {},
                         std::uint64_t focus_owner = 0); ///< Drain ready requests on their owner.
-    void route(input_session& input); ///< Revalidate requests in an already open input phase.
+    frame_status
+    route(input_session& input); ///< Revalidate requests in an already open input phase.
     /// @brief Capture after input and before closing the matching presentation phase.
-    void capture(input_session& input, const accessible_text& resolve = {});
-    void publish(); ///< Normalize focus and atomically replace only changed semantic values.
+    frame_status capture(input_session& input, const accessible_text& resolve = {});
+    frame_status
+    publish(); ///< Normalize focus and atomically replace only changed semantic values.
     std::uint64_t focus_owner() const noexcept; ///< Retain this value between application frames.
     void
     focus_owner(std::uint64_t session) noexcept; ///< Transfer a rebuilt host's focus namespace.
     std::span<const accessibility::request> requests() const noexcept; ///< Borrow this frame only.
     void clear(); ///< Suppress all views when minimized, replaced or unavailable.
     std::size_t
-    checkpoint() const noexcept;           ///< Mark contributions before a replaceable view group.
-    void rollback(std::size_t checkpoint); ///< Retire a replaced group's captured identities.
+    checkpoint() const noexcept; ///< Mark contributions before a replaceable view group.
+    frame_status
+    rollback(std::size_t checkpoint); ///< Retire a replaced group's captured identities.
+
+    [[nodiscard]] frame_status status() const noexcept
+    {
+        return status_;
+    } ///< A refusal prevents partial publication.
   private:
+    frame_status status_{};           ///< First channel, route or capture refusal.
     accessibility::channel& channel_; ///< Owner outlives this frame.
     accessibility_view coordinates_;  ///< Physical client transform captured on the window owner.
     std::vector<accessibility::request> requests_; ///< Bounded native ingress, drained once.

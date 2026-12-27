@@ -85,7 +85,7 @@ preserve application data. Source/target disappearance or policy changes make a
 pending preflight fail. Tickets cannot be reused. Once an application has
 committed, completion callback failure does not reclassify the transfer as
 cancelled or undo it. Retained handlers receive terminal identities even if an
-already committed move removed the source element. Callback exceptions release
+already committed move removed the source element. Rejected callbacks release
 capture and uncommitted gesture state, preserve the first error and discard the
 failing input owner's unsealed commands. Arbitrary external side effects inside
 user callbacks are not rollbackable.

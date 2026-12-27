@@ -10,43 +10,60 @@ namespace atlas::editor_flow
 namespace
 {
 /// @brief Bound recursive authoring before serialization or copying into runtime bindings.
-void shape(const authored_condition& node, std::size_t depth, std::size_t& count)
+bool shape(const authored_condition& node, std::size_t depth, std::size_t& count)
 {
     if (++count > 256 || depth > 8 || node.arguments.size() > 32 || node.children.size() > 64)
     {
-        throw std::length_error("Flow condition expression budget exhausted");
+        return {};
     }
 
-    detail::validate_draft_text(node.callable, 128);
-    detail::validate_draft_text(node.context, 64);
+    if (!detail::validate_draft_text(node.callable, 128))
+    {
+        return {};
+    }
+
+    if (!detail::validate_draft_text(node.context, 64))
+    {
+        return {};
+    }
+
     if ((!node.callable.empty() && !node.children.empty()) ||
         (node.callable.empty() && (!node.arguments.empty() || !node.context.empty())))
     {
-        throw std::invalid_argument("Flow condition must be a leaf or an AND group");
+        return {};
     }
 
     for (const auto& value : node.arguments)
     {
         if (const auto* text = std::get_if<std::string>(&value))
         {
-            detail::validate_draft_text(*text, 4096);
+            if (!detail::validate_draft_text(*text, 4096))
+            {
+                return {};
+            }
         }
 
         if (const auto* number = std::get_if<double>(&value); number && !std::isfinite(*number))
         {
-            throw std::invalid_argument("Nonfinite condition argument");
+            return {};
         }
     }
 
     for (const auto& child : node.children)
     {
-        shape(child, depth + 1, count);
+        if (!shape(child, depth + 1, count))
+        {
+            return {};
+        }
     }
+
+    return true;
 }
 
 /// @brief Unknown or incompatible predicates fail before negation can grant permission.
-scripting::condition_node resolve(const authored_condition& source, scripting::domain& scripts,
-                                  const std::vector<scripting::callable_descriptor>& registry)
+std::optional<scripting::condition_node>
+resolve(const authored_condition& source, scripting::domain& scripts,
+        const std::vector<scripting::callable_descriptor>& registry)
 {
     scripting::condition_node result;
     result.negate = source.negate;
@@ -58,16 +75,32 @@ scripting::condition_node resolve(const authored_condition& source, scripting::d
             std::ranges::find(registry, source.callable, &scripting::callable_descriptor::id);
         if (found == registry.end())
         {
-            throw std::invalid_argument("Unresolved Flow predicate: " + source.callable);
+            return {};
         }
 
-        validate_arguments(*found, source.arguments);
-        result.binding = scripts.bind_callable(source.callable, source.context);
+        if (!validate_arguments(*found, source.arguments))
+        {
+            return {};
+        }
+
+        const auto binding = scripts.bind_callable(source.callable, source.context);
+        if (!scripts.callable_current(binding))
+        {
+            return std::nullopt;
+        }
+
+        result.binding = binding;
     }
 
     for (const auto& child : source.children)
     {
-        result.children.push_back(resolve(child, scripts, registry));
+        auto next = resolve(child, scripts, registry);
+        if (!next)
+        {
+            return std::nullopt;
+        }
+
+        result.children.push_back(std::move(*next));
     }
 
     return result;
@@ -75,11 +108,11 @@ scripting::condition_node resolve(const authored_condition& source, scripting::d
 } // namespace
 
 /// @brief Missing registrations remain editable drafts, but route ownership and budgets are exact.
-void validate_conditions(const document& source)
+bool validate_conditions(const document& source)
 {
     if (source.conditions.size() > 1024)
     {
-        throw std::length_error("Excess outgoing condition groups");
+        return {};
     }
 
     std::set<std::string_view> routes;
@@ -88,25 +121,40 @@ void validate_conditions(const document& source)
         if (!detail::contains(source, {item_kind::transition, entry.transition}) ||
             !routes.insert(entry.transition).second)
         {
-            throw std::invalid_argument("Unknown or duplicate condition route");
+            return {};
         }
 
         std::size_t count = 0;
-        shape(entry.expression, 0, count);
+        if (!shape(entry.expression, 0, count))
+        {
+            return {};
+        }
     }
+
+    return true;
 }
 
 /// @brief An explicit apply operation resolves schemas once rather than scanning Lua per frame.
-std::vector<ui_content::flow_condition_binding> resolve_conditions(const document& source,
-                                                                   scripting::domain& scripts)
+std::optional<std::vector<ui_content::flow_condition_binding>>
+resolve_conditions(const document& source, scripting::domain& scripts)
 {
-    validate_conditions(source);
+    if (!validate_conditions(source))
+    {
+        return {};
+    }
+
     const auto registry = callable_choices(scripts, scripting::callable_kind::condition);
     std::vector<ui_content::flow_condition_binding> result;
     result.reserve(source.conditions.size());
     for (const auto& entry : source.conditions)
     {
-        result.push_back({entry.transition, resolve(entry.expression, scripts, registry)});
+        auto expression = resolve(entry.expression, scripts, registry);
+        if (!expression)
+        {
+            return std::nullopt;
+        }
+
+        result.push_back({entry.transition, std::move(*expression)});
     }
 
     return result;

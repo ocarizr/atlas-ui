@@ -24,13 +24,14 @@ TEST(flow_inspector, TabBindingsRequireTheirDeclaredSubmenuArea)
     binding.screen = "audio";
     binding.route = "switch";
     binding.region = "tabs";
-    EXPECT_EQ(bind_event(ui, "tab", binding, graph, {}).elements.front().events.front().region,
-              "tabs");
+    EXPECT_EQ(
+        accepted(bind_event(ui, "tab", binding, graph, {})).elements.front().events.front().region,
+        "tabs");
     binding.region = "viewport";
-    EXPECT_THROW((void)bind_event(ui, "tab", binding, graph, {}), std::invalid_argument);
+    EXPECT_FALSE(bind_event(ui, "tab", binding, graph, {}));
     binding.region = "tabs";
     graph.graph.transitions.front().operation = ui_content::flow_operation::push;
-    EXPECT_THROW((void)bind_event(ui, "tab", binding, graph, {}), std::invalid_argument);
+    EXPECT_FALSE(bind_event(ui, "tab", binding, graph, {}));
 }
 
 /// @brief Type-filtered selection excludes unrelated media and reusable widgets.
@@ -54,7 +55,7 @@ TEST(flow_inspector, FiltersDestinationAssetsByDeclaredRegionOwnership)
     ASSERT_EQ(tabs.size(), 1U);
     EXPECT_EQ(roots.front().reference.type, assets::asset_type::menu);
     EXPECT_EQ(tabs.front().reference.type, assets::asset_type::submenu);
-    EXPECT_THROW((void)asset_choices(source, "missing", catalog), std::invalid_argument);
+    EXPECT_TRUE(asset_choices(source, "missing", catalog).empty());
 }
 
 /// @brief Unknown events and registry entries cannot silently create an unusable binding.
@@ -71,9 +72,9 @@ TEST(flow_inspector, RejectsUnsupportedEventAndUnknownCallableWithoutEditingSour
     binding.screen = "home";
     binding.action = "project.missing";
     binding.event = ui_content::authored_event::focus_enter;
-    EXPECT_THROW((void)bind_event(source, "button", binding, graph, {}), std::invalid_argument);
+    EXPECT_FALSE(bind_event(source, "button", binding, graph, {}));
     binding.event = ui_content::authored_event::click;
-    EXPECT_THROW((void)bind_event(source, "button", binding, graph, {}), std::invalid_argument);
+    EXPECT_FALSE(bind_event(source, "button", binding, graph, {}));
     EXPECT_EQ(ui_content::write_xml(source), previous);
 }
 
@@ -84,12 +85,12 @@ TEST(flow_inspector, BoundsConditionTreesAndPreservesCandidatePredicateSnapshot)
     source.graph.transitions = {{"open", "home", "", ui_content::flow_operation::reload}};
     source.conditions = {{"open", {"project.allowed", "state", {}, {}, true}}};
     session owner{source};
-    const auto candidate = owner.compile();
+    const auto candidate = accepted(owner.compile());
     source.conditions.front().expression.negate = false;
     owner.apply(source);
     EXPECT_TRUE(candidate.conditions().front().expression.negate);
     source.conditions.push_back(source.conditions.front());
-    EXPECT_THROW(validate(source), std::invalid_argument);
+    EXPECT_FALSE(validate(source));
     source.conditions.resize(1);
     source.conditions.front().expression = {};
     auto* node = &source.conditions.front().expression;
@@ -98,7 +99,7 @@ TEST(flow_inspector, BoundsConditionTreesAndPreservesCandidatePredicateSnapshot)
         node = &node->children.emplace_back();
     }
 
-    EXPECT_THROW(validate(source), std::length_error);
+    EXPECT_FALSE(validate(source));
 }
 
 /// @brief Persistent native/Lua predicate IDs bind to generations only during explicit application.
@@ -115,7 +116,7 @@ TEST(flow_inspector, ResolvesAndEvaluatesNegatedGroupsAndRejectsRetiredPredicate
                                {
                                    return false;
                                });
-    const auto resolved = resolve_conditions(source, scripts);
+    const auto resolved = accepted(resolve_conditions(source, scripts));
     ASSERT_EQ(resolved.size(), 1U);
     model->begin_frame(1);
     scripts.begin_frame(1);

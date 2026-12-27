@@ -6,7 +6,9 @@
 #include <atlas/jobs/job_system.hpp>
 #include <barrier>
 #include <chrono>
-#include <thread>
+#include <optional>
+#include <threads.h>
+#include <vector>
 
 namespace atlas::jobs_diagnostics::benchmarks::detail
 {
@@ -41,10 +43,16 @@ inline std::uint64_t reference(const payload& input)
 }
 
 /// @brief Exercise declared-access checking when compiled in, with identical useful arithmetic.
-inline void execute(jobs::job_context& context, payload& input)
+inline jobs::job_result execute(jobs::job_context& context, payload& input) noexcept
 {
-    auto access = context.access(jobs::write_access(std::span{input.destination, 1}));
+    auto access = context.try_access(jobs::write_access(std::span{input.destination, 1}));
+    if (const auto* error = access.error_if())
+    {
+        return jobs::job_result::failure(*error);
+    }
+
     input.destination->value = reference(input);
+    return jobs::job_result::success();
 }
 
 /// @brief Explicit producer count and per-task useful work.
@@ -54,143 +62,185 @@ struct producer_options
     std::size_t rounds; ///< Arithmetic iterations per callback.
 };
 
+/// @brief Timed duration and slowest producer, or the first refusal in producer order.
+using wave_result = atlas::result<std::pair<long long, long long>, jobs::job_failure>;
+
 /// @brief Own persistent producers and close the per-case pool before releasing result storage.
 class producers
 {
+    /// @brief Stable thread entry context allocated before starting the first worker.
+    struct producer
+    {
+        producers* owner{};   ///< Does not outlive the two barriers.
+        std::size_t index{};  ///< Disjoint range of task slots.
+        thrd_t thread{};      ///< Only successfully started threads are joined.
+        long long duration{}; ///< Wall time through submission of the last accepted task.
+        std::optional<jobs::job_failure> failure; ///< Cleared before every wave.
+    };
+
   public:
-    /// @brief Construct all producer threads outside timing and allocation intervals.
+    /// @brief Startup can fail without unwinding across previously started producers.
     producers(jobs::job_system& pool, producer_options options, diagnostics::logger* log = nullptr)
         : pool_{pool}, start_{static_cast<std::ptrdiff_t>(options.count + 1)},
           finish_{static_cast<std::ptrdiff_t>(options.count + 1)},
           results_(options.count * tasks_per_producer), handles_(results_.size()),
-          submission_(options.count), errors_(options.count), rounds_{options.rounds}, log_{log}
+          rounds_{options.rounds}, log_{log}, threads_(options.count)
     {
-        threads_.reserve(options.count);
-        try
+        for (auto& client : threads_)
         {
-            for (std::size_t producer = 0; producer < options.count; ++producer)
+            client.owner = this;
+            client.index = started_;
+            if (thrd_create(&client.thread, &run, &client) != thrd_success)
             {
-                threads_.emplace_back(
-                    [&, producer]
-                    {
-                        while (true)
-                        {
-                            start_.arrive_and_wait();
-                            if (stop_)
-                            {
-                                return;
-                            }
+                // Only the start barrier participates in a partial-start shutdown.
+                for (auto missing = started_; missing < threads_.size(); ++missing)
+                {
+                    start_.arrive_and_drop();
+                }
 
-                            const auto begin = clock::now();
-                            try
-                            {
-                                for (std::size_t index = producer * tasks_per_producer;
-                                     index < (producer + 1) * tasks_per_producer; ++index)
-                                {
-                                    handles_[index] = pool_.dispatcher().run(
-                                        "probe", payload{&results_[index], index + 1, rounds_},
-                                        &execute);
-                                }
-                            }
-                            catch (...)
-                            {
-                                errors_[producer] = std::current_exception();
-                            }
-
-                            submission_[producer] =
-                                std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() -
-                                                                                     begin)
-                                    .count();
-                            finish_.arrive_and_wait();
-                        }
-                    });
-            }
-        }
-        catch (...)
-        {
-            stop_ = true;
-            for (std::size_t missing = threads_.size(); missing < options.count; ++missing)
-            {
-                start_.arrive_and_drop();
+                break;
             }
 
-            start_.arrive_and_wait();
-            threads_.clear();
-            throw;
+            ++started_;
         }
     }
 
-    /// @brief Stop producers and join case workers before their borrowed outputs are destroyed.
+    /// @brief Join all producers before pool shutdown and release borrowed output storage last.
     ~producers()
     {
         stop_ = true;
         start_.arrive_and_wait();
-        threads_.clear();
-        try
+        for (std::size_t i = 0; i < started_; ++i)
         {
-            pool_.shutdown();
+            (void)thrd_join(threads_[i].thread, nullptr);
         }
-        catch (...)
-        {
-            std::terminate();
-        }
+
+        (void)pool_.try_shutdown();
     }
 
-    /// @brief Time submission, dispatch, waits and handle cleanup, with correctness checked
-    /// afterward.
-    std::pair<long long, long long> wave()
+    /// @brief Time submission and cleanup, including retirement of partially admitted waves.
+    [[nodiscard]] wave_result wave()
     {
+        if (threads_.empty())
+        {
+            return wave_result::failure(jobs::job_failure{jobs::job_errc::invalid_range});
+        }
+
+        if (started_ != threads_.size())
+        {
+            return wave_result::failure(jobs::job_failure{jobs::job_errc::capacity_exceeded});
+        }
+
         const auto begin = clock::now();
         start_.arrive_and_wait();
         finish_.arrive_and_wait();
-        for (const auto& error : errors_)
+        std::optional<jobs::job_failure> failure;
+        long long slowest = 0;
+        for (const auto& client : threads_)
         {
-            if (error)
+            slowest = std::max(slowest, client.duration);
+            if (!failure && client.failure)
             {
-                pool_.wait_idle();
-                std::rethrow_exception(error);
+                failure = client.failure;
             }
         }
 
         for (const auto& handle : handles_)
         {
-            handle.wait();
+            if (!handle.admission().has_value())
+            {
+                continue;
+            }
+
+            const auto completed = handle.wait_result();
+            if (!failure && completed.error_if())
+            {
+                failure = *completed.error_if();
+            }
         }
 
-        pool_.wait_idle();
+        const auto idle = pool_.try_wait_idle();
+        std::fill(handles_.begin(), handles_.end(), jobs::task_handle{});
+        if (failure)
+        {
+            return wave_result::failure(*failure);
+        }
+
+        if (const auto* error = idle.error_if())
+        {
+            return wave_result::failure(*error);
+        }
+
         if (log_ && !log_->flush())
         {
-            throw std::runtime_error{"Overhead logging did not drain"};
+            return wave_result::failure(jobs::job_failure{jobs::job_errc::delivery_failed});
         }
 
-        std::fill(handles_.begin(), handles_.end(), jobs::task_handle{});
         const auto elapsed =
             std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - begin).count();
         for (std::size_t index = 0; index < results_.size(); ++index)
         {
             if (results_[index].value != reference(payload{nullptr, index + 1, rounds_}))
             {
-                throw std::runtime_error{"Overhead workload output differs from sequential work"};
+                return wave_result::failure(
+                    jobs::job_failure{jobs::job_errc::callback_failed, 0, index + 1});
             }
         }
 
-        return {elapsed, *std::max_element(submission_.begin(), submission_.end())};
+        return wave_result::success(std::pair<long long, long long>{elapsed, slowest});
     }
 
   private:
-    jobs::job_system& pool_; ///< Pool outlives every producer and submitted payload.
-    std::barrier<> start_,
-        finish_;                  ///< Every wave has deterministic coordinator/producer boundaries.
-    std::vector<result> results_; ///< Disjoint outputs reused for all waves.
-    std::vector<jobs::task_handle> handles_; ///< Results retained until batch completion.
-    std::vector<long long>
-        submission_; ///< Slowest-producer interval, separate from end-to-end time.
-    std::vector<std::exception_ptr>
-        errors_;               ///< Producer failures rethrown only on the coordinator.
-    std::size_t rounds_;       ///< Fixed useful work per task.
-    diagnostics::logger* log_; ///< Optional async backend drained inside each measured wave.
-    bool stop_{false};         ///< Published by the start barrier.
-    std::vector<std::jthread> threads_; ///< Stopped/joined before any borrowed member is destroyed.
-};
+    /// @brief A failed producer still reports completion so its peers cannot be stranded.
+    static int run(void* context)
+    {
+        auto& client = *static_cast<producer*>(context);
+        auto& owner = *client.owner;
+        for (;;)
+        {
+            owner.start_.arrive_and_wait();
+            if (owner.stop_)
+            {
+                return 0;
+            }
 
+            owner.submit(client);
+            owner.finish_.arrive_and_wait();
+        }
+    }
+
+    /// @brief Leave any rejected suffix empty and keep every admitted handle for the coordinator.
+    void submit(producer& client)
+    {
+        client.failure.reset();
+        const auto begin = clock::now();
+        for (std::size_t index = client.index * tasks_per_producer;
+             index < (client.index + 1) * tasks_per_producer; ++index)
+        {
+            auto handle = pool_.dispatcher().try_run(
+                "probe", payload{&results_[index], index + 1, rounds_}, &execute);
+            const auto admitted = handle.admission();
+            if (const auto* error = admitted.error_if())
+            {
+                client.failure = *error;
+                break;
+            }
+
+            handles_[index] = std::move(handle);
+        }
+
+        client.duration =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - begin).count();
+    }
+
+    jobs::job_system& pool_;        ///< Pool outlives every producer and submitted payload.
+    std::barrier<> start_, finish_; ///< Coordinator and all successfully started producers.
+    std::vector<result> results_;   ///< Disjoint outputs reused for all waves.
+    std::vector<jobs::task_handle> handles_; ///< Results retained until batch completion.
+    std::size_t rounds_;                     ///< Fixed useful work per task.
+    diagnostics::logger* log_;      ///< Optional async backend drained inside each measured wave.
+    bool stop_{false};              ///< Published by the start barrier.
+    std::vector<producer> threads_; ///< Addresses remain stable throughout worker lifetime.
+    std::size_t started_{};         ///< Number of owned native threads.
+};
 } // namespace atlas::jobs_diagnostics::benchmarks::detail

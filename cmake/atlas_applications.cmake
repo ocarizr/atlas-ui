@@ -71,7 +71,6 @@ function(atlas_add_application target source output label argument)
         target_sources(${target} PRIVATE apps/common/renderer_host.cpp apps/common/package_launch.cpp)
         target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common")
         target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::ui_images atlas::ui_renderer atlas::renderer_jobs atlas::renderer_content atlas::render_host atlas::memory atlas::diagnostics atlas::ui_content)
-        target_link_libraries(${target} PRIVATE yaml-cpp::yaml-cpp)
         if(ATLAS_BUILD_WINDOWS_INTEGRATION)
             target_sources(${target} PRIVATE libs/platform/windows/application/game_directory.cpp)
             target_compile_definitions(${target} PRIVATE ATLAS_NATIVE_GAME_PATH WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -105,7 +104,7 @@ function(atlas_add_application target source output label argument)
             apps/editor/theme_panel.cpp apps/editor/theme_storage.cpp apps/editor/panel_theme.cpp
             apps/editor/editor_theme_view.cpp apps/editor/document_generation.cpp apps/editor/generation_inspector.cpp apps/editor/document_colors.cpp apps/editor/color_inspector.cpp
             apps/editor/view_model_document.cpp apps/editor/document_bindings.cpp)
-        target_link_libraries(${target} PRIVATE yaml-cpp::yaml-cpp re2::re2)
+        target_link_libraries(${target} PRIVATE re2::re2)
         target_sources(${target} PRIVATE ${atlas_flow_panel_sources} apps/editor/flow_project.cpp apps/editor/flow_file.cpp apps/editor/document_session.cpp apps/editor/document_animation.cpp apps/editor/document_accessibility.cpp apps/editor/document_drag.cpp apps/editor/document_workspace.cpp
             apps/editor/document_recovery.cpp apps/editor/editor_host.cpp apps/editor/editor_launch.cpp
             apps/editor/editor_project_actions.cpp apps/editor/project_editor.cpp
@@ -171,7 +170,7 @@ function(atlas_add_application target source output label argument)
         endif()
     endif()
     set_target_properties(${target} PROPERTIES OUTPUT_NAME "${output}")
-    atlas_configure_target(${target})
+    atlas_configure_target(${target} NO_EXCEPTIONS)
     if(WIN32 AND MSVC AND (ATLAS_SHIPPING_BUILD OR ATLAS_PROTECT_EXECUTABLES))
         target_compile_definitions(${target} PRIVATE
             "$<$<NOT:$<CONFIG:Debug>>:ATLAS_OBFUSCATE_LITERALS>")
@@ -234,7 +233,7 @@ if(BUILD_TESTING AND tools IN_LIST atlas_requested_components)
     target_include_directories(atlas_content_tools_verify PRIVATE apps/common)
     target_link_libraries(atlas_content_tools_verify PRIVATE
         atlas::application atlas::streaming atlas::ui_content)
-    atlas_configure_target(atlas_content_tools_verify)
+    atlas_configure_target(atlas_content_tools_verify NO_EXCEPTIONS)
     if(TARGET atlas_game AND ATLAS_BUILD_WINDOWS_INTEGRATION)
         set(atlas_tools_game_test "-Dgame=$<TARGET_FILE:atlas_game>")
     endif()
@@ -249,13 +248,13 @@ if(BUILD_TESTING AND game IN_LIST atlas_requested_components)
     add_executable(atlas_game_tests tests/game/frame_tests.cpp)
     target_include_directories(atlas_game_tests PRIVATE apps/common)
     target_link_libraries(atlas_game_tests PRIVATE atlas::render_host atlas::ui_images
-        atlas::renderer_jobs atlas::memory GTest::gtest_main)
+        atlas::renderer_jobs GTest::gtest_main)
     if(ATLAS_BUILD_WINDOWS_INTEGRATION)
         target_sources(atlas_game_tests PRIVATE tests/platform/windows/game/graphics_tests.cpp)
         add_custom_command(TARGET atlas_game_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_game_tests>")
     endif()
-    atlas_configure_test(atlas_game_tests)
+    atlas_configure_test(atlas_game_tests NO_EXCEPTIONS)
     gtest_discover_tests(atlas_game_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
         PROPERTIES LABELS game TIMEOUT 60)
 endif()
@@ -264,7 +263,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         tests/editor/virtual_accessibility_walkthrough.cpp)
     target_link_libraries(atlas_editor_accessibility_walkthrough PRIVATE
         atlas::ui atlas::accessibility_host)
-    atlas_configure_target(atlas_editor_accessibility_walkthrough)
+    atlas_configure_target(atlas_editor_accessibility_walkthrough NO_EXCEPTIONS)
     add_executable(atlas_editor_tests "${PROJECT_SOURCE_DIR}/tests/editor/session_tests.cpp"
         tests/editor/graphics_smoke_watchdog_tests.cpp
         apps/editor/editor_theme.cpp apps/editor/theme_yaml.cpp apps/editor/document_generation.cpp apps/editor/generation_inspector.cpp apps/editor/document_colors.cpp apps/editor/authored_asset.cpp tests/editor/theme_tests.cpp tests/editor/generation_tests.cpp
@@ -292,7 +291,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
     target_sources(atlas_editor_tests PRIVATE apps/editor/content_query.cpp tests/editor/content_query_tests.cpp)
     target_sources(atlas_editor_tests PRIVATE apps/editor/localization_document.cpp tests/editor/localization_workspace_tests.cpp)
     target_link_libraries(atlas_editor_tests PRIVATE atlas::localization)
-    target_link_libraries(atlas_editor_tests PRIVATE atlas::result atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::application atlas::ui_images GTest::gtest_main yaml-cpp::yaml-cpp re2::re2)
+    target_link_libraries(atlas_editor_tests PRIVATE atlas::result atlas::editor_flow atlas::ui_content atlas::mvvm_content atlas::application atlas::ui_images GTest::gtest_main re2::re2)
     if(ATLAS_BUILD_WINDOWS_INTEGRATION)
         target_sources(atlas_editor_tests PRIVATE ${atlas_flow_panel_sources} ${atlas_workspace_shell_sources}
             tests/editor/designer_authoring_tests.cpp tests/editor/launch_tests.cpp apps/editor/editor_launch.cpp
@@ -346,7 +345,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         target_sources(atlas_editor_tests PRIVATE apps/editor/unavailable_assets.cpp
             tests/editor/unavailable_picker_tests.cpp)
     endif()
-    atlas_configure_test(atlas_editor_tests)
+    atlas_configure_test(atlas_editor_tests NO_EXCEPTIONS)
     gtest_discover_tests(atlas_editor_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
         PROPERTIES LABELS editor TIMEOUT 30)
 endif()

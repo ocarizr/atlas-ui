@@ -1,8 +1,8 @@
 # Atlas memory
 
-`atlas::memory` provides an application-owned concurrent `std::pmr::memory_resource`.
-It is reusable infrastructure for any allocator-aware library. Jobs and streaming
-remain independent of mimalloc and consume the standard PMR interface.
+`atlas::memory` provides a concurrent `checked_resource` for explicit, recoverable
+allocation. An adapter for `std::pmr::memory_resource` serves exception-enabled
+consumers such as jobs and streaming. Both use the same checked backend.
 
 The application chooses the resource and owns its lifetime. A library may borrow
 or retain it according to its public contract; it must not replace the global heap
@@ -19,8 +19,7 @@ heap is exposed or managed by consumers.
 `ATLAS_MEMORY_BACKEND` selects `auto`, `mimalloc` or `system`:
 
 - `auto` uses mimalloc in normal builds and the system backend with native ASan.
-- `system` uses `std::pmr::new_delete_resource` for PMR and paired aligned
-  nonthrowing allocation and delete for checked requests.
+- `system` pairs aligned nonthrowing allocation and aligned delete for both paths.
 - Explicit mimalloc with native ASan is rejected until that vendor/toolchain
   combination has a separately validated instrumentation contract.
 
@@ -35,7 +34,51 @@ Future systems can use the same PMR resource without adding a mimalloc dependenc
 Current application bootstrap code injects it into job scratch; the streamer accepts
 the same resource when composed with an asset catalog.
 
-## Composition and lifetime
+## Checked allocations
+
+Include `<atlas/memory/checked_resource.hpp>` to use
+`checked_resource::try_allocate`. It returns a move-only `allocation` or an
+`allocation_errc`. This interface, its compiled implementation, the memory unit
+tests and the memory benchmark build with exception handling disabled.
+
+```cpp
+atlas::memory::checked_resource resource;
+auto attempt = resource.try_allocate(4096, 64);
+if (const auto* error = attempt.error_if())
+{
+    return outcome::failure(*error);
+}
+auto bytes = attempt.value_if()->bytes();
+// Use bytes while the allocation and its resource are alive.
+```
+
+A size above `PTRDIFF_MAX` yields `invalid_size`. Alignment must be a power of
+two no larger than `PTRDIFF_MAX`, otherwise the request yields `invalid_alignment`.
+A backend refusal yields `exhausted`. Zero bytes still acquire storage and count
+as one allocation. The owner returns storage automatically, including on early
+return or after moving it to another thread. Keep the original resource alive
+through release. Never manually deallocate the borrowed span.
+
+## PMR compatibility and lifetime
+
+`<atlas/memory/memory_resource.hpp>` requires exception support in the caller.
+The inline adapter retains `make_resource`, the PMR interface and `try_allocate`.
+It shares counters between checked and PMR requests. For a refused PMR request
+the checked call returns first. The adapter then delegates to the standard
+`std::pmr::null_memory_resource()`, which reports `std::bad_alloc` in the caller.
+No exception crosses the checked backend. PMR callers must provide a valid
+alignment. Validate untrusted alignment with `try_allocate` to receive a typed
+error.
+
+Rebuild C++ consumers with the matching headers and library. The adapter layout
+and allocation implementation changed. Clients without unwinding must switch
+to `checked_resource` or `make_runtime_resource` from `runtime_resource.hpp`.
+The runtime adapter accounts for ordinary PMR container storage through
+`new_delete_resource`. Checked requests, including streamer payloads, use the
+selected backend. The combined totals no longer measure mimalloc alone.
+Standard container and shared-owner metadata allocation still depends on the
+runtime's allocation contract. Use explicit limits and checked allocation
+when refusal must be recoverable.
 
 ```cpp
 auto allocations = atlas::memory::make_resource();
@@ -63,34 +106,6 @@ pointer through its original resource with the original size/alignment. Resource
 compare equal only by identity. Never mix a PMR allocation with CRT `free`, raw
 `delete` or another resource's accounting. Empty allocations remain paired, and
 requests exceeding `PTRDIFF_MAX` fail with `std::bad_alloc` before backend admission.
-
-## Checked allocations
-
-For a single heap allocation that can fail, use `memory_resource::try_allocate`.
-It calls the configured backend directly and returns a move-only `allocation` or
-an `allocation_errc`. Both paths share the resource's optional counters with PMR.
-
-```cpp
-atlas::memory::memory_resource resource;
-auto attempt = resource.try_allocate(4096, 64);
-if (const auto* error = attempt.error_if())
-{
-    return outcome::failure(*error);
-}
-auto bytes = attempt.value_if()->bytes();
-// Use bytes while the allocation and its resource are alive.
-```
-
-A size above `PTRDIFF_MAX` yields `invalid_size`. Alignment must be a power of
-two no larger than `PTRDIFF_MAX`, otherwise the request yields `invalid_alignment`.
-A backend refusal yields `exhausted`. Zero bytes still acquire storage and count
-as one allocation. The owner returns storage automatically, including on early
-return or after moving it to another thread. Keep the original resource alive
-through release. Never manually deallocate the borrowed span.
-
-The memory tests and benchmark compile without exception support. The library
-retains unwinding for the standard PMR contract. A checked request does not
-extend recovery to container growth, thread creation or shared ownership.
 
 ## Recoverable reservations
 
@@ -184,6 +199,10 @@ loading. Reproduce on representative workloads before tuning policy.
 The `memory` CI component imports `atlas::result` and needs only the memory/testing vendor products.
 `memory-integration` separately tests job scratch, loose-file buffers, cancellation,
 callback failures and allocator lifetime with imported consumer prerequisites.
+The benchmark allocation counter delegates standard allocation to a separate
+shared runtime so that global replacements preserve the system allocation contract. The installed-kit test in
+`tests/tooling/test_memory_consumer.py` checks both client modes, including
+PMR failure, cleanup, and rejection of PMR use without unwinding.
 Native Windows tests assert that no process-wide redirector is loaded. Shared
 contract tests cover aligned/empty allocations, size rejection, identity, optional
 accounting, concurrent callers and cross-thread release. Run normal mimalloc and

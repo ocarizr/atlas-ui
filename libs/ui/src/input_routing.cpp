@@ -36,10 +36,14 @@ element_handle input_session::impl::hit(layout_point point) const
 /// @brief Reject invalid points before observing presentation or live state.
 element_handle input_session::hit_test(layout_point point) const
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        return {};
+    }
+
     if (!std::isfinite(point.x) || !std::isfinite(point.y))
     {
-        throw std::invalid_argument("invalid UI pointer coordinates");
+        return {};
     }
 
     return impl_->hit(point);
@@ -79,31 +83,35 @@ void input_session::impl::set_focus(element_handle target)
 }
 
 /// @brief Explicit focus is not keyboard/gamepad navigation policy.
-void input_session::focus(element_handle target)
+frame_status input_session::focus(element_handle target)
 {
-    impl_->open();
+    if (const auto status = impl_ ? impl_->open() : initialization_; !status)
+    {
+        return status;
+    }
+
     if (target.generation != 0 && !can_focus(target))
     {
-        throw std::invalid_argument("UI focus needs a live enabled focusable target");
+        return {frame_errc::invalid_request};
     }
 
     const impl::guard guard{impl_->busy};
-    try
     {
         impl_->set_focus(target);
         impl_->reconcile();
     }
-    catch (...)
-    {
-        impl_->fail();
-        throw;
-    }
+
+    return impl_->complete();
 }
 
 /// @brief Resolve focus eligibility without dispatching callbacks or mutating focus.
 bool input_session::can_focus(element_handle target) const
 {
-    impl_->open();
+    if (!impl_ || !impl_->open())
+    {
+        return {};
+    }
+
     const auto* binding = impl_->find(target);
     return binding && binding->options.focusable && impl_->eligible(target);
 }
@@ -120,7 +128,8 @@ void input_session::impl::respond(input_binding& binding, const event_response& 
          raw.kind != input_kind::pointer_cancel) ||
         (response.focus && !binding.options.focusable))
     {
-        throw std::invalid_argument("invalid UI input response");
+        reject(frame_errc::invalid_request);
+        return;
     }
 
     if (!eligible(binding.target))
@@ -179,7 +188,7 @@ bool input_session::impl::route(input_event raw, element_handle target, event_ki
         {
             const auto response = send(current, kind, phase, target, raw);
             respond(*binding, response, raw);
-            if (response.stop)
+            if (stats.failed || response.stop)
             {
                 return true;
             }

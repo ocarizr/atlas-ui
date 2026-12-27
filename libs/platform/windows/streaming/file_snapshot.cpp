@@ -25,17 +25,12 @@ auto open_source(const std::filesystem::path& path)
 {
     const auto file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                                   nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-    {
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
-                                "Open versioned asset source");
-    }
-
-    return std::unique_ptr<void, decltype(&CloseHandle)>{file, &CloseHandle};
+    return std::unique_ptr<void, decltype(&CloseHandle)>{
+        file == INVALID_HANDLE_VALUE ? nullptr : file, &CloseHandle};
 }
 
 /// @brief Query the same disk object that will service all chunks of this read.
-file_version version_of(HANDLE file)
+std::optional<file_version> version_of(HANDLE file)
 {
     FILE_ID_INFO identity{};
     FILE_BASIC_INFO times{};
@@ -44,8 +39,7 @@ file_version version_of(HANDLE file)
         !GetFileInformationByHandleEx(file, FileBasicInfo, &times, sizeof(times)) ||
         !GetFileSizeEx(file, &length))
     {
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
-                                "Inspect versioned asset source");
+        return std::nullopt;
     }
 
     file_version result{identity.VolumeSerialNumber, {},
@@ -66,30 +60,61 @@ struct file_snapshot::impl
 /// @brief Release the registration handle before returning to the authoring coordinator.
 file_snapshot::file_snapshot(const std::filesystem::path& path)
 {
-    const auto absolute = std::filesystem::absolute(path);
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(path, error);
+    if (error)
+    {
+        return;
+    }
+
     auto file = open_source(absolute);
+    if (!file)
+    {
+        return;
+    }
+
     const auto version = version_of(file.get());
-    state_ = std::make_shared<const impl>(absolute, version);
-    size_ = version.extent;
+    if (!version)
+    {
+        return;
+    }
+
+    state_ = std::make_shared<const impl>(absolute, *version);
+    size_ = version->extent;
 }
 
-/// @brief The coordinator rechecks the same registration when collecting a prepared result.
-void file_snapshot::validate() const
+/// @brief Recheck the captured generation and release the temporary handle.
+bool file_snapshot::validate() const
 {
-    read_errc code{};
-    CloseHandle(detail::snapshot_access::open(*this, code));
+    const auto file = detail::snapshot_access::open(*this);
+    return file.has_value() && CloseHandle(*file.value_if());
 }
 
 /// @brief Reject changed sources before allocating output or handing a request to the OS.
-HANDLE detail::snapshot_access::open(const file_snapshot& snapshot, read_errc& code)
+detail::handle_result detail::snapshot_access::open(const file_snapshot& snapshot)
 {
-    auto file = open_source(snapshot.state_->path);
-    if (version_of(file.get()) != snapshot.state_->version)
+    if (!snapshot.valid())
     {
-        code = read_errc::source_changed;
-        throw source_changed{};
+        return handle_result::failure(read_failure{read_errc::io_error, ERROR_INVALID_HANDLE});
     }
 
-    return file.release();
+    auto file = open_source(snapshot.state_->path);
+    if (!file)
+    {
+        return handle_result::failure(read_failure{read_errc::io_error, GetLastError()});
+    }
+
+    const auto version = version_of(file.get());
+    if (!version)
+    {
+        return handle_result::failure(read_failure{read_errc::io_error, GetLastError()});
+    }
+
+    if (*version != snapshot.state_->version)
+    {
+        return handle_result::failure(read_failure{read_errc::source_changed});
+    }
+
+    return handle_result::success(file.release());
 }
 } // namespace atlas::streaming

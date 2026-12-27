@@ -3,19 +3,20 @@
 #include "project_commands.hpp"
 #include <algorithm>
 #include <charconv>
+#include <optional>
 
 namespace atlas::editor
 {
 namespace
 {
 /// @brief Reject partial IDs, signed values and overflow before command dispatch.
-std::uint64_t index_from(std::string_view value)
+std::optional<std::uint64_t> index_from(std::string_view value)
 {
     std::uint64_t result = 0;
     const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
     if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
     {
-        throw std::invalid_argument("Invalid workspace command target");
+        return {};
     }
 
     return result;
@@ -38,32 +39,78 @@ void resize_dock(dock_preferences& layout, std::size_t dock, std::string_view co
 
     fraction = std::clamp(fraction + change, 0.10F, 0.75F);
 }
+
+/// @brief Validate a numbered ribbon target against its own set of available choices.
+bool select_ribbon_option(workspace_preferences& next, std::string_view operation,
+                          std::optional<std::uint64_t> parsed, bool flow_available, float delta,
+                          const workspace_regions& geometry)
+{
+    if (!parsed)
+    {
+        return false;
+    }
+
+    const auto value = *parsed;
+    auto& docks = next.docks[static_cast<std::size_t>(next.active)];
+    if (operation == "mode" && value < workspace_names.size() &&
+        (value != static_cast<std::size_t>(workspace_mode::flow) || flow_available))
+    {
+        next.active = static_cast<workspace_mode>(value);
+    }
+    else if (operation == "ribbon" && value < ribbon_names.size() &&
+             next.ribbon_available(static_cast<std::size_t>(value)))
+    {
+        next.ribbon = static_cast<std::size_t>(value);
+        next.ribbon_collapsed = false;
+    }
+    else if (operation == "toggle" &&
+             value <= static_cast<std::uint64_t>(workspace_dock::animations))
+    {
+        docks.toggle(static_cast<workspace_dock>(value));
+    }
+    else if ((operation == "drag" || operation == "narrow" || operation == "widen") &&
+             value < dock_names.size())
+    {
+        resize_dock(docks, static_cast<std::size_t>(value), operation, delta, geometry);
+    }
+    else
+    {
+        return false;
+    }
+
+    return true;
+}
 } // namespace
 
 /// @brief Workspace-only operations require the shell to be enabled.
 workspace_preferences& editor_view::impl::active_workspace_preferences()
 {
-    if (!workspace_shell)
-    {
-        throw std::logic_error("Workspace shell is unavailable");
-    }
-
     return *workspace_shell;
 }
 
 /// @brief Preference writes are transactional and never touch an authored document owner.
-void editor_view::impl::change_workspace(workspace_preferences next)
+bool editor_view::impl::change_workspace(workspace_preferences next)
 {
+    if (!workspace_shell)
+    {
+        return false;
+    }
+
     auto& current = active_workspace_preferences();
     next.restore_ribbon_context();
     if (current == next)
     {
-        return;
+        return true;
     }
 
     if (persist_workspace)
     {
-        persist_workspace(write_workspace_preferences(next));
+        const auto bytes = write_workspace_preferences(next);
+        if (bytes.empty() || !persist_workspace(bytes))
+        {
+            status = "Workspace preferences could not be saved";
+            return false;
+        }
     }
 
     if (current.active != next.active)
@@ -89,6 +136,7 @@ void editor_view::impl::change_workspace(workspace_preferences next)
     }
 
     current = std::move(next);
+    return true;
 }
 
 /// @brief Snapshot the source selection before a mode or document transition.
@@ -186,6 +234,11 @@ void editor_view::impl::restore_workspace_selection(bool document_changed)
 /// @brief Each action's encoded owner is checked again before touching its history.
 bool editor_view::impl::execute_workspace_shell(const control_action& action)
 {
+    if (!workspace_shell)
+    {
+        return false;
+    }
+
     if (project_modal() &&
         (action.kind != control_kind::workspace_shell ||
          (!action.target.starts_with("prompt-") && !action.target.starts_with("settings-"))))
@@ -212,33 +265,40 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
             if (viewing_flow ||
                 index_from(action.target) != (workspace ? workspace->active_id() : 0))
             {
-                throw std::invalid_argument("The document history target is no longer active");
+                status = "The document history target is no longer active";
+                return true;
             }
 
             return false;
         case control_kind::document_tab:
             if (!workspace)
             {
-                throw std::logic_error("Document tab requires an open workspace");
+                status = "Document tab requires an open workspace";
+                return true;
             }
 
             {
                 const auto id = index_from(action.target);
                 const auto documents = workspace->tabs();
-                if (std::ranges::find(documents, id, &document_tab::id) == documents.end())
+                if (!id || std::ranges::find(documents, *id, &document_tab::id) == documents.end())
                 {
-                    throw std::invalid_argument("The tab's document is no longer open");
+                    status = "The tab's document is no longer open";
+                    return true;
                 }
 
                 if (viewing_flow)
                 {
                     auto next = state;
                     next.active = workspace_mode::designer;
-                    change_workspace(next);
+                    if (!change_workspace(next))
+                    {
+                        return true;
+                    }
+
                     restored_focus = action;
                 }
 
-                workspace->activate(id);
+                workspace->activate(*id);
             }
             return true;
         case control_kind::previous:
@@ -264,7 +324,8 @@ bool editor_view::impl::execute_workspace_shell(const control_action& action)
             return state.active == workspace_mode::accessibility &&
                    execute_accessibility_workspace(action);
         case control_kind::unavailable:
-            throw std::invalid_argument("The command's capability owner is unavailable");
+            status = "The command's capability owner is unavailable";
+            return true;
         case control_kind::workspace_shell:
             execute_ribbon_command(action);
             return true;
@@ -327,10 +388,14 @@ void editor_view::impl::execute_project_ribbon_command(std::string_view target)
 
     if (target != "project-open" || !projects.open)
     {
-        throw std::logic_error("Project command is unavailable");
+        status = "Project command is unavailable";
+        return;
     }
 
-    projects.open();
+    if (!projects.open())
+    {
+        status = "Unable to open project";
+    }
 }
 
 /// @brief Apply presentation-only commands without touching document history.
@@ -393,39 +458,24 @@ void editor_view::impl::execute_ribbon_command(const control_action& action)
     }
     else if (separator != std::string_view::npos)
     {
-        const auto value = index_from(target.substr(separator + 1));
-        if (operation == "mode" && value < workspace_names.size() &&
-            (value != static_cast<std::size_t>(workspace_mode::flow) || flow))
+        if (!select_ribbon_option(next, operation, index_from(target.substr(separator + 1)),
+                                  static_cast<bool>(flow), action.delta, workspace_geometry))
         {
-            next.active = static_cast<workspace_mode>(value);
-        }
-        else if (operation == "ribbon" && value < ribbon_names.size() &&
-                 next.ribbon_available(static_cast<std::size_t>(value)))
-        {
-            next.ribbon = static_cast<std::size_t>(value);
-            next.ribbon_collapsed = false;
-        }
-        else if (operation == "toggle" && value <= dock_names.size())
-        {
-            docks.toggle(static_cast<workspace_dock>(value));
-        }
-        else if ((operation == "drag" || operation == "narrow" || operation == "widen") &&
-                 value < dock_names.size())
-        {
-            resize_dock(docks, static_cast<std::size_t>(value), operation, action.delta,
-                        workspace_geometry);
-        }
-        else
-        {
-            throw std::invalid_argument("Invalid workspace command target");
+            status = "Invalid workspace command target";
+            return;
         }
     }
     else
     {
-        throw std::invalid_argument("Unknown workspace command");
+        status = "Unknown workspace command";
+        return;
     }
 
-    change_workspace(std::move(next));
+    if (!change_workspace(std::move(next)))
+    {
+        return;
+    }
+
     if (operation == "mode")
     {
         restore_workspace_bookmarks();
@@ -440,11 +490,17 @@ void editor_view::bind_project_actions(project_actions actions)
 }
 
 /// @brief Enable the prototype with a complete, validated preference candidate.
-void editor_view::enable_workspace_shell(std::string_view preferences,
-                                         std::function<void(std::string_view)> persist)
+bool editor_view::enable_workspace_shell(std::string_view preferences,
+                                         std::function<bool(std::string_view)> persist)
 {
-    auto next =
-        preferences.empty() ? workspace_preferences{} : parse_workspace_preferences(preferences);
+    auto parsed = preferences.empty() ? std::optional{workspace_preferences{}}
+                                      : parse_workspace_preferences(preferences);
+    if (!parsed)
+    {
+        return false;
+    }
+
+    auto& next = *parsed;
     next.restore_ribbon_context();
     impl_->workspace_bookmarks = next.bookmarks;
     impl_->workspace_selections.clear();
@@ -453,5 +509,6 @@ void editor_view::enable_workspace_shell(std::string_view preferences,
     impl_->persist_workspace = std::move(persist);
     impl_->restore_workspace_bookmarks();
     impl_->chrome.reset();
+    return true;
 }
 } // namespace atlas::editor

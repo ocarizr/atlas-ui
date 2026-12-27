@@ -33,9 +33,10 @@ TEST(drag_payload_test, DistinguishesBinaryAndEmptyText)
 /// @brief Invalid identifiers, excessive bytes and malformed UTF-8 fail before offering a gesture.
 TEST(drag_payload_test, RejectsInvalidTypesAndBudgets)
 {
-    EXPECT_THROW((void)drag_payload::text("", "data"), std::invalid_argument);
-    EXPECT_THROW((void)drag_payload::text("contains space", "data"), std::invalid_argument);
-    EXPECT_THROW((void)drag_payload::text("data", std::string(65537, 'x')), std::length_error);
-    EXPECT_THROW((void)drag_payload::text("data", std::string(1, '\0')), std::invalid_argument);
+    EXPECT_FALSE(drag_payload::valid_text(std::string(1, '\0')));
+    EXPECT_FALSE(drag_payload::text("", "data"));
+    EXPECT_FALSE(drag_payload::text("contains space", "data"));
+    EXPECT_FALSE(drag_payload::text("data", std::string(65537, 'x')));
+    EXPECT_FALSE(drag_payload::text("data", std::string(1, '\0')));
 }
 } // namespace atlas::ui::tests

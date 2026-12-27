@@ -8,17 +8,18 @@ namespace atlas::editor
 namespace
 {
 /// @brief Parse the complete scalar without accepting locale separators, suffixes or overflow.
-template <class T> T scalar(std::string_view text)
+template <class T> bool scalar(T& target, std::string_view text)
 {
     T result{};
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
     if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
         !std::isfinite(static_cast<double>(result)))
     {
-        throw std::invalid_argument("Expected a finite scalar in range");
+        return false;
     }
 
-    return result;
+    target = result;
+    return true;
 }
 } // namespace
 
@@ -75,11 +76,11 @@ std::string accessibility_inspector::value(std::string_view field) const
         return std::to_string(draft_.maximum);
     }
 
-    throw std::invalid_argument("Unknown accessibility field");
+    return {};
 }
 
 /// @brief Update typed draft values while keeping literal and localized names exclusive.
-void accessibility_inspector::assign(field_edit edit)
+bool accessibility_inspector::assign(field_edit edit)
 {
     const auto field = edit.field;
     const auto text = edit.value;
@@ -109,27 +110,29 @@ void accessibility_inspector::assign(field_edit edit)
     }
     else if (field == "invoke-action")
     {
-        draft_.invoke_action = scalar<std::uint32_t>(text);
+        return scalar(draft_.invoke_action, text);
     }
     else if (field == "select-action")
     {
-        draft_.select_action = scalar<std::uint32_t>(text);
+        return scalar(draft_.select_action, text);
     }
     else if (field == "number")
     {
-        draft_.number = scalar<double>(text);
+        return scalar(draft_.number, text);
     }
     else if (field == "minimum")
     {
-        draft_.minimum = scalar<double>(text);
+        return scalar(draft_.minimum, text);
     }
     else if (field == "maximum")
     {
-        draft_.maximum = scalar<double>(text);
+        return scalar(draft_.maximum, text);
     }
     else
     {
-        throw std::invalid_argument("Unknown accessibility field");
+        return false;
     }
+
+    return true;
 }
 } // namespace atlas::editor

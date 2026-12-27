@@ -76,12 +76,19 @@ class animation_panel
     document_view& state(document_session& session); ///< Switch the transient interaction owner.
     void pose(document_session& session, document_view& owner,
               clip_view& view); ///< Sample silently.
+
+    /// @brief Retain the selected clip when its removal would invalidate references.
+    void erase_clip(document_session& session, document_view& owner);
     /// @brief Publish one validated edit of the selected clip.
-    void edit(document_session& session,
+    bool edit(document_session& session,
               const std::function<void(ui_content::authored_animation&)>& change);
     void edit_field(std::string_view field, document_session& session); ///< Stage a text draft.
-    void commit_field(document_session& session); ///< Apply a single field transaction.
+    bool commit_field(document_session& session); ///< Apply a single field transaction.
     void execute_key_action(std::string_view action, document_session& session); ///< Edit a row.
+
+    /// @brief Insert a validated animation track before changing timeline selection.
+    void add_channel(std::string_view action, document_session& session, clip_view& view,
+                     std::size_t next_track);
     /// @brief Handle clip list selection, creation and scrolling.
     bool execute_clip_list(std::string_view action, document_session& session,
                            document_view& owner);
@@ -118,10 +125,11 @@ class animation_panel
     ui::layout_rect list_{};                       ///< Clip list scrolling bounds.
     std::chrono::steady_clock::time_point tick_{}; ///< Last visible preview tick.
     std::optional<input::device_identity> scrubbing_; ///< Pointer captured by the ruler.
-    input::text_entry draft_{128};                    ///< Current committed-text buffer.
-    std::string field_;                               ///< Draft destination in the selected pane.
-    std::string error_;                               ///< Rejected draft diagnostic.
-    std::vector<material_reflection> reflections_;    ///< Aliases for resident shader revisions.
+    input::text_entry draft_ =
+        input::text_entry::bounded<128>();         ///< Current committed-text buffer.
+    std::string field_;                            ///< Draft destination in the selected pane.
+    std::string error_;                            ///< Rejected draft diagnostic.
+    std::vector<material_reflection> reflections_; ///< Aliases for resident shader revisions.
     std::string reflection_error_; ///< Compile or reflection message for the picker.
     bool control_ = false;         ///< Held clipboard/navigation modifier.
     bool shift_ = false;           ///< Held selection modifier.

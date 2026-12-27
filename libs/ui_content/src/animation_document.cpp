@@ -16,32 +16,40 @@ constexpr std::array targets{"cue", "script", "audio"};
 
 /// @brief Walk a bounded, repeatable list of declarations in source order.
 template <class T, class Codec>
-void sequence(pugi::xml_node parent, const char* label, std::vector<T>& items, bool reading,
+bool sequence(pugi::xml_node parent, const char* label, std::vector<T>& items, bool reading,
               std::size_t limit, Codec codec)
 {
     if (!reading)
     {
         for (auto& value : items)
         {
-            codec(parent.append_child(label), value);
+            if (!codec(parent.append_child(label), value))
+            {
+                return false;
+            }
         }
 
-        return;
+        return true;
     }
 
     for (auto child : parent.children(label))
     {
         if (items.size() == limit)
         {
-            throw std::invalid_argument("Animation declaration limit exceeded");
+            return false;
         }
 
-        codec(child, items.emplace_back());
+        if (!codec(child, items.emplace_back()))
+        {
+            return false;
+        }
     }
+
+    return true;
 }
 
 /// @brief Reject unexpected nested declarations while preserving comments.
-void children(pugi::xml_node node, std::initializer_list<std::string_view> allowed)
+bool children(pugi::xml_node node, std::initializer_list<std::string_view> allowed)
 {
     for (auto child : node.children())
     {
@@ -49,9 +57,11 @@ void children(pugi::xml_node node, std::initializer_list<std::string_view> allow
             (child.type() != pugi::node_element ||
              std::ranges::find(allowed, std::string_view{child.name()}) == allowed.end()))
         {
-            throw std::invalid_argument("Unexpected animation child");
+            return false;
         }
     }
+
+    return true;
 }
 
 /// @brief Persist the integer clock without converting through floating point.
@@ -63,7 +73,7 @@ void time(fields& xml, const char* label, animation_time& value)
 }
 
 /// @brief Use the shared command vocabulary to persist one scalar curve.
-void track_xml(pugi::xml_node node, animation_track& track, bool reading)
+bool track_xml(pugi::xml_node node, animation_track& track, bool reading)
 {
     fields xml{node, reading};
     xml.value("element", track.element, true);
@@ -83,9 +93,17 @@ void track_xml(pugi::xml_node node, animation_track& track, bool reading)
         }
     }
 
-    xml.finish();
-    children(node, {"key"});
-    sequence(
+    if (!xml.finish())
+    {
+        return false;
+    }
+
+    if (!children(node, {"key"}))
+    {
+        return false;
+    }
+
+    return sequence(
         node, "key", track.keys, reading, max_animation_keys,
         [reading](pugi::xml_node child, animation_key& key)
         {
@@ -95,14 +113,13 @@ void track_xml(pugi::xml_node node, animation_track& track, bool reading)
             key_xml.choice("curve", key.curve, curves);
             key_xml.optional("control-1", key.controls[0], key.curve == animation_curve::cubic);
             key_xml.optional("control-2", key.controls[1], key.curve == animation_curve::cubic);
-            key_xml.finish();
-            expect_empty(child);
+            return key_xml.finish() && expect_empty(child);
         });
 }
 } // namespace
 
 /// @brief Round trip one document-local clip and its ordered keys.
-void animation_xml(pugi::xml_node node, authored_animation& animation, bool reading)
+bool animation_xml(pugi::xml_node node, authored_animation& animation, bool reading)
 {
     fields xml{node, reading};
     xml.value("id", animation.id, true);
@@ -110,38 +127,49 @@ void animation_xml(pugi::xml_node node, authored_animation& animation, bool read
     xml.optional("trigger-model", animation.trigger_model, !animation.trigger_model.empty());
     xml.optional("trigger-action", animation.trigger_action, !animation.trigger_action.empty());
     time(xml, "duration-ns", animation.clip.duration);
-    xml.finish();
-    children(node, {"track", "event"});
-    sequence(node, "track", animation.clip.tracks, reading, max_animation_tracks,
-             [reading](auto child, auto& value)
-             {
-                 track_xml(child, value, reading);
-             });
+    if (!xml.finish())
+    {
+        return false;
+    }
+
+    if (!children(node, {"track", "event"}))
+    {
+        return false;
+    }
+
+    if (!sequence(node, "track", animation.clip.tracks, reading, max_animation_tracks,
+                  [reading](auto child, auto& value)
+                  {
+                      return track_xml(child, value, reading);
+                  }))
+    {
+        return false;
+    }
+
     std::uint32_t order = 0;
-    sequence(node, "event", animation.clip.markers, reading, max_animation_markers,
-             [reading, &order](pugi::xml_node child, animation_marker& marker)
-             {
-                 fields event{child, reading};
-                 time(event, "time-ns", marker.time);
-                 event.value("name", marker.name, true);
-                 event.choice("target", marker.target, targets);
-                 marker.id = ++order;
-                 event.finish();
-                 expect_empty(child);
-             });
+    return sequence(node, "event", animation.clip.markers, reading, max_animation_markers,
+                    [reading, &order](pugi::xml_node child, animation_marker& marker)
+                    {
+                        fields event{child, reading};
+                        time(event, "time-ns", marker.time);
+                        event.value("name", marker.name, true);
+                        event.choice("target", marker.target, targets);
+                        marker.id = ++order;
+                        return event.finish() && expect_empty(child);
+                    });
 }
 
 /// @brief Reject invalid timing, curve controls and numeric domains before playback.
-void validate_animation_track(const animation_track& track, animation_time duration)
+bool validate_animation_track(const animation_track& track, animation_time duration)
 {
     if (track.property > ui::property::material_union && !ui::paint_color_slot(track.property))
     {
-        throw std::invalid_argument("Animation requires a supported numeric UI property");
+        return false;
     }
 
     if (track.keys.empty() || track.keys.size() > max_animation_keys)
     {
-        throw std::invalid_argument("Animation track must have 1 to 1024 keys");
+        return false;
     }
 
     animation_time previous{-1};
@@ -155,29 +183,47 @@ void validate_animation_track(const animation_track& track, animation_time durat
                                      return std::isfinite(value);
                                  }))
         {
-            throw std::invalid_argument("Animation key time, value or curve is invalid");
+            return false;
         }
 
         previous = key.time;
     }
+
+    return true;
 }
 
 /// @brief Check widget ownership and persistence invariants before construction.
-void validate_animations(const document& source)
+bool validate_animations(const document& source)
 {
     if (source.animations.size() > max_animation_clips)
     {
-        throw std::invalid_argument("Too many widget animations");
+        return false;
     }
 
     std::set<std::string_view> names;
     for (const auto& animation : source.animations)
     {
         const auto& clip = animation.clip;
-        mvvm::validate_text(animation.id, 64);
-        mvvm::validate_text(animation.name, 64);
-        mvvm::validate_text(animation.trigger_model, 64);
-        mvvm::validate_text(animation.trigger_action, 64);
+        if (!mvvm::validate_text(animation.id, 64))
+        {
+            return false;
+        }
+
+        if (!mvvm::validate_text(animation.name, 64))
+        {
+            return false;
+        }
+
+        if (!mvvm::validate_text(animation.trigger_model, 64))
+        {
+            return false;
+        }
+
+        if (!mvvm::validate_text(animation.trigger_action, 64))
+        {
+            return false;
+        }
+
         if (animation.id.empty() || !names.insert(animation.id).second ||
             clip.duration <= animation_time{} || clip.tracks.size() > max_animation_tracks ||
             clip.markers.size() > max_animation_markers ||
@@ -187,18 +233,22 @@ void validate_animations(const document& source)
               std::ranges::find(source.models, animation.trigger_model, &model_context::name) ==
                   source.models.end())))
         {
-            throw std::invalid_argument("Invalid widget animation identity, duration or trigger");
+            return false;
         }
 
         std::set<std::pair<std::string_view, ui::property>> channels;
         for (const auto& track : clip.tracks)
         {
-            validate_animation_track(track, clip.duration);
+            if (!validate_animation_track(track, clip.duration))
+            {
+                return false;
+            }
+
             const auto target = std::ranges::find(source.elements, track.element, &element::id);
             if (target == source.elements.end() || target->widget ||
                 !channels.emplace(track.element, track.property).second)
             {
-                throw std::invalid_argument("Animation target must be a unique local channel");
+                return false;
             }
 
             if (std::ranges::any_of(target->properties,
@@ -212,13 +262,12 @@ void validate_animations(const document& source)
                                         return route.binding.target == track.property;
                                     }))
             {
-                throw std::invalid_argument(
-                    "Animation track targets a property owned by an MVVM binding");
+                return false;
             }
 
             if (ui::paint_color_slot(track.property) && !target->color_key.empty())
             {
-                throw std::invalid_argument("Animation color channel is owned by a palette key");
+                return false;
             }
         }
 
@@ -226,16 +275,22 @@ void validate_animations(const document& source)
         std::uint32_t order = 0;
         for (const auto& marker : clip.markers)
         {
-            mvvm::validate_text(marker.name, 128);
+            if (!mvvm::validate_text(marker.name, 128))
+            {
+                return false;
+            }
+
             if (marker.time < previous || marker.time > clip.duration || marker.id != ++order ||
                 marker.name.empty() || marker.target > animation_event_target::audio ||
                 (marker.target == animation_event_target::script && !source.script))
             {
-                throw std::invalid_argument("Invalid or unordered animation event key");
+                return false;
             }
 
             previous = marker.time;
         }
     }
+
+    return true;
 }
 } // namespace atlas::ui_content::detail

@@ -3,6 +3,7 @@
  * @brief Behavioral coverage for priority with isolated scenario ownership and cleanup.
  */
 
+#include "../../libs/jobs/src/priority_queue.hpp"
 #include "job_system_fixture.hpp"
 
 #include <array>
@@ -118,7 +119,14 @@ TEST_F(priority_tests, high_priority_overtakes_a_background_backlog_without_pree
     std::vector<job_priority> order;
     const auto record = [](job_context& context, std::vector<job_priority>*& output)
     {
-        output->push_back(context.priority());
+        if (const auto priority = context.priority())
+        {
+            output->push_back(*priority);
+        }
+        else
+        {
+            ADD_FAILURE() << "Active task had no priority";
+        }
     };
     auto background = system.dispatcher().with_options({.priority = job_priority::background});
     for (int index = 0; index < 128; ++index)
@@ -136,14 +144,27 @@ TEST_F(priority_tests, high_priority_overtakes_a_background_backlog_without_pree
     EXPECT_EQ(order.front(), job_priority::high);
 }
 
+/// @brief An empty weighted queue retains its accounting and never publishes a phantom entry.
+TEST(priority_queue_tests, empty_selection_leaves_destination_and_accounting_unchanged)
+{
+    detail::priority_queue queue;
+    detail::ready_queue destination;
+    EXPECT_FALSE(queue.try_take(destination));
+    EXPECT_TRUE(destination.empty());
+    EXPECT_EQ(queue.dispatch_count, 0U);
+}
+
 /// @brief Verify invalid priority is rejected without admitting work.
 TEST_F(priority_tests, invalid_priority_is_rejected_without_admitting_work)
 {
     // Deliberately construct invalid input to test the public admission guard.
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
     const auto invalid = static_cast<job_priority>(3);
-    EXPECT_THROW((void)system.dispatcher().with_options({.priority = invalid}),
-                 std::invalid_argument);
+    EXPECT_FALSE(system.dispatcher().try_with_options({.priority = invalid}).has_value());
+    const auto disabled = system.dispatcher().with_options({.priority = invalid});
+    const auto result = disabled.try_fence("rejected", {}).admission();
+    ASSERT_NE(result.error_if(), nullptr);
+    EXPECT_EQ(result.error_if()->code, job_errc::invalid_priority);
     EXPECT_EQ(system.statistics().submitted, 0U);
 }
 
@@ -154,7 +175,14 @@ TEST_F(priority_tests, late_arrivals_cannot_starve_a_class_with_previously_spent
     std::vector<job_priority> order;
     const auto record = [](job_context& context, std::vector<job_priority>*& output)
     {
-        output->push_back(context.priority());
+        if (const auto priority = context.priority())
+        {
+            output->push_back(*priority);
+        }
+        else
+        {
+            ADD_FAILURE() << "Active task had no priority";
+        }
     };
     for (const auto priority : {job_priority::high, job_priority::normal})
     {
@@ -200,7 +228,7 @@ TEST_F(priority_tests, blocked_high_priority_work_does_not_prevent_its_backgroun
     }
 
     gate.open();
-    EXPECT_NO_THROW(next.wait());
+    EXPECT_TRUE(next.wait_result().has_value());
     system.wait_idle();
     EXPECT_EQ(system.statistics().waiting, 0U);
 }

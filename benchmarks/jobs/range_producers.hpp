@@ -1,8 +1,10 @@
-/** @file @brief Persistent experiment producers with joined, exception-safe output ownership. */
+/** @file @brief Persistent experiment producers with joined, checked output ownership. */
 #pragma once
 
 #include "allocation_counter.hpp"
+#include "producer_threads.hpp"
 #include "range_strategies.hpp"
+#include <optional>
 
 #include <barrier>
 #include <chrono>
@@ -37,7 +39,8 @@ class producers
         : pool_{runtime_options(options.workers, bounded)},
           start_{static_cast<std::ptrdiff_t>(options.count + 1)},
           finish_{static_cast<std::ptrdiff_t>(options.count + 1)}, values_(options.count),
-          handles_(options.count), submission_(options.count), errors_(options.count)
+          handles_(options.count), submission_(options.count), errors_(options.count),
+          threads_{start_, stop_, options.count}
     {
         const auto [size, grain, rounds, workers, count, uneven] = options;
         for (std::size_t producer = 0; producer < count; ++producer)
@@ -53,56 +56,21 @@ class producers
             inputs_.push_back(std::make_unique<range_input>(std::span{values}, grain, workers));
         }
 
-        threads_.reserve(count);
-        try
-        {
-            for (std::size_t producer = 0; producer < count; ++producer)
+        threads_.launch(
+            [this](std::size_t index)
             {
-                threads_.emplace_back(
-                    [&, producer]
-                    {
-                        run(producer);
-                    });
-            }
-        }
-        catch (...)
-        {
-            stop_ = true;
-            for (auto missing = threads_.size(); missing < count; ++missing)
-            {
-                start_.arrive_and_drop();
-            }
-
-            start_.arrive_and_wait();
-            threads_.clear();
-            throw;
-        }
-    }
-
-    /// @brief Stop coordinators and workers before any borrowed member storage is destroyed.
-    ~producers()
-    {
-        stop_ = true;
-        start_.arrive_and_wait();
-        threads_.clear();
-        try
-        {
-            pool_.shutdown();
-        }
-        catch (...)
-        {
-            std::terminate();
-        }
+                run(index);
+            });
     }
 
     /// @brief Join one wave and release handles before checking output against the shared kernel.
     ///
     /// Elapsed time includes barriers, submission, joins, idle and handle release. Output poisoning
-    /// and verification are outside timing and census windows. Producer/job errors are rethrown
+    /// and verification are outside timing and census windows. Producer/job errors are reported
     /// on the coordinator after accepted work drains.
     /// @param mode Assignment used by every producer in this wave.
     /// @param census Count allocation requests in this separate wave; ignore its timing fields.
-    wave_result wave(strategy mode, bool census = false)
+    std::optional<wave_result> wave(strategy mode, bool census = false)
     {
         mode_ = mode;
         for (const auto& input : inputs_)
@@ -123,38 +91,27 @@ class producers
         const auto begin = clock::now();
         start_.arrive_and_wait();
         finish_.arrive_and_wait();
-        std::exception_ptr failure;
-        for (const auto& error : errors_)
+        bool valid = std::ranges::none_of(errors_,
+                                          [](auto error)
+                                          {
+                                              return error != 0;
+                                          });
+        if (mode != strategy::sequential)
         {
-            if (error)
+            for (const auto& handle : handles_)
             {
-                failure = error;
+                valid = handle.wait_result().has_value() && valid;
             }
         }
 
-        try
-        {
-            for (std::size_t index = 0; index < handles_.size(); ++index)
-            {
-                if (mode != strategy::sequential && !errors_[index])
-                {
-                    handles_[index].wait();
-                }
-            }
-        }
-        catch (...)
-        {
-            failure = std::current_exception();
-        }
-
-        pool_.wait_idle();
+        valid = pool_.try_wait_idle().has_value() && valid;
         std::fill(handles_.begin(), handles_.end(), task_handle{});
         const auto elapsed =
             std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - begin);
         const auto allocations = census ? end_allocation_counting() : allocation_counts{};
-        if (failure)
+        if (!valid)
         {
-            std::rethrow_exception(failure);
+            return std::nullopt;
         }
 
         for (const auto& input : inputs_)
@@ -163,7 +120,7 @@ class producers
             {
                 if (value.output != reference(value))
                 {
-                    throw std::runtime_error{"Range strategy output differs from sequential work"};
+                    return std::nullopt;
                 }
             }
         }
@@ -171,15 +128,15 @@ class producers
         const auto stats = pool_.statistics();
         if (stats.admission_records != 0)
         {
-            throw std::runtime_error{"Range strategy retained records after joined cleanup"};
+            return std::nullopt;
         }
 
-        return {elapsed.count(),
-                *std::max_element(submission_.begin(), submission_.end()),
-                stats.submitted - submitted,
-                stats.admission_records,
-                stats.admission_peak,
-                allocations};
+        return wave_result{elapsed.count(),
+                           *std::max_element(submission_.begin(), submission_.end()),
+                           stats.submitted - submitted,
+                           stats.admission_records,
+                           stats.admission_peak,
+                           allocations};
     }
 
   private:
@@ -205,7 +162,6 @@ class producers
 
             errors_[producer] = {};
             const auto begin = clock::now();
-            try
             {
                 auto& input = *inputs_[producer];
                 if (mode_ == strategy::sequential)
@@ -214,7 +170,11 @@ class producers
                                         (input.values.size() % input.grain != 0);
                     for (std::size_t chunk = 0; chunk < chunks; ++chunk)
                     {
-                        execute_chunk(nullptr, input, chunk);
+                        if (!execute_chunk(nullptr, input, chunk).has_value())
+                        {
+                            errors_[producer] = 1;
+                            break;
+                        }
                     }
                 }
                 else
@@ -222,11 +182,6 @@ class producers
                     handles_[producer] = submit(pool_.dispatcher(), input, mode_);
                 }
             }
-            catch (...)
-            {
-                errors_[producer] = std::current_exception();
-            }
-
             submission_[producer] =
                 std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - begin).count();
             finish_.arrive_and_wait();
@@ -239,10 +194,10 @@ class producers
     std::vector<std::unique_ptr<range_input>> inputs_; ///< Stable addresses for asynchronous jobs.
     std::vector<task_handle>
         handles_; ///< Root results retained until idle, then released in-window.
-    std::vector<long long> submission_;      ///< Disjoint producer intervals, not their sum.
-    std::vector<std::exception_ptr> errors_; ///< Producer errors rethrown on the coordinator.
-    strategy mode_{strategy::sequential};    ///< Published at the start barrier.
-    bool stop_{false};                       ///< Published at the start barrier.
-    std::vector<std::jthread> threads_;      ///< Joined before member storage destruction.
+    std::vector<long long> submission_;   ///< Disjoint producer intervals, not their sum.
+    std::vector<unsigned char> errors_;   ///< Producer errors observed on the coordinator.
+    strategy mode_{strategy::sequential}; ///< Published at the start barrier.
+    bool stop_{false};                    ///< Published at the start barrier.
+    producer_threads threads_;            ///< Joined before member storage destruction.
 };
 } // namespace atlas::jobs::workloads::range_detail

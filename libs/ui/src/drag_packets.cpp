@@ -138,7 +138,8 @@ bool drag_drop_session::impl::process(input_event event)
 {
     if (++packets > 4096)
     {
-        throw std::overflow_error("drag input packet limit exhausted");
+        reject(frame_errc::capacity_exceeded);
+        return false;
     }
 
     if (event.kind == input_kind::window_blur || event.kind == input_kind::pointer_cancel)

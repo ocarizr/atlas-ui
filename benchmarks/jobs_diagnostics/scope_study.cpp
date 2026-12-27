@@ -1,15 +1,14 @@
 /** @file @brief Long-label scope costs with disabled and enabled immutable capture policies. */
 #include "../jobs/allocation_counter.hpp"
 #include "overhead_study.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <chrono>
 #include <ostream>
-#include <stdexcept>
 
 namespace atlas::jobs_diagnostics::benchmarks
 {
 /// @brief Measure producer costs separately from scheduler/observer admission and capture storage.
-void scope_study(std::ostream& output, bool smoke)
+bool scope_study(std::ostream& output, bool smoke)
 {
     constexpr std::string_view label = "representative-consumer/preparation-and-publication";
     const std::size_t scopes = smoke ? 16 : 10000;
@@ -33,7 +32,7 @@ void scope_study(std::ostream& output, bool smoke)
                     {
                         if (borrowed)
                         {
-                            diagnostics::operation_scope scope{destinations, {label, label}};
+                            diagnostics::operation_measurement scope{destinations, {label, label}};
                         }
                         else
                         {
@@ -57,7 +56,7 @@ void scope_study(std::ostream& output, bool smoke)
                     enabled && (!borrowed || diagnostics::instrumentation_enabled) ? scopes : 0U;
                 if (stats.recorded != expected || stats.dropped || stats.errors)
                 {
-                    throw std::runtime_error{"Scope study capture lost or invented events"};
+                    return false;
                 }
 
                 output << "<sample borrowed=\"" << borrowed << "\" enabled=\"" << enabled
@@ -68,5 +67,6 @@ void scope_study(std::ostream& output, bool smoke)
     }
 
     output << "</job_scope_study>\n";
+    return output.good();
 }
 } // namespace atlas::jobs_diagnostics::benchmarks

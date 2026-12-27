@@ -71,7 +71,8 @@ class drag_fixture : public paint_fixture
         const auto value = drag.pending_drop();
         if (!value)
         {
-            throw std::logic_error("Expected a pending drag transfer");
+            ADD_FAILURE() << "Expected a pending drag transfer";
+            return {};
         }
 
         return *value;

@@ -13,27 +13,41 @@ namespace atlas::ui_content::detail
 namespace
 {
 /// @brief Generated Lua names cannot collide with the authored ASCII identifier namespace.
-void bind_script_contexts(local_entry& state)
+bool bind_script_contexts(local_entry& state)
 {
     const auto bind = [&](const std::string& local)
     {
         if (state.script_contexts.contains(local))
         {
-            return;
+            return true;
         }
 
         const auto name = "@entry/" + std::to_string(state.ticket.session) + "/" +
                           std::to_string(state.ticket.generation) + "/" + local;
+        const auto model = state.models.find(local);
+        if (model == state.models.end() ||
+            !state.compiled->control->domain->bind_context(name, model->second))
+        {
+            return false;
+        }
+
         state.script_contexts.emplace(local, name);
-        state.compiled->control->domain->bind_context(name, state.models.at(local));
+        return true;
     };
 
     if (const auto& behavior = state.compiled->value.script)
     {
-        bind(behavior->script.model);
+        if (!bind(behavior->script.model))
+        {
+            return false;
+        }
+
         for (const auto& route : behavior->events)
         {
-            bind(route.model);
+            if (!bind(route.model))
+            {
+                return false;
+            }
         }
     }
 
@@ -41,7 +55,45 @@ void bind_script_contexts(local_entry& state)
     {
         if (node.script)
         {
-            bind(node.script->model);
+            if (!bind(node.script->model))
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+/// @brief Reject malformed event, accessibility and focus metadata on the unpublished draft.
+void bind_entry_metadata(entry_context& context, const elements& ids,
+                         const compiled_entry& compiled)
+{
+    const bool metadata =
+        std::ranges::any_of(compiled.value.elements,
+                            [](const auto& node)
+                            {
+                                return node.accessible || node.focus || node.focus_scope ||
+                                       node.drag_source || node.drop_target ||
+                                       !node.caption.empty() || !node.actions.empty() ||
+                                       !node.events.empty();
+                            });
+    if (metadata)
+    {
+        auto& input = context.input();
+        for (const auto& node : compiled.value.elements)
+        {
+            if (!configure_accessibility(input, ids.at(node.id), node) ||
+                !configure_drag(input, ids.at(node.id), node))
+            {
+                context.reject();
+                return;
+            }
+        }
+
+        if (!configure_navigation(input, ids, compiled.value))
+        {
+            context.reject();
         }
     }
 }
@@ -57,7 +109,12 @@ void bind_entry_nodes(entry_context& context, const std::shared_ptr<local_entry>
         return;
     }
 
-    bind_script_contexts(*state);
+    if (!bind_script_contexts(*state))
+    {
+        context.reject();
+        return;
+    }
+
     if (compiled.value.script)
     {
         state->widget_behavior = make_widget_behavior(
@@ -67,6 +124,11 @@ void bind_entry_nodes(entry_context& context, const std::shared_ptr<local_entry>
                 return state->script_contexts.find(name)->second;
             },
             compiled.value.animations);
+        if (!state->widget_behavior)
+        {
+            context.reject();
+            return;
+        }
     }
 
     if (!has_item)
@@ -79,9 +141,16 @@ void bind_entry_nodes(entry_context& context, const std::shared_ptr<local_entry>
         std::optional<scripting::instance_handle> script;
         if (node.script)
         {
-            script =
-                compiled.control->domain->create({assets::format_id(node.script->source.id),
-                                                  state->script_contexts.at(node.script->model)});
+            const auto result = compiled.control->domain->try_create(
+                {assets::format_id(node.script->source.id),
+                 state->script_contexts.at(node.script->model)});
+            if (!result.has_value())
+            {
+                context.reject();
+                return;
+            }
+
+            script = *result.value_if();
         }
 
         if (node.interaction || node.focus || node.script || node.accessible || node.drag_source ||
@@ -99,34 +168,21 @@ void bind_entry_nodes(entry_context& context, const std::shared_ptr<local_entry>
                     plain(event);
                 }
             };
-            context.bind(ids.at(node.id),
-                         make_entry_handler(node, state->models, compiled.control->domain, script,
-                                            node.events, dispatch, compiled.control->diagnostics),
+            auto handler = make_entry_handler(node, state->models, compiled.control->domain, script,
+                                              node.events, dispatch, compiled.control->diagnostics);
+            if (!handler)
+            {
+                context.reject();
+                return;
+            }
+
+            context.bind(ids.at(node.id), std::move(handler),
                          node.interaction.value_or(
                              ui::interaction_options{true, true, node.parent.empty()}));
         }
     }
 
-    const bool metadata =
-        std::ranges::any_of(compiled.value.elements,
-                            [](const auto& node)
-                            {
-                                return node.accessible || node.focus || node.focus_scope ||
-                                       node.drag_source || node.drop_target ||
-                                       !node.caption.empty() || !node.actions.empty() ||
-                                       !node.events.empty();
-                            });
-    if (metadata)
-    {
-        auto& input = context.input();
-        for (const auto& node : compiled.value.elements)
-        {
-            configure_accessibility(input, ids.at(node.id), node);
-            configure_drag(input, ids.at(node.id), node);
-        }
-
-        configure_navigation(input, ids, compiled.value);
-    }
+    bind_entry_metadata(context, ids, compiled);
 }
 } // namespace
 
@@ -140,10 +196,17 @@ void compiled_entry::create(entry_context& context)
                   });
     if (control->locals.size() == control->limits.max_cells * 2)
     {
-        throw std::overflow_error("generated pending entry-state admission exhausted");
+        context.reject();
+        return;
     }
 
     auto state = std::make_shared<local_entry>(shared_from_this(), context.ticket());
+    if (!state->ready)
+    {
+        context.reject();
+        return;
+    }
+
     context.retain(state);
     control->locals.push_back(state);
     elements ids;
@@ -153,10 +216,19 @@ void compiled_entry::create(entry_context& context)
             node.parent.empty() ? context.root() : context.tree().create(ids.at(node.parent));
         ids.emplace(node.id, target);
         context.name(node.id, target);
-        configure_element(context.tree(), target, node);
+        if (!configure_element(context.tree(), target, node))
+        {
+            context.reject();
+            return;
+        }
     }
 
-    link_elements(context.tree(), ids, value);
+    if (!link_elements(context.tree(), ids, value))
+    {
+        context.reject();
+        return;
+    }
+
     bind_entry_nodes(context, state, ids);
 }
 
@@ -165,17 +237,42 @@ void compiled_entry::refresh(entry_context& context)
 {
     for (const auto& property : properties)
     {
-        context.set(context.find(property.node), property.target,
-                    property.binding ? property.binding->read(context.source(), context.item())
-                                     : ui::property_value{context.item().has_value()});
+        const auto value_to_set =
+            property.binding ? property.binding->read(context.source(), context.item())
+                             : std::optional<ui::property_value>{context.item().has_value()};
+        if (!value_to_set)
+        {
+            context.reject();
+            return;
+        }
+
+        context.set(context.find(property.node), property.target, *value_to_set);
     }
 
     const auto state = std::static_pointer_cast<local_entry>(context.resource(0));
+    if (!state)
+    {
+        context.reject();
+        return;
+    }
+
     for (const auto& property : state->properties)
     {
-        context.set(
-            context.find(property.node), property.target,
-            ui_mvvm::convert_property(property.model->read(property.field), property.target));
+        const auto raw = property.model->read(property.field);
+        if (!raw)
+        {
+            context.reject();
+            return;
+        }
+
+        auto converted = ui_mvvm::convert_property(*raw, property.target);
+        if (!converted)
+        {
+            context.reject();
+            return;
+        }
+
+        context.set(context.find(property.node), property.target, std::move(*converted));
     }
 
     if (!palette)
@@ -184,14 +281,30 @@ void compiled_entry::refresh(entry_context& context)
     }
 
     const auto selected = palette->snapshot();
+    if (!selected)
+    {
+        return;
+    }
+
     for (std::size_t i = 0; i < colors.size(); ++i)
     {
         const auto target = context.find(value.elements[i].id);
         if (colors[i].first)
         {
             auto style = context.tree().paint(target);
-            style.color = selected->color(*colors[i].first);
-            context.tree().set_paint(target, style);
+            const auto color = selected->try_color(*colors[i].first);
+            if (!color)
+            {
+                context.reject();
+                return;
+            }
+
+            style.color = *color;
+            if (!context.tree().set_paint(target, style))
+            {
+                context.reject();
+                return;
+            }
         }
 
         if (colors[i].second)
@@ -199,11 +312,23 @@ void compiled_entry::refresh(entry_context& context)
             auto style = context.tree().material(target);
             if (!style)
             {
-                throw std::invalid_argument("generated material palette target has no material");
+                context.reject();
+                return;
             }
 
-            style->tint = selected->color(*colors[i].second);
-            context.tree().set_material(target, *style);
+            const auto color = selected->try_color(*colors[i].second);
+            if (!color)
+            {
+                context.reject();
+                return;
+            }
+
+            style->tint = *color;
+            if (!context.tree().set_material(target, *style))
+            {
+                context.reject();
+                return;
+            }
         }
     }
 }

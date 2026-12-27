@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_ui_renderer_tests packet_tests.cpp)
 target_link_libraries(atlas_ui_renderer_tests PRIVATE atlas::ui_renderer GTest::gtest_main)
 if(ATLAS_BUILD_WINDOWS_INTEGRATION)

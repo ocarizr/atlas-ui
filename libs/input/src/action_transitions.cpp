@@ -4,12 +4,14 @@
 namespace atlas::input
 {
 /// @brief Raw and semantic events share one hard callback-attempt limit.
-void input_system::impl::callback_budget(std::size_t count)
+input_status input_system::impl::callback_budget(std::size_t count)
 {
     if (count > limits.max_callbacks - stats.callbacks)
     {
-        throw std::overflow_error("input callback capacity exhausted");
+        return input_status::callback_capacity;
     }
+
+    return input_status::ok;
 }
 
 /// @brief Keep phases private until all processors, triggers and callback limits agree.
@@ -19,16 +21,20 @@ void input_system::impl::emit(action_record& action, action_phase phase, input_v
 }
 
 /// @brief Sources never invoke application/UI listeners themselves.
-void input_system::impl::raw(const event& value)
+input_status input_system::impl::raw(const event& value)
 {
-    callback_budget(1);
+    if (const auto error = callback_budget(1); error != input_status::ok)
+    {
+        return error;
+    }
+
     ++stats.callbacks;
     const guard delivery{delivering};
-    listener->on_input(value);
+    return listener->on_input(value);
 }
 
 /// @brief No timer waits: empty dispatches advance pending hold/tap recognition.
-void input_system::impl::transition(action_record& a, bool cancelled)
+input_status input_system::impl::transition(action_record& a, bool cancelled)
 {
     const auto next = a.sum;
     const bool actuated = next != input_value{};
@@ -48,7 +54,7 @@ void input_system::impl::transition(action_record& a, bool cancelled)
         if (!a.active)
         {
             a.value = {};
-            return;
+            return input_status::ok;
         }
 
         const auto old = a.value;
@@ -57,7 +63,7 @@ void input_system::impl::transition(action_record& a, bool cancelled)
                                   : trigger_decision::wait;
         if (decision > trigger_decision::reject)
         {
-            throw std::invalid_argument("invalid input trigger decision");
+            return input_status::processor_failure;
         }
 
         const bool fire = !a.rejected && !a.performed && decision == trigger_decision::perform;
@@ -80,7 +86,7 @@ void input_system::impl::transition(action_record& a, bool cancelled)
             emit(a, action_phase::cancelled, {});
         }
 
-        return;
+        return input_status::ok;
     }
 
     const bool changed = a.value != next;
@@ -96,14 +102,14 @@ void input_system::impl::transition(action_record& a, bool cancelled)
 
     if (a.rejected)
     {
-        return;
+        return input_status::ok;
     }
 
     const auto decision = a.trigger ? a.trigger->evaluate({time - a.pressed_at, false, a.performed})
                                     : trigger_decision::perform;
     if (decision > trigger_decision::reject)
     {
-        throw std::invalid_argument("invalid input trigger decision");
+        return input_status::processor_failure;
     }
 
     if (decision == trigger_decision::reject)
@@ -122,5 +128,7 @@ void input_system::impl::transition(action_record& a, bool cancelled)
         a.ongoing_frame = stats.frame;
         emit(a, action_phase::ongoing, next);
     }
+
+    return input_status::ok;
 }
 } // namespace atlas::input

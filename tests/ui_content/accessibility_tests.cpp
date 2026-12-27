@@ -1,5 +1,7 @@
 /** @file @brief Accessible authoring metadata survives prepared construction exactly. */
 #include "composition_fixture.hpp"
+#include "prepared_support.hpp"
+#include "xml_support.hpp"
 #include <atlas/ui/layout_engine.hpp>
 #include <atlas/ui_content/prepared.hpp>
 
@@ -8,11 +10,11 @@ namespace atlas::ui_content::tests
 /// @brief Verify accessibility metadata round trips and builds prepared instances.
 TEST_F(composition_fixture, AccessibilityMetadataRoundTripsAndBuildsPreparedInstances)
 {
-    const auto source = parse_xml(
+    const auto source = parsed_document(
         {R"(<ui version="1"><element id="root" width="100" height="80"><accessibility role="group" name="Settings"/></element><element id="button" parent="root" width="20" height="20"><interaction focusable="true"/><event-action event="click" action="atlas.navigate_to" screen="home" route="open" input-action="42"/><accessibility role="button" name-key="settings.apply" invoke-action="42"/></element></ui>)"});
-    auto bytes = encode_prepared({ui_asset, source, {{ui_asset, 1}}, {}, {}});
+    auto bytes = encoded_bytes({ui_asset, source, {{ui_asset, 1}}, {}, {}});
     EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 9U);
-    auto decoded = decode_prepared(bytes);
+    auto decoded = decoded_view(bytes);
     EXPECT_EQ(write_xml(decoded.view), write_xml(source));
     auto view = build_prepared(decoded, {*storage});
     auto& tree = view->tree();
@@ -34,20 +36,16 @@ TEST_F(composition_fixture, AccessibilityMetadataRoundTripsAndBuildsPreparedInst
 /// @brief Verify rejects ambiguous localized text and unknown roles.
 TEST(accessibility_authoring_test, RejectsAmbiguousLocalizedTextAndUnknownRoles)
 {
-    EXPECT_THROW(
-        (void)parse_xml(
-            {R"(<ui version="1"><element id="root"><accessibility role="invalid"/></element></ui>)"}),
-        std::invalid_argument);
-    EXPECT_THROW(
-        (void)parse_xml(
-            {R"(<ui version="1"><element id="root"><accessibility name="Apply" name-key="apply"/></element></ui>)"}),
-        std::invalid_argument);
+    EXPECT_FALSE(parse_xml(
+        {R"(<ui version="1"><element id="root"><accessibility role="invalid"/></element></ui>)"}));
+    EXPECT_FALSE(parse_xml(
+        {R"(<ui version="1"><element id="root"><accessibility name="Apply" name-key="apply"/></element></ui>)"}));
 }
 
 /// @brief An authored click works through accessibility without requiring a physical input mapping.
 TEST_F(composition_fixture, AccessibilityInvokesTheExistingAuthoredClick)
 {
-    const auto source = parse_xml(
+    const auto source = parsed_document(
         {R"(<ui version="1"><element id="root" width="100" height="80" text="Resume"><interaction focusable="true"/><event-action event="click" action="atlas.navigate_to" screen="home" route="open"/></element></ui>)"});
     unsigned activated = 0;
     construction options{*storage};

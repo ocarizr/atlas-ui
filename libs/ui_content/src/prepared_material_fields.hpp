@@ -27,7 +27,7 @@ inline constexpr auto material_style_fields = [](auto& format, ui::material_styl
     for (auto slot = static_cast<unsigned>(first_material_slot);
          slot <= static_cast<unsigned>(last_material_slot); ++slot)
     {
-        format.field(ui::material_value(style, static_cast<ui::property>(slot)));
+        format.field(*ui::try_material_value(style, static_cast<ui::property>(slot)));
     }
 };
 

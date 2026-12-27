@@ -69,8 +69,12 @@ enum class texture_role : std::uint8_t
 /// @brief Byte-addressed default-heap GPU buffer, fully initialized by one exact upload.
 struct buffer_description
 {
-    std::size_t size = 0;  ///< Requested byte count, excluding native allocation alignment.
-    void validate() const; ///< Reject empty resources.
+    std::size_t size = 0; ///< Requested byte count, excluding native allocation alignment.
+
+    bool valid() const noexcept
+    {
+        return size != 0;
+    } ///< Check byte admission.
 };
 
 /// @brief Texel storage and transfer function used by shader views and attachments.
@@ -91,9 +95,10 @@ struct texture_description
     texture_role role = texture_role::sampled;         ///< Immutable attachment capability.
     texture_format format = texture_format::automatic; ///< Defaults follow the resource role.
     std::uint16_t mip_levels = 1; ///< Sampled textures may include more than one level.
-    void validate() const;        ///< Check extent, format/role compatibility and chain length.
+    bool valid() const noexcept;  ///< Check allocation and format compatibility.
     texture_format resolved_format() const noexcept; ///< Resolve the role-dependent default.
-    std::size_t payload_size() const; ///< Tight bytes across all mip levels, after validation.
+    result<std::size_t, resource_errc>
+    try_payload_size() const noexcept; ///< Tight bytes across all mip levels, after validation.
 };
 
 /// @brief Hard admission limits include retired allocations and in-flight transfer staging.
@@ -105,8 +110,8 @@ struct resource_limits
     std::uint64_t max_allocation_bytes =
         256ULL * 1024 * 1024; ///< Sum of aligned resource allocation requirements.
     std::uint64_t max_staging_bytes =
-        16ULL * 1024 * 1024; ///< Retained upload ring capacity, including placement padding.
-    void validate() const;   ///< Reject empty capacities and unrepresentable configurations.
+        16ULL * 1024 * 1024;     ///< Retained upload ring capacity, including placement padding.
+    bool valid() const noexcept; ///< Check all slot counts and byte budgets.
 };
 
 /// @brief Snapshot separates logical payload, charged allocation ranges and allocator-reserved
@@ -130,80 +135,99 @@ struct resource_statistics
 /// @brief A nonblocking collection request cannot advance past an unobserved fence.
 enum class collection_errc : std::uint8_t
 {
-    invalid_token, ///< Foreign, malformed or unissued point.
-    pending        ///< The GPU has not completed this point.
+    invalid_token,  ///< Foreign, malformed or unissued point.
+    wrong_thread,   ///< Only the creating coordinator may collect.
+    recording,      ///< Submission pins the resource registry.
+    backend_failed, ///< Completion queries or reclamation failed.
+    pending         ///< The GPU has not completed this point.
 };
 using collection_result = result<void, collection_errc>; ///< Completion-gated reclamation.
+
+/// @brief Explicit result for resource operations on the coordinator.
+template <class T> using resource_result = result<T, resource_errc>;
 
 /// @brief SDK-free resource registry; all calls/destruction belong to the device coordinator.
 class resource_store
 {
   public:
+    resource_result<resource_state>
+    try_state(buffer_handle buffer) const noexcept; ///< Resolve a live buffer.
+    resource_result<bool>
+    try_ready(buffer_handle buffer) const noexcept; ///< Inspect initialization and queue progress.
+    resource_result<void>
+    try_mark_used(descriptor_handle view,
+                  completion_token after) noexcept; ///< Pin a live view and its parent.
+    resource_result<completion_token>
+    try_transition(buffer_handle buffer,
+                   resource_state target) noexcept; ///< Check buffer compatibility.
+    resource_result<completion_token>
+    try_transition(texture_handle texture,
+                   resource_state target) noexcept; ///< Check attachment roles.
+    /// @brief Allocate a checked registry only on the graphics coordinator.
+    static resource_result<std::unique_ptr<resource_store>>
+    try_create(device& graphics, resource_limits limits = {}) noexcept;
+    resource_result<buffer_handle> try_create_buffer(
+        buffer_description description) noexcept; ///< Allocate a checked vertex buffer.
+    resource_result<texture_handle> try_create_texture(
+        texture_description description) noexcept; ///< Admit a texture and its byte charge.
+    resource_result<descriptor_handle>
+    try_create_view(texture_handle texture) noexcept; ///< Reserve a sampleable view.
+    resource_result<completion_token>
+    try_upload(buffer_handle target,
+               std::span<const std::byte> bytes) noexcept; ///< Upload one complete buffer.
+    resource_result<completion_token>
+    try_upload(texture_handle target,
+               std::span<const std::byte> bytes) noexcept; ///< Upload every mip in order.
+    /// @brief Validate all destinations before publishing the shared upload token.
+    resource_result<completion_token> try_upload(std::span<const resource_upload> requests,
+                                                 std::stop_token cancellation = {}) noexcept;
+    resource_result<void> try_wait(completion_token token) noexcept; ///< Wait on this device only.
+    resource_result<bool>
+    try_ready(texture_handle texture) const noexcept; ///< Observe initialization and its fence.
+    resource_result<std::vector<std::byte>>
+    try_readback(buffer_handle buffer) noexcept; ///< Copy only initialized data.
+    resource_result<std::vector<std::byte>>
+    try_readback(texture_handle texture, std::uint16_t mip = 0) noexcept; ///< Read a validated mip.
+    resource_result<void>
+    try_release(descriptor_handle descriptor,
+                completion_token after = {}) noexcept; ///< Retire the view before its texture.
+
+    resource_result<void> initialization() const noexcept; ///< Direct owner construction status.
     explicit resource_store(device& graphics,
                             resource_limits limits = {}); ///< Inherit PMR and diagnostics; retain
                                                           ///< native device lifetime.
     ~resource_store(); ///< Drain before releasing any live or retired allocations/descriptors.
     resource_store(const resource_store&) = delete; ///< One coordinator owns each registry.
     resource_store& operator=(const resource_store&) = delete; ///< Registry identity is unique.
-    buffer_handle
-    create_buffer(buffer_description description); ///< Allocate a fresh uninitialized buffer.
-    texture_handle
-    create_texture(texture_description
-                       description); ///< Allocate an uninitialized texture with the selected role.
-    descriptor_handle
-    create_view(texture_handle texture); ///< Allocate a texture SRV retaining its resource.
-    completion_token upload(
-        buffer_handle buffer,
-        std::span<const std::byte> bytes); ///< Snapshot an exact payload into retained GPU staging.
-    completion_token upload(texture_handle texture,
-                            std::span<const std::byte> bytes); ///< Upload all mips in level order.
-    completion_token upload(std::span<const resource_upload> requests,
-                            std::stop_token cancellation = {}); ///< Atomic bounded batch; duplicate
-                                                                ///< targets and empty batches fail.
-    completion_token
-    transition(buffer_handle buffer,
-               resource_state target); ///< Schedule an explicit resource-state transition.
-    completion_token
-    transition(texture_handle texture,
-               resource_state target); ///< Schedule an explicit resource-state transition.
-    void mark_used(buffer_handle buffer,
-                   completion_token after); ///< Extend lifetime through a known device submission.
-    void mark_used(texture_handle texture,
-                   completion_token after); ///< Extend lifetime through a known device submission.
-    void mark_used(descriptor_handle descriptor,
-                   completion_token after); ///< Extend both view and underlying texture lifetime.
-    void release(buffer_handle buffer,
-                 completion_token after =
-                     {}); ///< Invalidate immediately; reclaim only after GPU completion.
-    void
-    release(texture_handle texture,
-            completion_token after = {}); ///< Views keep retired texture slots/allocations alive.
-    void release(descriptor_handle descriptor,
-                 completion_token after = {}); ///< Invalidate immediately; defer descriptor reuse.
-    bool ready(buffer_handle buffer) const; ///< Whether a full initialization upload has completed.
-    bool ready(texture_handle texture)
-        const; ///< Whether an initialization upload or stored pass has completed.
-    resource_state
-    state(buffer_handle buffer) const; ///< Query scheduled state, not GPU completion.
-    resource_state
-    state(texture_handle texture) const;          ///< Query scheduled state, not GPU completion.
-    bool completed(completion_token token) const; ///< Nonblocking fence observation.
-    void
-    wait(completion_token token); ///< Bounded coordinator-only wait, then reclaim completed work.
-    collection_result try_collect(completion_token token); ///< Collect only after this GPU point.
-    void collect(); ///< Reclaim completed staging, retired views and unreferenced retired resources
-                    ///< without waiting.
-    std::vector<std::byte> readback(
-        buffer_handle buffer); ///< Blocking diagnostic exact-byte readback of initialized data.
-    std::vector<std::byte> readback(texture_handle texture,
-                                    std::uint16_t mip = 0); ///< Tight stored bytes of one mip.
-    resource_statistics
-    statistics() const; ///< Observe bounded occupancy and native heap reservation.
+    /// @brief Retire a checked buffer only after verifying its identity and fence provenance.
+    result<void, resource_errc> try_release(buffer_handle buffer,
+                                            completion_token after = {}) noexcept;
+    /// @brief Reject stale textures or foreign retirement tokens without mutation.
+    result<void, resource_errc> try_release(texture_handle texture,
+                                            completion_token after = {}) noexcept;
+    /// @brief Return the scheduled state only for a live texture on the creating coordinator.
+    result<resource_state, resource_errc> try_state(texture_handle texture) const noexcept;
+    /// @brief Check for an active recording transaction before reclaiming completed resources.
+    result<void, resource_errc> try_collect() noexcept;
+
+    /// @brief Reclaim only when the specified queue point is complete.
+    collection_result try_collect(completion_token token) noexcept;
+    /// @brief Query a device-local fence without waiting.
+    resource_result<bool> try_completed(completion_token token) const noexcept;
+    /// @brief Observe occupied resource and descriptor ranges on the owning coordinator.
+    resource_result<resource_statistics> try_statistics() const noexcept;
+    /// @brief Extend a live buffer through an already-issued queue point.
+    resource_result<void> try_mark_used(buffer_handle handle, completion_token after) noexcept;
+    /// @brief Extend a live texture through an already-issued queue point.
+    resource_result<void> try_mark_used(texture_handle handle, completion_token after) noexcept;
+
   private:
     friend class pass_renderer;        ///< Pass execution shares the resource lifetime registry.
     friend class presentation_surface; ///< Presentation protects source resources through its
                                        ///< fence.
     class impl;                        ///< Private registry and selected transfer backend.
+    resource_errc failure_ =
+        resource_errc::backend_failed; ///< Admission failure if the registry is absent.
     std::shared_ptr<impl> impl_;       ///< Shared coordinator state retained by pass execution.
 };
 } // namespace atlas::renderer

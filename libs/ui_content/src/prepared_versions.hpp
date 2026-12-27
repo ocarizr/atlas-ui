@@ -12,7 +12,7 @@ inline std::uint16_t prepared_version(std::span<const std::byte> bytes)
 {
     if (bytes.size() < 6)
     {
-        throw std::invalid_argument("Truncated prepared content version");
+        return 0;
     }
 
     return static_cast<std::uint16_t>(std::to_integer<std::uint16_t>(bytes[4]) |

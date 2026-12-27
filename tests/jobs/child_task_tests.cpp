@@ -29,7 +29,7 @@ TEST_F(job_system_fixture, parent_completion_joins_children_and_grandchildren_on
                                                                   });
                                                   });
                                 });
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     EXPECT_EQ(count->load(), 1);
     EXPECT_EQ(single.statistics().completed, 3U);
 }
@@ -51,28 +51,29 @@ TEST_F(job_system_fixture, parent_payload_survives_until_children_finish)
     };
 
     auto result = std::make_shared<std::atomic<int>>(0);
-    single.dispatcher()
-        .run("parent", input{std::make_unique<int>(42), result},
-             [](job_context& context, input& data)
-             {
-                 /// @brief Scenario state for borrowed, isolated per test and released through
-                 /// RAII.
-                 struct borrowed
-                 {
-                     /// @brief Scenario-owned value used to observe behavior and cleanup without
-                     /// sharing mutable state between tests.
-                     int* value;
-                     /// @brief Scenario-owned result used to observe behavior and cleanup without
-                     /// sharing mutable state between tests.
-                     std::shared_ptr<std::atomic<int>> result;
-                 };
-                 context.spawn("borrowed", borrowed{data.value.get(), data.result},
-                               [](job_context&, borrowed& child)
-                               {
-                                   *child.result = *child.value;
-                               });
-             })
-        .wait();
+    EXPECT_TRUE(single.dispatcher()
+                    .run("parent", input{std::make_unique<int>(42), result},
+                         [](job_context& context, input& data)
+                         {
+                             /// @brief Scenario state for borrowed, isolated per test and released
+                             /// through RAII.
+                             struct borrowed
+                             {
+                                 /// @brief Scenario-owned value used to observe behavior and
+                                 /// cleanup without sharing mutable state between tests.
+                                 int* value;
+                                 /// @brief Scenario-owned result used to observe behavior and
+                                 /// cleanup without sharing mutable state between tests.
+                                 std::shared_ptr<std::atomic<int>> result;
+                             };
+                             context.spawn("borrowed", borrowed{data.value.get(), data.result},
+                                           [](job_context&, borrowed& child)
+                                           {
+                                               *child.result = *child.value;
+                                           });
+                         })
+                    .wait_result()
+                    .has_value());
     EXPECT_EQ(result->load(), 42);
     // Async unique_ptr ownership escapes analyzer modeling; payload cleanup is tested separately.
 } // NOLINT(clang-analyzer-cplusplus.NewDeleteLeaks)
@@ -85,19 +86,23 @@ TEST_F(job_system_fixture, child_failure_reaches_the_parent_and_its_dependents)
                            [](job_context& context, int&)
                            {
                                context.spawn("broken child", 0,
-                                             [](job_context&, int&)
+                                             [](job_context&, int&) noexcept
                                              {
-                                                 throw 42;
+                                                 return job_result::failure(
+                                                     job_failure{job_errc::callback_failed, 42});
                                              });
                            });
-    EXPECT_THROW(parent.wait(), job_error);
-    EXPECT_THROW(std::rethrow_exception(parent.exception()), int);
+    EXPECT_FALSE(parent.wait_result().has_value());
+    const auto parent_result = parent.outcome();
+    ASSERT_NE(parent_result.error_if(), nullptr);
+    EXPECT_EQ(parent_result.error_if()->code, job_errc::callback_failed);
+    EXPECT_EQ(parent_result.error_if()->detail, 42U);
     auto skipped = jobs.after(parent, "dependent", 0,
                               [](job_context&, int&)
                               {
                                   FAIL();
                               });
-    EXPECT_THROW(skipped.wait(), job_error);
+    EXPECT_FALSE(skipped.wait_result().has_value());
     EXPECT_EQ(skipped.status(), job_status::skipped);
 }
 
@@ -110,7 +115,7 @@ TEST_F(job_system_fixture, a_retained_context_cannot_spawn_after_its_body_closes
                                         {
                                             saved->emplace(context);
                                         });
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     const auto& saved = *retained;
     if (!saved.has_value())
     {
@@ -118,35 +123,35 @@ TEST_F(job_system_fixture, a_retained_context_cannot_spawn_after_its_body_closes
         return;
     }
 
-    EXPECT_THROW(saved->spawn("late", 0,
-                              [](job_context&, int&)
-                              {
-                              }),
-                 std::logic_error);
+    const auto refused = saved
+                             ->try_spawn("late", 0,
+                                         [](job_context&, int&)
+                                         {
+                                             FAIL();
+                                         })
+                             .admission();
+    ASSERT_NE(refused.error_if(), nullptr);
+    EXPECT_EQ(refused.error_if()->code, job_errc::wrong_thread);
 }
 
 /// @brief Verify child waits are rejected without blocking the worker.
 TEST_F(job_system_fixture, child_waits_are_rejected_without_blocking_the_worker)
 {
     auto observed = std::make_shared<std::atomic<bool>>(false);
-    system.dispatcher()
-        .run("parent", observed,
-             [](job_context& context, auto& result)
-             {
-                 auto child = context.spawn("child", 0,
-                                            [](job_context&, int&)
-                                            {
-                                            });
-                 try
-                 {
-                     child.wait();
-                 }
-                 catch (const std::logic_error&)
-                 {
-                     *result = true;
-                 }
-             })
-        .wait();
+    EXPECT_TRUE(system.dispatcher()
+                    .run("parent", observed,
+                         [](job_context& context, auto& result)
+                         {
+                             auto child = context.spawn("child", 0,
+                                                        [](job_context&, int&)
+                                                        {
+                                                        });
+                             const auto rejected = child.wait_result();
+                             *result = rejected.error_if() &&
+                                       rejected.error_if()->code == job_errc::wrong_thread;
+                         })
+                    .wait_result()
+                    .has_value());
     EXPECT_TRUE(observed->load());
 }
 } // namespace atlas::jobs::tests

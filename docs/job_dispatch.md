@@ -30,7 +30,7 @@ int main()
     atlas::jobs::job_system runtime{4};
     auto result = std::make_shared<int>(0);
     auto done = calculate(runtime.dispatcher(), result);
-    done.wait(); // Coordinator sync point; *result == 42.
+    const auto outcome = done.wait_result(); // Coordinator sync point; *result == 42.
 }
 ```
 
@@ -45,7 +45,7 @@ publication. An empty prerequisite list behaves like `run`.
 ```cpp
 auto joined = jobs.fence("batch complete", {left, right});
 auto next = jobs.after(joined, "next phase", [](atlas::jobs::job_context&) {});
-next.wait();
+const auto outcome = next.wait_result();
 ```
 
 The fence is a no-op job joining the specified handles, not a global worker
@@ -55,7 +55,8 @@ they are not shared mutexes whose acquisition order establishes sequencing.
 
 ## Executor-owned child context
 
-Every callback receives a `job_context` from the executor. `spawn` creates an
+Every callback receives a `job_context` from the executor. Its `dispatcher()`
+and `priority()` observations are empty outside the owning callback. `spawn` creates an
 attached child immediately. `context.after` creates an attached child that also
 has explicit prerequisites. A parent becomes terminal only after its body and
 all descendants finish, even on a single worker. No worker waits for that join.
@@ -67,13 +68,13 @@ auto parent = jobs.run("parent", [](atlas::jobs::job_context& context)
     auto first = context.spawn("first", [](atlas::jobs::job_context&) {});
     context.after(first, "second", [](atlas::jobs::job_context&) {});
 });
-parent.wait(); // Both children and their cleanup have finished.
+const auto outcome = parent.wait_result(); // Both children and their cleanup have finished.
 ```
 
 A context can be used only by its originating callback on its executing thread.
 Retaining or copying one does not grant another thread a child-submission capability.
 Child dependencies that would create a completion cycle are rejected, including
-cycles through another parent's children. Use `context.dispatcher().run(...)` for independent work and
+cycles through another parent's children. Use `context.dispatcher()->run(...)` for independent work and
 `context.continue_with(...)` for a separate job after the current job and descendants
 finish. Both return normal handles; neither is joined by the current job or inherits its
 input lifetime. Pass owned/shared data rather than borrowing the current job's
@@ -105,7 +106,7 @@ auto mapped = jobs.parallel_for("increment", std::span{values}, 64,
     {
         for (auto& value : chunk) { ++value; }
     });
-mapped.wait(); // Keep values alive and do not access it concurrently until here.
+const auto outcome = mapped.wait_result(); // Keep values alive and do not access it concurrently until here.
 ```
 
 Include `<vector>` for this example. Each callback receives a disjoint contiguous
@@ -120,31 +121,29 @@ parallel reduction; define a deterministic merge explicitly when required.
 
 The composition root can configure `job_system_options::max_admission_records`;
 all clients of that runtime share its capacity. The default zero leaves admission
-unlimited. Submission throws `job_capacity_exceeded` directly if the requested
-task and dependency records do not fit. Rejection publishes no task and releases
-the rejected input wrapper. Keep borrowed input alive for any earlier accepted work.
+unlimited. Use `try_run` or `try_parallel_for` and inspect the returned
+handle's `admission()` for capacity, shutdown and input errors. Rejection publishes no task and releases the rejected input wrapper.
+Keep borrowed input alive for earlier accepted work.
 
-An admitted range can later exhaust capacity while spawning chunks. Its returned
-handle joins every accepted chunk, then `wait()` throws `job_error` whose `cause()`
-is `job_capacity_exceeded`. The same applies to an uncaught overload inside a
-parent callback. Already completed writes are not rolled back. Handle/result and
-join-marker ownership can retain capacity after completion; waiting alone does
-not free it. See [record costs and recovery](job_admission.md) before choosing a
-limit or implementing producer retry policy.
+An admitted range can later exhaust capacity while spawning chunks. Check
+`wait_result()` for `capacity_exceeded` after the accepted prefix joins.
+Already completed writes are not rolled back. Retained handles and join markers
+continue to consume capacity. See [record costs and recovery](job_admission.md)
+before choosing a limit or implementing a retry policy.
 
 ## Failure, shutdown and diagnostics
 
-A throwing callback fails its task. Children already admitted still drain. A
+An explicit callback failure fails its task. Children already admitted still drain. A
 failed child fails its parent, and failed prerequisites skip successor callbacks
-after all prerequisites finish. An exception in the parent's own body takes
+after all prerequisites finish. A failure in the parent's own body takes
 precedence; otherwise child registration order or declared prerequisite order
 selects the reported failure independently of worker completion order.
 
-`handle.wait()` throws `job_error` (an alias of the existing `graph_error`) with
-the originating job name and original `cause()`. `exception()` returns the
-original exception pointer after completion, or an empty pointer while pending
-or successful. Repeated waits reproduce the outcome. Keep names for diagnostics;
-they do not identify dependencies. `name()` returns a view valid while the handle
+`handle.wait_result()` returns the selected code, detail and source ID.
+`failure_name()` borrows the corresponding label after publication and
+returns an empty view before completion or on success.
+Repeated waits reproduce the outcome. Keep names for diagnostics.
+They do not identify dependencies. `name()` returns a view valid while the handle
 retains its task. `status()` and `ready()` are nonblocking observations, including
 `joining` while descendants or task cleanup remain outstanding.
 

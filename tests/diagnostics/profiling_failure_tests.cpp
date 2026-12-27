@@ -47,7 +47,7 @@ TEST_P(encoding_tests, accepts_valid_utf8_and_escapes_control_characters)
     if (value.accepted)
     {
         std::ostringstream stream;
-        capture.write_chrome_trace(stream);
+        ASSERT_TRUE(capture.write_chrome_trace(stream));
         if (value.text.front() == '\0')
         {
             EXPECT_NE(stream.str().find("\\u0000"), std::string::npos);
@@ -89,7 +89,7 @@ TEST(profiling_failure_tests, invalid_utf8_nonfinite_counters_and_string_limits_
     EXPECT_EQ(capture.statistics().dropped, 1U);
     EXPECT_TRUE(capture.counter("v", "test", 42));
     std::ostringstream stream;
-    capture.write_chrome_trace(stream);
+    ASSERT_TRUE(capture.write_chrome_trace(stream));
     EXPECT_NE(stream.str().find("\"ph\":\"C\""), std::string::npos);
     EXPECT_NE(stream.str().find("\"value\":42"), std::string::npos);
 }
@@ -100,13 +100,59 @@ TEST(profiling_failure_tests, failed_export_preserves_the_capture_and_disabled_c
     profiler capture;
     EXPECT_TRUE(capture.instant("retained", "test"));
     std::ostream failed{nullptr};
-    EXPECT_THROW(capture.write_chrome_trace(failed), std::runtime_error);
+    EXPECT_FALSE(capture.write_chrome_trace(failed));
+    std::ostringstream recovered;
+    EXPECT_TRUE(capture.write_chrome_trace(recovered));
+    EXPECT_NE(recovered.str().find("retained"), std::string::npos);
     EXPECT_EQ(capture.statistics().recorded, 1U);
     profiling_options options;
     options.enabled = false;
     profiler disabled{options};
     EXPECT_FALSE(disabled.instant("disabled", "test"));
     EXPECT_EQ(disabled.statistics().recorded, 0U);
+}
+
+/// @brief The stream may fail after accepting only a prefix. The capture stays reusable.
+TEST(profiling_failure_tests, short_write_reports_failure_without_consuming_capture)
+{
+    /// @brief Reject the final byte of each bulk write.
+    class short_buffer final : public std::streambuf
+    {
+        /// @brief Report fewer bytes than requested.
+        std::streamsize xsputn(const char*, std::streamsize count) override
+        {
+            return count - 1;
+        }
+    } buffer;
+
+    profiler capture;
+    ASSERT_TRUE(capture.instant("retained", "test"));
+    std::ostream stream{&buffer};
+    EXPECT_FALSE(capture.write_chrome_trace(stream));
+    EXPECT_TRUE(stream.bad());
+    EXPECT_EQ(capture.statistics().recorded, 1U);
+}
+
+/// @brief Even an exception-enabled stream cannot turn an export failure into unwinding.
+TEST(profiling_failure_tests, refuses_exception_enabled_stream_before_output)
+{
+    profiler capture;
+    ASSERT_TRUE(capture.instant("retained", "test"));
+    std::ostringstream output;
+    output.exceptions(std::ios::badbit);
+    EXPECT_FALSE(capture.write_chrome_trace(output));
+    EXPECT_TRUE(output.str().empty());
+    EXPECT_EQ(capture.statistics().recorded, 1U);
+}
+
+/// @brief Unrepresentable event bounds must be refused before reserving storage.
+TEST(profiling_failure_tests, rejects_unrepresentable_capacity)
+{
+    profiler capture{{true, std::numeric_limits<std::size_t>::max()}};
+    EXPECT_FALSE(capture.valid());
+    EXPECT_FALSE(capture.enabled());
+    EXPECT_FALSE(capture.instant("ignored", "test"));
+    EXPECT_EQ(capture.statistics().recorded, 0U);
 }
 
 /// @brief Verify scope owns temporary labels until completion.
@@ -117,7 +163,7 @@ TEST(profiling_failure_tests, scope_owns_temporary_labels_until_completion)
         profile_scope scope{capture, std::string(128, 'x'), std::string(128, 'y')};
     }
     std::ostringstream stream;
-    capture.write_chrome_trace(stream);
+    ASSERT_TRUE(capture.write_chrome_trace(stream));
     EXPECT_NE(stream.str().find(std::string(128, 'x')), std::string::npos);
 }
 
@@ -137,7 +183,7 @@ TEST(profiling_failure_tests, bounds_and_owns_event_origin)
     EXPECT_FALSE(capture.instant("y", "", context));
     EXPECT_EQ(capture.statistics().dropped, 1U);
     std::ostringstream stream;
-    capture.write_chrome_trace(stream);
+    ASSERT_TRUE(capture.write_chrome_trace(stream));
     EXPECT_NE(stream.str().find("\"origin\":\"ui\\\"\""), std::string::npos);
 }
 } // namespace atlas::diagnostics::tests

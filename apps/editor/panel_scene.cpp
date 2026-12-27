@@ -143,11 +143,14 @@ void panel_scene::create_controls(const panel_plan& plan, ui::element_handle roo
                     ? (item.action.kind == control_kind::none || !item.enabled ? "surface"
                                                                                : "control")
                     : item.color_key;
-            const auto slot = plan.palette->find(key);
-            auto style = tree_.paint(node);
-            style.color = plan.palette->color(slot);
-            tree_.set_paint(node, style);
-            colors_.emplace_back(node, slot);
+            const auto slot = plan.palette->try_find(key);
+            if (slot)
+            {
+                auto style = tree_.paint(node);
+                style.color = *plan.palette->try_color(*slot);
+                tree_.set_paint(node, style);
+                colors_.emplace_back(node, *slot);
+            }
         }
 
         if (item.action.kind != control_kind::none)
@@ -232,7 +235,20 @@ panel_scene::panel_scene(const panel_plan& plan, ui::element_tree& preview,
     const auto captions = append_preview(*result, plan, preview, layout, paint);
     result->quads.insert(result->quads.end(), plan.inspector_preview.begin(),
                          plan.inspector_preview.end());
-    text_begin_ = append_labels(*result, plan, captions, sinks);
+    const auto before = result->quads.size();
+    const auto text = append_labels(*result, plan, captions, sinks);
+    labels_ready_ = text.has_value();
+    if (!text)
+    {
+        diagnostics::write(sinks, diagnostics::log_level::error, "editor.text",
+                           "Could not publish the caption atlas");
+        result->quads.resize(before);
+        result->atlas = std::make_shared<const ui_text::glyph_atlas>();
+        drag_advances_.clear();
+        muted_labels_.clear();
+    }
+
+    text_begin_ = text.value_or(before);
     packet_ = std::move(result);
 }
 
@@ -258,16 +274,21 @@ void panel_scene::draw_focus_outline(const panel_plan& plan, ui::element_handle 
     }
 
     const auto [x, y, width, height] = target->bounds;
-    const auto slot = plan.palette->find("text");
+    const auto slot = plan.palette->try_find("text");
+    if (!slot)
+    {
+        return;
+    }
+
     for (const auto rect :
          {ui::layout_rect{x, y, width, line}, ui::layout_rect{x, y + height - line, width, line},
           ui::layout_rect{x, y, line, height}, ui::layout_rect{x + width - line, y, line, height}})
     {
-        const auto edge = make_element(tree_, root, {rect, plan.palette->color(slot), {}});
+        const auto edge = make_element(tree_, root, {rect, *plan.palette->try_color(*slot), {}});
         auto appearance = tree_.paint(edge);
         appearance.layer = -1;
         tree_.set_paint(edge, appearance);
-        colors_.emplace_back(edge, slot);
+        colors_.emplace_back(edge, *slot);
     }
 }
 

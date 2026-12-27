@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_application_tests entry_point_tests.cpp project_descriptor_tests.cpp bundle_settings_tests.cpp
     runtime_literal_tests.cpp)
 target_link_libraries(atlas_application_tests PRIVATE atlas::application GTest::gtest_main)

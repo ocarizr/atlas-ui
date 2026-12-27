@@ -1,5 +1,6 @@
+atlas_exception_free_directory()
 add_subdirectory(validation)
-add_library(atlas_localization STATIC src/catalog.cpp src/context.cpp src/publication.cpp src/xml.cpp)
+add_library(atlas_localization STATIC src/catalog.cpp src/context.cpp src/publication.cpp src/xml.cpp src/xml_write.cpp)
 add_library(atlas::localization ALIAS atlas_localization)
 target_include_directories(atlas_localization PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)

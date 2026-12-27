@@ -1,7 +1,7 @@
 /** @file @brief Clipped Atlas graph nodes and elbow connections reuse persistent tree storage. */
 #include "canvas_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 
 namespace atlas::editor_flow
@@ -198,7 +198,7 @@ void canvas::impl::connections()
 ui::paint_snapshot canvas::arrange(ui::layout_rect bounds, ui::layout_engine& layout,
                                    ui::paint_engine& paint, const canvas_colors& colors)
 {
-    const diagnostics::operation_scope scope{impl_->sinks, {"editor.flow.canvas", "editor.flow"}};
+    diagnostics::operation_measurement scope{impl_->sinks, {"editor.flow.canvas", "editor.flow"}};
     const auto& source = impl_->tool.edit().current();
     impl_->bounds = bounds;
     impl_->colors = colors;

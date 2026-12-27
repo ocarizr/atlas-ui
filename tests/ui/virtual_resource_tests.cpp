@@ -44,9 +44,9 @@ TEST(virtual_resources, allocation_failures_leave_no_partial_publication_or_leak
     {
         virtual_resource_probe probe{workers.dispatcher()};
         probe.list.request_focus(90);
-        const auto before = probe.memory->calls;
+        detail::preparation_limit observed;
         probe.list.update(probe.source, 80);
-        allocations = probe.memory->calls - before;
+        allocations = observed.count();
     }
     ASSERT_GT(allocations, 0);
     for (std::size_t failure = 0; failure < allocations; ++failure)
@@ -57,9 +57,9 @@ TEST(virtual_resources, allocation_failures_leave_no_partial_publication_or_leak
         const auto ticket = probe.list.rows().front().ticket;
         const auto bytes = probe.memory->live_bytes;
         probe.list.request_focus(90);
-        probe.memory->remaining = failure;
-        EXPECT_THROW(probe.list.update(probe.source, 80), std::bad_alloc);
-        probe.memory->remaining = std::numeric_limits<std::size_t>::max();
+        detail::preparation_limit quota{failure};
+        EXPECT_EQ(probe.list.update(probe.source, 80).code, frame_errc::storage_exhausted);
+        quota.reset();
         EXPECT_EQ(probe.tree.snapshot().revision(), snapshot.revision());
         EXPECT_TRUE(probe.list.accepts(ticket));
         EXPECT_EQ(probe.memory->live_bytes, bytes);

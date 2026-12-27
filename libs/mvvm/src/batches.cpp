@@ -4,67 +4,78 @@
 namespace atlas::mvvm
 {
 /// @brief Route one typed demand through the same checks as direct native producers.
-void view_model::impl::admit(const command& demand)
+bool view_model::impl::admit(const command& demand)
 {
     if (const auto* field = std::get_if<field_handle>(&demand.target))
     {
         if (demand.arguments.size() != 1)
         {
-            throw std::invalid_argument("MVVM field command requires one argument");
+            return false;
         }
 
         if (demand.update == update_kind::assign)
         {
-            facade->set(*field, demand.arguments.front());
+            return facade->set(*field, demand.arguments.front());
         }
         else if (demand.update == update_kind::add_integer)
         {
             if (type_of(demand.arguments.front()) != value_type::integer)
             {
-                throw std::invalid_argument("MVVM integer delta type mismatch");
+                return false;
             }
 
-            facade->add_integer(*field, std::get<std::int64_t>(demand.arguments.front()));
+            return facade->add_integer(*field, std::get<std::int64_t>(demand.arguments.front()));
         }
         else if (demand.update == update_kind::add_number)
         {
             if (type_of(demand.arguments.front()) != value_type::number)
             {
-                throw std::invalid_argument("MVVM number delta type mismatch");
+                return false;
             }
 
-            facade->add_number(*field, std::get<double>(demand.arguments.front()));
+            return facade->add_number(*field, std::get<double>(demand.arguments.front()));
         }
         else
         {
-            throw std::invalid_argument("invalid MVVM update kind");
+            return false;
         }
     }
     else
     {
         if (demand.update != update_kind::assign)
         {
-            throw std::invalid_argument("relative MVVM signal command");
+            return false;
         }
 
         if (const auto* action = std::get_if<action_handle>(&demand.target))
         {
-            facade->invoke(*action, demand.arguments);
+            return facade->invoke(*action, demand.arguments);
         }
         else
         {
-            facade->emit(std::get<event_handle>(demand.target), demand.arguments);
+            return facade->emit(std::get<event_handle>(demand.target), demand.arguments);
         }
     }
 }
 
 /// @brief Checkpoint only transport metadata; observers and committed typed columns never change.
-void view_model::submit(std::span<const command> commands)
+bool view_model::submit(std::span<const command> commands)
 {
-    impl_->writable();
+    if (!impl_->writable())
+    {
+        return false;
+    }
+
     if (commands.empty())
     {
-        return;
+        return true;
+    }
+
+    if (!impl_->reserve_bytes(impl_->queue.size() * sizeof(queued_command)) ||
+        !impl_->reserve_bytes(impl_->arguments.size() * sizeof(value)) ||
+        !impl_->reserve_bytes(impl_->latest.size() * sizeof(pending_field)))
+    {
+        return false;
     }
 
     auto* resource = impl_->memory.get();
@@ -82,16 +93,13 @@ void view_model::submit(std::span<const command> commands)
     const auto payload = impl_->payload_bytes;
     const auto admitted = impl_->admitted_arguments;
     const auto segment = impl_->segment;
-    try
+    for (const auto& demand : commands)
     {
-        for (const auto& demand : commands)
+        if (impl_->admit(demand))
         {
-            impl_->admit(demand);
+            continue;
         }
-    }
-    catch (...)
-    {
-        // Keep arena addresses stable for a caller borrowing a notification span during flush.
+
         impl_->queue.assign(queue.begin(), queue.end());
         impl_->arguments.assign(std::make_move_iterator(arguments.begin()),
                                 std::make_move_iterator(arguments.end()));
@@ -100,7 +108,9 @@ void view_model::submit(std::span<const command> commands)
         impl_->payload_bytes = payload;
         impl_->admitted_arguments = admitted;
         impl_->segment = segment;
-        throw;
+        return false;
     }
+
+    return true;
 }
 } // namespace atlas::mvvm

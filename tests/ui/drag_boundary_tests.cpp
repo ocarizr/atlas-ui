@@ -3,6 +3,18 @@
 
 namespace atlas::ui::tests
 {
+/// @brief An unhandled event can be distinguished from a closed-frame refusal.
+TEST_F(drag_fixture, ClosedFrameRefusalIsObservableUntilTheNextBegin)
+{
+    EXPECT_FALSE(drag.lift(input, source));
+    EXPECT_EQ(drag.status().code, frame_errc::invalid_state);
+    begin();
+    EXPECT_TRUE(drag.status());
+    finish();
+    EXPECT_FALSE(drag.process({}));
+    EXPECT_EQ(drag.status().code, frame_errc::invalid_state);
+}
+
 /// @brief An old offer must not remain active after its source policy is removed.
 TEST_F(drag_fixture, SourcePolicyRemovalCancelsAnActiveGesture)
 {
@@ -64,14 +76,7 @@ TEST_F(drag_fixture, CaptureCleanupRejectsReentrantInputCalls)
 
         if (event.kind == event_kind::capture_lost)
         {
-            try
-            {
-                (void)input.captured();
-            }
-            catch (const std::logic_error&)
-            {
-                rejected = true;
-            }
+            rejected = !input.try_captured();
         }
 
         return event_response{};

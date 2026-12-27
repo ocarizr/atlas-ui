@@ -1,6 +1,6 @@
 /** @file @brief Owner-affine bounded list API and explicit lifetime boundaries. */
 #include "virtual_list_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 
 namespace atlas::ui
@@ -30,30 +30,50 @@ virtual_list::impl::impl(element_tree& source_tree, input_session& source_input,
         policy.overscan > policy.max_realized / 2 || !policy.max_nodes_per_row ||
         !policy.max_bindings_per_row || policy.max_bindings_per_row > policy.max_nodes_per_row)
     {
-        throw std::invalid_argument("invalid virtual list admission limits");
+        initial = {frame_errc::invalid_request};
+        return;
     }
 
     const auto container = tree.panel(viewport);
     const auto* scroll = std::get_if<scroll_layout>(&container);
     if (!scroll || !scroll->vertical || scroll->horizontal || tree.first_child(viewport).generation)
     {
-        throw std::invalid_argument("virtual list requires an empty vertical-only scroll owner");
+        initial = {frame_errc::invalid_request};
+        return;
     }
 
-    detail::input_edit::require_idle(input, viewport.session);
+    initial = detail::input_edit::require_idle(input, viewport.session);
+    if (!initial)
+    {
+        return;
+    }
+
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        initial = {frame_errc::storage_exhausted};
+        return;
+    }
 
     rows.reserve(policy.max_realized);
     leases.reserve(policy.max_realized);
 }
 
 /// @brief Reject worker access, foreign owners and reentrant realization.
-void virtual_list::impl::check() const
+frame_status virtual_list::impl::check() const
 {
-    jobs::require_coordinator_thread();
-    if (owner != std::this_thread::get_id() || busy || !navigation->active)
+    if (!initial)
     {
-        throw std::logic_error("virtual list requires its active non-reentrant owner");
+        return initial;
     }
+
+    if (!jobs::is_coordinator_thread() || owner != std::this_thread::get_id() || busy ||
+        !navigation->active)
+    {
+        return {owner == std::this_thread::get_id() ? frame_errc::invalid_state
+                                                    : frame_errc::wrong_thread};
+    }
+
+    return {};
 }
 
 /// @brief Compose a bounded list over borrowed tree, input and shared dispatcher.
@@ -72,47 +92,79 @@ virtual_list::~virtual_list()
 {
     if (impl_->owner != std::this_thread::get_id() || impl_->busy)
     {
-        std::terminate();
+        return;
     }
 
     impl_->navigation->active = false;
 }
 
 /// @brief Guard owner-thread staging and profile complete joined realization latency.
-void virtual_list::update(std::shared_ptr<const item_source> source, float viewport_height,
-                          const jobs::job_options& options)
+frame_status virtual_list::initialization() const noexcept
 {
-    impl_->check();
-    if (!source || !std::isfinite(viewport_height) || viewport_height < 0 ||
+    return impl_->initial;
+}
+
+/// @brief Refuse malformed sources before reading retained geometry.
+frame_status virtual_list::update(std::shared_ptr<const item_source> source, float viewport_height,
+                                  const jobs::job_options& options)
+{
+    if (const auto status = impl_->check(); !status)
+    {
+        return status;
+    }
+
+    if (!source || !source->valid() || !std::isfinite(viewport_height) || viewport_height < 0 ||
         !std::isfinite(source->extent()) || source->extent() < 0)
     {
-        throw std::invalid_argument("invalid virtual source or viewport height");
+        return {frame_errc::invalid_request};
+    }
+
+    const auto panel = impl_->tree.panel(impl_->viewport);
+    const auto* scroll = std::get_if<scroll_layout>(&panel);
+    if (!scroll || !scroll->vertical || scroll->horizontal)
+    {
+        return {frame_errc::invalid_request};
     }
 
     const detail::virtual_guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.virtual.update", "ui.cpu"}};
-    impl_->publish(std::move(source), viewport_height, options);
+    diagnostics::operation_measurement scope{impl_->destinations, {"ui.virtual.update", "ui.cpu"}};
+    const auto status = impl_->publish(std::move(source), viewport_height, options);
+    if (!status)
+    {
+        scope.fail();
+    }
+
+    return status;
 }
 
 /// @brief Queue a logical key for realization and reveal at the next boundary.
-void virtual_list::request_focus(item_key key)
+frame_status virtual_list::request_focus(item_key key)
 {
-    impl_->check();
+    if (const auto status = impl_->check(); !status)
+    {
+        return status;
+    }
+
     if (!key)
     {
-        throw std::invalid_argument("logical focus key cannot be zero");
+        return {frame_errc::invalid_request};
     }
 
     impl_->navigation->pending = key;
+    return {};
 }
 
 /// @brief Restore physical focus only after the host captures current realized geometry.
-void virtual_list::restore_focus()
+frame_status virtual_list::restore_focus()
 {
-    impl_->check();
+    if (const auto status = impl_->check(); !status)
+    {
+        return status;
+    }
+
     if (!impl_->navigation->focused)
     {
-        return;
+        return {};
     }
 
     auto target = impl_->viewport;
@@ -132,7 +184,7 @@ void virtual_list::restore_focus()
             {
                 if (current == row.ticket.root)
                 {
-                    return;
+                    return {};
                 }
             }
 
@@ -144,21 +196,31 @@ void virtual_list::restore_focus()
     if (impl_->input.can_focus(target) && impl_->input.focused() != target)
     {
         const detail::virtual_guard guard{impl_->navigation->restoring};
-        impl_->input.focus(target);
+        return impl_->input.focus(target);
     }
+
+    return {};
 }
 
 /// @brief Observe logical focus independently of current physical realization.
 item_key virtual_list::focused_item() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     return impl_->navigation->focused;
 }
 
 /// @brief Reject ambiguous action IDs before replacing logical navigation bindings.
-void virtual_list::configure_navigation(scroll_navigation_actions actions)
+frame_status virtual_list::configure_navigation(scroll_navigation_actions actions)
 {
-    impl_->check();
+    if (const auto status = impl_->check(); !status)
+    {
+        return status;
+    }
+
     const std::array values{actions.previous, actions.next, actions.first, actions.last};
     for (std::size_t i = 0; i < values.size(); ++i)
     {
@@ -166,18 +228,23 @@ void virtual_list::configure_navigation(scroll_navigation_actions actions)
         {
             if (values[i] && values[i] == values[j])
             {
-                throw std::invalid_argument("duplicate virtual navigation action");
+                return {frame_errc::invalid_request};
             }
         }
     }
 
     impl_->navigation->actions = actions;
+    return {};
 }
 
 /// @brief Reject late results from removed, rebound or failed binding attempts.
 bool virtual_list::accepts(row_ticket ticket) const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     return impl_->tree.contains(ticket.root) && std::any_of(impl_->rows.begin(), impl_->rows.end(),
                                                             [ticket](const auto& row)
                                                             {
@@ -188,23 +255,45 @@ bool virtual_list::accepts(row_ticket ticket) const
 /// @brief Borrow logical-order row records until the next successful publication.
 std::span<const realized_row> virtual_list::rows() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     return impl_->rows;
 }
 
 /// @brief Read the last successful bounded publication accounting.
 virtual_list_statistics virtual_list::statistics() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     return impl_->stats;
 }
 
 /// @brief Atomically remove owned rows and retire their interaction registrations.
-void virtual_list::detach()
+frame_status virtual_list::detach()
 {
-    impl_->check();
+    if (const auto status = impl_->check(); !status)
+    {
+        return status;
+    }
+
     detail::input_edit bindings{impl_->input};
+    if (!bindings.status())
+    {
+        return bindings.status();
+    }
+
     detail::tree_edit edit{impl_->tree};
+    if (!edit.status())
+    {
+        return edit.status();
+    }
+
     for (const auto& lease : impl_->leases)
     {
         for (auto target : lease->bindings)
@@ -215,11 +304,19 @@ void virtual_list::detach()
 
     if (impl_->content.generation)
     {
-        edit.draft().remove(edit.staged(impl_->content));
+        if (const auto status = edit.draft().remove(edit.staged(impl_->content)); !status)
+        {
+            return status;
+        }
+
         bindings.retire(impl_->viewport);
     }
 
-    edit.commit();
+    if (const auto status = edit.commit(); !status)
+    {
+        return status;
+    }
+
     bindings.commit();
     impl_->content = {};
     impl_->rows.clear();
@@ -227,5 +324,6 @@ void virtual_list::detach()
     impl_->navigation->source.reset();
     impl_->navigation->focused = 0;
     impl_->navigation->pending.reset();
+    return {};
 }
 } // namespace atlas::ui

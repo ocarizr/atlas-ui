@@ -76,7 +76,7 @@ TEST_P(callback_scope_tests, child_notifications_stay_on_the_parent_worker_and_j
                 });
             data.output->returned = true;
         });
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     EXPECT_EQ(output.calls, 1);
     EXPECT_TRUE(released.expired());
     EXPECT_EQ(system.statistics().submitted, system.statistics().completed);
@@ -125,7 +125,7 @@ TEST(callback_scope_tests, an_already_completed_child_never_invokes_a_listener_i
             EXPECT_EQ(*data.calls, 0);
             data.returned = true;
         });
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     EXPECT_EQ(calls, 1);
 }
 
@@ -167,7 +167,7 @@ TEST(callback_scope_tests, cancelled_children_still_deliver_notifications_in_the
                                  });
                              data.stop->request_stop();
                          });
-    EXPECT_THROW(root.wait(), job_error);
+    EXPECT_FALSE(root.wait_result().has_value());
     EXPECT_TRUE(called);
     EXPECT_EQ(root.status(), job_status::cancelled);
 }
@@ -182,21 +182,24 @@ TEST(callback_scope_tests, a_failing_child_observer_does_not_erase_the_original_
         [](job_context& context, bool*& output)
         {
             auto child = context.spawn("broken child",
-                                       [](job_context&)
+                                       [](job_context&) noexcept
                                        {
-                                           throw 42;
+                                           return job_result::failure(
+                                               job_failure{job_errc::callback_failed, 42});
                                        });
-            context.callbacks().on_failure(child, "observer", output,
-                                           [](job_context&, const task_handle& result, bool*& value)
-                                           {
-                                               EXPECT_THROW(
-                                                   std::rethrow_exception(result.exception()), int);
-                                               *value = true;
-                                               throw std::runtime_error{"listener failure"};
-                                           });
+            context.callbacks().on_failure(
+                child, "observer", output,
+                [](job_context&, const task_handle& result, bool*& value) noexcept
+                {
+                    const auto reported = result.outcome();
+                    *value = reported.error_if() && reported.error_if()->detail == 42;
+                    return job_result::failure(job_failure{job_errc::callback_failed, 43});
+                });
         });
-    EXPECT_THROW(root.wait(), job_error);
+    const auto root_result = root.wait_result();
     EXPECT_TRUE(called);
-    EXPECT_THROW(std::rethrow_exception(root.exception()), int);
+    ASSERT_NE(root_result.error_if(), nullptr);
+    EXPECT_EQ(root_result.error_if()->code, job_errc::callback_failed);
+    EXPECT_EQ(root_result.error_if()->detail, 42U);
 }
 } // namespace atlas::jobs::tests

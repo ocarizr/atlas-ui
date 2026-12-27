@@ -4,7 +4,7 @@
 #include "asset_reader.hpp"
 #include "streamer_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <stdexcept>
 
 namespace atlas::streaming::detail
@@ -24,19 +24,18 @@ struct memory_copy
     std::shared_ptr<asset_bytes> output;
     /// @brief Parent submission claim plus admitted copy bodies.
     std::atomic<std::size_t> remaining{1};
-    /// @brief Synchronizes competing original copy/admission errors.
-    std::mutex mutex;
-    /// @brief First failure; no partial buffer is published.
-    std::exception_ptr failure;
-    read_errc failure_code{read_errc::internal_error}; ///< Failure of an access or child admission.
+    /// @brief First failure survives until all published children finish.
+    std::mutex mutex; ///< Serialize competing errors.
+    /// @brief Preserve the first failure until every outstanding copy is retired.
+    std::optional<read_errc> failure;
 
     /// @brief Record an error without overwriting an earlier cause.
-    void fail(const std::exception_ptr& error)
+    void fail(read_errc code) noexcept
     {
         const std::lock_guard lock{mutex};
         if (!failure)
         {
-            failure = error;
+            failure = code;
         }
     }
 
@@ -49,11 +48,10 @@ struct memory_copy
             return;
         }
 
-        if (failure)
+        if (const auto error = failure)
         {
             output.reset();
-            operation->failure_code = failure_code;
-            state->deliver(operation, failure);
+            state->deliver(operation, read_failure{*error});
         }
         else
         {
@@ -76,30 +74,50 @@ struct copy_chunk
 /// @brief Copy disjoint declared regions and always release the chunk's completion claim.
 void copy_bytes(jobs::job_context& context, copy_chunk& chunk)
 {
-    const diagnostics::operation_scope scope{chunk.copy->state->destinations,
-                                             {"read.copy_chunk", "streaming.cpu"}};
-    try
+    /// @brief Release one completion claim even when access or cancellation prevents a copy.
+    struct completion
     {
-        if (chunk.copy->operation->options.cancellation.stop_requested())
-        {
-            throw jobs::job_cancelled{};
-        }
+        memory_copy& work;     ///< Parent retains one claim during submission.
+        bool reported = false; ///< Unfinished access must never publish partially copied bytes.
 
+        ~completion()
+        {
+            if (!reported)
+            {
+                work.fail(read_errc::internal_error);
+            }
+
+            work.finish();
+        } ///< Release this chunk even if legacy access tracking fails.
+    } claim{*chunk.copy};
+
+    diagnostics::operation_measurement scope{chunk.copy->state->destinations,
+                                             {"read.copy_chunk", "streaming.cpu"}};
+    if (chunk.copy->operation->options.cancellation.stop_requested())
+    {
+        chunk.copy->fail(read_errc::cancelled);
+        scope.fail();
+    }
+    else
+    {
         const auto input = std::span<const std::uint8_t>{*chunk.copy->source}.subspan(
             static_cast<std::size_t>(chunk.copy->operation->request.offset) + chunk.offset,
             chunk.size);
         const auto output =
             std::span<std::uint8_t>{*chunk.copy->output}.subspan(chunk.offset, chunk.size);
-        auto reading = context.access(jobs::read_access(input));
-        auto writing = context.access(jobs::write_access(output));
-        std::copy(input.begin(), input.end(), output.begin());
-    }
-    catch (...)
-    {
-        chunk.copy->fail(std::current_exception());
+        auto access = context.try_access({jobs::read_access(input), jobs::write_access(output)});
+        if (access.has_value())
+        {
+            std::copy(input.begin(), input.end(), output.begin());
+        }
+        else
+        {
+            scope.fail();
+            chunk.copy->fail(read_errc::internal_error);
+        }
     }
 
-    chunk.copy->finish();
+    claim.reported = true;
 }
 } // namespace
 
@@ -108,79 +126,86 @@ void copy_bytes(jobs::job_context& context, copy_chunk& chunk)
 void streamer_state::read_memory(jobs::job_context& context,
                                  const std::shared_ptr<read_operation>& operation)
 {
-    try
+    if (operation->options.cancellation.stop_requested())
     {
-        if (operation->options.cancellation.stop_requested())
-        {
-            throw jobs::job_cancelled{};
-        }
+        deliver(operation, read_failure{read_errc::cancelled});
+        return;
+    }
 
-        const auto found = catalog.find(operation->request.asset_id);
-        if (found == catalog.end())
-        {
-            operation->failure_code = read_errc::not_found;
-            throw std::out_of_range{"Asset ID is not registered"};
-        }
+    const auto found = catalog.find(operation->request.asset_id);
+    if (found == catalog.end())
+    {
+        deliver(operation, read_failure{read_errc::not_found});
+        return;
+    }
 
-        const auto& source = std::get<memory_asset>(found->second).bytes;
-        if (!source)
-        {
-            operation->failure_code = read_errc::invalid_data;
-            throw std::invalid_argument{"Memory asset has no backing bytes"};
-        }
+    const auto& source = std::get<memory_asset>(found->second).bytes;
+    if (!source)
+    {
+        deliver(operation, read_failure{read_errc::invalid_data});
+        return;
+    }
 
-        validate_range(source->size(), operation->request, operation->failure_code);
-        operation->failure_code = read_errc::out_of_memory;
-        auto copy = std::make_shared<memory_copy>();
-        copy->state = shared_from_this();
-        copy->operation = operation;
-        copy->source = source;
-        copy->output = allocate_buffer(operation->reservation);
-        const auto load = jobs.statistics();
-        const auto size = operation->request.size;
-        const auto target =
-            size / load.workers + static_cast<std::size_t>(size % load.workers != 0);
-        const auto aligned_target = (target + 63) / 64 * 64;
-        const auto grain = std::max(limits.copy_grain_bytes, aligned_target);
-        const bool parallel = limits.parallel_copy_threshold != 0 &&
-                              size >= limits.parallel_copy_threshold && size > grain &&
-                              load.workers > 1 && load.queued == 0 && load.running == 1;
-        if (!parallel)
-        {
-            ++serial_copies;
-            copy_chunk chunk{copy, 0, size};
-            ++copy->remaining;
-            copy_bytes(context, chunk);
-        }
-        else
-        {
-            ++parallel_copies;
-            for (std::size_t offset = 0; offset < size;)
-            {
-                const auto count = std::min(grain, size - offset);
-                ++copy->remaining;
-                try
-                {
-                    context.spawn(jobs::job_label{"stream.copy", "streaming"},
-                                  copy_chunk{copy, offset, count}, &copy_bytes);
-                }
-                catch (...)
-                {
-                    copy->failure_code = read_errc::capacity_exceeded;
-                    copy->fail(std::current_exception());
-                    copy->finish();
-                    break;
-                }
+    if (!valid_range(source->size(), operation->request))
+    {
+        deliver(operation, read_failure{read_errc::out_of_range});
+        return;
+    }
 
-                offset += count;
-            }
-        }
+    operation->failure_code = read_errc::out_of_memory;
+    auto copy = std::make_shared<memory_copy>();
+    copy->state = shared_from_this();
+    copy->operation = operation;
+    copy->source = source;
+    copy->output = allocate_buffer(operation->reservation);
+    if (!copy->output)
+    {
+        deliver(operation, read_failure{read_errc::out_of_memory});
+        return;
+    }
 
+    const auto load = jobs.statistics();
+    if (!load.workers)
+    {
+        copy->fail(read_errc::capacity_exceeded);
         copy->finish();
+        return;
     }
-    catch (...)
+
+    const auto size = operation->request.size;
+    const auto target = size / load.workers + static_cast<std::size_t>(size % load.workers != 0);
+    const auto aligned_target = (target + 63) / 64 * 64;
+    const auto grain = std::max(limits.copy_grain_bytes, aligned_target);
+    const bool parallel = limits.parallel_copy_threshold != 0 &&
+                          size >= limits.parallel_copy_threshold && size > grain &&
+                          load.workers > 1 && load.queued == 0 && load.running == 1;
+    if (!parallel)
     {
-        deliver(operation, std::current_exception());
+        ++serial_copies;
+        copy_chunk chunk{copy, 0, size};
+        ++copy->remaining;
+        copy_bytes(context, chunk);
     }
+    else
+    {
+        ++parallel_copies;
+        for (std::size_t offset = 0; offset < size;)
+        {
+            const auto count = std::min(grain, size - offset);
+            ++copy->remaining;
+            const auto child = context.try_spawn(jobs::job_label{"stream.copy", "streaming"},
+                                                 copy_chunk{copy, offset, count}, &copy_bytes);
+            if (!child.admission().has_value())
+            {
+                copy->fail(read_errc::capacity_exceeded);
+                copy->finish();
+                break;
+            }
+
+            offset += count;
+        }
+    }
+
+    copy->finish();
 }
 } // namespace atlas::streaming::detail

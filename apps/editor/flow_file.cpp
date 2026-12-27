@@ -15,11 +15,11 @@ editor_flow::storage make_flow_storage(jobs::job_system& jobs, diagnostics::serv
             },
             [](const std::filesystem::path& path, std::string_view bytes)
             {
-                write_editor_source(path, bytes);
+                return write_editor_source(path, bytes);
             },
             [](const std::filesystem::path& path)
             {
-                remove_document(path);
+                return remove_document(path);
             }};
 }
 } // namespace atlas::editor

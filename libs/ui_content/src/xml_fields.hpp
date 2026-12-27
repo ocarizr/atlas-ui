@@ -45,7 +45,8 @@ class fields
                 const auto found = std::ranges::find(names, std::string_view{attribute.value()});
                 if (found == names.end())
                 {
-                    throw std::invalid_argument(std::string{"Unknown value for "} + name);
+                    reject();
+                    return;
                 }
 
                 data = static_cast<Enum>(found - names.begin());
@@ -54,7 +55,14 @@ class fields
             return;
         }
 
-        node_.append_attribute(name).set_value(names.at(static_cast<std::size_t>(data)));
+        const auto index = static_cast<std::size_t>(data);
+        if (index >= names.size())
+        {
+            reject();
+            return;
+        }
+
+        node_.append_attribute(name).set_value(names[index]);
     }
 
     /// @brief Decode a typed persistent ID; the containing attribute fixes its type.
@@ -74,7 +82,13 @@ class fields
 
     /// @brief Track a known field even when absent.
     [[nodiscard]] pugi::xml_attribute take(const char* name, bool required);
-    void finish() const; ///< Reject unknown and duplicate attributes.
+
+    void reject() noexcept
+    {
+        valid_ = false;
+    } ///< Mark a cross-field constraint violation.
+
+    [[nodiscard]] bool finish() const; ///< Reject unknown and duplicate attributes.
 
     [[nodiscard]] bool reading() const noexcept
     {
@@ -88,18 +102,24 @@ class fields
 
   private:
     /// @brief Decode without coercion, partial consumption, nonfinite values or lossy narrowing.
-    template <class T> static T decode(std::string_view text)
+    template <class T> T decode(std::string_view text)
     {
         if constexpr (std::is_same_v<T, std::string>)
         {
-            mvvm::validate_text(text, 65536);
+            if (text.size() > 65536 || mvvm::invalid_text_byte(text))
+            {
+                reject();
+                return {};
+            }
+
             return std::string{text};
         }
         else if constexpr (std::is_same_v<T, bool>)
         {
             if (text != "true" && text != "false")
             {
-                throw std::invalid_argument("Invalid UI XML boolean: " + std::string{text});
+                reject();
+                return {};
             }
 
             return text == "true";
@@ -110,14 +130,16 @@ class fields
             const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
             if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
             {
-                throw std::invalid_argument("Invalid UI XML number: " + std::string{text});
+                reject();
+                return {};
             }
 
             if constexpr (std::is_floating_point_v<T>)
             {
                 if (!std::isfinite(result))
                 {
-                    throw std::invalid_argument("Nonfinite UI XML number");
+                    reject();
+                    return {};
                 }
             }
 
@@ -126,11 +148,16 @@ class fields
     }
 
     /// @brief Emit round-trip numeric precision using locale-independent formatting.
-    template <class T> static std::string encode(const T& data)
+    template <class T> std::string encode(const T& data)
     {
         if constexpr (std::is_same_v<T, std::string>)
         {
-            mvvm::validate_text(data, 65536);
+            if (data.size() > 65536 || mvvm::invalid_text_byte(data))
+            {
+                reject();
+                return {};
+            }
+
             return data;
         }
         else if constexpr (std::is_same_v<T, bool>)
@@ -143,7 +170,8 @@ class fields
             {
                 if (!std::isfinite(data))
                 {
-                    throw std::invalid_argument("Nonfinite UI XML number");
+                    reject();
+                    return {};
                 }
             }
 
@@ -152,26 +180,30 @@ class fields
                 std::to_chars(buffer.data(), buffer.data() + buffer.size(), data);
             if (formatted.ec != std::errc{})
             {
-                throw std::invalid_argument("Cannot encode UI XML scalar");
+                reject();
+                return {};
             }
 
             return {buffer.data(), formatted.ptr};
         }
     }
 
-    pugi::xml_node node_;                 ///< Borrowed XML node.
-    bool reading_;                        ///< Reader or writer.
+    pugi::xml_node node_; ///< Borrowed XML node.
+    bool valid_{true};    ///< Retain the first rejection through the end of the section.
+    bool reading_;        ///< Reader or writer.
     std::vector<std::string_view> known_; ///< Names declared by the codec for this node.
 };
 
-void expect_empty(pugi::xml_node node); ///< Reject content in attribute-only XML nodes.
-[[nodiscard]] pugi::xml_node read_root(pugi::xml_document& xml, std::string_view source,
-                                       std::size_t maximum); ///< Read one strict UTF-8 XML root.
-void validate(const document& source); ///< Validate document-local identities and references.
-void read_element(
+[[nodiscard]] bool
+expect_empty(pugi::xml_node node); ///< Reject content in attribute-only XML nodes.
+[[nodiscard]] std::optional<pugi::xml_node>
+read_root(pugi::xml_document& xml, std::string_view source,
+          std::size_t maximum);        ///< Read one strict UTF-8 XML root.
+bool validate(const document& source); ///< Validate document-local identities and references.
+bool read_element(
     pugi::xml_node node, element& target,
     const item_context_definition* context = nullptr);           ///< Decode typed element sections.
-void write_element(pugi::xml_node node, const element& source);  ///< Encode one element.
-void read_binding(pugi::xml_node node, element& target);         ///< Decode a descriptor child.
-void write_bindings(pugi::xml_node node, const element& source); ///< Encode ordered descriptors.
+bool write_element(pugi::xml_node node, const element& source);  ///< Encode one element.
+bool read_binding(pugi::xml_node node, element& target);         ///< Decode a descriptor child.
+bool write_bindings(pugi::xml_node node, const element& source); ///< Encode ordered descriptors.
 } // namespace atlas::ui_content::detail

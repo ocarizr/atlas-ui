@@ -4,11 +4,11 @@
 namespace atlas::renderer::benchmarks
 {
 /// @brief Preserve the triangle sequence while changing only the geometry representation.
-geometry prepare(strategy mode, UINT count)
+study_result<geometry> prepare(strategy mode, UINT count)
 {
     if (count == 0 || count > 4096)
     {
-        throw std::invalid_argument("batching study requires 1..4096 quads");
+        return study_result<geometry>::failure(study_errc::invalid_geometry);
     }
 
     geometry result;
@@ -53,6 +53,6 @@ geometry prepare(strategy mode, UINT count)
         }
     }
 
-    return result;
+    return study_result<geometry>::success(std::move(result));
 }
 } // namespace atlas::renderer::benchmarks

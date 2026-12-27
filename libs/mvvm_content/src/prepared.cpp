@@ -1,6 +1,6 @@
 /** @file @brief Standalone ViewModel prepared document implementation. */
 #include <atlas/mvvm_content/detail/prepared_definition.hpp>
-#include <atlas/mvvm_content/detail/prepared_envelope.hpp>
+#include <atlas/mvvm_content/detail/prepared_wire.hpp>
 #include <atlas/mvvm_content/prepared.hpp>
 
 namespace atlas::mvvm_content::detail
@@ -40,38 +40,43 @@ constexpr std::uint16_t wire_version = 1; ///< Prepared ViewModel schema v1.
 } // namespace
 
 /// @brief Validate the same authored schema as XML and generated factories.
-std::vector<std::byte> encode_prepared(const mvvm::definition& source)
+encoded_definition try_encode_prepared(const mvvm::definition& source)
 {
-    (void)mvvm::compile(source);
+    const auto compiled = mvvm::try_compile(source);
+    if (const auto* error = compiled.error_if())
+    {
+        return encoded_definition::failure(codec_error{*error});
+    }
+
     auto copy = source;
     detail::binary<false> archive;
     detail::prepared_definition(archive, copy, !source.collections.empty());
-    return detail::seal_prepared(archive, magic,
-                                 source.collections.empty() ? wire_version : std::uint16_t{2});
+    auto sealed = detail::try_seal_prepared(
+        archive, magic, source.collections.empty() ? wire_version : std::uint16_t{2});
+    if (const auto* error = sealed.error_if())
+    {
+        return encoded_definition::failure(codec_error{*error});
+    }
+
+    return encoded_definition::success(std::move(*sealed.value_if()));
 }
 
-/// @brief Publish only complete, validated definitions through normal MVVM compilation.
-mvvm::schema decode_prepared(std::span<const std::byte> bytes)
+/// @brief Preserve either the precise wire failure or the original semantic rejection.
+decoded_schema try_decode_prepared(std::span<const std::byte> bytes)
 {
     const auto record = try_read_prepared(bytes);
-    if (const auto* source = record.value_if())
+    if (const auto* error = record.error_if())
     {
-        return mvvm::compile(*source);
+        return decoded_schema::failure(codec_error{*error});
     }
 
-    const auto code = record.error_if()->code;
-    if (code == prepared_errc::truncated || code == prepared_errc::byte_limit ||
-        code == prepared_errc::extent)
+    const auto compiled = mvvm::try_compile(*record.value_if());
+    if (const auto* error = compiled.error_if())
     {
-        throw std::invalid_argument("Invalid prepared ViewModel envelope size");
+        return decoded_schema::failure(codec_error{*error});
     }
 
-    if (code == prepared_errc::version || code == prepared_errc::signature)
-    {
-        throw std::invalid_argument("Unsupported prepared ViewModel version");
-    }
-
-    throw std::invalid_argument("Trailing prepared ViewModel payload");
+    return decoded_schema::success(*compiled.value_if());
 }
 
 /// @brief Only return a definition after the whole record has been consumed.

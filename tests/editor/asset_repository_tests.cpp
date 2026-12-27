@@ -59,28 +59,32 @@ class memory_asset_store final : public asset_store
         return files.contains(locate(source).generic_string());
     } ///< Metadata-only observation.
 
-    void create(const assets::source_locator& target, std::span<const std::uint8_t> bytes) override
+    bool create(const assets::source_locator& target, std::span<const std::uint8_t> bytes) override
     {
         if (!files.emplace(locate(target).generic_string(), std::string(bytes.begin(), bytes.end()))
                  .second)
         {
-            throw std::invalid_argument("occupied source");
+            return false;
         }
+
+        return true;
     } ///< Refuse overwrite.
 
-    void rollback(const assets::source_locator& target) override
+    bool rollback(const assets::source_locator& target) override
     {
         files.erase(locate(target).generic_string());
+        return true;
     } ///< Delete only a candidate owned by this transaction.
 
-    void publish(const assets::catalog& snapshot) override
+    bool publish(const assets::catalog& snapshot) override
     {
         if (fail)
         {
-            throw std::runtime_error("fixture persistence failure");
+            return false;
         }
 
         xml = assets::write_xml(snapshot);
+        return true;
     } ///< Failure preserves previous metadata.
 
     bool fail = false;                        ///< Inject a replacement failure.
@@ -114,6 +118,23 @@ class asset_repository_test : public testing::Test
     }
 };
 
+/// @brief A rejected localization import must not reach storage or allocate an identity.
+TEST_F(asset_repository_test, RejectsInvalidLocalizationBeforePublication)
+{
+    const auto previous = repository.snapshot().document();
+    repository.begin(
+        {"external", {"localization", "strings.xml"}, assets::asset_type::localization});
+    store->delivery->payload.issue = inspection_issue::invalid_localization;
+    store->delivery->ready = true;
+    inspection_issue issue{};
+    EXPECT_FALSE(repository.poll(&issue));
+    EXPECT_EQ(issue, inspection_issue::invalid_localization);
+    EXPECT_FALSE(repository.busy());
+    EXPECT_TRUE(store->xml.empty());
+    EXPECT_TRUE(store->files.empty());
+    EXPECT_EQ(repository.snapshot().document(), previous);
+}
+
 /// @brief Relocation persists the same typed identity and undo never reuses exposed IDs.
 TEST_F(asset_repository_test, ImportMoveReopenAndUndoPreserveIdentity)
 {
@@ -139,7 +160,7 @@ TEST_F(asset_repository_test, PersistenceFailureLeavesNoPublishedCandidate)
     const auto before = assets::write_xml(repository.snapshot());
     repository.begin({"external", {"texture", "new.bin"}, ref.type});
     store->fail = true;
-    EXPECT_THROW(repository.poll(), std::runtime_error);
+    EXPECT_FALSE(repository.poll());
     EXPECT_EQ(assets::write_xml(repository.snapshot()), before);
     EXPECT_FALSE(store->files.contains("texture/new.bin"));
 }
@@ -168,12 +189,12 @@ TEST_F(asset_repository_test, ReferencesAndImporterChangesInvalidateDependents)
     store->delivery->payload.dependencies = {texture};
     const auto material = import_asset("material.bin");
     EXPECT_EQ(repository.dependents(texture), (std::vector{material}));
-    EXPECT_THROW(repository.remove(texture), std::invalid_argument);
+    EXPECT_FALSE(repository.remove(texture));
     const auto old = repository.snapshot().resolve(material).revision;
     repository.configure(texture, 3);
     EXPECT_GT(repository.snapshot().resolve(material).revision, old);
     repository.remove(material);
-    EXPECT_NO_THROW(repository.remove(texture));
+    EXPECT_TRUE(repository.remove(texture));
 }
 
 /// @brief Search and missing rows share metadata, with strict path rejection before acquisition.
@@ -184,10 +205,8 @@ TEST_F(asset_repository_test, BrowseAndRejectedPathsPreserveThePublishedCatalog)
     EXPECT_TRUE(repository.browse(assets::asset_type::audio).empty());
     store->files.clear();
     EXPECT_TRUE(repository.browse(ref.type).front().missing);
-    EXPECT_THROW(repository.begin({"external", {"texture", "../escape"}, ref.type}),
-                 std::invalid_argument);
-    EXPECT_THROW(repository.begin({"external", {"audio", "wrong"}, ref.type}),
-                 std::invalid_argument);
+    EXPECT_FALSE(repository.begin({"external", {"texture", "../escape"}, ref.type}));
+    EXPECT_FALSE(repository.begin({"external", {"audio", "wrong"}, ref.type}));
     EXPECT_EQ(repository.snapshot().document().records.size(), 1U);
 }
 
@@ -226,7 +245,7 @@ TEST_F(asset_repository_test, RejectsMissingFingerprintBeforeSourceCreation)
     const auto ref = import_asset("icon.bin");
     repository.begin({"external", {"texture", "bad.bin"}, ref.type});
     store->delivery->payload.digest.clear();
-    EXPECT_THROW(repository.poll(), std::invalid_argument);
+    EXPECT_FALSE(repository.poll());
     EXPECT_FALSE(store->files.contains("texture/bad.bin"));
     EXPECT_EQ(repository.snapshot().document().records.size(), 1U);
 }
@@ -243,11 +262,9 @@ TEST_F(asset_repository_test, RejectedDependentEditRollsBackStagedScript)
     {
         EXPECT_TRUE(store->exists(target));
         EXPECT_EQ(draft.resolve(ref).reference.type, assets::asset_type::script);
-        throw std::runtime_error("dependent validation failed");
+        return false;
     };
-    EXPECT_THROW(
-        (void)repository.write_authored(target, assets::asset_type::script, source, {}, reject),
-        std::runtime_error);
+    EXPECT_FALSE(repository.write_authored(target, assets::asset_type::script, source, {}, reject));
     EXPECT_FALSE(store->exists(target));
     EXPECT_EQ(assets::write_xml(repository.snapshot()), before);
 }
@@ -257,12 +274,17 @@ TEST_F(asset_repository_test, AuthoredRevisionPreservesIdentityAndRollsBackFaile
 {
     asset_payload payload{
         std::make_shared<const streaming::asset_bytes>(4, 42), {}, std::string(64, 'b')};
-    const auto ref =
+    const auto authored =
         repository.write_authored({"texture", "first.bin"}, assets::asset_type::texture, payload);
+    if (!authored)
+    {
+        FAIL() << "Expected authored";
+    }
+
+    const auto ref = *authored;
     const auto first = repository.snapshot();
     store->fail = true;
-    EXPECT_THROW((void)repository.write_authored({"texture", "second.bin"}, ref.type, payload, ref),
-                 std::runtime_error);
+    EXPECT_FALSE(repository.write_authored({"texture", "second.bin"}, ref.type, payload, ref));
     EXPECT_FALSE(store->files.contains("texture/second.bin"));
     EXPECT_TRUE(store->files.contains("texture/first.bin"));
     EXPECT_EQ(repository.snapshot().resolve(ref).revision, first.resolve(ref).revision);
@@ -283,13 +305,11 @@ TEST_F(asset_repository_test, AuthoredPublicationValidatesBeforeCreatingSources)
     auto& payload = store->delivery->payload;
     payload.bytes = std::make_shared<const streaming::asset_bytes>(4, 42);
     payload.digest = "bad";
-    EXPECT_THROW((void)repository.write_authored({"texture", "first.bin"},
-                                                 assets::asset_type::texture, payload),
-                 std::invalid_argument);
+    EXPECT_FALSE(
+        repository.write_authored({"texture", "first.bin"}, assets::asset_type::texture, payload));
     payload.digest = std::string(64, 'c');
-    EXPECT_THROW((void)repository.write_authored({"audio", "wrong.bin"},
-                                                 assets::asset_type::texture, payload),
-                 std::invalid_argument);
+    EXPECT_FALSE(
+        repository.write_authored({"audio", "wrong.bin"}, assets::asset_type::texture, payload));
     EXPECT_TRUE(store->files.empty());
     EXPECT_TRUE(repository.snapshot().document().records.empty());
 }

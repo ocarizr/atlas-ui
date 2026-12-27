@@ -10,13 +10,11 @@
 
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace atlas::jobs
 {
-/// @brief Named direct-task failure retaining the same stable original-cause contract as
-/// graph_error.
-using job_error = graph_error;
 
 namespace detail
 {
@@ -45,7 +43,7 @@ struct task_timing
 
 /// @brief Retained direct-task result; owned input is cleaned before terminal publication.
 ///
-/// An empty handle is invalid for observation. Coordinator waits rethrow stable failures and may
+/// An empty handle is invalid for observation. Coordinator waits return stable failures and may
 /// pump origin-thread notifications; body cleanup precedes terminal publication.
 /// Copies retain the same result and admission reservation, including after runtime destruction.
 /// Waiting does not release that storage; other dependency/failure owners can retain it after the
@@ -55,42 +53,53 @@ class task_handle
   public:
     /// @brief Create an empty handle or retain a direct task's execution result.
     task_handle() = default;
-    /// @brief Wait only from a coordinator, publish task effects and rethrow the recorded failure.
-    void wait() const;
+
+    /// @brief Check whether work was published without waiting for the callback.
+    [[nodiscard]] job_result admission() const noexcept
+    {
+        return state_ ? job_result::success() : job_result::failure(job_failure{rejection_});
+    }
+
     /// @brief Pump coordinator notifications until completion and return the stable result.
     /// Empty handles report invalid_handle. Waiting from a worker or callback is a contract error.
     [[nodiscard]] job_result wait_result() const;
-    /// @brief Poll without blocking. Empty and unfinished handles report invalid_handle and
-    /// not_ready.
+    /// @brief Poll without blocking. Pre-admission rejections retain their specific cause.
     [[nodiscard]] job_result outcome() const noexcept;
-    /// @brief Report whether the task has published a terminal outcome without waiting.
-    [[nodiscard]] bool ready() const;
+    /// @brief Report whether a valid task published its terminal outcome.
+    /// Unadmitted handles have no priority or status. Labels are empty and the ID is zero.
+    [[nodiscard]] bool ready() const noexcept;
     /// @brief Read the current execution status; terminal status publishes immutable results.
-    [[nodiscard]] job_status status() const;
+    [[nodiscard]] std::optional<job_status> status() const noexcept;
     /// @brief Borrow the task's diagnostic label for as long as its handle remains alive.
-    [[nodiscard]] std::string_view name() const;
-    /// @brief Return the recorded original failure when available; observe completion before
-    /// consuming results.
-    [[nodiscard]] std::exception_ptr exception() const;
-    /// @brief Return terminal dependency, queue, execution, join and total durations.
-    [[nodiscard]] task_timing timing() const;
+    [[nodiscard]] std::string_view name() const noexcept;
+    /// @brief Borrow the selected failure name while this handle retains the joined scope.
+    /// Empty for unknown, unfinished or successful tasks.
+    [[nodiscard]] std::string_view failure_name() const noexcept;
+    /// @brief Durations become available only after terminal publication.
+    [[nodiscard]] std::optional<task_timing> timing() const noexcept;
     /// @brief Return the runtime-local identity used to correlate direct-task diagnostics.
-    [[nodiscard]] std::uint64_t id() const;
+    [[nodiscard]] std::uint64_t id() const noexcept;
     /// @brief Read this task's effective scheduling class; categories do not set priority.
-    [[nodiscard]] job_priority priority() const;
+    [[nodiscard]] std::optional<job_priority> priority() const noexcept;
     /// @brief Borrow the diagnostic category for as long as this handle retains the task.
-    [[nodiscard]] std::string_view category() const;
+    [[nodiscard]] std::string_view category() const noexcept;
     /// @brief Read terminal scratch allocation statistics after scoped cleanup completes.
-    [[nodiscard]] scratch_statistics scratch_usage() const;
+    [[nodiscard]] std::optional<scratch_statistics> scratch_usage() const noexcept;
 
   private:
     friend struct detail::scheduler;
     friend class job_context;
     friend class completion_callbacks;
+    friend class job_dispatcher;
+
+    /// @brief Rejections carry a reason without reserving an identity or allocating task state.
+    explicit task_handle(job_errc rejection) noexcept : rejection_(rejection)
+    {
+    }
+
+    job_errc rejection_ = job_errc::invalid_handle; ///< Used only when no state was admitted.
     /// @brief Create an empty handle or retain a direct task's execution result.
     explicit task_handle(std::shared_ptr<detail::task_state> state);
-    /// @brief Reject an empty handle before reading task metadata or waiting.
-    void validate() const;
     /// @brief Retain the waited state even if a pumped notification resets the public wrapper.
     [[nodiscard]] std::shared_ptr<detail::task_state> wait_until_ready() const;
     /// @brief Retained execution result/state used by this handle or adapter.

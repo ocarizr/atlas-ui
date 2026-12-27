@@ -5,8 +5,8 @@
 namespace atlas::content_tools
 {
 /// @brief Cook only the explicit roots from the command line.
-void cook(const arguments& args);
+bool cook(const arguments& args);
 
 /// @brief Shared help, argument validation and failure-to-exit-status translation.
-int run(int argc, char** argv, void (*command)(const arguments&), bool cooking);
+int run(int argc, char** argv, bool (*command)(const arguments&), bool cooking);
 } // namespace atlas::content_tools

@@ -6,15 +6,6 @@ namespace atlas::ui::detail
 {
 namespace
 {
-/// @brief Cancellation remains cooperative during deep planning, before any workers borrow data.
-void cancellation_point(const std::stop_token& stop)
-{
-    if (stop.stop_requested())
-    {
-        throw jobs::job_cancelled{};
-    }
-}
-
 /// @brief Search every depth through unary wrappers; leaf-only panels remain indivisible work.
 std::optional<std::pair<measure_interval, measure_interval>>
 split(const layout_source& source, const measure_partition& plan, measure_interval range,
@@ -22,14 +13,22 @@ split(const layout_source& source, const measure_partition& plan, measure_interv
 {
     while (range.last - range.first >= grain && (range.last - range.first) / 2 >= grain)
     {
-        cancellation_point(stop);
+        if (stop.stop_requested())
+        {
+            return std::nullopt;
+        }
+
         std::uint32_t panel = no_layout_node;
         std::uint32_t cut = no_layout_node;
         auto distance = std::numeric_limits<std::uint32_t>::max();
         const auto middle = range.first + (range.last - range.first) / 2;
         for (auto index = range.first; index < range.last; index = plan.ends[index])
         {
-            cancellation_point(stop);
+            if (stop.stop_requested())
+            {
+                return std::nullopt;
+            }
+
             if (source.nodes[index].first == no_layout_node)
             {
                 continue;
@@ -77,13 +76,21 @@ measure_partition partition_measure(const layout_source& source, const layout_li
     result.ends.resize(source.nodes.size());
     for (std::uint32_t index = 0; index < source.nodes.size(); ++index)
     {
-        cancellation_point(stop);
+        if (stop.stop_requested())
+        {
+            return result;
+        }
+
         result.ends[index] = index + 1;
     }
 
     for (std::size_t position = source.nodes.size(); position != 0; --position)
     {
-        cancellation_point(stop);
+        if (stop.stop_requested())
+        {
+            return result;
+        }
+
         const auto parent = source.nodes[position - 1].parent;
         if (parent != no_layout_node)
         {
@@ -95,7 +102,11 @@ measure_partition partition_measure(const layout_source& source, const layout_li
     result.ranges.push_back({0, static_cast<std::uint32_t>(source.nodes.size())});
     while (result.ranges.size() < limits.max_chunks)
     {
-        cancellation_point(stop);
+        if (stop.stop_requested())
+        {
+            return result;
+        }
+
         auto chosen = result.ranges.end();
         for (auto range = result.ranges.begin(); range != result.ranges.end(); ++range)
         {

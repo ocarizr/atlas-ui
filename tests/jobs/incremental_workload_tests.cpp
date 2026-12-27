@@ -22,7 +22,8 @@ TEST_P(incremental_workload_tests, sparse_updates_match_full_recomputation)
     config.dirty_stride = 3;
     auto state = workloads::prepare_workload(config);
     const auto reference = workloads::sequential_reference(*state);
-    workloads::submit_workload(system.dispatcher(), state).merge.wait();
+    EXPECT_TRUE(
+        workloads::submit_workload(system.dispatcher(), state).merge.wait_result().has_value());
     EXPECT_EQ(state->checksum, reference);
     EXPECT_EQ(state->computed.load(), 86U);
 }
@@ -42,7 +43,8 @@ TEST_P(incremental_workload_tests, a_clean_snapshot_does_not_recompute_cached_va
         cached.push_back(item.output);
     }
 
-    workloads::submit_workload(system.dispatcher(), state).merge.wait();
+    EXPECT_TRUE(
+        workloads::submit_workload(system.dispatcher(), state).merge.wait_result().has_value());
     EXPECT_EQ(state->checksum, reference);
     EXPECT_EQ(state->computed.load(), 0U);
     for (std::size_t index = 0; index < cached.size(); ++index)

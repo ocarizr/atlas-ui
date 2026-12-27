@@ -8,11 +8,10 @@ namespace atlas::editor
 namespace
 {
 /// @brief Binding edits preserve the selected control rather than using recovery's root selection.
-void commit_binding(document_session& ui, ui_content::document source)
+bool commit_binding(document_session& ui, std::optional<ui_content::document> source)
 {
     const auto selected = std::string{ui.selected()};
-    ui.restore(std::move(source));
-    ui.select(selected);
+    return source && ui.restore(std::move(*source)) && ui.select(selected);
 }
 } // namespace
 
@@ -24,12 +23,18 @@ bool flow_panel::binding_command(std::string_view action, document_session& ui)
     {
         if (selection.empty() || selection.front().kind != editor_flow::item_kind::screen)
         {
-            throw std::invalid_argument("Select the event's source screen");
+            reject("Select the event's source screen");
+            return true;
         }
 
         binding_.screen = selection.front().id;
-        commit_binding(ui, editor_flow::bind_event(ui.document(), ui.selected(), binding_,
-                                                   document_.edit().current(), descriptors_));
+        if (!commit_binding(ui, editor_flow::bind_event(ui.document(), ui.selected(), binding_,
+                                                        document_.edit().current(), descriptors_)))
+        {
+            reject("Invalid binding");
+            return true;
+        }
+
         status_ = "Event binding updated in UI document; save that document separately";
     }
     else if (action == "control-events")
@@ -39,11 +44,16 @@ bool flow_panel::binding_command(std::string_view action, document_session& ui)
             std::ranges::find(source.elements, ui.selected(), &ui_content::element::id);
         if (node == source.elements.end())
         {
-            throw std::invalid_argument("Select a UI control first");
+            reject("Select a UI control first");
+            return true;
         }
 
         node->interaction = ui::interaction_options{.focusable = true};
-        commit_binding(ui, std::move(source));
+        if (!commit_binding(ui, std::move(source)))
+        {
+            reject("Invalid binding");
+            return true;
+        }
     }
     else if (action.starts_with("event-edit:") || action.starts_with("event-remove:"))
     {
@@ -53,7 +63,8 @@ bool flow_panel::binding_command(std::string_view action, document_session& ui)
             std::from_chars(action.data() + offset, action.data() + action.size(), index);
         if (parsed.ec != std::errc{} || parsed.ptr != action.data() + action.size())
         {
-            throw std::invalid_argument("Invalid event index");
+            reject("Invalid event index");
+            return true;
         }
 
         auto source = ui.document();
@@ -61,7 +72,8 @@ bool flow_panel::binding_command(std::string_view action, document_session& ui)
             std::ranges::find(source.elements, ui.selected(), &ui_content::element::id);
         if (node == source.elements.end() || index >= node->events.size())
         {
-            throw std::invalid_argument("Event binding no longer exists");
+            reject("Event binding no longer exists");
+            return true;
         }
 
         if (action.starts_with("event-edit:"))
@@ -71,7 +83,11 @@ bool flow_panel::binding_command(std::string_view action, document_session& ui)
         else
         {
             node->events.erase(node->events.begin() + static_cast<std::ptrdiff_t>(index));
-            commit_binding(ui, std::move(source));
+            if (!commit_binding(ui, std::move(source)))
+            {
+                reject("Invalid binding");
+                return true;
+            }
         }
     }
     else
@@ -126,13 +142,15 @@ bool flow_panel::choice_command(std::string_view action)
     {
         if (selection.empty())
         {
-            throw std::invalid_argument("Select a source screen");
+            reject("Select a source screen");
+            return true;
         }
 
         const auto routes = tool_.routes(selection.front().id);
         if (routes.empty())
         {
-            throw std::invalid_argument("Connect an outgoing route first");
+            reject("Connect an outgoing route first");
+            return true;
         }
 
         auto found = std::ranges::find(routes, binding_.route, &ui_content::flow_transition::id);
@@ -154,7 +172,8 @@ bool flow_panel::choice_command(std::string_view action)
             editor_flow::callable_choices(registry_, scripting::callable_kind::condition);
         if (choices.empty())
         {
-            throw std::invalid_argument("Load a callable module before choosing conditions");
+            reject("Load a callable module before choosing conditions");
+            return true;
         }
 
         auto found = std::ranges::find(choices, predicate_, &scripting::callable_descriptor::id);

@@ -7,6 +7,7 @@
 #include <atlas/diagnostics/services.hpp>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -40,9 +41,11 @@ class palette
 {
   public:
     [[nodiscard]] static std::shared_ptr<const palette>
-    compile(palette_definition source); ///< Reject duplicates, nonfinite values and limits.
-    [[nodiscard]] palette_slot find(std::string_view key) const; ///< Resolve once or throw.
-    [[nodiscard]] const rgba& color(palette_slot slot) const;    ///< Checked constant-time lookup.
+    try_compile(palette_definition source); ///< Null for incomplete or malformed definitions.
+    /// @brief Resolve a semantic name without inventing a fallback slot.
+    [[nodiscard]] std::optional<palette_slot> try_find(std::string_view key) const noexcept;
+    /// @brief Borrow the requested color or return null for an invalid slot.
+    [[nodiscard]] const rgba* try_color(palette_slot slot) const noexcept;
     [[nodiscard]] const palette_definition& definition() const noexcept; ///< Sorted native data.
     [[nodiscard]] bool compatible(const palette& other) const noexcept;  ///< Exact name/key set.
 
@@ -59,13 +62,12 @@ class palette_context
                              diagnostics::services sinks = {}); ///< Require a complete palette.
     palette_context(const palette_context&) = delete; ///< Context identity belongs to its host.
     palette_context& operator=(const palette_context&) = delete; ///< No shared mutable copies.
-    void select(std::shared_ptr<const palette> candidate); ///< Commit compatible snapshot only.
+    bool select(std::shared_ptr<const palette> candidate); ///< Commit compatible snapshot only.
     [[nodiscard]] std::shared_ptr<const palette> snapshot() const; ///< Capture on the owner.
     [[nodiscard]] std::uint64_t revision() const; ///< One-based; no-op reselection is unchanged.
 
   private:
-    void require_owner() const; ///< Reject worker use before reading mutable selection state.
-    std::thread::id owner_;     ///< Creating thread owns selection and snapshot capture.
+    std::thread::id owner_; ///< Creating thread owns selection and snapshot capture.
     std::shared_ptr<const palette> selected_; ///< Last compatible immutable snapshot.
     diagnostics::services sinks_;             ///< Optional logging and frame-boundary capture.
     std::uint64_t revision_ = 1; ///< Never wraps or reuses an old publication identity.

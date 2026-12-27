@@ -6,9 +6,9 @@
 #include <atlas/diagnostics/logging.hpp>
 #include <gtest/gtest.h>
 
-#include <mutex>
-#include <stdexcept>
+#include <functional>
 #include <string>
+#include <thread>
 
 namespace atlas::diagnostics::tests
 {
@@ -17,15 +17,17 @@ class memory_output : public log_output
 {
   public:
     /// @brief Record or deliberately fail output as selected by this isolated logging scenario.
-    void append(std::string_view text) override
+    bool append(std::string_view text) noexcept override
     {
         content.append(text);
+        return true;
     }
 
     /// @brief Acknowledge or deliberately fail the scenario's controlled output flush.
-    void flush() override
+    bool flush() noexcept override
     {
         ++flushes;
+        return true;
     }
 
     /// @brief Report whether the injected output implements storage-owned archive rotation.
@@ -35,11 +37,12 @@ class memory_output : public log_output
     }
 
     /// @brief Observe the requested archive-retention contract without opening application files.
-    void rotate(std::size_t retained) override
+    bool rotate(std::size_t retained) noexcept override
     {
         EXPECT_EQ(retained, 2U);
         ++rotations;
         content.clear();
+        return true;
     }
 
     /// @brief Scenario-owned content used to observe behavior and cleanup without sharing mutable
@@ -87,15 +90,15 @@ TEST(logging_failure_tests, output_failures_are_counted_without_throwing_into_jo
     class failing_output final : public log_output
     {
         /// @brief Record or deliberately fail output as selected by this isolated logging scenario.
-        void append(std::string_view) override
+        bool append(std::string_view) noexcept override
         {
-            throw std::runtime_error{"write failed"};
+            return false;
         }
 
         /// @brief Acknowledge or deliberately fail the scenario's controlled output flush.
-        void flush() override
+        bool flush() noexcept override
         {
-            throw std::runtime_error{"flush failed"};
+            return false;
         }
     };
 
@@ -110,27 +113,36 @@ TEST(logging_failure_tests, invalid_capacity_and_unsupported_rotation_are_reject
 {
     logging_options options;
     options.queue_capacity = 0;
-    EXPECT_THROW((logger{options}), std::invalid_argument);
+    auto output = std::make_shared<memory_output>();
+    logger invalid{options, output};
+    EXPECT_FALSE(invalid.valid());
+    EXPECT_FALSE(invalid.enabled(log_level::error, "test"));
+    EXPECT_FALSE(invalid.write(log_level::error, "test", "ignored"));
+    EXPECT_FALSE(invalid.flush());
+    invalid.shutdown();
+    EXPECT_EQ(output->flushes, 0);
+    EXPECT_TRUE(output->content.empty());
     options.queue_capacity = 8;
     options.rotation_bytes = 32;
-    EXPECT_THROW((logger{options}), std::invalid_argument);
+    EXPECT_FALSE(logger{options}.valid());
 }
 
-/// @brief Verify non standard output exceptions do not escape the async backend.
-TEST(logging_failure_tests, non_standard_output_exceptions_do_not_escape_the_async_backend)
+/// @brief Verify the async backend survives a refused append and acknowledges flush.
+TEST(logging_failure_tests, refused_append_does_not_stop_the_async_backend)
 {
     /// @brief Scenario state for failing output, isolated per test and released through RAII.
     class failing_output final : public log_output
     {
         /// @brief Record or deliberately fail output as selected by this isolated logging scenario.
-        void append(std::string_view) override
+        bool append(std::string_view) noexcept override
         {
-            throw 42;
+            return false;
         }
 
         /// @brief Acknowledge or deliberately fail the scenario's controlled output flush.
-        void flush() override
+        bool flush() noexcept override
         {
+            return true;
         }
     };
 
@@ -139,6 +151,35 @@ TEST(logging_failure_tests, non_standard_output_exceptions_do_not_escape_the_asy
     (void)log.flush();
     EXPECT_EQ(log.statistics().errors, 1U);
     EXPECT_EQ(log.statistics().written, 0U);
+}
+
+/// @brief A failed rotation preserves the active file and is retried on the next record.
+TEST(logging_rotation_tests, failed_rotation_does_not_append_or_reset_budget)
+{
+    /// @brief Refuse each archive request and retain the previous bytes.
+    class refusing_output final : public memory_output
+    {
+        /// @brief Count the attempt without changing the active output.
+        bool rotate(std::size_t) noexcept override
+        {
+            ++rotations;
+            return false;
+        }
+    };
+
+    auto output = std::make_shared<refusing_output>();
+    logging_options options;
+    options.rotation_bytes = 1;
+    logger log{options, output};
+    EXPECT_TRUE(log.write(log_level::info, "test", "initial"));
+    EXPECT_TRUE(log.write(log_level::info, "test", "lost"));
+    EXPECT_TRUE(log.write(log_level::info, "test", "retry"));
+    log.shutdown();
+    EXPECT_EQ(output->rotations, 2);
+    EXPECT_EQ(log.statistics().errors, 2U);
+    EXPECT_EQ(log.statistics().written, 1U);
+    EXPECT_NE(output->content.find("initial"), std::string::npos);
+    EXPECT_EQ(output->content.find("lost"), std::string::npos);
 }
 
 /// @brief Verify rotation is delegated to storage before exceeding the budget.
@@ -164,23 +205,28 @@ TEST(logging_record_tests, structured_records_are_available_without_parsing_form
     {
       public:
         /// @brief Capture structured borrowed fields by copying the scenario's record.
-        void record(const log_record& entry) override
+        bool record(const log_record& entry) noexcept override
         {
             EXPECT_EQ(entry.category, "jobs");
             EXPECT_EQ(entry.level, log_level::error);
+            producer = entry.thread_id;
             message = entry.message;
-            memory_output::record(entry);
+            return memory_output::record(entry);
         }
 
         /// @brief Scenario-owned message used to observe behavior and cleanup without sharing
         /// mutable state between tests.
         std::string message;
+        std::uint64_t producer{}; ///< Producer identity observed on the worker thread.
     };
 
     auto output = std::make_shared<structured_output>();
     logger log{{}, output};
-    EXPECT_TRUE(log.write(log_level::error, "jobs", "original"));
+    const std::string message{"original\0text", 13};
+    EXPECT_TRUE(log.write(log_level::error, "jobs", message));
     EXPECT_TRUE(log.flush());
-    EXPECT_EQ(output->message, "original");
+    EXPECT_EQ(output->message, message);
+    EXPECT_NE(output->content.find(message), std::string::npos);
+    EXPECT_EQ(output->producer, std::hash<std::thread::id>{}(std::this_thread::get_id()));
 }
 } // namespace atlas::diagnostics::tests

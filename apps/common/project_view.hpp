@@ -24,24 +24,52 @@ class project_view
     {
         const ui_content::construction context{
             .storage = storage, .memory = memory, .diagnostics = sinks};
-        content_ =
-            storage.is_prepared(startup)
-                ? ui_content::build_prepared(ui_content::load_prepared(startup, context), context)
-                : ui_content::instance::build(ui_content::load(startup, context), context);
+        if (storage.is_prepared(startup))
+        {
+            const auto prepared = ui_content::load_prepared(startup, context);
+            if (prepared)
+            {
+                content_ = ui_content::build_prepared(*prepared, context);
+            }
+        }
+        else
+        {
+            const auto source = ui_content::load(startup, context);
+            if (source)
+            {
+                content_ = ui_content::instance::build(*source, context);
+            }
+        }
     }
+
+    bool valid() const noexcept
+    {
+        return content_ && !failed_;
+    } ///< Startup composition succeeded.
 
     /// @brief Route input and publish immutable authored geometry for the render coordinator.
     std::shared_ptr<const ui_images::frame_payload> snapshot(const window::window_state& window,
                                                              std::span<const input::event> events,
                                                              ui::accessibility_frame* semantics)
     {
+        if (!valid())
+        {
+            return {};
+        }
+
         const float density = window.dpi_scale;
+        input_status_ = routed_.collect(events, density);
+        if (input_status_ != input::input_status::ok)
+        {
+            return {};
+        }
+
         const ui::layout_rect viewport{0, 0, static_cast<float>(window.width) / density,
                                        static_cast<float>(window.height) / density};
         auto& tree = content_->tree();
         auto& input = content_->input();
         auto geometry = layout_.update(tree, viewport);
-        if (content_->measure_generated(geometry))
+        if (geometry.status() && content_->measure_generated(geometry))
         {
             geometry = layout_.update(tree, viewport);
         }
@@ -49,57 +77,71 @@ class project_view
         const auto now = std::chrono::steady_clock::now();
         const auto elapsed = now - tick_;
         tick_ = now;
-        content_->advance_animation(
-            std::chrono::duration_cast<ui_content::animation_time>(elapsed));
-        content_->begin_models(++frame_);
-        input.begin_frame(frame_, tree.snapshot(), geometry,
-                          std::chrono::duration<float>(elapsed).count());
-        content_->restore_generated_focus();
-        content_->synchronize();
-        routed_.clear();
-        for (auto event : events)
+        ++frame_;
+        if (!geometry.status() ||
+            !content_->advance_animation(
+                std::chrono::duration_cast<ui_content::animation_time>(elapsed)) ||
+            !content_->begin_models(frame_) ||
+            !input.begin_frame(frame_, tree.snapshot(), geometry,
+                               std::chrono::duration<float>(elapsed).count()))
         {
-            if (event.device.kind == input::device_kind::pointer)
-            {
-                event.position.x /= density;
-                event.position.y /= density;
-                if (event.kind == input::event_kind::pointer_motion)
-                {
-                    event.value.x /= density;
-                    event.value.y /= density;
-                }
-            }
-
-            routed_.on_input(event);
+            failed_ = true;
+            return {};
         }
 
-        input.process(routed_.values());
-        semantics->route(input);
-        semantics->capture(input);
-        input.tick();
-        input.late_tick();
-        input.end_frame();
-        content_->dispatch_animation_events();
-        content_->synchronize();
-        content_->publish_animation();
-        tree.apply(tree.commands().seal());
-        content_->synchronize_generated();
+        content_->restore_generated_focus();
+        if (!content_->synchronize() || !input.process(routed_.values()) ||
+            (semantics && (!semantics->route(input) || !semantics->capture(input))) ||
+            !input.tick() || !input.late_tick() || !input.end_frame() ||
+            !content_->dispatch_animation_events() || !content_->synchronize() ||
+            !content_->publish_animation() || !tree.apply(tree.commands().seal()) ||
+            !content_->synchronize_generated())
+        {
+            failed_ = true;
+            return {};
+        }
+
         geometry = layout_.update(tree, viewport);
-        return std::make_shared<const ui_images::frame_payload>(
-            paint_.calculate(tree.snapshot(), geometry), ui_images::image_frame{});
+        if (!geometry.status())
+        {
+            failed_ = true;
+            return {};
+        }
+
+        auto paint = paint_.calculate(tree.snapshot(), geometry);
+        if (!paint.status())
+        {
+            failed_ = true;
+            return {};
+        }
+
+        return std::make_shared<const ui_images::frame_payload>(std::move(paint),
+                                                                ui_images::image_frame{});
     }
 
     /// @brief Deliver final input lifecycle before releasing the mounted sources.
-    void shutdown()
+    bool shutdown()
     {
+        if (!content_)
+        {
+            return true;
+        }
+
         auto& tree = content_->tree();
-        tree.commands().discard_pending();
-        content_->begin_models(++frame_);
-        content_->input().shutdown(frame_);
-        tree.apply(tree.commands().seal());
+        (void)tree.commands().discard_pending();
+        const bool ready = content_->begin_models(++frame_);
+        return content_->input().shutdown(frame_) && ready && tree.apply(tree.commands().seal());
+    }
+
+    /// @brief Distinguish rejected input from a pending presentation.
+    [[nodiscard]] input::input_status input_failure() const noexcept
+    {
+        return input_status_;
     }
 
   private:
+    input::input_status input_status_{input::input_status::ok}; ///< Latest physical batch outcome.
+    bool failed_ = false;      ///< A failed UI frame must never publish its partial result.
     ui::layout_engine layout_; ///< Calculate viewport geometry on the coordinator.
     ui::paint_engine paint_;   ///< Create immutable render packets.
     ui_input_batch routed_;    ///< Reusable input adapter buffer.

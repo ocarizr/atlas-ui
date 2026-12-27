@@ -5,5 +5,5 @@
 namespace atlas::ui::detail
 {
 /// @brief Axis placement is authored either by canvas anchors or by a sibling relationship.
-void validate_boundary_values(const layout_boundaries& value, const canvas_slot& slot);
+bool validate_boundary_values(const layout_boundaries& value, const canvas_slot& slot);
 } // namespace atlas::ui::detail

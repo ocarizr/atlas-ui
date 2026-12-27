@@ -3,7 +3,7 @@
 #include "material_validation.hpp"
 #include "prepared_binary.hpp"
 #include "storage.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/mvvm_content/document.hpp>
 #include <map>
 #include <ranges>
@@ -16,43 +16,52 @@ namespace
 using dependency_set = std::set<assets::asset_ref>; ///< Sorted exact authoring references.
 
 /// @brief Require a supported UI or material asset identity before storage admission.
-void require_type(assets::asset_ref source, assets::asset_type expected)
+bool valid_type(assets::asset_ref source, assets::asset_type expected)
 {
     if (expected == assets::asset_type::ui ? !assets::is_ui(source.type) : source.type != expected)
     {
-        throw std::invalid_argument("Incompatible prepared UI asset type");
+        return false;
     }
 
-    (void)assets::format_id(source.id);
+    return assets::try_format_id(source.id).has_value();
 }
 
 /// @brief Collect the exact template chain and check sparse values against its shader kind.
 template <class Lookup>
-void collect_material(dependency_set& closure, assets::asset_ref source, const Lookup& lookup)
+bool collect_material(dependency_set& closure, assets::asset_ref source, const Lookup& lookup)
 {
     if (!closure.insert(source).second)
     {
-        return;
+        return true;
     }
 
-    const auto& value = lookup(source);
-    const auto* sparse = std::get_if<material_instance>(&value);
-    const auto& inherited = sparse ? lookup(sparse->source) : value;
-    const auto* base = std::get_if<material_template>(&inherited);
+    const auto* value = lookup(source);
+    if (!value)
+    {
+        return false;
+    }
+
+    const auto* sparse = std::get_if<material_instance>(value);
+    const auto* inherited = sparse ? lookup(sparse->source) : value;
+    const auto* base = std::get_if<material_template>(inherited);
     if (!base)
     {
-        throw std::invalid_argument("Prepared UI material override must target a template");
+        return false;
     }
 
     if (sparse)
     {
         closure.insert(sparse->source);
-        (void)ui::resolve_material(base->defaults, sparse->parameters);
+        if (!ui::try_resolve_material(base->defaults, sparse->parameters))
+        {
+            return false;
+        }
+
         if (sparse->texture)
         {
             if (base->defaults.kind != ui::material_kind::texture)
             {
-                throw std::invalid_argument("Prepared shape material cannot override a texture");
+                return false;
             }
 
             closure.insert(*sparse->texture);
@@ -68,21 +77,96 @@ void collect_material(dependency_set& closure, assets::asset_ref source, const L
     {
         closure.insert(*base->shader);
     }
+
+    return true;
+}
+
+/// @brief Validate inline paint before adding the element's external references.
+template <class Lookup>
+bool collect_element(dependency_set& closure, const element& node, const Lookup& material)
+{
+    if (node.script)
+    {
+        closure.insert(node.script->source);
+    }
+
+    if (node.texture)
+    {
+        closure.insert(*node.texture);
+    }
+
+    if (node.paint.material)
+    {
+        if (!ui::valid_material(*node.paint.material))
+        {
+            return false;
+        }
+
+        if ((node.paint.material->kind == ui::material_kind::texture) != node.texture.has_value())
+        {
+            return false;
+        }
+    }
+
+    if (node.material)
+    {
+        if (!collect_material(closure, *node.material, material))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/// @brief Reuse decoded template records while resolving each dependency through the streamer.
+const material_document* find_material(std::map<assets::asset_ref, material_document>& materials,
+                                       assets::asset_ref ref, const construction& options)
+{
+    if (const auto found = materials.find(ref); found != materials.end())
+    {
+        return &found->second;
+    }
+
+    const auto metadata = options.storage.try_describe(ref);
+    const auto id = assets::try_format_id(ref.id);
+    if (!metadata.has_value() || !id.has_value())
+    {
+        return nullptr;
+    }
+
+    const auto bytes = detail::acquire(*metadata.value_if(), detail::max_material_bytes, options);
+    if (!bytes)
+    {
+        return nullptr;
+    }
+
+    auto parsed = parse_material_xml({*bytes, *id.value_if()}, options.diagnostics);
+    if (!parsed)
+    {
+        return nullptr;
+    }
+
+    return &materials.emplace(ref, std::move(*parsed)).first->second;
 }
 
 /// @brief Find all required typed references, preserving the model and tree authoring order.
-template <class Lookup> dependency_set collect(const prepared_view& source, const Lookup& material)
+template <class Lookup>
+bool collect(dependency_set& closure, const prepared_view& source, const Lookup& material)
 {
-    require_type(source.source, assets::asset_type::ui);
-    detail::validate(source.view);
-    validate_presentation(source.view.presentation, source.source.type);
-    dependency_set closure{source.source};
+    if (!valid_type(source.source, assets::asset_type::ui) || !detail::validate(source.view) ||
+        !validate_presentation(source.view.presentation, source.source.type))
+    {
+        return false;
+    }
+
+    closure.insert(source.source);
     std::vector<const document*> documents{&source.view};
     const auto templates = detail::widget_sources(source.view);
 
     if (templates.size() != source.widgets.size())
     {
-        throw std::invalid_argument("prepared widget table does not match template aliases");
+        return false;
     }
 
     auto expected = templates.begin();
@@ -90,15 +174,19 @@ template <class Lookup> dependency_set collect(const prepared_view& source, cons
     {
         if (expected == templates.end() || widget.source != *expected++)
         {
-            throw std::invalid_argument("prepared widgets must be unique, sorted and referenced");
+            return false;
         }
 
-        require_type(widget.source, assets::asset_type::widget);
-        detail::validate(widget.value);
-        validate_presentation(widget.value.presentation, widget.source.type);
+        if (!valid_type(widget.source, assets::asset_type::widget) ||
+            !detail::validate(widget.value) ||
+            !validate_presentation(widget.value.presentation, widget.source.type))
+        {
+            return false;
+        }
+
         if (!widget.value.entry_templates.empty())
         {
-            throw std::invalid_argument("nested prepared widget inclusion is unsupported");
+            return false;
         }
 
         closure.insert(widget.source);
@@ -119,94 +207,88 @@ template <class Lookup> dependency_set collect(const prepared_view& source, cons
 
         for (const auto& node : view->elements)
         {
-            if (node.script)
+            if (!collect_element(closure, node, material))
             {
-                closure.insert(node.script->source);
-            }
-
-            if (node.texture)
-            {
-                closure.insert(*node.texture);
-            }
-
-            if (node.paint.material)
-            {
-                ui::validate_material(*node.paint.material);
-                if ((node.paint.material->kind == ui::material_kind::texture) !=
-                    node.texture.has_value())
-                {
-                    throw std::invalid_argument("invalid prepared inline material and texture");
-                }
-            }
-
-            if (node.material)
-            {
-                collect_material(closure, *node.material, material);
+                return false;
             }
         }
     }
 
-    return closure;
+    return true;
 }
 
 } // namespace
 
 /// @brief Require the exact positive authored revision from the currently mounted catalog.
-void detail::validate_prepared_mount(std::span<const prepared_dependency> dependencies,
+bool detail::validate_prepared_mount(std::span<const prepared_dependency> dependencies,
                                      const construction& options)
 {
     for (const auto& required : dependencies)
     {
         if (options.reads.cancellation.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return false;
         }
 
-        const auto stamp = options.storage.stamp(required.source);
-        if (stamp.revision != required.revision || !options.storage.accepts(stamp))
+        const auto info = options.storage.try_metadata(required.source);
+        if (!info.has_value() || info.value_if()->stamp.revision != required.revision ||
+            !options.storage.accepts(info.value_if()->stamp))
         {
-            throw std::invalid_argument("Stale prepared content dependency: " +
-                                        assets::format_id(required.source.id));
+            return false;
         }
     }
+
+    return true;
 }
 
 /// @brief Match the manifest against the closure implied by the decoded records.
-void detail::validate_prepared(const prepared_view& source)
+bool detail::validate_prepared(const prepared_view& source)
 {
     if (source.dependencies.size() > max_prepared_dependencies ||
         source.materials.size() > max_prepared_materials)
     {
-        throw std::length_error("Prepared UI dependency or material limit exceeded");
+        return false;
     }
 
     std::map<assets::asset_ref, const material_document*> materials;
     std::optional<assets::asset_ref> previous;
     for (const auto& record : source.materials)
     {
-        require_type(record.source, assets::asset_type::material);
-        if (previous && *previous >= record.source)
+        if (!valid_type(record.source, assets::asset_type::material))
         {
-            throw std::invalid_argument("Prepared UI material table must be unique and sorted");
+            return false;
         }
 
-        validate_material_document(record.value);
+        if (previous && *previous >= record.source)
+        {
+            return false;
+        }
+
+        if (!validate_material_document(record.value))
+        {
+            return false;
+        }
+
         materials.emplace(record.source, &record.value);
         previous = record.source;
     }
 
-    const auto closure =
-        collect(source,
-                [&](assets::asset_ref value) -> const material_document&
-                {
-                    const auto found = materials.find(value);
-                    if (found == materials.end())
-                    {
-                        throw std::invalid_argument("Missing prepared UI material");
-                    }
+    dependency_set closure;
+    if (!collect(closure, source,
+                 [&](assets::asset_ref value) -> const material_document*
+                 {
+                     const auto found = materials.find(value);
+                     if (found == materials.end())
+                     {
+                         return nullptr;
+                     }
 
-                    return *found->second;
-                });
+                     return found->second;
+                 }))
+    {
+        return false;
+    }
+
     auto models = closure | std::views::filter(
                                 [](assets::asset_ref ref)
                                 {
@@ -228,52 +310,89 @@ void detail::validate_prepared(const prepared_view& source)
                                 return !closure.contains(item.first);
                             }))
     {
-        throw std::invalid_argument(
-            "Prepared UI dependency closure does not match its descriptors");
+        return false;
     }
+
+    return true;
 }
 
 /// @brief Prepare XML sources once through the authorized typed catalog.
-prepared_view prepare_view(assets::asset_ref source, const construction& options)
+std::optional<prepared_view> prepare_view(assets::asset_ref source, const construction& options)
 {
-    const diagnostics::operation_scope scope{options.diagnostics,
+    diagnostics::operation_measurement scope{options.diagnostics,
                                              {"ui.prepared.cook", "ui.content"}};
     prepared_view result{};
     result.source = source;
-    result.view = load(source, options);
+    auto document = load(source, options);
+    if (!document)
+    {
+        scope.fail();
+        return std::nullopt;
+    }
+
+    result.view = std::move(*document);
     for (const auto widget : detail::widget_sources(result.view))
     {
-        result.widgets.push_back({widget, load(widget, options)});
+        auto entry = load(widget, options);
+        if (!entry)
+        {
+            scope.fail();
+            return std::nullopt;
+        }
+
+        result.widgets.push_back({widget, std::move(*entry)});
     }
 
     std::map<assets::asset_ref, material_document> materials;
-    const auto closure =
-        collect(result,
-                [&](assets::asset_ref ref) -> const material_document&
-                {
-                    if (const auto found = materials.find(ref); found != materials.end())
-                    {
-                        return found->second;
-                    }
+    dependency_set closure;
+    if (!collect(closure, result,
+                 [&](assets::asset_ref ref) -> const material_document*
+                 {
+                     return find_material(materials, ref, options);
+                 }))
+    {
+        scope.fail();
+        return std::nullopt;
+    }
 
-                    const auto bytes = detail::acquire(options.storage.describe(ref),
-                                                       detail::max_material_bytes, options);
-                    return materials
-                        .emplace(ref, parse_material_xml({bytes, assets::format_id(ref.id)},
-                                                         options.diagnostics))
-                        .first->second;
-                });
     for (const auto& ref : closure)
     {
-        const auto info = options.storage.describe(ref);
+        const auto metadata = options.storage.try_describe(ref);
+        if (!metadata.has_value())
+        {
+            scope.fail();
+            return std::nullopt;
+        }
+
+        const auto& info = *metadata.value_if();
         result.dependencies.push_back({ref, info.revision});
         if (ref.type == assets::asset_type::view_model)
         {
             const mvvm_content::content_limits limits;
             const auto bytes = detail::acquire(info, limits.max_bytes, options);
-            const auto definition = mvvm_content::parse_xml(bytes, limits, options.diagnostics);
-            result.models.push_back(
-                {ref, mvvm::compile(definition, limits.schema, options.diagnostics)});
+            if (!bytes)
+            {
+                scope.fail();
+                return std::nullopt;
+            }
+
+            const auto definition =
+                mvvm_content::try_parse_xml(*bytes, limits, options.diagnostics);
+            if (!definition.has_value())
+            {
+                scope.fail();
+                return std::nullopt;
+            }
+
+            auto schema =
+                mvvm::try_compile(*definition.value_if(), limits.schema, options.diagnostics);
+            if (!schema.has_value())
+            {
+                scope.fail();
+                return std::nullopt;
+            }
+
+            result.models.push_back({ref, std::move(*schema.value_if())});
         }
     }
 
@@ -282,23 +401,46 @@ prepared_view prepare_view(assets::asset_ref source, const construction& options
         result.materials.push_back({ref, std::move(material)});
     }
 
-    detail::validate_prepared(result);
-    detail::validate_prepared_mount(result.dependencies, options);
+    if (!detail::validate_prepared(result) ||
+        !detail::validate_prepared_mount(result.dependencies, options))
+    {
+        scope.fail();
+        return std::nullopt;
+    }
+
     return result;
 }
 
 /// @brief Acquire a prepared representation using the same typed identity as its XML source.
-prepared_view load_prepared(assets::asset_ref source, const construction& options)
+std::optional<prepared_view> load_prepared(assets::asset_ref source, const construction& options)
 {
-    const diagnostics::operation_scope scope{options.diagnostics,
+    diagnostics::operation_measurement scope{options.diagnostics,
                                              {"ui.prepared.load", "ui.content"}};
-    require_type(source, assets::asset_type::ui);
-    const auto bytes =
-        detail::acquire(options.storage.describe(source), detail::max_prepared_bytes, options);
-    auto result = decode_prepared(std::as_bytes(std::span{bytes}));
-    if (result.source != source)
+    if (!valid_type(source, assets::asset_type::ui))
     {
-        throw std::invalid_argument("Prepared UI record identity does not match its catalog entry");
+        scope.fail();
+        return std::nullopt;
+    }
+
+    const auto metadata = options.storage.try_describe(source);
+    if (!metadata.has_value())
+    {
+        scope.fail();
+        return std::nullopt;
+    }
+
+    const auto bytes = detail::acquire(*metadata.value_if(), detail::max_prepared_bytes, options);
+    if (!bytes)
+    {
+        scope.fail();
+        return std::nullopt;
+    }
+
+    auto result = try_decode_prepared(std::as_bytes(std::span{*bytes}));
+    if (!result || result->source != source)
+    {
+        scope.fail();
+        return std::nullopt;
     }
 
     return result;
@@ -307,13 +449,19 @@ prepared_view load_prepared(assets::asset_ref source, const construction& option
 /// @brief Feed verified material records into the existing private composition candidate.
 std::unique_ptr<instance> build_prepared(const prepared_view& source, const construction& options)
 {
-    const diagnostics::operation_scope scope{options.diagnostics,
+    diagnostics::operation_measurement scope{options.diagnostics,
                                              {"ui.prepared.build", "ui.content"}};
-    detail::validate_prepared(source);
-    detail::validate_prepared_mount(source.dependencies, options);
+    if (!detail::validate_prepared(source) ||
+        !detail::validate_prepared_mount(source.dependencies, options))
+    {
+        scope.fail();
+        return {};
+    }
+
     if (!options.materials.empty() || !options.model_schemas.empty() || !options.widgets.empty())
     {
-        throw std::invalid_argument("Prepared UI already owns its materials and model schemas");
+        scope.fail();
+        return {};
     }
 
     std::vector<prepared_material> materials;
@@ -350,6 +498,12 @@ std::unique_ptr<instance> build_prepared(const prepared_view& source, const cons
     }
 
     resolved.widgets = widgets;
-    return instance::build(source.view, resolved);
+    auto view = instance::build(source.view, resolved);
+    if (!view)
+    {
+        scope.fail();
+    }
+
+    return view;
 }
 } // namespace atlas::ui_content

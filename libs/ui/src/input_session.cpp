@@ -1,5 +1,6 @@
 /** @file @brief Checked ownership, sparse handler admission and observations. */
 #include "input_state.hpp"
+#include "preparation_limit.hpp"
 #include <tuple>
 
 namespace atlas::ui
@@ -7,7 +8,11 @@ namespace atlas::ui
 /// @brief Return the immutable tree namespace on the checked input owner.
 std::uint64_t input_session::session_id() const
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        return {};
+    }
+
     return impl_->session;
 }
 
@@ -26,45 +31,51 @@ input_session::impl::impl(element_tree& source, input_limits policy,
 }
 
 /// @brief Affinity is checked before busy or other mutable fields.
-void input_session::impl::check() const
+frame_status input_session::impl::check() const
 {
-    jobs::require_coordinator_thread();
-    require_input_owner(owner == std::this_thread::get_id() && !busy);
-}
-
-/// @brief Both input and semantic ingress belong to the serial frame owner.
-void require_input_owner(bool permitted)
-{
-    if (!permitted)
+    if (!jobs::is_coordinator_thread() || owner != std::this_thread::get_id())
     {
-        throw std::logic_error("UI input requires its non-reentrant owner");
+        return {frame_errc::wrong_thread};
     }
+
+    if (busy)
+    {
+        return {frame_errc::invalid_state};
+    }
+
+    return {};
 }
 
-/// @brief Registration changes are boundary operations, never callback mutation.
-void input_session::impl::idle() const
+/// @brief Registration changes are boundary operations.
+frame_status input_session::impl::idle() const
 {
-    check();
+    if (const auto status = check(); !status)
+    {
+        return status;
+    }
+
     if (drag_frame || terminal || (!stats.closed && !stats.failed))
     {
-        throw std::logic_error("configure UI input between successful frames");
+        return {frame_errc::invalid_state};
     }
+
+    return {};
 }
 
-/// @brief A failed frame can only recover through a newer begin or terminal shutdown.
-void input_session::impl::open() const
+/// @brief Dispatch is unavailable after a failure until a newer frame begins.
+frame_status input_session::impl::open() const
 {
-    check();
-    require_open_input(!terminal && !stats.closed && !stats.failed);
-}
-
-/// @brief Retired input phases and channels cannot accept publication.
-void require_open_input(bool open)
-{
-    if (!open)
+    if (const auto status = check(); !status)
     {
-        throw std::logic_error("UI input requires an open successful frame");
+        return status;
     }
+
+    if (terminal || stats.closed || stats.failed)
+    {
+        return {frame_errc::invalid_state};
+    }
+
+    return {};
 }
 
 /// @brief Sorted full identities distinguish immediate slot reuse from old handler cleanup.
@@ -91,14 +102,14 @@ input_session::input_session(element_tree& tree, input_limits limits,
                              std::shared_ptr<std::pmr::memory_resource> memory,
                              diagnostics::services destinations)
 {
-    jobs::require_coordinator_thread();
-    if (!limits.max_nodes || limits.max_nodes > 65536 || !limits.max_bindings ||
-        limits.max_bindings > 65536 || !limits.max_events || limits.max_events > 4096 ||
-        !limits.max_route_depth || limits.max_route_depth > 65536 || !limits.max_callbacks ||
-        limits.max_callbacks > 1048576 || !limits.max_navigation_candidates ||
-        limits.max_navigation_candidates > 16777216)
+    if (!jobs::is_coordinator_thread() || !limits.max_nodes || limits.max_nodes > 65536 ||
+        !limits.max_bindings || limits.max_bindings > 65536 || !limits.max_events ||
+        limits.max_events > 4096 || !limits.max_route_depth || limits.max_route_depth > 65536 ||
+        !limits.max_callbacks || limits.max_callbacks > 1048576 ||
+        !limits.max_navigation_candidates || limits.max_navigation_candidates > 16777216)
     {
-        throw std::invalid_argument("invalid UI input limits");
+        initialization_ = {frame_errc::invalid_request};
+        return;
     }
 
     if (!memory)
@@ -108,16 +119,35 @@ input_session::input_session(element_tree& tree, input_limits limits,
                   }};
     }
 
+    if (!tree.initialization() || !tree.try_commands())
+    {
+        initialization_ = {frame_errc::invalid_state};
+        return;
+    }
+
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        initialization_ = {frame_errc::storage_exhausted};
+        return;
+    }
+
     impl_ = std::make_unique<impl>(tree, limits, std::move(memory), std::move(destinations));
+    if (!impl_->session)
+    {
+        impl_.reset();
+        initialization_ = {frame_errc::storage_exhausted};
+        return;
+    }
+
     impl_->lifetime->owner = this;
 }
 
 /// @brief Destruction releases retained callbacks; orderly lifecycle uses explicit shutdown.
 input_session::~input_session()
 {
-    if (impl_->owner != std::this_thread::get_id() || impl_->busy)
+    if (!impl_)
     {
-        std::terminate();
+        return;
     }
 
     impl_->lifetime->owner = nullptr;
@@ -125,10 +155,14 @@ input_session::~input_session()
 }
 
 /// @brief A new registration cannot overwrite a pending cleanup generation.
-void input_session::bind(element_handle target, std::shared_ptr<input_handler> handler,
-                         interaction_options options)
+frame_status input_session::bind(element_handle target, std::shared_ptr<input_handler> handler,
+                                 interaction_options options)
 {
-    impl_->idle();
+    if (const auto status = impl_ ? impl_->idle() : initialization_; !status)
+    {
+        return status;
+    }
+
     const impl::guard guard{impl_->busy};
     std::erase_if(impl_->bindings,
                   [](const auto& value)
@@ -137,12 +171,12 @@ void input_session::bind(element_handle target, std::shared_ptr<input_handler> h
                   });
     if (!handler || !impl_->tree.contains(target) || impl_->find(target))
     {
-        throw std::invalid_argument("UI input binding needs a live unique target and handler");
+        return {frame_errc::invalid_request};
     }
 
     if (impl_->bindings.size() == impl_->limits.max_bindings)
     {
-        throw std::overflow_error("UI input binding limit exhausted");
+        return {frame_errc::capacity_exceeded};
     }
 
     impl_->bindings.push_back({target, std::move(handler), options});
@@ -152,29 +186,39 @@ void input_session::bind(element_handle target, std::shared_ptr<input_handler> h
                   return std::tie(a.target.index, a.target.generation) <
                          std::tie(b.target.index, b.target.generation);
               });
+    return {};
 }
 
 /// @brief Changes become visible at the following admitted frame boundary.
-void input_session::configure(element_handle target, interaction_options options)
+frame_status input_session::configure(element_handle target, interaction_options options)
 {
-    impl_->idle();
+    if (const auto status = impl_ ? impl_->idle() : initialization_; !status)
+    {
+        return status;
+    }
+
     auto* value = impl_->find(target);
     if (!value || value->retiring || value->ended)
     {
-        throw std::invalid_argument("unknown active UI input registration");
+        return {frame_errc::invalid_request};
     }
 
     value->options = options;
+    return {};
 }
 
 /// @brief Handler ownership survives until the next serial disable/end attempt.
-void input_session::unbind(element_handle target)
+frame_status input_session::unbind(element_handle target)
 {
-    impl_->idle();
+    if (const auto status = impl_ ? impl_->idle() : initialization_; !status)
+    {
+        return status;
+    }
+
     auto* value = impl_->find(target);
     if (!value || value->ended)
     {
-        throw std::invalid_argument("unknown UI input registration");
+        return {frame_errc::invalid_request};
     }
 
     value->retiring = true;
@@ -188,33 +232,75 @@ void input_session::unbind(element_handle target)
                   {
                       return node.target == target;
                   });
+    return {};
 }
 
 /// @brief No observer can bypass the callback reentrancy contract.
+std::optional<element_handle> input_session::try_focused() const
+{
+    if (!impl_ || !impl_->check())
+    {
+        return std::nullopt;
+    }
+
+    return impl_->focus_target;
+}
+
+/// @brief Return no target when access is unavailable.
 element_handle input_session::focused() const
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        return {};
+    }
+
     return impl_->focus_target;
 }
 
 /// @brief Observe primary-pointer capture on its owner.
+std::optional<element_handle> input_session::try_captured() const
+{
+    if (!impl_ || !impl_->check())
+    {
+        return std::nullopt;
+    }
+
+    return impl_->capture_target;
+}
+
+/// @brief A closed or inaccessible capture defaults to no target.
 element_handle input_session::captured() const
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        return {};
+    }
+
     return impl_->capture_target;
 }
 
 /// @brief Observe geometric hover independently of capture.
 element_handle input_session::hovered() const
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        return {};
+    }
+
     return impl_->hover_target;
 }
 
 /// @brief Account callback attempts rather than claiming CPU or memory utilization.
 input_statistics input_session::statistics() const
 {
-    impl_->check();
+    if (const auto status = impl_ ? impl_->check() : initialization_; !status)
+    {
+        input_statistics result;
+        result.failed = true;
+        result.status = status;
+        return result;
+    }
+
     return impl_->stats;
 }
 } // namespace atlas::ui

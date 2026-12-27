@@ -14,14 +14,15 @@ namespace
 using clock_type = std::chrono::steady_clock; ///< Monotonic owner wall time.
 
 /// @brief Reject count, heterogeneous geometry or painter differences after every update.
-void check(const workload& generated, const workload& reference)
+bool check(const workload& generated, const workload& reference)
 {
     const auto actual = generated.cells();
     const auto expected = reference.cells();
     if (actual.size() != expected.size() || generated.tree.size() != reference.tree.size() ||
         generated.packet.quads().size() != reference.packet.quads().size())
     {
-        throw std::runtime_error("generation count/paint mismatch");
+        std::cerr << "generation count/paint mismatch" << "\n";
+        return false;
     }
 
     for (std::size_t i = 0; i < actual.size(); ++i)
@@ -30,12 +31,14 @@ void check(const workload& generated, const workload& reference)
         const auto b = reference.geometry.find(expected[i]);
         if (!a || !b)
         {
-            throw std::runtime_error("generation geometry target missing");
+            std::cerr << "generation geometry target missing" << "\n";
+            return false;
         }
 
         if (a->bounds != b->bounds)
         {
-            throw std::runtime_error("generation geometry mismatch");
+            std::cerr << "generation geometry mismatch" << "\n";
+            return false;
         }
     }
 
@@ -46,9 +49,12 @@ void check(const workload& generated, const workload& reference)
         if (a[i].bounds != b[i].bounds || a[i].vertices != b[i].vertices ||
             a[i].clip != b[i].clip || a[i].material != b[i].material)
         {
-            throw std::runtime_error("generation painter mismatch");
+            std::cerr << "generation painter mismatch" << "\n";
+            return false;
         }
     }
+
+    return true;
 }
 
 /// @brief Report nearest-rank latency without a timing-based pass threshold.
@@ -61,7 +67,7 @@ double percentile(std::vector<double> values, double fraction)
 }
 
 /// @brief Compare independent policies and require complete PMR release after teardown.
-void run(const jobs::job_dispatcher& workers, std::size_t count, change kind, std::size_t samples)
+bool run(const jobs::job_dispatcher& workers, std::size_t count, change kind, std::size_t samples)
 {
     std::array<std::shared_ptr<ui::benchmarks::probe_resource>, 2> resources;
     {
@@ -71,7 +77,11 @@ void run(const jobs::job_dispatcher& workers, std::size_t count, change kind, st
         workload authored{workers, count, false};
         const auto setup_end = clock_type::now();
         resources = {generated.memory, authored.memory};
-        check(generated, authored);
+        if (!generated.ready || !authored.ready || !check(generated, authored))
+        {
+            return false;
+        }
+
         std::array<std::vector<double>, 2> times;
         std::array<jobs::workloads::allocation_counts, 2> allocations{};
         std::array<workload*, 2> cases{&generated, &authored};
@@ -87,10 +97,14 @@ void run(const jobs::job_dispatcher& workers, std::size_t count, change kind, st
                 auto& value = *cases[mode];
                 jobs::workloads::begin_allocation_counting();
                 const auto begin = clock_type::now();
-                value.update_source(i + 2, kind);
-                value.prepare(i + 2);
+                const bool prepared = value.update_source(i + 2, kind) && value.prepare(i + 2);
                 const auto end = clock_type::now();
                 const auto census = jobs::workloads::end_allocation_counting();
+                if (!prepared)
+                {
+                    return false;
+                }
+
                 if (i >= 5)
                 {
                     times[mode].push_back(
@@ -100,7 +114,10 @@ void run(const jobs::job_dispatcher& workers, std::size_t count, change kind, st
                 }
             }
 
-            check(generated, authored);
+            if (!generated.ready || !authored.ready || !check(generated, authored))
+            {
+                return false;
+            }
         }
 
         for (std::size_t mode = 0; mode < cases.size(); ++mode)
@@ -131,9 +148,12 @@ void run(const jobs::job_dispatcher& workers, std::size_t count, change kind, st
     {
         if (resource->live.load() != 0)
         {
-            throw std::runtime_error("generation benchmark retained PMR bytes after teardown");
+            std::cerr << "generation benchmark retained PMR bytes after teardown" << "\n";
+            return false;
         }
     }
+
+    return true;
 }
 } // namespace
 } // namespace atlas::ui_content::benchmarks
@@ -141,37 +161,36 @@ void run(const jobs::job_dispatcher& workers, std::size_t count, change kind, st
 /// @brief Run deterministic workload sizes and mutations; smoke retains all parity checks.
 int main(int argc, char** argv)
 {
-    try
+    const bool smoke = argc == 2 && std::string_view{argv[1]} == "--smoke";
+    if (argc > 1 && !smoke)
     {
-        const bool smoke = argc == 2 && std::string_view{argv[1]} == "--smoke";
-        if (argc > 1 && !smoke)
-        {
-            throw std::invalid_argument("usage: atlas_ui_generation_benchmark [--smoke]");
-        }
+        std::cerr << "usage: atlas_ui_generation_benchmark [--smoke]" << "\n";
+        return 1;
+    }
 
-        atlas::jobs::workloads::verify_allocation_counter();
-        atlas::jobs::job_system jobs{4};
-        using namespace atlas::ui_content::benchmarks;
-        run_virtual_generation(jobs.dispatcher(), smoke);
-        for (const auto count :
-             {std::size_t{0}, std::size_t{5}, std::size_t{10}, std::size_t{128}, admitted_maximum})
+    if (!atlas::jobs::workloads::verify_allocation_counter())
+    {
+        return 1;
+    }
+
+    atlas::jobs::job_system jobs{4};
+    using namespace atlas::ui_content::benchmarks;
+    if (!run_virtual_generation(jobs.dispatcher(), smoke))
+    {
+        return 1;
+    }
+
+    for (const auto count :
+         {std::size_t{0}, std::size_t{5}, std::size_t{10}, std::size_t{128}, admitted_maximum})
+    {
+        for (const auto kind : {change::fields, change::reorder, change::replacement})
         {
-            for (const auto kind : {change::fields, change::reorder, change::replacement})
+            if (!run(jobs.dispatcher(), count, kind, smoke ? 2 : 100))
             {
-                run(jobs.dispatcher(), count, kind, smoke ? 2 : 100);
+                return 1;
             }
         }
+    }
 
-        return 0;
-    }
-    catch (const std::exception& error)
-    {
-        std::fprintf(stderr, "%s\n", error.what());
-        return 1;
-    }
-    catch (...)
-    {
-        std::fputs("Unknown generation benchmark failure\n", stderr);
-        return 1;
-    }
+    return 0;
 }

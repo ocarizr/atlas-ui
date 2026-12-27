@@ -1,4 +1,5 @@
 /** @file @brief Inspector input and staged material property commands. */
+#include "editor_text_field.hpp"
 #include "material_inspector.hpp"
 #include <algorithm>
 #include <charconv>
@@ -9,13 +10,13 @@ namespace atlas::editor
 namespace
 {
 /// @brief Parse a committed scalar with no trailing text.
-float scalar_value(std::string_view text)
+std::optional<float> scalar_value(std::string_view text)
 {
     float result = 0;
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
     if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
     {
-        throw std::invalid_argument("Enter a valid number");
+        return {};
     }
 
     return result;
@@ -28,41 +29,40 @@ material_inspector::execute(std::string_view command, jobs::job_system& jobs,
                             const diagnostics::services& sinks,
                             const asset_repository::authored_publication& publish)
 {
-    try
+    if (command == "back")
     {
-        if (command == "back")
+        close();
+    }
+    else if (command == "more")
+    {
+        ++page_;
+    }
+    else if (creation_)
+    {
+        if (command == "create")
         {
-            close();
+            return create(jobs, sinks);
         }
-        else if (command == "more")
+
+        if (command.starts_with("pick/"))
         {
-            ++page_;
-        }
-        else if (creation_)
-        {
-            if (command == "create")
+            const auto parsed = assets::try_parse_id(command.substr(5));
+            if (!parsed.has_value())
             {
-                return create(jobs, sinks);
+                status_ = "Invalid shader";
+                return {};
             }
 
-            if (command.starts_with("pick/"))
-            {
-                creation_->shader = assets::asset_ref{assets::parse_id(command.substr(5)),
-                                                      assets::asset_type::shader};
-            }
-        }
-        else if (command == "save")
-        {
-            return save(publish);
-        }
-        else
-        {
-            edit(command, jobs, sinks);
+            creation_->shader = assets::asset_ref{*parsed.value_if(), assets::asset_type::shader};
         }
     }
-    catch (const std::exception& error)
+    else if (command == "save")
     {
-        status_ = error.what();
+        return save(publish);
+    }
+    else
+    {
+        edit(command, jobs, sinks);
     }
 
     return {};
@@ -72,7 +72,13 @@ material_inspector::execute(std::string_view command, jobs::job_system& jobs,
 void material_inspector::edit(std::string_view command, jobs::job_system& jobs,
                               const diagnostics::services& sinks)
 {
-    auto& state = writable();
+    auto* selected = writable();
+    if (!selected)
+    {
+        return;
+    }
+
+    auto& state = *selected;
     if (command == "undo" && !state.undo.empty())
     {
         state.current = std::move(state.undo.back());
@@ -84,7 +90,7 @@ void material_inspector::edit(std::string_view command, jobs::job_system& jobs,
         picker_ = command == "shader"    ? picker::shader
                   : command == "texture" ? picker::texture
                                          : picker::none;
-        query_.begin({});
+        query_.clear();
         replacement_.reset();
         field_.reset();
         page_ = 0;
@@ -97,7 +103,14 @@ void material_inspector::edit(std::string_view command, jobs::job_system& jobs,
     }
     else if (command.starts_with("pick/"))
     {
-        const auto id = assets::parse_id(command.substr(5));
+        const auto parsed = assets::try_parse_id(command.substr(5));
+        if (!parsed.has_value())
+        {
+            status_ = "Invalid asset";
+            return;
+        }
+
+        const auto id = *parsed.value_if();
         if (picker_ == picker::shader)
         {
             stage_shader({id, assets::asset_type::shader}, jobs, sinks);
@@ -106,7 +119,12 @@ void material_inspector::edit(std::string_view command, jobs::job_system& jobs,
         {
             auto next = state.current;
             next.value.texture = assets::asset_ref{id, assets::asset_type::texture};
-            (void)record(*next.value.texture);
+            if (!record(*next.value.texture))
+            {
+                status_ = "Texture unavailable";
+                return;
+            }
+
             apply(std::move(next));
             picker_ = picker::none;
         }
@@ -122,12 +140,13 @@ void material_inspector::edit(std::string_view command, jobs::job_system& jobs,
         if (command == "apply-value")
         {
             const auto value = scalar_value(scalar_.value());
-            if (!ui::valid_material_slot(next.value.kind, *field_, value))
+            if (!value || !ui::valid_material_slot(next.value.kind, *field_, *value))
             {
-                throw std::invalid_argument("Value is outside the material input range");
+                status_ = "Value is outside the material input range";
+                return;
             }
 
-            next.value.parameters.push_back({*field_, value});
+            next.value.parameters.push_back({*field_, *value});
         }
 
         apply(std::move(next));
@@ -137,7 +156,8 @@ void material_inspector::edit(std::string_view command, jobs::job_system& jobs,
     {
         if (selected_ && !state.current.parent && !repository_.dependents(*selected_).empty())
         {
-            throw std::invalid_argument("A referenced sampled material must retain its texture");
+            status_ = "A referenced sampled material must retain its texture";
+            return;
         }
 
         auto next = state.current;
@@ -146,25 +166,7 @@ void material_inspector::edit(std::string_view command, jobs::job_system& jobs,
     }
     else if (command.starts_with("field/"))
     {
-        unsigned value = 0;
-        const auto text = command.substr(6);
-        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-        if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
-            value > static_cast<unsigned>(ui::property::material_union))
-        {
-            throw std::invalid_argument("Unknown material input");
-        }
-
-        const auto field = static_cast<ui::property>(value);
-        if (!ui::valid_material_slot(state.current.value.kind, field, 0.F))
-        {
-            throw std::invalid_argument("Input is outside the material ABI");
-        }
-
-        auto values = state.current.resolved();
-        scalar_.begin(std::to_string(ui::material_value(values, field)));
-        scalar_.select_all();
-        field_ = field;
+        open_scalar(command, state);
     }
 }
 
@@ -202,5 +204,42 @@ bool material_inspector::input(std::span<const input::event> events, std::string
     }
 
     return changed;
+}
+
+/// @brief Resolve a material input and verify its current scalar before editing.
+void material_inspector::open_scalar(std::string_view command, const asset_state& state)
+{
+    unsigned value = 0;
+    const auto text = command.substr(6);
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
+        value > static_cast<unsigned>(ui::property::material_union))
+    {
+        status_ = "Unknown material input";
+        return;
+    }
+
+    const auto field = static_cast<ui::property>(value);
+    if (!ui::valid_material_slot(state.current.value.kind, field, 0.F))
+    {
+        status_ = "Input is outside the material ABI";
+        return;
+    }
+
+    auto values = state.current.resolved();
+    const auto* slot = values ? ui::try_material_value(*values, field) : nullptr;
+    if (!slot)
+    {
+        status_ = "Unknown material input";
+        return;
+    }
+
+    if (!admit_field(scalar_.begin(std::to_string(*slot)), status_))
+    {
+        return;
+    }
+
+    scalar_.select_all();
+    field_ = field;
 }
 } // namespace atlas::editor

@@ -1,29 +1,116 @@
 /** @file @brief Decode ready streamer buffers on its existing jobs and publish owned results. */
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/renderer_content/loader.hpp>
 
 namespace atlas::renderer_content
 {
 namespace
 {
-/// @brief Acquisition failures and cancellation remain original request failures.
-std::shared_ptr<const streaming::asset_bytes>
-acquired(streaming::read_result result, const std::stop_token& stop,
-         std::optional<streaming::read_failure>& failure)
+/// @brief Keep refusals immediately consumable without waiting on a nonexistent callback.
+template <class T>
+content_request<T> rejected(std::shared_ptr<content_result<T>> state, content_error failure,
+                            diagnostics::operation_measurement& scope)
 {
-    if (stop.stop_requested())
+    scope.fail();
+    state->failure = failure;
+    return {std::move(state), {}};
+}
+
+/// @brief Never access worker state after successful publication until the ticket signals.
+template <class T, class Prepare>
+content_request<T> submit(streaming::asset_streamer& streamer, streaming::read_request request,
+                          jobs::job_priority priority, std::shared_ptr<content_result<T>> state,
+                          diagnostics::operation_measurement& scope,
+                          diagnostics::services destinations, diagnostics::operation_label label,
+                          Prepare prepare)
+{
+    const auto stop = state->cancellation.get_token();
+    auto admitted = streamer.try_read(
+        std::move(request),
+        [state, stop, destinations = std::move(destinations), label,
+         prepare = std::move(prepare)](streaming::read_result result)
+        {
+            diagnostics::operation_measurement work{destinations, label};
+            if (const auto* error = std::get_if<streaming::read_failure>(&result))
+            {
+                state->failure =
+                    content_error{.code = error->code == streaming::read_errc::cancelled
+                                              ? content_errc::cancelled
+                                              : content_errc::acquisition,
+                                  .acquisition = error->code};
+            }
+            else if (!stop.stop_requested())
+            {
+                prepare(*state,
+                        **std::get_if<std::shared_ptr<const streaming::asset_bytes>>(&result),
+                        stop);
+            }
+
+            if (stop.stop_requested() || state->failure)
+            {
+                work.fail();
+            }
+        },
+        {priority, stop});
+    if (const auto* error = admitted.error_if())
     {
-        throw jobs::job_cancelled{};
+        return rejected(std::move(state),
+                        content_error{.code = content_errc::admission, .admission = *error}, scope);
     }
 
-    if (const auto* error = std::get_if<streaming::read_failure>(&result))
+    return {std::move(state), std::move(*admitted.value_if())};
+}
+
+using image_state = content_result<std::shared_ptr<const image_data>>; ///< Worker-owned image slot.
+
+/// @brief Check the codec contract before publishing any returned pixels.
+void decode_image(image_state& state, const streaming::asset_bytes& bytes,
+                  const std::stop_token& stop, const image_decoder& decoder,
+                  const image_limits& limits,
+                  const std::shared_ptr<std::pmr::memory_resource>& memory)
+{
+    auto decoded = decoder.decode(bytes, limits, memory, stop);
+    if (const auto* error = decoded.error_if())
     {
-        failure.emplace(*error);
-        return {};
+        state.failure =
+            content_error{.code = *error == decode_errc::cancelled ? content_errc::cancelled
+                                                                   : content_errc::decode,
+                          .decode = *error};
+        return;
     }
 
-    return std::get<std::shared_ptr<const streaming::asset_bytes>>(std::move(result));
+    auto& image = *decoded.value_if();
+    if (!image || !image->try_validate(limits).has_value())
+    {
+        state.failure =
+            content_error{.code = content_errc::decode, .decode = decode_errc::invalid_output};
+        return;
+    }
+
+    state.value = std::move(image);
+}
+
+/// @brief Strip a leading UTF-8 BOM and reject empty or embedded-NUL source.
+void prepare_shader(content_result<std::string>& state, const streaming::asset_bytes& bytes,
+                    const std::stop_token&)
+{
+    if (std::find(bytes.begin(), bytes.end(), 0) != bytes.end())
+    {
+        state.failure = content_error{content_errc::embedded_nul};
+        return;
+    }
+
+    state.value.assign(bytes.begin(), bytes.end());
+    if (state.value.starts_with("\xEF\xBB\xBF"))
+    {
+        state.value.erase(0, 3);
+    }
+
+    if (state.value.empty())
+    {
+        state.failure = content_error{content_errc::empty_shader};
+    }
 }
 } // namespace
 
@@ -35,107 +122,55 @@ content_loader::content_loader(streaming::asset_streamer& streamer,
     : streamer_(streamer), decoder_(std::move(decoder)), memory_(std::move(memory)),
       destinations_(std::move(destinations))
 {
-    if (!decoder_)
-    {
-        throw std::invalid_argument("content loader needs an image decoder");
-    }
-
     diagnostics::write(destinations_, diagnostics::log_level::info, "renderer.content",
                        "Content loader initialized");
 }
 
 /// @brief Streamer ready delivery is already CPU work; never schedule a worker that waits for I/O.
-image_request content_loader::read_image(streaming::read_request request, image_limits limits,
-                                         jobs::job_priority priority)
+image_request content_loader::read_image(streaming::read_request request,
+                                         const image_limits& limits, jobs::job_priority priority)
 {
-    const diagnostics::operation_scope scope{destinations_,
+    diagnostics::operation_measurement scope{destinations_,
                                              {"content.image.request", "content.cpu"}};
-    limits.validate();
-    auto state = std::make_shared<content_result<std::shared_ptr<const image_data>>>();
-    const auto stop = state->cancellation.get_token();
-    auto completion =
-        streamer_.read(std::move(request),
-                       [state, decoder = decoder_, memory = memory_, destinations = destinations_,
-                        limits, stop](streaming::read_result result)
-                       {
-                           const diagnostics::operation_scope decode{
-                               destinations, {"content.image.decode", "content.cpu"}};
-                           const auto bytes = acquired(std::move(result), stop, state->failure);
-                           if (!bytes)
-                           {
-                               return;
-                           }
+    auto state = std::make_shared<image_state>();
+    if (!decoder_)
+    {
+        return rejected(std::move(state), {content_errc::unavailable}, scope);
+    }
 
-                           auto image = decoder->decode(*bytes, limits, memory, stop);
-                           if (!image)
-                           {
-                               throw std::runtime_error("decoder returned no image");
-                           }
+    if (!limits.try_validate().has_value())
+    {
+        return rejected(std::move(state),
+                        {.code = content_errc::decode, .decode = decode_errc::invalid_limits},
+                        scope);
+    }
 
-                           image->validate(limits);
-                           if (stop.stop_requested())
-                           {
-                               throw jobs::job_cancelled{};
-                           }
-
-                           state->value = std::move(image);
-                       },
-                       {priority, stop});
-    return {std::move(state), std::move(completion)};
+    return submit(streamer_, std::move(request), priority, std::move(state), scope, destinations_,
+                  {"content.image.decode", "content.cpu"},
+                  [decoder = decoder_, memory = memory_,
+                   limits](image_state& target, const streaming::asset_bytes& bytes,
+                           const std::stop_token& stop)
+                  {
+                      decode_image(target, bytes, stop, *decoder, limits, memory);
+                  });
 }
 
 /// @brief Bounded source preparation runs in ready delivery; compilation belongs to the GPU owner.
 shader_request content_loader::read_shader(streaming::read_request request,
                                            jobs::job_priority priority)
 {
-    const diagnostics::operation_scope scope{destinations_,
+    diagnostics::operation_measurement scope{destinations_,
                                              {"content.shader.request", "content.cpu"}};
-    if (request.size == 0)
-    {
-        throw std::invalid_argument("shader source cannot be empty");
-    }
-
-    if (request.size > std::size_t{1024} * 1024)
-    {
-        throw std::length_error("shader source exceeds 1 MiB");
-    }
-
     auto state = std::make_shared<content_result<std::string>>();
-    const auto stop = state->cancellation.get_token();
-    auto completion =
-        streamer_.read(std::move(request),
-                       [state, destinations = destinations_, stop](streaming::read_result result)
-                       {
-                           const diagnostics::operation_scope prepare{
-                               destinations, {"content.shader.prepare", "content.cpu"}};
-                           const auto bytes = acquired(std::move(result), stop, state->failure);
-                           if (!bytes)
-                           {
-                               return;
-                           }
+    if (request.size == 0 || request.size > std::size_t{1024} * 1024)
+    {
+        return rejected(
+            std::move(state),
+            {request.size == 0 ? content_errc::empty_shader : content_errc::oversized_shader},
+            scope);
+    }
 
-                           if (std::find(bytes->begin(), bytes->end(), 0) != bytes->end())
-                           {
-                               throw std::invalid_argument("shader source contains embedded NUL");
-                           }
-
-                           state->value.assign(bytes->begin(), bytes->end());
-                           if (state->value.starts_with("\xEF\xBB\xBF"))
-                           {
-                               state->value.erase(0, 3);
-                           }
-
-                           if (state->value.empty())
-                           {
-                               throw std::invalid_argument("shader source cannot be empty");
-                           }
-
-                           if (stop.stop_requested())
-                           {
-                               throw jobs::job_cancelled{};
-                           }
-                       },
-                       {priority, stop});
-    return {std::move(state), std::move(completion)};
+    return submit(streamer_, std::move(request), priority, std::move(state), scope, destinations_,
+                  {"content.shader.prepare", "content.cpu"}, prepare_shader);
 }
 } // namespace atlas::renderer_content

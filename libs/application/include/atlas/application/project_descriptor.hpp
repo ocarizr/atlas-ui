@@ -5,6 +5,7 @@
 #pragma once
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -31,7 +32,7 @@ class project_descriptor
     }
 
     /// @brief Resolve the project-owned catalog path.
-    [[nodiscard]] std::filesystem::path catalog() const;
+    [[nodiscard]] std::optional<std::filesystem::path> catalog() const;
 
     /// @brief Return the complete typed source map used to bind a catalog.
     [[nodiscard]] const directories& source_roots() const noexcept
@@ -40,14 +41,14 @@ class project_descriptor
     }
 
     /// @brief Find the directory for a stable catalog root key.
-    [[nodiscard]] const std::filesystem::path& source_root(std::string_view key) const;
+    [[nodiscard]] const std::filesystem::path* source_root(std::string_view key) const noexcept;
     /// @brief Find a project-owned directory by its schema key.
-    [[nodiscard]] const std::filesystem::path& area(std::string_view key) const;
+    [[nodiscard]] const std::filesystem::path* area(std::string_view key) const noexcept;
 
   private:
     friend
         /// @brief Allow the parser to populate the layout only after validating its fields.
-        project_descriptor
+        std::optional<project_descriptor>
         parse_project_descriptor(std::string_view source, const std::filesystem::path& descriptor);
     std::filesystem::path root_; ///< Canonical descriptor directory.
     directories sources_;        ///< Catalog keys mapped to authorized source paths.
@@ -55,16 +56,17 @@ class project_descriptor
 };
 
 /// @brief Require a descendant and reject traversal, symlinks, and reparse aliases.
-[[nodiscard]] std::filesystem::path authorize_project_path(const std::filesystem::path& root,
-                                                           const std::filesystem::path& path);
+[[nodiscard]] std::optional<std::filesystem::path>
+authorize_project_path(const std::filesystem::path& root, const std::filesystem::path& path);
 /// @brief Authorize an asset path by its resolved type root, including the path from project root.
-[[nodiscard]] std::filesystem::path authorize_project_source(const project_descriptor& project,
-                                                             std::string_view key,
-                                                             const std::filesystem::path& path);
+[[nodiscard]] std::optional<std::filesystem::path>
+authorize_project_source(const project_descriptor& project, std::string_view key,
+                         const std::filesystem::path& path);
 
 /// @brief Validate schema, ownership, and the available filesystem metadata without writes.
-[[nodiscard]] project_descriptor parse_project_descriptor(std::string_view source,
-                                                          const std::filesystem::path& descriptor);
+[[nodiscard]] std::optional<project_descriptor>
+parse_project_descriptor(std::string_view source, const std::filesystem::path& descriptor);
 /// @brief Read bounded bootstrap metadata from the explicitly selected descriptor.
-[[nodiscard]] project_descriptor load_project_descriptor(const std::filesystem::path& descriptor);
+[[nodiscard]] std::optional<project_descriptor>
+load_project_descriptor(const std::filesystem::path& descriptor);
 } // namespace atlas::application

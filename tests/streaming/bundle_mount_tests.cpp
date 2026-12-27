@@ -81,16 +81,11 @@ TEST_P(invalid_manifest, rejects_damaged_metadata)
 
     ASSERT_NO_FATAL_FAILURE(write_package(root, package));
     jobs::job_system pool{1};
-    try
-    {
-        catalog_streamer mount{pool, bundle_mount{root, "manifest.bin"}};
-        ADD_FAILURE() << "Damaged manifest mounted";
-    }
-    catch (const std::invalid_argument& error)
-    {
-        EXPECT_NE(std::string_view{error.what()}.find(change.diagnostic), std::string_view::npos)
-            << error.what();
-    }
+    catalog_streamer mount{pool, bundle_mount{root, "manifest.bin"}};
+    EXPECT_FALSE(mount.valid());
+    EXPECT_NE(mount.mount_error().find(change.diagnostic), std::string_view::npos)
+        << mount.mount_error();
+    EXPECT_EQ(mount.statistics().pending, 0U);
 }
 
 INSTANTIATE_TEST_SUITE_P(plain_bundle, invalid_manifest, testing::ValuesIn(invalid_fields),
@@ -110,14 +105,12 @@ TEST(bundle_mounting, refuses_oversized_and_incomplete_candidates)
     catalog_streamer current{pool, config};
     const auto stamp = current.stamp(fixture_reference());
     const auto manifest_size = fixture_bytes().front().size();
-    EXPECT_THROW((catalog_streamer{pool, bundle_mount{root, "manifest.bin", manifest_size - 1}}),
-                 std::invalid_argument);
-    EXPECT_THROW((catalog_streamer{pool, config, {.max_bundle_temporary_bytes = 15}}),
-                 std::invalid_argument);
-    EXPECT_THROW((catalog_streamer{pool, bundle_mount{root, "../manifest.bin"}}),
-                 std::invalid_argument);
+    EXPECT_FALSE(
+        (catalog_streamer{pool, bundle_mount{root, "manifest.bin", manifest_size - 1}}).valid());
+    EXPECT_FALSE((catalog_streamer{pool, config, {.max_bundle_temporary_bytes = 15}}).valid());
+    EXPECT_FALSE((catalog_streamer{pool, bundle_mount{root, "../manifest.bin"}}).valid());
     std::filesystem::remove(root / "bundle_3.bin");
-    EXPECT_THROW((catalog_streamer{pool, config}), std::invalid_argument);
+    EXPECT_FALSE((catalog_streamer{pool, config}).valid());
     EXPECT_TRUE(current.accepts(stamp));
     current
         .read({fixture_reference(), 18, 1},
@@ -138,7 +131,6 @@ TEST(bundle_mounting, rejects_invalid_member_header)
     package[2][48] ^= 1;
     ASSERT_NO_FATAL_FAILURE(write_package(root, package));
     jobs::job_system pool{1};
-    EXPECT_THROW((catalog_streamer{pool, bundle_mount{root, "manifest.bin"}}),
-                 std::invalid_argument);
+    EXPECT_FALSE((catalog_streamer{pool, bundle_mount{root, "manifest.bin"}}).valid());
 }
 } // namespace atlas::streaming::tests

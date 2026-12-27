@@ -6,8 +6,6 @@
 #include <atlas/diagnostics/metrics.hpp>
 #include <gtest/gtest.h>
 
-#include <stdexcept>
-
 namespace atlas::diagnostics::tests
 {
 namespace
@@ -17,7 +15,7 @@ class recording_output final : public metrics_output
 {
   public:
     /// @brief Copy the owning metric snapshot and apply the controlled reporting scenario.
-    void publish(const metric_snapshot& snapshot) override
+    bool publish(const metric_snapshot& snapshot) noexcept override
     {
         // Exporters run outside the registry lock and may retain an owning copy.
         saved = snapshot;
@@ -27,15 +25,7 @@ class recording_output final : public metrics_output
             (void)source->increment("during.export");
         }
 
-        if (fail)
-        {
-            if (standard_failure)
-            {
-                throw std::runtime_error{"transport unavailable"};
-            }
-
-            throw 42;
-        }
+        return !fail;
     }
 
     /// @brief Scenario-owned saved used to observe behavior and cleanup without sharing mutable
@@ -50,9 +40,6 @@ class recording_output final : public metrics_output
     /// @brief Scenario-owned fail used to observe behavior and cleanup without sharing mutable
     /// state between tests.
     bool fail{false};
-    /// @brief Scenario-owned standard failure used to observe behavior and cleanup without sharing
-    /// mutable state between tests.
-    bool standard_failure{false};
 };
 } // namespace
 
@@ -87,7 +74,6 @@ TEST(metrics_reporting_tests, failed_export_is_observable_and_does_not_consume_m
     EXPECT_EQ(collection.statistics().export_errors, 1U);
     EXPECT_EQ(collection.statistics().exported, 0U);
     EXPECT_DOUBLE_EQ(collection.snapshot().points.front().value, 3);
-    output.standard_failure = true;
     EXPECT_FALSE(collection.report(output));
     EXPECT_EQ(collection.statistics().export_errors, 2U);
     output.fail = false;

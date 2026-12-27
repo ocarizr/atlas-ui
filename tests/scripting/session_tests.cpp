@@ -16,7 +16,7 @@ TEST(scripting_session, SupportsScalarsActionsAndEventsWithoutNativeSubclasses)
                             {{"toggled", {{"value", mvvm::value_type::boolean}}}}};
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile(source));
     session script{model};
-    script.load(R"(
+    ASSERT_TRUE(script.load(R"(
         local count=model.field('count')
         local ratio=model.field('ratio')
         local flag=model.field('flag')
@@ -35,16 +35,22 @@ TEST(scripting_session, SupportsScalarsActionsAndEventsWithoutNativeSubclasses)
             gain=function(amount) model.add_integer(count,amount) end,
             toggled=function(value) model.set(flag,value) end
         }
-    )");
-    script.watch(model->description().action("gain"), "gain");
-    script.watch(model->description().event("toggled"), "toggled");
+    )"));
+    ASSERT_TRUE(script.watch(model->description().action("gain"), "gain") != 0);
+    ASSERT_TRUE(script.watch(model->description().event("toggled"), "toggled") != 0);
     model->begin_frame(1);
-    script.begin_frame(1);
-    script.call("tick");
+    ASSERT_TRUE(script.begin_frame(1));
+    ASSERT_TRUE(script.try_call("tick").has_value());
     model->flush();
     EXPECT_EQ(model->integer(model->description().field("count")), 5);
-    EXPECT_DOUBLE_EQ(model->number(model->description().field("ratio")), 0.75);
-    EXPECT_TRUE(model->boolean(model->description().field("flag")));
+    const auto ratio = model->number(model->description().field("ratio"));
+    if (!ratio)
+    {
+        FAIL() << "Expected ratio";
+    }
+
+    EXPECT_DOUBLE_EQ(*ratio, 0.75);
+    EXPECT_EQ(model->boolean(model->description().field("flag")), true);
     EXPECT_EQ(model->text(model->description().field("title")), "ready");
 }
 
@@ -54,10 +60,11 @@ TEST(scripting_session, ProducesTypedDeferredCommands)
     auto model =
         std::make_shared<mvvm::view_model>(mvvm::compile({"state", {{"xp", std::int64_t{2}}}}));
     session script{model};
-    script.load("local xp=model.field('xp'); return {tick=function() model.add_integer(xp,3) end}");
+    ASSERT_TRUE(script.load(
+        "local xp=model.field('xp'); return {tick=function() model.add_integer(xp,3) end}"));
     model->begin_frame(1);
-    script.begin_frame(1);
-    script.call("tick");
+    ASSERT_TRUE(script.begin_frame(1));
+    ASSERT_TRUE(script.try_call("tick").has_value());
     EXPECT_EQ(model->integer(model->description().field("xp")), 2);
     model->flush();
     EXPECT_EQ(model->integer(model->description().field("xp")), 5);

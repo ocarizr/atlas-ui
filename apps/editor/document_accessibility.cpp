@@ -10,7 +10,7 @@ bool document_session::set_accessibility(std::optional<ui::accessible_element> d
 {
     if (decorative && descriptor)
     {
-        throw std::invalid_argument("decorative elements cannot declare accessibility overrides");
+        return false;
     }
 
     auto source = document();
@@ -23,8 +23,6 @@ bool document_session::set_accessibility(std::optional<ui::accessible_element> d
     const auto selection = std::string{selected()};
     target->accessible = std::move(descriptor);
     target->decorative = decorative;
-    restore(std::move(source));
-    select(selection);
-    return true;
+    return publish_edit(std::move(source), selection);
 }
 } // namespace atlas::editor

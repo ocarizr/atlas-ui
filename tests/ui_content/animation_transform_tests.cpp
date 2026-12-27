@@ -1,6 +1,7 @@
 /** @file @brief Verify that animated presentation and deliberate reflow share the owner pipeline.
  */
 #include "composition_fixture.hpp"
+#include "xml_support.hpp"
 #include <atlas/ui/paint_engine.hpp>
 
 namespace atlas::ui_content::tests
@@ -12,7 +13,7 @@ using namespace std::chrono_literals;
 /// @brief A fixed mask around a nested moving drawer with an interactive painted leaf.
 document drawer()
 {
-    return parse_xml({R"xml(<ui version="1">
+    return parsed_document({R"xml(<ui version="1">
       <element id="mask" panel="canvas"><paint clip="true"/></element>
       <element id="drawer" parent="mask" panel="canvas" width="80" height="40"/>
       <element id="item" parent="drawer" panel="leaf" width="40" height="20">
@@ -117,7 +118,7 @@ TEST_F(composition_fixture, VisualScaleAndRotationPreserveLayoutAndUseAccurateHi
 /// @brief Explicit spacing and insets reflow following children even during playback.
 TEST_F(composition_fixture, LayoutTracksReflowDependentSiblings)
 {
-    const auto document = parse_xml({R"xml(<ui version="1">
+    const auto document = parsed_document({R"xml(<ui version="1">
       <element id="stack" panel="horizontal"/>
       <element id="first" parent="stack" panel="leaf" width="20"/>
       <element id="next" parent="stack" panel="leaf" width="20"/>
@@ -198,7 +199,7 @@ TEST_F(composition_fixture, CanvasAnimationValidatesTheFinalAnchorPairAtomically
     commands.begin_frame(3);
     commands.set(target, ui::property::translate_x, 15.f, 1);
     commands.set(target, ui::property::canvas_x_anchor_min, 0.75f, 1);
-    EXPECT_THROW(view->tree().apply(commands.seal()), std::invalid_argument);
+    EXPECT_FALSE(view->tree().apply(commands.seal()));
     EXPECT_EQ(view->tree().canvas_slot_for(target), original);
     EXPECT_EQ(view->tree().snapshot().revision(), revision);
     EXPECT_FLOAT_EQ(view->tree().paint(target).translation.x, 0.f);
@@ -215,9 +216,8 @@ TEST_F(composition_fixture, NonRectangularMasksFailAndSingularTransformsHaveNoHi
     auto style = view->tree().paint(mask);
     style.rotation = 45;
     view->tree().set_paint(mask, style);
-    EXPECT_THROW((void)paint.calculate(view->tree().snapshot(), geometry), std::invalid_argument);
-    EXPECT_THROW(view->input().begin_frame(2, view->tree().snapshot(), geometry),
-                 std::invalid_argument);
+    EXPECT_FALSE(paint.calculate(view->tree().snapshot(), geometry).status());
+    EXPECT_FALSE(view->input().begin_frame(2, view->tree().snapshot(), geometry));
     style.scale.x = 0;
     view->tree().set_paint(mask, style);
     const auto source = view->tree().snapshot();

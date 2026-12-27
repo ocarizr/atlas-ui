@@ -14,7 +14,7 @@ struct overlap_gate
     std::promise<void> release;       ///< Fulfilled by the second participant.
     std::shared_future<void> ready = release.get_future().share(); ///< Diagnostic bounded wait.
 
-    void enter()
+    bool enter() noexcept
     {
         if (arrived.fetch_add(1) == 1)
         {
@@ -23,8 +23,10 @@ struct overlap_gate
 
         if (ready.wait_for(std::chrono::seconds{5}) != std::future_status::ready)
         {
-            throw std::runtime_error("recording overlap timeout");
+            return false;
         }
+
+        return true;
     } ///< Join both participants.
 };
 
@@ -36,18 +38,10 @@ class test_task final : public renderer::recording_task
     std::thread::id thread;             ///< Written only by the task and read after join.
     std::shared_ptr<overlap_gate> gate; ///< Optional controlled overlap.
   private:
-    void record() override
+    bool record() noexcept override
     {
         thread = std::this_thread::get_id();
-        if (gate)
-        {
-            gate->enter();
-        }
-
-        if (fail)
-        {
-            throw std::runtime_error("recording failed");
-        }
+        return (!gate || gate->enter()) && !fail;
     } ///< Simulate independent recording.
 };
 
@@ -57,9 +51,9 @@ class cancelling_task final : public renderer::recording_task
   public:
     std::stop_source stop; ///< Token shared with the injected dispatcher.
   private:
-    void record() override
+    bool record() noexcept override
     {
-        stop.request_stop();
+        return stop.request_stop();
     } ///< Complete native-style recording, then request cancellation.
 };
 
@@ -92,27 +86,32 @@ TEST(recording_executor, joins_existing_workers_and_enforces_exactly_once)
     first.gate = std::make_shared<overlap_gate>();
     second.gate = first.gate;
     const std::array<renderer::recording_task*, 2> tasks{&first, &second};
-    adapter.execute(tasks);
+    ASSERT_TRUE(adapter.execute(tasks).has_value());
     EXPECT_TRUE(first.outcome().has_value());
-    EXPECT_NO_THROW(first.verify());
-    EXPECT_NO_THROW(second.verify());
+    EXPECT_TRUE(second.outcome().has_value());
     EXPECT_NE(first.thread, std::this_thread::get_id());
     EXPECT_NE(second.thread, std::this_thread::get_id());
     EXPECT_EQ(pool.statistics().workers, 2U);
-    EXPECT_THROW(first.run(), std::logic_error);
+    const auto duplicate = first.try_run();
+    ASSERT_NE(duplicate.error_if(), nullptr);
+    EXPECT_EQ(*duplicate.error_if(), renderer::recording_errc::already_started);
 }
 
 /// @brief Failures do not release borrowed task memory before sibling tasks terminate.
-TEST(recording_executor, joins_siblings_before_rethrowing_failure)
+TEST(recording_executor, joins_siblings_before_returning_failure)
 {
     jobs::job_system pool{2};
     executor adapter{pool.dispatcher()};
     test_task first, second;
     first.fail = true;
     const std::array<renderer::recording_task*, 2> tasks{&first, &second};
-    EXPECT_THROW(adapter.execute(tasks), jobs::job_error);
-    EXPECT_THROW(first.verify(), std::runtime_error);
-    EXPECT_NO_THROW(second.verify());
+    const auto execution = adapter.execute(tasks);
+    ASSERT_NE(execution.error_if(), nullptr);
+    EXPECT_EQ(*execution.error_if(), renderer::recording_errc::failed);
+    const auto result = first.outcome();
+    ASSERT_NE(result.error_if(), nullptr);
+    EXPECT_EQ(*result.error_if(), renderer::recording_errc::failed);
+    EXPECT_TRUE(second.outcome().has_value());
 }
 
 /// @brief A stopped pool accepts no recording work and leaves tasks untouched.
@@ -121,12 +120,18 @@ TEST(recording_executor, rejects_stopped_pool_and_null_tasks)
     jobs::job_system pool{1};
     executor adapter{pool.dispatcher()};
     const std::array<renderer::recording_task*, 1> invalid{nullptr};
-    EXPECT_THROW(adapter.execute(invalid), std::invalid_argument);
+    const auto invalid_task = adapter.execute(invalid);
+    ASSERT_NE(invalid_task.error_if(), nullptr);
+    EXPECT_EQ(*invalid_task.error_if(), renderer::recording_errc::invalid_task);
     test_task task;
-    EXPECT_THROW(task.verify(), std::logic_error);
+    const auto omitted = task.outcome();
+    ASSERT_NE(omitted.error_if(), nullptr);
+    EXPECT_EQ(*omitted.error_if(), renderer::recording_errc::incomplete);
     pool.shutdown();
     const std::array<renderer::recording_task*, 1> tasks{&task};
-    EXPECT_THROW(adapter.execute(tasks), std::logic_error);
+    const auto execution = adapter.execute(tasks);
+    ASSERT_NE(execution.error_if(), nullptr);
+    EXPECT_EQ(*execution.error_if(), renderer::recording_errc::stopped);
     EXPECT_EQ(task.thread, std::thread::id{});
 }
 
@@ -147,16 +152,18 @@ TEST(recording_executor, rejects_worker_before_admitting_recording)
         jobs::job_system* pool;         ///< Observe admission counts without blocking the worker.
     };
 
-    auto outer =
-        pool.dispatcher().run("worker misuse", input{&adapter, &task, &pool},
-                              [](jobs::job_context&, input& data)
-                              {
-                                  const std::array<renderer::recording_task*, 1> tasks{data.task};
-                                  const auto before = data.pool->statistics().submitted;
-                                  EXPECT_THROW(data.adapter->execute(tasks), std::logic_error);
-                                  EXPECT_EQ(data.pool->statistics().submitted, before);
-                              });
-    outer.wait();
+    auto outer = pool.dispatcher().run(
+        "worker misuse", input{&adapter, &task, &pool},
+        [](jobs::job_context&, input& data)
+        {
+            const std::array<renderer::recording_task*, 1> tasks{data.task};
+            const auto before = data.pool->statistics().submitted;
+            const auto execution = data.adapter->execute(tasks);
+            ASSERT_NE(execution.error_if(), nullptr);
+            EXPECT_EQ(*execution.error_if(), renderer::recording_errc::wrong_thread);
+            EXPECT_EQ(data.pool->statistics().submitted, before);
+        });
+    ASSERT_TRUE(outer.wait_result().has_value());
     pool.wait_idle();
     EXPECT_EQ(task.thread, std::thread::id{});
 }
@@ -168,8 +175,10 @@ TEST(recording_executor, observes_cancellation_after_recording_body)
     cancelling_task task;
     executor adapter{pool.dispatcher().with_options({.cancellation = task.stop.get_token()})};
     const std::array<renderer::recording_task*, 1> tasks{&task};
-    EXPECT_THROW(adapter.execute(tasks), jobs::job_error);
-    EXPECT_NO_THROW(task.verify());
+    const auto execution = adapter.execute(tasks);
+    ASSERT_NE(execution.error_if(), nullptr);
+    EXPECT_EQ(*execution.error_if(), renderer::recording_errc::cancelled);
+    EXPECT_TRUE(task.outcome().has_value());
 }
 
 /// @brief Partial capacity failure joins accepted recordings before borrowed inputs return.
@@ -181,15 +190,16 @@ TEST(recording_executor, capacity_failure_joins_recordings_and_allows_recovery)
     executor adapter{pool.dispatcher()};
     test_task first, second, third;
     const std::array<renderer::recording_task*, 3> tasks{&first, &second, &third};
-    EXPECT_THROW(adapter.execute(tasks), jobs::job_error);
+    const auto execution = adapter.execute(tasks);
+    ASSERT_NE(execution.error_if(), nullptr);
+    EXPECT_EQ(*execution.error_if(), renderer::recording_errc::capacity_exceeded);
     EXPECT_TRUE(first.outcome().has_value());
-    EXPECT_NO_THROW(first.verify());
     EXPECT_EQ(second.thread, std::thread::id{});
     EXPECT_EQ(third.thread, std::thread::id{});
     pool.wait_idle();
     EXPECT_EQ(pool.statistics().admission_records, 0U);
     const std::array<renderer::recording_task*, 1> retry{&second};
-    EXPECT_NO_THROW(adapter.execute(retry));
-    EXPECT_NO_THROW(second.verify());
+    ASSERT_TRUE(adapter.execute(retry).has_value());
+    EXPECT_TRUE(second.outcome().has_value());
 }
 } // namespace atlas::renderer_jobs::tests

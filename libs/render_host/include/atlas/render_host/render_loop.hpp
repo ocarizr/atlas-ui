@@ -8,8 +8,9 @@
 #include <atlas/window/window.hpp>
 #include <functional>
 #include <memory>
+#include <new>
+#include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace atlas::render_host
 {
@@ -23,12 +24,29 @@ enum class loop_phase : std::uint8_t
     shutdown ///< Final handler checks and teardown.
 };
 
-/// @brief Bounded render-host cause, independent of any retained legacy exception.
+/// @brief Bounded startup, admission and worker errors.
 enum class loop_errc : std::uint8_t
 {
-    not_ready,       ///< Completion is still pending.
-    missing_handler, ///< The factory returned an empty pointer.
-    legacy_exception ///< A callback unwound at the indicated phase.
+    not_ready,             ///< Completion is still pending.
+    missing_handler,       ///< The factory returned an empty pointer.
+    callback_failed,       ///< An admitted operation reported failure.
+    invalid_configuration, ///< Missing factory or invalid queue or deadline bounds.
+    allocation_failed,     ///< The bounded queue or control storage could not be reserved.
+    thread_failed,         ///< The worker could not be started.
+    wrong_owner,           ///< Lifecycle control is owner-only.
+    missing_pump,          ///< A pumping join requires a callback.
+    deadline_exceeded      ///< A slow drain completed after the diagnostic deadline.
+};
+
+/// @brief A rejected frame never consumes its identity or a queue slot.
+enum class frame_admission : std::uint8_t
+{
+    accepted,    ///< Snapshot committed to the FIFO.
+    unavailable, ///< Startup failed.
+    closed,      ///< Admission ended.
+    wrong_owner, ///< Only the coordinator thread can publish.
+    invalid_id,  ///< IDs must be positive and increasing.
+    full         ///< Retry after the consumer frees a slot.
 };
 
 /// @brief Stable failure identity, copied only after completed cleanup.
@@ -66,6 +84,34 @@ template <class packet> struct frame_channel;
 
 namespace detail
 {
+/// @brief Erase only callbacks with a nonthrowing invocation contract.
+template <class Result> class callback
+{
+  public:
+    callback() = default; ///< Empty callback for validation and release.
+
+    /// @brief Retain the callable through its last worker use.
+    template <class F>
+        requires(!std::is_same_v<std::remove_cvref_t<F>, callback> &&
+                 std::is_nothrow_invocable_r_v<Result, F&>)
+    callback(F&& call) : call_{std::forward<F>(call)}
+    {
+    }
+
+    explicit operator bool() const noexcept
+    {
+        return bool(call_);
+    } ///< Check before use.
+
+    Result operator()() const noexcept
+    {
+        return call_();
+    } ///< Invoke a validated callback.
+
+  private:
+    std::function<Result()> call_; ///< Owned callback with checked signature.
+};
+
 /// @brief Shared thread lifecycle and ring indices. Only a matching channel can start or feed it.
 class coordinator
 {
@@ -74,12 +120,13 @@ class coordinator
     /// @brief Worker operations on typed storage. No packet crosses this interface.
     struct transport
     {
-        virtual bool initialize() = 0; ///< Construct the handler on the worker.
+        virtual bool initialize() noexcept = 0; ///< Construct the handler on the worker.
         virtual std::uint64_t
         take(std::size_t index) noexcept = 0; ///< Take and identify one frame.
-        virtual void render() = 0;   ///< Consume and release the current frame outside the lock.
-        virtual void drain() = 0;    ///< Finish graphics work on the worker.
-        virtual void shutdown() = 0; ///< Final cleanup even after a failed drain.
+        virtual bool
+        render() noexcept = 0; ///< Consume and release the current frame outside the lock.
+        virtual bool drain() noexcept = 0;    ///< Finish graphics work on the worker.
+        virtual bool shutdown() noexcept = 0; ///< Final cleanup even after a failed drain.
         virtual void clear() noexcept = 0; ///< Destroy handler and abandoned packets before done.
       protected:
         ~transport() = default; ///< Owned directly by the typed loop.
@@ -87,17 +134,20 @@ class coordinator
 
     coordinator(bool factory, loop_options options,
                 diagnostics::services destinations); ///< Validate before allocating slots.
-    ~coordinator();                ///< Join before the typed storage can be destroyed.
-    void start(transport& frames); ///< Called after bounded slot allocation.
-    bool try_submit(std::uint64_t id,
-                    const std::function<void(std::size_t)>& store); ///< Commit one slot under lock.
-    void request_stop();                                            ///< Close admission.
-    bool finished() const noexcept;                                 ///< Observe worker cleanup.
+    ~coordinator(); ///< Join before the typed storage can be destroyed.
+    bool start(transport& frames,
+               bool allocated) noexcept; ///< Called after bounded slot allocation.
+    frame_admission try_admit(
+        std::uint64_t id,
+        const std::function<void(std::size_t)>& store) noexcept; ///< Commit one slot under lock.
+    bool request_stop() noexcept;                                ///< Close admission.
+    bool finished() const noexcept;                              ///< Observe worker cleanup.
     loop_result outcome() const noexcept; ///< Acquire a published outcome without blocking.
-    loop_result try_stop_and_join(const std::function<void()>& pump); ///< Drain and report.
-    void stop_and_join(const std::function<void()>& pump);            ///< Drain with native events.
-    loop_statistics statistics() const;                               ///< Snapshot counters.
+    loop_result
+    try_stop_and_join(const detail::callback<void>& pump) noexcept; ///< Drain and report.
+    loop_statistics statistics() const noexcept;                    ///< Snapshot counters.
 
+    loop_errc startup_ = loop_errc::not_ready; ///< Refusal before worker creation.
     class impl;                  ///< Private synchronization, thread and failure state.
     std::unique_ptr<impl> impl_; ///< Stable through joined shutdown.
 };
@@ -119,18 +169,21 @@ template <class packet> struct frame_channel
     {
       public:
         virtual ~handler() = default; ///< Release graphics before the native window owner exits.
-        virtual void render(const snapshot& frame) = 0; ///< Consume one immutable snapshot.
+        virtual bool
+        render(const snapshot& frame) noexcept = 0; ///< Consume one immutable snapshot.
 
-        virtual void drain()
+        virtual bool drain() noexcept
         {
+            return true;
         } ///< Wait for GPU work after the last frame, including after render failure.
 
-        virtual void shutdown()
+        virtual bool shutdown() noexcept
         {
+            return true;
         } ///< Final checks and cleanup even if drain failed. Never assume GPU completion here.
     };
 
-    using factory = std::function<std::unique_ptr<handler>()>; ///< Runs on the render thread.
+    using factory = detail::callback<std::unique_ptr<handler>>; ///< Runs on the render thread.
 
     /// @brief Main-owned bounded FIFO with one persistent render thread.
     class loop
@@ -141,25 +194,40 @@ template <class packet> struct frame_channel
             : frames_(std::move(create)),
               control_(bool(frames_.create), options, std::move(destinations))
         {
-            frames_.queue.resize(options.capacity);
-            control_.start(frames_);
+            if (!control_.finished())
+            {
+                frames_.queue.reset(new (std::nothrow) snapshot[options.capacity]);
+                if (!control_.start(frames_, bool(frames_.queue)))
+                {
+                    frames_.clear();
+                }
+            }
+            else
+            {
+                frames_.clear();
+            }
         } ///< Validate limits and allocate all slots before starting the worker.
 
         loop(const loop&) = delete;            ///< One main-thread lifecycle owner.
         loop& operator=(const loop&) = delete; ///< Storage must stay at a stable address.
 
-        bool try_submit(snapshot frame)
+        bool try_submit(snapshot frame) noexcept
+        {
+            return try_admit(std::move(frame)) == frame_admission::accepted;
+        } ///< Simple accept/reject for callers retrying normal backpressure.
+
+        [[nodiscard]] frame_admission try_admit(snapshot frame) noexcept
         {
             auto store = [&](std::size_t index) noexcept
             {
                 frames_.queue[index] = std::move(frame);
             };
-            return control_.try_submit(frame.id, std::ref(store));
+            return control_.try_admit(frame.id, std::ref(store));
         } ///< Store synchronously without allocating or retaining a callback on rejection.
 
-        void request_stop()
+        bool request_stop() noexcept
         {
-            control_.request_stop();
+            return control_.request_stop();
         } ///< Close admission and drain accepted frames.
 
         bool finished() const noexcept
@@ -172,17 +240,12 @@ template <class packet> struct frame_channel
             return control_.outcome();
         } ///< Obtain the first failure or success after cleanup, or not_ready before publication.
 
-        [[nodiscard]] loop_result try_stop_and_join(const std::function<void()>& pump)
+        [[nodiscard]] loop_result try_stop_and_join(const detail::callback<void>& pump) noexcept
         {
             return control_.try_stop_and_join(pump);
-        } ///< Owner-only pumping join. Worker failures are returned. Pump exceptions propagate.
+        } ///< Owner-only pumping join. Worker failures are returned after cleanup.
 
-        void stop_and_join(const std::function<void()>& pump)
-        {
-            control_.stop_and_join(pump);
-        } ///< Keep pumping native events, join and propagate the original failure.
-
-        loop_statistics statistics() const
+        loop_statistics statistics() const noexcept
         {
             return control_.statistics();
         } ///< Observe queue bounds and processing outcomes.
@@ -195,7 +258,7 @@ template <class packet> struct frame_channel
             {
             } ///< Bind the matching handler factory.
 
-            bool initialize() override
+            bool initialize() noexcept override
             {
                 consumer = create();
                 return bool(consumer);
@@ -207,32 +270,32 @@ template <class packet> struct frame_channel
                 return current.id;
             } ///< Free the slot before rendering.
 
-            void render() override
+            bool render() noexcept override
             {
                 const auto frame = std::move(current);
-                consumer->render(frame);
-            } ///< Release the packet on return or unwinding.
+                return consumer->render(frame);
+            } ///< Release the packet before publishing completion.
 
-            void drain() override
+            bool drain() noexcept override
             {
-                consumer->drain();
+                return consumer->drain();
             } ///< Drain thread-affine work.
 
-            void shutdown() override
+            bool shutdown() noexcept override
             {
-                consumer->shutdown();
+                return consumer->shutdown();
             } ///< Finalize before handler destruction.
 
             void clear() noexcept override
             {
                 consumer.reset();
-                queue.clear();
-                create = nullptr;
+                queue.reset();
+                create = {};
             } ///< Called only after admission closes, outside all queue locks.
 
             factory create;                    ///< Invoked once.
             std::unique_ptr<handler> consumer; ///< Worker owned.
-            std::vector<snapshot> queue;       ///< Access slots only under the queue lock.
+            std::unique_ptr<snapshot[]> queue; ///< Access slots only under the queue lock.
             snapshot current;                  ///< Worker-owned executing frame.
         };
 

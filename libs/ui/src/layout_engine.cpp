@@ -1,6 +1,7 @@
 /** @file @brief Owner-thread layout lifecycle, cancellation and atomic live publication. */
 #include "layout_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include "preparation_limit.hpp"
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/jobs/execution.hpp>
 #include <atlas/ui/element_tree.hpp>
 
@@ -53,13 +54,14 @@ layout_engine::impl::impl(jobs::job_dispatcher client, layout_limits policy,
 }
 
 /// @brief Affinity is checked before mutable cache or busy-state observations.
-void layout_engine::impl::check() const
+bool layout_engine::impl::check() const
 {
-    jobs::require_coordinator_thread();
-    if (owner != std::this_thread::get_id() || busy)
+    if (!jobs::is_coordinator_thread() || owner != std::this_thread::get_id() || busy)
     {
-        throw std::logic_error("UI layout requires its non-reentrant owner coordinator");
+        return false;
     }
+
+    return true;
 }
 
 /// @brief No scheduler, filesystem or graphics backend is created by layout.
@@ -67,12 +69,13 @@ layout_engine::layout_engine(jobs::job_dispatcher dispatcher, layout_limits limi
                              std::shared_ptr<std::pmr::memory_resource> memory,
                              diagnostics::services destinations)
 {
-    jobs::require_coordinator_thread();
-    if (limits.max_nodes == 0 || limits.max_nodes > 65536 || limits.min_parallel_nodes == 0 ||
-        limits.max_chunks == 0 || limits.max_chunks > 64 ||
+    if (!jobs::is_coordinator_thread() || limits.max_nodes == 0 || limits.max_nodes > 65536 ||
+        limits.min_parallel_nodes == 0 || limits.max_chunks == 0 || limits.max_chunks > 64 ||
         limits.assignment > jobs::range_execution::single_task)
     {
-        throw std::invalid_argument("invalid UI layout limits");
+        initialization_ = {jobs::is_coordinator_thread() ? frame_errc::invalid_request
+                                                         : frame_errc::wrong_thread};
+        return;
     }
 
     if (!memory)
@@ -80,6 +83,12 @@ layout_engine::layout_engine(jobs::job_dispatcher dispatcher, layout_limits limi
         memory = {std::pmr::new_delete_resource(), [](std::pmr::memory_resource*)
                   {
                   }};
+    }
+
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        initialization_ = {frame_errc::storage_exhausted};
+        return;
     }
 
     impl_ = std::make_unique<impl>(std::move(dispatcher), limits, std::move(memory),
@@ -92,9 +101,9 @@ layout_engine::layout_engine(jobs::job_dispatcher dispatcher, layout_limits limi
 /// @brief Keep the guard active during nested phase/cache destruction and resource callbacks.
 layout_engine::~layout_engine()
 {
-    if (impl_->owner != std::this_thread::get_id() || impl_->busy)
+    if (!impl_ || !impl_->check())
     {
-        std::terminate();
+        return;
     }
 
     impl_->busy = true;
@@ -106,20 +115,28 @@ layout_engine::~layout_engine()
 layout_snapshot layout_engine::calculate(const element_snapshot& snapshot,
                                          const jobs::job_options& options)
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        layout_snapshot rejected;
+        rejected.status_ = impl_ ? frame_status{frame_errc::wrong_thread} : initialization_;
+        return rejected;
+    }
+
     const layout_guard guard{impl_->busy};
     impl_->stats = {};
-    const diagnostics::operation_scope scope{impl_->destinations,
+    diagnostics::operation_measurement scope{impl_->destinations,
                                              {"ui.layout.calculate", "ui.cpu"}};
-    try
+    layout_snapshot result{impl_->compute(snapshot, options)};
+    result.status_ = impl_->stats.status;
+    impl_->stats.failed = !result.status_;
+    if (impl_->stats.failed)
     {
-        return layout_snapshot{impl_->compute(snapshot, options)};
+        scope.fail();
+        diagnostics::write(impl_->destinations, diagnostics::log_level::warning, "ui.layout",
+                           "layout calculation failed");
     }
-    catch (...)
-    {
-        impl_->stats.failed = true;
-        throw;
-    }
+
+    return result;
 }
 
 /// @brief Requested viewport changes remain requested inputs if calculation fails; no geometry
@@ -127,35 +144,67 @@ layout_snapshot layout_engine::calculate(const element_snapshot& snapshot,
 layout_snapshot layout_engine::update(element_tree& tree, layout_rect viewport,
                                       const jobs::job_options& options)
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        layout_snapshot rejected;
+        rejected.status_ = impl_ ? frame_status{frame_errc::wrong_thread} : initialization_;
+        return rejected;
+    }
+
     const layout_guard guard{impl_->busy};
     impl_->stats = {};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.layout.update", "ui.cpu"}};
-    try
-    {
-        (void)impl_->dispatcher.with_options(options);
-        if (options.cancellation.stop_requested())
-        {
-            throw jobs::job_cancelled{};
-        }
-
-        tree.set_viewport(viewport);
-        const auto input = tree.snapshot();
-        const layout_snapshot result{impl_->compute(input, options)};
-        tree.publish_layout(result);
-        return result;
-    }
-    catch (...)
+    diagnostics::operation_measurement scope{impl_->destinations, {"ui.layout.update", "ui.cpu"}};
+    if (!impl_->dispatcher.try_with_options(options) || options.cancellation.stop_requested())
     {
         impl_->stats.failed = true;
-        throw;
+        impl_->stats.status = {options.cancellation.stop_requested() ? frame_errc::cancelled
+                                                                     : frame_errc::invalid_request};
+        layout_snapshot rejected;
+        rejected.status_ = impl_->stats.status;
+        scope.fail();
+        return rejected;
     }
+
+    if (const auto status = tree.set_viewport(viewport); !status)
+    {
+        impl_->stats.failed = true;
+        impl_->stats.status = status;
+        layout_snapshot rejected;
+        rejected.status_ = status;
+        scope.fail();
+        return rejected;
+    }
+
+    const auto input = tree.snapshot();
+    layout_snapshot result{impl_->compute(input, options)};
+    result.status_ = impl_->stats.status;
+    impl_->stats.failed = !result.status_;
+    if (result.status_)
+    {
+        result.status_ = tree.publish_layout(result);
+        impl_->stats.status = result.status_;
+        impl_->stats.failed = !result.status_;
+    }
+
+    if (!result.status())
+    {
+        scope.fail();
+    }
+
+    return result;
 }
 
 /// @brief Statistics are observational, not an automatic metrics/telemetry feed.
 layout_statistics layout_engine::statistics() const
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        layout_statistics rejected;
+        rejected.failed = true;
+        rejected.status = impl_ ? frame_status{frame_errc::wrong_thread} : initialization_;
+        return rejected;
+    }
+
     return impl_->stats;
 }
 } // namespace atlas::ui

@@ -1,5 +1,6 @@
 /** @file @brief Frame snapshot and submission allocation census before storage optimizations. */
 #include "../jobs/allocation_counter.hpp"
+#include "recording_workload.hpp"
 #include <algorithm>
 #include <atlas/renderer/passes.hpp>
 #include <chrono>
@@ -11,7 +12,7 @@ namespace
 {
 using namespace atlas::renderer;
 
-/// @brief Disable the process-wide census even when the measured operation throws.
+/// @brief Disable the process-wide census before returning to the caller.
 struct census
 {
     /// @brief Start an isolated synchronous allocation window.
@@ -20,7 +21,7 @@ struct census
         atlas::jobs::workloads::begin_allocation_counting();
     }
 
-    /// @brief Close the window on both successful and exceptional paths.
+    /// @brief Close the window after successful and rejected operations.
     ~census()
     {
         (void)atlas::jobs::workloads::end_allocation_counting();
@@ -87,13 +88,19 @@ void update_draws(std::vector<pass_description>& passes, std::string_view update
     }
 }
 
-/// @brief Include temporary storage and exception construction on a late validation failure.
-void measure_rejection(const std::vector<pass_description>& descriptions, std::size_t draws,
+/// @brief Measure temporary storage and checked rejection of a late invalid draw.
+bool measure_rejection(const std::vector<pass_description>& descriptions, std::size_t draws,
                        pass_renderer& renderer)
 {
     auto invalid = descriptions;
     invalid.back().draws.back().vertex_count = 2;
-    const frame_plan frame{invalid};
+    const auto snapshot = frame_plan::try_create(invalid);
+    if (!snapshot.has_value())
+    {
+        return false;
+    }
+
+    const auto& frame = *snapshot.value_if();
     std::vector<sample> samples;
     for (unsigned iteration = 0; iteration < 9; ++iteration)
     {
@@ -101,18 +108,14 @@ void measure_rejection(const std::vector<pass_description>& descriptions, std::s
         const auto result = observe(
             [&]
             {
-                try
-                {
-                    (void)renderer.submit(frame);
-                }
-                catch (const std::invalid_argument&)
-                {
-                    rejected = true;
-                }
+                const auto outcome = renderer.try_submit(frame);
+                const auto* error = outcome.error_if();
+                rejected = error && *error == recording_errc::rejected_frame;
             });
         if (!rejected)
         {
-            throw std::runtime_error("late invalid draw was accepted");
+            std::cerr << "late invalid draw was accepted" << '\n';
+            return false;
         }
 
         if (iteration >= 2)
@@ -122,10 +125,11 @@ void measure_rejection(const std::vector<pass_description>& descriptions, std::s
     }
 
     report("reject_late", "invalid", draws, descriptions.size(), samples);
+    return true;
 }
 
 /// @brief Count construction separately from cheap immutable sharing and full native submission.
-void measure(std::vector<pass_description> descriptions, std::size_t draws, pass_renderer* renderer,
+bool measure(std::vector<pass_description> descriptions, std::size_t draws, pass_renderer* renderer,
              resource_store* resources, bool verify_storage = false)
 {
     for (const auto update : {"unchanged", "sparse", "full"})
@@ -133,19 +137,32 @@ void measure(std::vector<pass_description> descriptions, std::size_t draws, pass
         std::vector<sample> snapshots;
         std::vector<sample> shares;
         std::vector<sample> submissions;
-        frame_plan frame{descriptions};
+        auto planned = frame_plan::try_create(descriptions);
+        if (!planned.has_value())
+        {
+            return false;
+        }
+
+        auto frame = std::move(*planned.value_if());
         for (unsigned iteration = 0; iteration < 9; ++iteration)
         {
             update_draws(descriptions, update, iteration);
+            bool copied = false;
             const auto snapshot = observe(
                 [&]
                 {
-                    frame = frame_plan{descriptions};
+                    auto updated = frame_plan::try_create(descriptions);
+                    if (updated.has_value())
+                    {
+                        frame = std::move(*updated.value_if());
+                        copied = true;
+                    }
                 });
-            if (snapshot.allocations.calls < descriptions.size() + 2 ||
+            if (!copied || snapshot.allocations.calls < descriptions.size() + 2 ||
                 snapshot.allocations.requested_bytes < draws * sizeof(draw_packet))
             {
-                throw std::runtime_error("snapshot census missed nested description copies");
+                std::cerr << "snapshot census missed nested description copies" << '\n';
+                return false;
             }
 
             // The shared owner remains observable after the census, preventing elision.
@@ -159,26 +176,38 @@ void measure(std::vector<pass_description> descriptions, std::size_t draws, pass
                 shared->passes().data() != frame.passes().data() ||
                 frame.passes().back().draws.data() == descriptions.back().draws.data())
             {
-                throw std::runtime_error("frame snapshot ownership contract violated");
+                std::cerr << "frame snapshot ownership contract violated" << '\n';
+                return false;
             }
 
             sample submission{};
             if (renderer)
             {
-                renderer->collect();
-                resources->collect();
-                completion_token done;
+                if (!renderer->try_collect().has_value() || !resources->try_collect().has_value())
+                {
+                    return false;
+                }
+
+                std::optional<completion_token> done;
                 submission = observe(
                     [&]
                     {
-                        done = renderer->submit(frame);
+                        const auto outcome = renderer->try_submit(frame);
+                        if (const auto* token = outcome.value_if())
+                        {
+                            done = *token;
+                        }
                     });
-                resources->wait(done);
+                if (!done || !resources->try_wait(*done).has_value())
+                {
+                    return false;
+                }
+
                 if (verify_storage &&
                     submission.allocations.requested_bytes > draws * sizeof(draw_packet))
                 {
-                    throw std::runtime_error(
-                        "submission exceeds borrowed-description storage budget");
+                    std::cerr << "submission exceeds borrowed-description storage budget" << '\n';
+                    return false;
                 }
             }
 
@@ -198,10 +227,7 @@ void measure(std::vector<pass_description> descriptions, std::size_t draws, pass
         }
     }
 
-    if (renderer)
-    {
-        measure_rejection(descriptions, draws, *renderer);
-    }
+    return !renderer || measure_rejection(descriptions, draws, *renderer);
 }
 
 /// @brief Repeated triangle packets isolate frame size from GPU resource creation.
@@ -220,79 +246,80 @@ std::vector<pass_description> descriptions(std::size_t draws, std::size_t passes
 }
 
 /// @brief Run the same shape matrix with or without native validation/recording/submission.
-void matrix(pass_renderer* renderer, resource_store* resources, texture_handle target,
+bool matrix(pass_renderer* renderer, resource_store* resources, texture_handle target,
             draw_packet packet)
 {
     for (const auto passes : {std::size_t{1}, std::size_t{8}})
     {
         for (const auto draws : {std::size_t{64}, std::size_t{1024}, std::size_t{16384}})
         {
-            measure(descriptions(draws, passes, target, packet), draws, renderer, resources);
+            if (!measure(descriptions(draws, passes, target, packet), draws, renderer, resources))
+            {
+                return false;
+            }
         }
     }
+
+    return true;
 }
 } // namespace
 
 /// @brief Manual benchmark; native runs fail explicitly when the backend is unavailable.
 int main(int argc, char** argv)
 {
-    try
+    if (argc != 2 ||
+        (std::string_view{argv[1]} != "--warp" && std::string_view{argv[1]} != "--verify-storage" &&
+         std::string_view{argv[1]} != "--snapshot-only"))
     {
-        if (argc != 2 || (std::string_view{argv[1]} != "--warp" &&
-                          std::string_view{argv[1]} != "--verify-storage" &&
-                          std::string_view{argv[1]} != "--snapshot-only"))
-        {
-            throw std::invalid_argument(
-                "usage: atlas_renderer_frame_benchmark <--warp|--snapshot-only|--verify-storage>");
-        }
-
-        atlas::jobs::workloads::verify_allocation_counter();
-        std::cout
-            << "compiler=" << ATLAS_BENCHMARK_COMPILER << "; mode=" << argv[1]
-            << "; samples=7; warmups=2; sequential; debug_layer=off\n"
-            << "phase,update,draws,passes,median_cpu_us,median_cpp_calls,median_requested_bytes\n";
-        if (std::string_view{argv[1]} == "--snapshot-only")
-        {
-            matrix(nullptr, nullptr, {}, {});
-            return 0;
-        }
-
-        device_options options;
-        options.debug = debug_validation::disabled;
-        options.adapter = adapter_preference::software;
-        device graphics{options};
-        resource_store resources{graphics};
-        pass_renderer renderer{resources, {4, 8, 16384, 2, 1}};
-        const auto target = resources.create_texture({4, 4, texture_role::color_target});
-        const std::array<vertex, 3> vertices{{{{-1, -1, 0}, {1, 1, 1, 1}, {}},
-                                              {{-1, 3, 0}, {1, 1, 1, 1}, {}},
-                                              {{3, -1, 0}, {1, 1, 1, 1}, {}}}};
-        draw_packet packet;
-        packet.pipeline = renderer.create_pipeline({});
-        packet.vertices = resources.create_buffer({sizeof(vertices)});
-        packet.vertex_count = 3;
-        resources.wait(resources.upload(packet.vertices, std::as_bytes(std::span{vertices})));
-        std::cout << "adapter=" << graphics.info().adapter_name << '\n';
-        if (std::string_view{argv[1]} == "--verify-storage")
-        {
-            measure(descriptions(16384, 8, target, packet), 16384, &renderer, &resources, true);
-        }
-        else
-        {
-            matrix(&renderer, &resources, target, packet);
-        }
-
-        graphics.wait_idle();
-        return 0;
-    }
-    catch (const std::exception& error)
-    {
-        std::fprintf(stderr, "%s\n", error.what());
+        std::cerr
+            << "usage: atlas_renderer_frame_benchmark <--warp|--snapshot-only|--verify-storage>\n";
         return 1;
     }
-    catch (...)
+
+    if (!atlas::jobs::workloads::verify_allocation_counter())
     {
-        std::fputs("Unknown frame allocation benchmark failure\n", stderr);
+        std::cerr << "allocation counter verification failed\n";
         return 1;
     }
+
+    std::cout
+        << "compiler=" << ATLAS_BENCHMARK_COMPILER << "; mode=" << argv[1]
+        << "; samples=7; warmups=2; sequential; debug_layer=off\n"
+        << "phase,update,draws,passes,median_cpu_us,median_cpp_calls,median_requested_bytes\n";
+    if (std::string_view{argv[1]} == "--snapshot-only")
+    {
+        return matrix(nullptr, nullptr, {}, {}) ? 0 : 1;
+    }
+
+    device_options options;
+    options.debug = debug_validation::disabled;
+    options.adapter = adapter_preference::software;
+    const auto selected = device::try_create(options);
+    if (!selected.has_value())
+    {
+        std::cerr << "software adapter unavailable\n";
+        return 1;
+    }
+
+    auto& graphics = **selected.value_if();
+    const auto info = graphics.try_info();
+    atlas::renderer_jobs::benchmarks::workload work;
+    if (!info.has_value() || !work.initialize(graphics, {4, 8, 16384, 2, 1}))
+    {
+        std::cerr << "frame workload initialization failed\n";
+        return 1;
+    }
+
+    draw_packet packet;
+    packet.pipeline = work.pipeline;
+    packet.vertices = work.geometry;
+    packet.vertex_count = 3;
+    std::cout << "adapter=" << info.value_if()->adapter_name << '\n';
+    const auto passed =
+        std::string_view{argv[1]} == "--verify-storage"
+            ? measure(descriptions(16384, 8, work.target, packet), 16384, work.renderer.get(),
+                      work.resources.get(), true)
+            : matrix(work.renderer.get(), work.resources.get(), work.target, packet);
+    const auto drained = graphics.try_wait_idle();
+    return passed && drained.has_value() ? 0 : 1;
 }

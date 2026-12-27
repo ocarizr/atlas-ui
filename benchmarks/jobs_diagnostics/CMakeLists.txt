@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_jobs_overhead_benchmark main.cpp overhead_study.cpp scope_study.cpp allocation_paths.cpp
     ../jobs/allocation_counter.cpp ../jobs/allocation_counter_check.cpp)
 if(NOT ATLAS_OVERHEAD_BASELINE)
@@ -9,11 +10,13 @@ target_compile_definitions(atlas_jobs_overhead_benchmark PRIVATE
     ATLAS_OVERHEAD_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
     ATLAS_OVERHEAD_CONFIGURATION="$<CONFIG>")
 atlas_configure_target(atlas_jobs_overhead_benchmark)
+atlas_link_allocation_runtime(atlas_jobs_overhead_benchmark)
 
 # A replacement allocator with allocation headers must never link into primary timing probes.
 add_executable(atlas_jobs_memory_benchmark memory_study.cpp memory_counter.cpp)
 target_link_libraries(atlas_jobs_memory_benchmark PRIVATE atlas::jobs)
 atlas_configure_target(atlas_jobs_memory_benchmark)
+atlas_link_allocation_runtime(atlas_jobs_memory_benchmark)
 if(BUILD_TESTING)
     find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
     add_test(NAME jobs-overhead.smoke COMMAND atlas_jobs_overhead_benchmark --smoke)

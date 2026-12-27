@@ -1,7 +1,6 @@
 /** @file @brief SDK-disabled build retains portable atlas operations and reports unavailable
  * shaping. */
 #include "layout_backend.hpp"
-#include <stdexcept>
 
 namespace atlas::ui_text::detail
 {
@@ -12,8 +11,8 @@ bool backend_available() noexcept
 }
 
 /// @brief Fail explicitly for a nonempty request requiring native shaping.
-text_layout shape_native(const text_request&)
+shaped_text shape_native(const text_request&) noexcept
 {
-    throw std::runtime_error("UI text shaping backend is unavailable in this build");
+    return shaped_text::failure(text_error{text_errc::unavailable, "select text backend"});
 }
 } // namespace atlas::ui_text::detail

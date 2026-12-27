@@ -1,4 +1,5 @@
 /** @file @brief Retired behavior generations reject late jobs and cancel unissued native work. */
+#include <array>
 #include <atlas/scripting/session.hpp>
 #include <atomic>
 #include <barrier>
@@ -28,7 +29,7 @@ class script_transport : public ::testing::Test
 /// @brief Public metadata cannot retarget the private completion capability.
 TEST_F(script_transport, MetadataChangesDoNotForgeCompletionIdentity)
 {
-    script.call("tick");
+    ASSERT_TRUE(script.try_call("tick").has_value());
     auto work = script.take_requests();
     work.front().id = 999;
     EXPECT_TRUE(work.front().complete());
@@ -46,19 +47,39 @@ TEST(script_transport_limits, CompletionPayloadFailureDoesNotConsumeTicket)
     script.load("return {tick=function() model.request('compute') end}");
     model->begin_frame(1);
     script.begin_frame(1);
-    script.call("tick");
+    ASSERT_TRUE(script.try_call("tick").has_value());
     auto work = script.take_requests();
     const std::vector<mvvm::value> too_large(30, std::int64_t{7});
-    EXPECT_THROW(work.front().complete(too_large), std::overflow_error);
+    const auto refused = work.front().try_complete(too_large);
+    ASSERT_NE(refused.error_if(), nullptr);
+    EXPECT_EQ(*refused.error_if(), scripting::completion_error::capacity);
     EXPECT_TRUE(work.front().complete({}, false));
     script.deliver_results();
     EXPECT_EQ(script.inspect().pending_work, 0);
 }
 
+/// @brief Invalid host text must not consume the ticket reserved for a fallback status.
+TEST_F(script_transport, RejectsInvalidPayloadBeforeAcceptingFallback)
+{
+    ASSERT_TRUE(script.try_call("tick").has_value());
+    auto work = script.take_requests();
+    ASSERT_EQ(work.size(), 1U);
+    const std::array<mvvm::value, 1> invalid{std::string{"bad\0text", 8}};
+    const auto rejected = work.front().try_complete(invalid);
+    ASSERT_NE(rejected.error_if(), nullptr);
+    EXPECT_EQ(*rejected.error_if(), scripting::completion_error::payload);
+    const auto accepted = work.front().try_complete({}, false);
+    ASSERT_NE(accepted.value_if(), nullptr);
+    EXPECT_TRUE(*accepted.value_if());
+    const auto duplicate = work.front().try_complete();
+    ASSERT_NE(duplicate.value_if(), nullptr);
+    EXPECT_FALSE(*duplicate.value_if());
+}
+
 /// @brief Competing workers cannot accept the same ticket more than once.
 TEST_F(script_transport, ConcurrentDuplicateHasExactlyOneAcceptance)
 {
-    script.call("tick");
+    ASSERT_TRUE(script.try_call("tick").has_value());
     auto work = script.take_requests();
     std::atomic<int> accepted = 0;
     std::barrier gate{3};
@@ -80,7 +101,7 @@ TEST_F(script_transport, ConcurrentDuplicateHasExactlyOneAcceptance)
 /// @brief Stop callbacks may synchronously attempt a late completion without a lock inversion.
 TEST_F(script_transport, CancellationCallbacksCannotDeadlockCompletion)
 {
-    script.call("tick");
+    ASSERT_TRUE(script.try_call("tick").has_value());
     auto work = script.take_requests();
     bool called = false;
     std::stop_callback callback{work.front().cancellation, [&]
@@ -95,7 +116,7 @@ TEST_F(script_transport, CancellationCallbacksCannotDeadlockCompletion)
 /// @brief Results can be accepted exactly once, including failed native work.
 TEST_F(script_transport, RejectsDuplicateCompletionAndDrainsFailureStatus)
 {
-    script.call("tick");
+    ASSERT_TRUE(script.try_call("tick").has_value());
     auto work = script.take_requests();
     ASSERT_EQ(work.size(), 1);
     EXPECT_TRUE(work.front().complete({}, false));
@@ -107,7 +128,7 @@ TEST_F(script_transport, RejectsDuplicateCompletionAndDrainsFailureStatus)
 /// @brief A reload replaces the mailbox identity even though numeric request IDs may restart.
 TEST_F(script_transport, ReloadCancelsAndRejectsStaleGeneration)
 {
-    script.call("tick");
+    ASSERT_TRUE(script.try_call("tick").has_value());
     auto work = script.take_requests();
     script.load("return {}");
     EXPECT_TRUE(work.front().cancellation.stop_requested());
@@ -125,7 +146,7 @@ TEST(script_transport_lifetime, LateWorkerDoesNotRetainDestroyedVm)
         script.load("return {tick=function() model.request('compute') end}");
         model->begin_frame(1);
         script.begin_frame(1);
-        script.call("tick");
+        ASSERT_TRUE(script.try_call("tick").has_value());
         pending = std::move(script.take_requests().front());
     }
     std::jthread worker{[&]
@@ -146,9 +167,12 @@ TEST(script_transport_limits, PendingQuotaDoesNotLeakCommands)
     script.load("return {tick=function() model.request('compute') end}");
     model->begin_frame(1);
     script.begin_frame(1);
-    script.call("tick");
+    ASSERT_TRUE(script.try_call("tick").has_value());
     auto work = script.take_requests();
-    EXPECT_THROW(script.call("tick"), std::overflow_error);
+    const auto refused = script.try_call("tick");
+    ASSERT_NE(refused.error_if(), nullptr);
+    EXPECT_EQ(refused.error_if()->code, scripting::script_error::host);
+    EXPECT_TRUE(script.inspect().failed);
     EXPECT_TRUE(work.front().cancellation.stop_requested());
     EXPECT_FALSE(work.front().complete());
 }

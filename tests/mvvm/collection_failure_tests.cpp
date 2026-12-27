@@ -31,7 +31,7 @@ TEST(mvvm_collections, InvalidBatchPreservesEarlierQueueAndCounters)
     model.submit(slot, earlier);
     const std::vector invalid{collection_edit::set(item, count, std::int64_t{3}),
                               collection_edit::insert(1, {10, {std::int64_t{4}, std::string{}}})};
-    EXPECT_THROW(model.submit(slot, invalid), std::invalid_argument);
+    EXPECT_FALSE(model.submit(slot, invalid));
     EXPECT_EQ(model.inspect().commands, 1);
     EXPECT_EQ(model.capture(slot).integer(item, count), 1);
     model.flush();
@@ -54,11 +54,11 @@ TEST(mvvm_collections, ReinsertionNeverRevivesRemovedOrForeignHandles)
     const auto current = model.capture(slot);
     EXPECT_NE(current.item(0), old);
     EXPECT_EQ(current.item(0).key, old.key);
-    EXPECT_THROW(current.read(old, count), std::invalid_argument);
-    EXPECT_THROW(another.capture(slot).read(current.item(0), count), std::invalid_argument);
+    EXPECT_FALSE(current.read(old, count));
+    EXPECT_FALSE(another.capture(slot).read(current.item(0), count));
     const std::vector stale{collection_edit::remove(old)};
-    EXPECT_THROW(model.submit(slot, stale), std::invalid_argument);
-    EXPECT_THROW(model.capture(compile(inventory()).collection("items")), std::invalid_argument);
+    EXPECT_FALSE(model.submit(slot, stale));
+    EXPECT_FALSE(model.capture(compile(inventory()).collection("items")).valid());
 }
 
 /// @brief Type, text and layout validation reject writes without consuming admission.
@@ -71,16 +71,16 @@ TEST(mvvm_collections, RejectsWrongTypesNonfiniteTextAndForgedFields)
     const auto item = model.capture(slot).item(0);
     model.begin_frame(1);
     const std::vector wrong{collection_edit::set(item, count, true)};
-    EXPECT_THROW(model.submit(slot, wrong), std::invalid_argument);
+    EXPECT_FALSE(model.submit(slot, wrong));
     const std::vector short_record{collection_edit::replace(item, {std::int64_t{1}})};
-    EXPECT_THROW(model.submit(slot, short_record), std::invalid_argument);
+    EXPECT_FALSE(model.submit(slot, short_record));
     const std::vector forged{collection_edit::set(item, {slot, 99}, std::int64_t{1})};
-    EXPECT_THROW(model.submit(slot, forged), std::invalid_argument);
+    EXPECT_FALSE(model.submit(slot, forged));
     const std::vector bad_text{
         collection_edit::set(item, schema.item_field(slot, "title"), std::string{"\xff"})};
-    EXPECT_THROW(model.submit(slot, bad_text), std::invalid_argument);
+    EXPECT_FALSE(model.submit(slot, bad_text));
     EXPECT_EQ(model.inspect().commands, 0);
-    EXPECT_THROW(model.capture(slot).boolean(item, count), std::bad_variant_access);
+    EXPECT_FALSE(model.capture(slot).boolean(item, count));
 }
 
 /// @brief Empty and maximum default item counts retain each supported scalar type.
@@ -104,12 +104,12 @@ TEST(mvvm_collections, EmptyAndLargeSnapshotsAndAllScalarTypes)
     const auto view = model.capture(slot);
     EXPECT_EQ(view.size(), 4096);
     const auto last = view.find(4096);
-    EXPECT_TRUE(view.boolean(last, schema.item_field(slot, "b")));
+    EXPECT_EQ(view.boolean(last, schema.item_field(slot, "b")), true);
     EXPECT_EQ(view.integer(last, schema.item_field(slot, "i")), 4096);
-    EXPECT_DOUBLE_EQ(view.number(last, schema.item_field(slot, "n")), 0.5);
+    EXPECT_EQ(view.number(last, schema.item_field(slot, "n")), 0.5);
     EXPECT_EQ(view.text(last, schema.item_field(slot, "t")), "x");
-    EXPECT_THROW(view.item(4096), std::out_of_range);
-    EXPECT_THROW(view.find(0), std::invalid_argument);
+    EXPECT_EQ(view.item(4096).generation, 0U);
+    EXPECT_EQ(view.find(0).generation, 0U);
 }
 
 /// @brief Compilation rejects malformed layouts, record identities and unsupported limits.
@@ -117,20 +117,20 @@ TEST(mvvm_collection_schema, RejectsDuplicateZeroKeysWrongTypesAndLimits)
 {
     auto source = inventory();
     source.collections[0].items.push_back(source.collections[0].items[0]);
-    EXPECT_THROW((void)compile(source), std::invalid_argument);
+    EXPECT_FALSE(try_compile(source).has_value());
     source.collections[0].items.pop_back();
     source.collections[0].items[0].key = 0;
-    EXPECT_THROW((void)compile(source), std::invalid_argument);
+    EXPECT_FALSE(try_compile(source).has_value());
     source.collections[0].items[0].key = 1;
     source.collections[0].items[0].fields[0] = true;
-    EXPECT_THROW((void)compile(source), std::invalid_argument);
+    EXPECT_FALSE(try_compile(source).has_value());
     source = inventory();
     source.collections[0].fields.push_back(source.collections[0].fields[0]);
-    EXPECT_THROW((void)compile(source), std::invalid_argument);
+    EXPECT_FALSE(try_compile(source).has_value());
     source = inventory();
     source.collections.push_back(source.collections[0]);
-    EXPECT_THROW((void)compile(source), std::invalid_argument);
-    EXPECT_THROW((void)compile(inventory(), {.max_collection_values = 1}), std::overflow_error);
-    EXPECT_THROW((void)compile(inventory(), {.max_collection_items = 0}), std::invalid_argument);
+    EXPECT_FALSE(try_compile(source).has_value());
+    EXPECT_FALSE(try_compile(inventory(), {.max_collection_values = 1}).has_value());
+    EXPECT_FALSE(try_compile(inventory(), {.max_collection_items = 0}).has_value());
 }
 } // namespace atlas::mvvm::tests

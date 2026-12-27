@@ -9,7 +9,7 @@ diagnostic destinations. Include the headers for the objects you create
 or inspect directly. In particular, include `<atlas/jobs/job_trace.hpp>`
 for a complete snapshot and `<atlas/jobs/job_system.hpp>` to submit work.
 A client with unwinding disabled can carry an observer or borrow a
-snapshot. Creating the adapter and exporting a trace can still throw.
+snapshot. Check the returned `trace_status` before using a causal trace. Export requires a stream with exceptions disabled.
 
 ```cpp
 #include <atlas/diagnostics/logging.hpp>
@@ -26,11 +26,12 @@ atlas::jobs::job_system runtime{options};
 
 runtime.dispatcher().run("update", [](atlas::jobs::job_context&) {}).wait();
 runtime.wait_idle();
-log->flush();
-capture->write_chrome_trace(storage_stream);
+if (!log->flush() || !capture->write_chrome_trace(storage_stream)) {
+    report_export_failure();
+}
 ```
 
-Either destination may be null, but not both. The observer keeps destinations alive.
+Supplying no destinations returns an empty observer. The observer keeps destinations alive.
 The game/editor composition root currently injects the logging destination; capture
 is enabled by supplying a profiler when build policy permits probes. A profile-only
 adapter request returns null when probes are compiled out or the capture is disabled.
@@ -47,8 +48,8 @@ Lifetime is metadata, not an overlapping CPU-execution span.
 
 Failed tasks log at error, skipped tasks at warning, and successful/cancelled tasks
 at debug. Failure logs include the scheduler code, numeric origin and callback
-detail. Legacy failures also include the original standard exception message or
-a non-standard-exception marker. Observation/output failure does not rewrite job
+detail. Legacy failures carry the `legacy_exception` code. Inspect the original cause
+on the coordinator through the task handle when needed. Observation/output failure does not rewrite job
 results. This version observes direct dispatch, ranges, children and notifications;
 legacy `submit`/sealed-graph callbacks retain their earlier instrumentation contract.
 
@@ -70,10 +71,10 @@ preparation, dispatch and completion. See [causal profiling and instrumentation
 cost](../../docs/job_profiling.md) for contracts, disabled paths and repeatable probes.
 Consumer frame budgets are not established by these observations.
 
-Build/install `atlas_jobs` 1.x and `atlas_diagnostics` 0.2.x first, then configure
+Build/install `atlas_jobs` 2.x and `atlas_diagnostics` 0.3.x first, then configure
 this directory with their install prefixes in `CMAKE_PREFIX_PATH`. Consumers use
-`find_package(atlas_jobs_diagnostics 1.0.0 CONFIG REQUIRED)` and link
-`atlas::jobs_diagnostics`. Jobs 1.0 adds the numeric cause to the terminal event.
+`find_package(atlas_jobs_diagnostics 2.0.0 CONFIG REQUIRED)` and link
+`atlas::jobs_diagnostics`. Jobs 2.0 removes exception ownership from the terminal event. Rebuild observers and read `event.failure` for the numeric cause.
 Rebuild the adapter and clients with matching headers and binaries.
 
 See [library diagnostics and build policy](../../docs/diagnostics_policy.md) for optional destinations, `ATLAS_PROFILING=auto|on|off`, trace export and CPU/async timing semantics.

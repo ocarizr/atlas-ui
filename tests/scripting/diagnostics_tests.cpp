@@ -15,14 +15,18 @@ TEST(script_diagnostics, CapturesOwnerPhasesAndLogsProtectedFailures)
     const diagnostics::services destinations{log, profile};
     auto model = std::make_shared<mvvm::view_model>(mvvm::compile({"state"}));
     session script{model, {}, {}, destinations};
-    script.load("return {tick=function() error('diagnostic fault') end}");
+    ASSERT_TRUE(script.load("return {tick=function() error('diagnostic fault') end}"));
     model->begin_frame(1);
-    script.begin_frame(1);
-    script.deliver_results();
-    EXPECT_THROW(script.call("tick"), std::runtime_error);
+    ASSERT_TRUE(script.begin_frame(1));
+    ASSERT_TRUE(script.deliver_results());
+    {
+        const auto failure = script.try_call("tick");
+        ASSERT_NE(failure.error_if(), nullptr);
+        EXPECT_EQ(failure.error_if()->code, script_error::lua);
+    }
     EXPECT_GE(log->statistics().written, 1);
     std::ostringstream trace;
-    profile->write_chrome_trace(trace);
+    EXPECT_TRUE(profile->write_chrome_trace(trace));
     for (const auto name : {"script.load", "script.call", "script.results"})
     {
         EXPECT_EQ(trace.str().find(name) != std::string::npos, diagnostics::instrumentation_enabled)

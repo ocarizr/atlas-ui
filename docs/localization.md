@@ -40,11 +40,32 @@ offending byte. Truncation and invalid scalars point to the sequence start.
 Length errors identify the first excess byte or the end of short input.
 Errors have no borrowed strings. Format or translate them at the caller boundary.
 
-Existing catalog, XML and context entry points keep their signatures and
-throwing contracts. They can allocate during preparation. The adapter maps
-validation failures to `std::invalid_argument` before publication. Inputs with
-multiple faults can report a different first fault under fallback-first validation.
-The public API addition is compatible with existing source. Rebuild and
+The catalog and context APIs now use checked results. Callers must inspect
+`value_if()` or `error_if()` before consuming parsed XML, normalized tags,
+serialized XML, plural selections, key handles or translated text. XML syntax
+and vocabulary failures include the byte offset when the parser supplies one.
+Semantic failures carry the same coordinates as `validate_catalog`.
+
+```cpp
+auto parsed = atlas::localization::parse_xml(bytes);
+if (const auto* error = parsed.error_if())
+{
+    return report(*error);
+}
+auto created = atlas::localization::context::create(std::move(*parsed.value_if()));
+if (const auto* error = created.error_if())
+{
+    return report(*error);
+}
+auto owner = std::move(*created.value_if());
+const auto selected = owner->select("pt-BR");
+if (const auto* error = selected.error_if())
+{
+    return report(*error);
+}
+```
+
+This source change requires rebuilding consumers. Rebuild and
 redistribute the matching result, diagnostics and localization products together.
 Installed CMake clients load `share/atlas/result.cmake` and `diagnostics.cmake`
 before `localization.cmake`. The latter exports both localization targets.
@@ -113,14 +134,17 @@ formatting, dates, collation and ordinal selection are outside this API.
 Create independent contexts for editor chrome, document previews and runtime views.
 Select or reload only on the creating thread, at the application's owner phase
 boundary. Tables, indices and notification batches are prepared before publication.
-Validation/allocation failure or a cancelled reload leaves the old revision intact.
+Validation failure, refusal of a translation or observer buffer, and cancellation
+before publication leave the old revision intact. Global allocation exhaustion
+in standard containers or callback storage remains outside this contract.
 Selecting the same canonical requested tag is a no-op; a successful reload publishes
 a new revision. Retained `resolved_text` owns its strings and survives later changes.
 
 Observers run in registration order after commit. They may resolve/read text and
-cancel tokens; selecting, reloading or registering recursively is rejected. Callback
-exceptions are logged and later observers still run: they do not undo an already
-published language. Consumers retain their old output on refresh failure and can retry.
+cancel tokens. Recursive selection, reload and registration are rejected.
+A callback must be `noexcept` and return `bool`. Returning false records a
+diagnostic and subsequent observers still receive the committed language.
+Custom cardinal selectors must be `noexcept` and return `plural_result`. Consumers retain their old output on refresh failure and can retry.
 Move-only subscriptions disconnect on destruction; cancelling a captured later token
 suppresses its delivery. Context teardown disables all callbacks without invoking them.
 
@@ -147,18 +171,20 @@ resolution; selection is change-driven, not a required per-frame operation. Cach
 batch only after measuring representative repeated-count workloads.
 
 Injected diagnostics cover `localization.parse`, `localization.construct`, `localization.resolve`,
-`localization.publish` and `localization.reload`. Failures and observer exceptions
+`localization.publish` and `localization.reload`. Failures and observer refusals
 log when a destination is configured. Profiling follows the global AUTO/ON/OFF policy.
 No worker pool or per-label job is created. A context publishes on the owner; independent
 owned resolved text can be passed to later jobs that do not mutate its context.
 
 ## UI integration
 
-`ui_text::localized_label` subscribes to a pre-resolved key, owns its font family and
+`ui_text::localized_label::create` subscribes to a pre-resolved key, owns its font family and
 retains immutable text/provenance/glyph snapshots. It refreshes only after language,
 reload or explicit count changes, shaping with the translation locale and direction.
-`set_count` and `refresh` require an explicitly live context. Failed shaping preserves
-the previous snapshot; the context may already have a newer committed revision.
+`set_count` and `refresh` require an explicitly live context. Check the result of
+creation, refresh, count changes and metric application. Failed shaping preserves
+the previous snapshot even if the context already has a newer revision. A
+non-owner snapshot query returns a null pointer.
 
 At the owner boundary call `apply_metrics(tree, element)` before layout. It publishes
 natural text dimensions through `element_tree::set_layout`, retaining authored
@@ -173,11 +199,17 @@ language settings UI is supplied by the library.
 
 `atlas_localization_benchmark` measures warmed owner language swaps plus resolution
 of every pre-bound key for 16/1,024 keys, four languages and 32 observers.
-It verifies fallback provenance and performs a separate untimed C++ allocation-request
-census. The smoke check counts allocation requests during validation of 1,024 keys,
-including rejection of an unknown key in the final translation. Both validation
-windows must record zero calls.
-One thousand unchanged selections must neither publish nor allocate. `--smoke`
-checks the same contract with fewer samples and no timing threshold. It excludes
-startup, XML loading, plural-rule selection, native shaping, GPU work and storage.
-Cumulative requested C++ bytes are not live/peak memory, RSS or fragmentation evidence.
+It verifies fallback provenance and listener delivery. An untimed sample
+reads `context::publication_stats()` before and after a change. The
+`publication_calls` and `publication_requested_bytes` fields cover successful
+requests for the resolved translation index and captured observer batch.
+They exclude returned strings, standard container storage, diagnostics and user
+callbacks. Older process-wide C++ allocation timings and counts use a different
+measurement contract and should be kept as historical data.
+
+The smoke check validates 1,024 keys using fixed scratch and checks the exact
+position of an unknown key in the final translation. It also requires 1,000
+unchanged selections to leave revision, listener delivery and publication
+buffer requests unchanged. `--smoke` runs fewer samples with no timing
+threshold. Timing excludes startup, XML loading, plural-rule selection,
+native shaping, GPU work and storage.

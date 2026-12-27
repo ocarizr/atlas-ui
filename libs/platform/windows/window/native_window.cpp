@@ -2,29 +2,18 @@
 #include "win32_input.hpp"
 #include "window_backend.hpp"
 #include <Windows.h>
-#include <mutex>
-#include <system_error>
+#include <new>
 
 namespace atlas::window
 {
 namespace
 {
-/// @brief Translate a Win32 failure into an exception outside message dispatch.
-void check(bool success)
-{
-    if (!success)
-    {
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
-                                "window operation");
-    }
-}
-
 /// @brief Stable WNDPROC state retained by presentation surfaces.
 class native_window final : public detail::window_backend
 {
   public:
     /// @brief Create a UTF-8-titled native window and establish physical client dimensions.
-    explicit native_window(const window_options& options);
+    window_error open(const window_options& options);
 
     /// @brief Release retained resources on the owner thread after outstanding work completes.
     ~native_window() override
@@ -50,7 +39,7 @@ class native_window final : public detail::window_backend
     }
 
     /// @brief Resize the physical client area without changing its screen position.
-    void resize(std::uint32_t width, std::uint32_t height) override;
+    window_error resize(std::uint32_t width, std::uint32_t height) override;
 
     /// @brief Hide the native window and mark it closed without immediate destruction.
     void close() override
@@ -76,9 +65,15 @@ class native_window final : public detail::window_backend
     }
 
     /// @brief Wait on the coordinator with a diagnostic deadline; CPU workers must not block here.
-    void wait(std::uint32_t milliseconds) override
+    window_error wait(std::uint32_t milliseconds) override
     {
-        MsgWaitForMultipleObjectsEx(0, nullptr, milliseconds, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (MsgWaitForMultipleObjectsEx(0, nullptr, milliseconds, QS_ALLINPUT,
+                                        MWMO_INPUTAVAILABLE) == WAIT_FAILED)
+        {
+            return {window_errc::wait_failed, GetLastError()};
+        }
+
+        return {};
     }
 
     /// @brief Expose the opaque handle only inside the private native adapter boundary.
@@ -94,61 +89,86 @@ class native_window final : public detail::window_backend
                                       LPARAM lparam) noexcept;
     HWND handle_ = nullptr; ///< Native handle, destroyed after the last surface releases it.
     window_state state_;    ///< Owner-thread snapshot.
-    bool visible_;          ///< Initial visibility restored after rejected shutdown.
-    input::detail::native_input_state
-        input_; ///< Fixed native queue, independent of UI implementation.
+    bool visible_{};        ///< Initial visibility restored after rejected shutdown.
+    input::detail::native_input_state input_; ///< Fixed native queue independent of UI.
 };
 
 /// @brief Register the native window class and create a physical client with a validated UTF-8
 /// title.
-native_window::native_window(const window_options& options) : visible_{options.visible}
+window_error native_window::open(const window_options& options)
 {
-    static std::once_flag registration;
-    std::call_once(registration,
-                   []
-                   {
-                       WNDCLASSEXW description{};
-                       description.cbSize = sizeof(description);
-                       description.lpfnWndProc = procedure;
-                       description.hInstance = GetModuleHandleW(nullptr);
-                       description.hIcon = LoadIconW(description.hInstance, MAKEINTRESOURCEW(101));
-                       description.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-                       description.lpszClassName = L"atlas_presentation_window";
-                       check(RegisterClassExW(&description) != 0);
-                   });
-    const int length =
-        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, options.title.c_str(), -1, nullptr, 0);
-    check(length > 0);
-    std::wstring title(static_cast<std::size_t>(length), L'\0');
-    check(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, options.title.c_str(), -1,
-                              title.data(), length) > 0);
-    RECT rectangle{0, 0, static_cast<LONG>(options.width), static_cast<LONG>(options.height)};
-    check(AdjustWindowRectExForDpi(&rectangle, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForSystem()) !=
-          0);
-    handle_ = CreateWindowExW(0, L"atlas_presentation_window", title.c_str(), WS_OVERLAPPEDWINDOW,
-                              CW_USEDEFAULT, CW_USEDEFAULT, rectangle.right - rectangle.left,
-                              rectangle.bottom - rectangle.top, nullptr, nullptr,
-                              GetModuleHandleW(nullptr), this);
-    if (handle_ == nullptr)
+    if (!input_.buffer.source())
     {
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
-                                "create native window");
+        return {window_errc::exhausted};
     }
 
-    try
+    const int length =
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, options.title.c_str(), -1, nullptr, 0);
+    if (!length)
     {
-        state_.dpi_scale = static_cast<float>(GetDpiForWindow(handle_)) / 96.0F;
-        resize(options.width, options.height);
-        if (options.visible)
+        return {window_errc::invalid_title, GetLastError()};
+    }
+
+    std::unique_ptr<wchar_t[]> title{new (std::nothrow) wchar_t[static_cast<std::size_t>(length)]};
+    if (!title)
+    {
+        return {window_errc::exhausted};
+    }
+
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, options.title.c_str(), -1, title.get(),
+                             length))
+    {
+        return {window_errc::invalid_title, GetLastError()};
+    }
+
+    WNDCLASSEXW description{};
+    description.cbSize = sizeof(description);
+    description.lpfnWndProc = procedure;
+    description.hInstance = GetModuleHandleW(nullptr);
+    description.hIcon = LoadIconW(description.hInstance, MAKEINTRESOURCEW(101));
+    description.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    description.lpszClassName = L"atlas_presentation_window";
+    if (!RegisterClassExW(&description))
+    {
+        const auto code = GetLastError();
+        WNDCLASSEXW existing{};
+        existing.cbSize = sizeof(existing);
+        if (code != ERROR_CLASS_ALREADY_EXISTS ||
+            !GetClassInfoExW(description.hInstance, description.lpszClassName, &existing) ||
+            existing.lpfnWndProc != procedure)
         {
-            ShowWindow(handle_, SW_SHOW);
+            return {window_errc::registration_failed, code};
         }
     }
-    catch (...)
+
+    RECT rectangle{0, 0, static_cast<LONG>(options.width), static_cast<LONG>(options.height)};
+    if (!AdjustWindowRectExForDpi(&rectangle, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForSystem()))
     {
-        DestroyWindow(handle_);
-        throw;
+        return {window_errc::resize_failed, GetLastError()};
     }
+
+    visible_ = options.visible;
+    handle_ = CreateWindowExW(0, description.lpszClassName, title.get(), WS_OVERLAPPEDWINDOW,
+                              CW_USEDEFAULT, CW_USEDEFAULT, rectangle.right - rectangle.left,
+                              rectangle.bottom - rectangle.top, nullptr, nullptr,
+                              description.hInstance, this);
+    if (handle_ == nullptr)
+    {
+        return {window_errc::creation_failed, GetLastError()};
+    }
+
+    state_.dpi_scale = static_cast<float>(GetDpiForWindow(handle_)) / 96.0F;
+    if (const auto status = resize(options.width, options.height); !status.ok())
+    {
+        return status;
+    }
+
+    if (visible_)
+    {
+        ShowWindow(handle_, SW_SHOW);
+    }
+
+    return {};
 }
 
 /// @brief Dispatch pending native messages without blocking the owner thread.
@@ -164,19 +184,24 @@ window_state native_window::poll()
     return state_;
 }
 
-/// @brief Throw an operation-specific diagnostic before continuing after a native failure.
-void native_window::resize(std::uint32_t width, std::uint32_t height)
+/// @brief Report the native operation failure before publishing a measured extent.
+window_error native_window::resize(std::uint32_t width, std::uint32_t height)
 {
     RECT rectangle{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
-    check(AdjustWindowRectExForDpi(&rectangle, WS_OVERLAPPEDWINDOW, FALSE, 0,
-                                   GetDpiForWindow(handle_)) != 0);
-    check(SetWindowPos(handle_, nullptr, 0, 0, rectangle.right - rectangle.left,
-                       rectangle.bottom - rectangle.top,
-                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != 0);
     RECT client{};
-    check(GetClientRect(handle_, &client) != 0);
+    if (!AdjustWindowRectExForDpi(&rectangle, WS_OVERLAPPEDWINDOW, FALSE, 0,
+                                  GetDpiForWindow(handle_)) ||
+        !SetWindowPos(handle_, nullptr, 0, 0, rectangle.right - rectangle.left,
+                      rectangle.bottom - rectangle.top,
+                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) ||
+        !GetClientRect(handle_, &client))
+    {
+        return {window_errc::resize_failed, GetLastError()};
+    }
+
     state_.width = static_cast<std::uint32_t>(client.right - client.left);
     state_.height = static_cast<std::uint32_t>(client.bottom - client.top);
+    return {};
 }
 
 /// @brief Update native window state without allowing exceptions across the OS callback boundary.
@@ -247,8 +272,14 @@ bool backend_available() noexcept
 }
 
 /// @brief Construct the compiled platform adapter or report an unavailable backend.
-std::shared_ptr<detail::window_backend> detail::make_window_backend(const window_options& options)
+detail::backend_result detail::make_window_backend(const window_options& options)
 {
-    return std::make_shared<native_window>(options);
+    auto backend = std::make_shared<native_window>();
+    if (const auto status = backend->open(options); !status.ok())
+    {
+        return backend_result::failure(status);
+    }
+
+    return backend_result::success(std::move(backend));
 }
 } // namespace atlas::window

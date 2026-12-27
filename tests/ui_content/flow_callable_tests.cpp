@@ -23,18 +23,21 @@ TEST_F(flow_runtime_test, RunsRegisteredActionWorkThroughSharedJobs)
     auto work = scripts.take_callable_requests();
     ASSERT_EQ(work.size(), 1U);
     auto payload = std::make_shared<scripting::work_request>(std::move(work.front().work));
-    jobs.dispatcher()
-        .run("registered ready CPU work", payload,
-             [](jobs::job_context&, auto& request)
-             {
-                 const std::array<mvvm::value, 1> result{
-                     std::get<std::int64_t>(request->arguments.front()) * 2};
-                 if (!request->complete(result))
-                 {
-                     throw std::runtime_error("Completion rejected");
-                 }
-             })
-        .wait();
+    const auto delivery =
+        jobs.dispatcher().run("registered ready CPU work", payload,
+                              [](jobs::job_context&, auto& request) noexcept
+                              {
+                                  const std::array<mvvm::value, 1> result{
+                                      std::get<std::int64_t>(request->arguments.front()) * 2};
+                                  if (!request->complete(result))
+                                  {
+                                      return jobs::job_result::failure(
+                                          jobs::job_failure{jobs::job_errc::callback_failed});
+                                  }
+
+                                  return jobs::job_result::success();
+                              });
+    ASSERT_TRUE(delivery.wait_result().has_value());
     const auto results = scripts.take_callable_results();
     ASSERT_EQ(results.size(), 1U);
     EXPECT_EQ(results.front().source, action);
@@ -51,7 +54,14 @@ TEST_F(flow_runtime_test, RechecksRegisteredConditionBeforePublishingReadyCandid
         {"project"}, {.id = "project.allowed", .label = "Allowed", .category = "Flow"},
         [](const scripting::condition_context& context, std::span<const mvvm::value>)
         {
-            return std::get<bool>(context.get("allowed"));
+            const auto value = context.get("allowed");
+            if (!value || !std::holds_alternative<bool>(*value))
+            {
+                context.fail("expected boolean allowed");
+                return false;
+            }
+
+            return std::get<bool>(*value);
         });
     const std::array bindings{
         flow_condition_binding{"open", {scripts.bind_callable("project.allowed", "state")}}};
@@ -93,7 +103,7 @@ TEST_F(flow_runtime_test, StaleNegatedGuardFailsWithoutReplacingLiveScreen)
     scripts.remove_callable("project.allowed");
     ASSERT_TRUE(flow.request("open"));
     EXPECT_EQ(flow.advance(3), flow_status::failed);
-    EXPECT_NE(flow.failure(), nullptr);
+    EXPECT_TRUE(flow.failure().has_value());
     EXPECT_EQ(flow.presentation().front().screen, "home");
 }
 } // namespace atlas::ui_content::tests

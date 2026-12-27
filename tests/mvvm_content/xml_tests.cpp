@@ -8,18 +8,27 @@ namespace atlas::mvvm_content::tests
 /// @brief Field creation is data-driven and the canonical writer preserves exact scalar values.
 TEST(mvvm_xml, RoundTripsEditableDefinitionsWithoutNativeClasses)
 {
-    const auto source = parse_xml(R"(<ViewModel version="1" name="hud"><Fields>
+    const auto source_result = try_parse_xml(R"(<ViewModel version="1" name="hud"><Fields>
         <Field name="xp" type="integer" value="-9223372036854775808"/>
         <Field name="title" type="text" value="a&amp;b&#10;c"/>
         </Fields><Actions><Action name="gain"><Param name="amount" type="integer"/></Action></Actions>
         <Events><Event name="done"/></Events></ViewModel>)");
-    const auto canonical = write_xml(source);
-    const auto restored = parse_xml(canonical);
+    ASSERT_NE(source_result.value_if(), nullptr);
+    const auto& source = *source_result.value_if();
+    const auto canonical_result = try_write_xml(source);
+    ASSERT_NE(canonical_result.value_if(), nullptr);
+    const auto& canonical = *canonical_result.value_if();
+    const auto restored_result = try_parse_xml(canonical);
+    ASSERT_NE(restored_result.value_if(), nullptr);
+    const auto& restored = *restored_result.value_if();
     EXPECT_EQ(restored.name, "hud");
     ASSERT_EQ(restored.fields.size(), 2);
     EXPECT_EQ(restored.fields[0].initial, source.fields[0].initial);
     EXPECT_EQ(restored.fields[1].initial, source.fields[1].initial);
-    EXPECT_EQ(write_xml(restored), canonical);
+    const auto rewritten_result = try_write_xml(restored);
+    ASSERT_NE(rewritten_result.value_if(), nullptr);
+    const auto& rewritten = *rewritten_result.value_if();
+    EXPECT_EQ(rewritten, canonical);
 }
 
 /// @brief Authoring errors fail before a schema/model is published.
@@ -30,7 +39,11 @@ class invalid_xml : public ::testing::TestWithParam<const char*>
 /// @brief Unsupported or ambiguous authoring input is rejected explicitly.
 TEST_P(invalid_xml, RejectsInvalidDocument)
 {
-    EXPECT_THROW(parse_xml(GetParam()), std::invalid_argument);
+    const auto parsed = try_parse_xml(GetParam());
+    ASSERT_NE(parsed.error_if(), nullptr);
+    const auto code = parsed.error_if()->code;
+    EXPECT_TRUE(code == content_errc::vocabulary || code == content_errc::schema);
+    EXPECT_EQ(parsed.value_if(), nullptr);
 }
 
 /// @brief Stable readable case names keep XML and malformed bytes out of test identifiers.

@@ -5,6 +5,7 @@
 #pragma once
 #include <atlas/diagnostics/services.hpp>
 #include <atlas/input/processors.hpp>
+#include <cstddef>
 #include <string_view>
 
 namespace atlas::input
@@ -101,21 +102,24 @@ class input_listener
   public:
     virtual ~input_listener() = default; ///< Borrowed only for synchronous dispatch.
 
-    virtual void on_input(const event&)
+    virtual input_status on_input(const event&) noexcept
     {
+        return input_status::ok;
     } ///< Optional normalized raw event delivery.
 
-    virtual void on_action(const action_event&)
+    virtual input_status on_action(const action_event&) noexcept
     {
+        return input_status::ok;
     } ///< Optional semantic state transition delivery.
 };
 
 /// @brief Observations of the most recently admitted dispatch.
 struct input_statistics
 {
-    std::uint64_t frame = 0;   ///< Last admitted dispatch.
-    std::size_t events = 0;    ///< Processed normalized packets.
-    std::size_t callbacks = 0; ///< Callback attempts in the last dispatch.
+    std::uint64_t frame = 0;               ///< Last admitted dispatch.
+    std::size_t events = 0;                ///< Processed normalized packets.
+    std::size_t callbacks = 0;             ///< Callback attempts in the last dispatch.
+    input_status status{input_status::ok}; ///< Access failure or last admitted dispatch result.
     bool failed = false; ///< Dispatch requires explicit reset after callback/processor failure.
 };
 
@@ -123,26 +127,38 @@ struct input_statistics
 class input_system
 {
   public:
-    explicit input_system(
-        input_limits limits = {}, std::shared_ptr<std::pmr::memory_resource> memory = {},
-        diagnostics::services destinations = {}); ///< No window, worker or SDK owner.
+    /// @brief Bytes including alignment slack. Invalid limits return zero.
+    [[nodiscard]] static std::size_t storage_bytes(input_limits limits = {}) noexcept;
+    /// @brief Reserve owned mapper storage. Check status() before publishing the mapper.
+    explicit input_system(input_limits limits = {}, diagnostics::services destinations = {});
+    /// @brief Borrow exclusive storage until destruction. Reject an undersized span before use.
+    input_system(input_limits limits, std::span<std::byte> storage,
+                 diagnostics::services destinations = {});
+    /// @brief Initialization result. Does not observe mutable dispatch state.
+    [[nodiscard]] input_status status() const noexcept;
     ~input_system(); ///< Destroy on owner outside dispatch; no implicit callbacks.
-    input_system(const input_system&) = delete;             ///< Unique mutable mapping/state owner.
-    input_system& operator=(const input_system&) = delete;  ///< No shared mutable facade.
-    void define_action(const action_definition& action);    ///< Checked unique action admission.
-    void define_context(const context_definition& context); ///< Checked copied bindings.
-    void rebind(context_id context,
-                std::span<const binding> bindings); ///< Replace at next dispatch.
-    void request_context(context_id context,
-                         bool enabled); ///< Deferred bounded request; allowed in action callbacks.
-    void
+    input_system(const input_system&) = delete;            ///< Unique mutable mapping/state owner.
+    input_system& operator=(const input_system&) = delete; ///< No shared mutable facade.
+    [[nodiscard]] input_status
+    define_action(const action_definition& action); ///< Checked unique action admission.
+    [[nodiscard]] input_status
+    define_context(const context_definition& context); ///< Checked copied bindings.
+    [[nodiscard]] input_status
+    rebind(context_id context,
+           std::span<const binding> bindings); ///< Replace at next dispatch.
+    [[nodiscard]] input_status
+    request_context(context_id context,
+                    bool enabled); ///< Deferred bounded request; allowed in action callbacks.
+    [[nodiscard]] input_status
     dispatch(std::uint64_t frame, double time_seconds, std::span<const event> events,
              input_listener& listener); ///< Ready events plus caller clock; no wait for samples.
-    void
+    [[nodiscard]] input_status
     reset(); ///< Explicit failed-dispatch recovery; neutralize state without observer callbacks.
-    input_statistics statistics() const; ///< Owner observation outside callbacks.
+    [[nodiscard]] input_statistics statistics() const; ///< Owner observation outside callbacks.
   private:
     class impl; ///< Bounded mappings, control values and deterministic trigger memory.
+    input_status status_ = input_status::invalid_limits; ///< Immutable startup outcome.
+    std::unique_ptr<std::byte[]> owned_; ///< Present only for self-provisioned instances.
     std::unique_ptr<impl> impl_; ///< No window/UI dependency or hidden process-wide singleton.
 };
 } // namespace atlas::input

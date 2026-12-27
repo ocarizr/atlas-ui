@@ -5,6 +5,7 @@
 #pragma once
 #include <atlas/accessibility/channel.hpp>
 #include <atlas/window/window.hpp>
+#include <cstdint>
 
 namespace atlas::accessibility_host
 {
@@ -18,6 +19,20 @@ struct screen_transform
 
 bool available() noexcept; ///< Whether a supported native adapter was compiled.
 
+/// @brief Attachment and owner-operation outcomes.
+enum class adapter_status : std::uint8_t
+{
+    ready,              ///< The owner can publish changes.
+    unavailable,        ///< No usable native window.
+    missing_channel,    ///< Attachment requires a publication source.
+    wrong_thread,       ///< An owner operation was attempted from a different thread.
+    attachment_failed,  ///< The native provider could not be installed.
+    notification_failed ///< A native payload could not be prepared.
+};
+
+/// @brief Owner coordinates or the reason they cannot be used.
+using coordinate_result = result<screen_transform, adapter_status>;
+
 /// @brief Window owner attachment; destroy before its borrowed window and close its channel first.
 class adapter
 {
@@ -27,10 +42,20 @@ class adapter
     ~adapter();                       ///< Disconnect all retained providers on the creating thread.
     adapter(const adapter&) = delete; ///< One native attachment.
     adapter& operator=(const adapter&) = delete; ///< One native attachment.
-    void notify(); ///< After semantic publication, raise committed-state change events.
-    screen_transform coordinates() const; ///< Refresh after window movement/DPI changes.
+
+    /// @brief Inspect attachment without issuing any native calls.
+    [[nodiscard]] adapter_status status() const noexcept
+    {
+        return status_;
+    }
+
+    [[nodiscard]] adapter_status
+    notify(); ///< After semantic publication, raise committed-state change events.
+    [[nodiscard]] coordinate_result
+    coordinates() const; ///< Refresh after window movement/DPI changes.
   private:
-    class impl;                  ///< Selected platform implementation.
-    std::unique_ptr<impl> impl_; ///< Native resources remain private.
+    adapter_status status_ = adapter_status::unavailable; ///< Attachment result.
+    class impl;                                           ///< Selected platform implementation.
+    std::unique_ptr<impl> impl_;                          ///< Native resources remain private.
 };
 } // namespace atlas::accessibility_host

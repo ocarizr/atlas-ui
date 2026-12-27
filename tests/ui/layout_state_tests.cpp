@@ -38,14 +38,14 @@ TEST(layout_state, publication_rejects_stale_geometry_atomically)
     const auto previous = engine.update(tree, {0, 0, 100, 50});
     tree.set_viewport({0, 0, 50, 100});
     EXPECT_FALSE(tree.computed(root));
-    EXPECT_THROW(tree.publish_layout(previous), std::invalid_argument);
+    EXPECT_EQ(tree.publish_layout(previous).code, frame_errc::invalid_request);
     EXPECT_FALSE(tree.computed(root));
     const auto next = engine.calculate(tree.snapshot());
     tree.publish_layout(next);
     EXPECT_EQ(require_geometry(tree.computed(root)).bounds.height, 100.f);
     element_tree foreign;
     foreign.create();
-    EXPECT_THROW(foreign.publish_layout(next), std::invalid_argument);
+    EXPECT_EQ(foreign.publish_layout(next).code, frame_errc::invalid_request);
     EXPECT_FALSE(foreign.computed(foreign.snapshot().elements()[0].target));
 }
 

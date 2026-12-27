@@ -88,7 +88,7 @@ TEST(layout_execution, numerical_failure_does_not_poison_future_calculations)
 
     tree.set_viewport({0, 0, 100, 50});
     layout_engine engine{pool.dispatcher(), {65536, 1, 2}};
-    EXPECT_THROW(engine.calculate(tree.snapshot()), std::overflow_error);
+    EXPECT_EQ(engine.calculate(tree.snapshot()).status().code, frame_errc::arithmetic_overflow);
     EXPECT_TRUE(engine.statistics().failed);
     for (const auto child : children)
     {
@@ -111,9 +111,10 @@ TEST(layout_execution, prior_cancellation_rejects_before_live_mutation)
     const auto before = tree.snapshot();
     std::stop_source stop;
     stop.request_stop();
-    EXPECT_THROW(
-        engine.update(tree, {0, 0, 50, 100}, {jobs::job_priority::normal, stop.get_token()}),
-        jobs::job_cancelled);
+    EXPECT_EQ(engine.update(tree, {0, 0, 50, 100}, {jobs::job_priority::normal, stop.get_token()})
+                  .status()
+                  .code,
+              frame_errc::cancelled);
     EXPECT_EQ(tree.snapshot().revision(), before.revision());
     EXPECT_EQ(require_geometry(tree.computed(root)).bounds.width, 100.f);
     EXPECT_EQ(engine.statistics().admitted_jobs, 0U);
@@ -125,16 +126,17 @@ TEST(layout_execution, validates_input_budget_and_owner)
     jobs::job_system pool{1};
     element_tree tree;
     layout_engine engine{pool.dispatcher(), {1}};
-    EXPECT_THROW(engine.calculate({}), std::invalid_argument);
+    EXPECT_EQ(engine.calculate({}).status().code, frame_errc::invalid_request);
     EXPECT_TRUE(engine.calculate(tree.snapshot()).items().empty());
     tree.create();
     tree.create();
-    EXPECT_THROW(engine.calculate(tree.snapshot()), std::overflow_error);
+    EXPECT_EQ(engine.calculate(tree.snapshot()).status().code, frame_errc::capacity_exceeded);
     std::jthread foreign{[&]
                          {
-                             EXPECT_THROW(engine.statistics(), std::logic_error);
+                             EXPECT_EQ(engine.statistics().status.code, frame_errc::wrong_thread);
                          }};
     foreign.join();
-    EXPECT_THROW((layout_engine{pool.dispatcher(), {0}}), std::invalid_argument);
+    EXPECT_EQ((layout_engine{pool.dispatcher(), {0}}).initialization().code,
+              frame_errc::invalid_request);
 }
 } // namespace atlas::ui::tests

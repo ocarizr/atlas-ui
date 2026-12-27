@@ -2,7 +2,6 @@
 #pragma once
 #include <cstdint>
 #include <ostream>
-#include <stdexcept>
 #include <string_view>
 
 namespace atlas::jobs_diagnostics::detail
@@ -69,11 +68,6 @@ inline bool valid_utf8(std::string_view text)
 /// @brief Escape JSON control bytes while preserving validated multibyte labels.
 inline void quoted(std::ostream& out, std::string_view text)
 {
-    if (!valid_utf8(text))
-    {
-        throw std::invalid_argument{"Causal trace labels must be valid UTF-8"};
-    }
-
     constexpr char hex[] = "0123456789abcdef";
     out << '"';
     for (const unsigned char byte : text)

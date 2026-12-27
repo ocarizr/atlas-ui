@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_renderer_jobs STATIC src/executor.cpp)
 add_library(atlas::renderer_jobs ALIAS atlas_renderer_jobs)
 target_include_directories(atlas_renderer_jobs PUBLIC

@@ -36,7 +36,7 @@ TEST(virtual_generation, BoundsRealizationAndRetainsIntersectingEntries)
                                    }},
                                   policy);
     session.set_viewport(host, {.height = 30});
-    session.synchronize();
+    ASSERT_TRUE(session.synchronize());
     ASSERT_EQ(session.entries(host).size(), 4);
     EXPECT_EQ(session.statistics(host).logical, 100);
     EXPECT_EQ(session.statistics(host).extent, 1000);
@@ -46,13 +46,13 @@ TEST(virtual_generation, BoundsRealizationAndRetainsIntersectingEntries)
     auto scroll = std::get<ui::scroll_layout>(tree.panel(viewport));
     scroll.offset.y = 20;
     tree.set_panel(viewport, scroll);
-    session.synchronize();
+    ASSERT_TRUE(session.synchronize());
     ASSERT_EQ(session.entries(host).size(), 5);
     EXPECT_EQ(session.statistics(host).first, 1);
     EXPECT_EQ(session.entries(host)[0], retained);
     EXPECT_FALSE(session.accepts(evicted));
     session.set_viewport(host, {.height = 0});
-    session.synchronize();
+    ASSERT_TRUE(session.synchronize());
     EXPECT_TRUE(session.entries(host).empty());
     EXPECT_EQ(tree.size(), 2);
     EXPECT_EQ(session.statistics(host).logical, 100);
@@ -80,13 +80,13 @@ TEST(virtual_generation, VariableExtentsAndEmptyCellsRemainExplicit)
         generation_virtualization{.height_field = "height", .empty_height = 12, .overscan = 0};
     const auto host = session.add(viewport, model, collection, {}, policy);
     session.set_viewport(host, {.height = 25});
-    session.synchronize();
+    ASSERT_TRUE(session.synchronize());
     EXPECT_EQ(session.statistics(host).extent, 59);
     EXPECT_EQ(session.entries(host).size(), 2);
     auto scroll = std::get<ui::scroll_layout>(tree.panel(viewport));
     scroll.offset.y = 30;
     tree.set_panel(viewport, scroll);
-    session.synchronize();
+    ASSERT_TRUE(session.synchronize());
     ASSERT_EQ(session.entries(host).size(), 3);
     EXPECT_TRUE(session.entries(host)[0].item);
     EXPECT_FALSE(session.entries(host)[1].item);
@@ -97,7 +97,7 @@ TEST(virtual_generation, VariableExtentsAndEmptyCellsRemainExplicit)
     const std::array invalid{mvvm::collection_edit::set(source.item(0), field, 0.0)};
     model->submit(collection, invalid);
     model->flush();
-    EXPECT_THROW(session.synchronize(), std::invalid_argument);
+    EXPECT_FALSE(session.synchronize());
     EXPECT_EQ(session.entries(host)[0], ticket);
     EXPECT_EQ(session.statistics(host).extent, 59);
 }
@@ -120,17 +120,17 @@ TEST(virtual_generation, SharedPublicationRollsBackAllHostsAndCanRetry)
     const auto a = session.add(first, model, collection, {}, policy);
     const auto b = session.add(second, model, collection,
                                {.create =
-                                    [&fail](entry_context&)
+                                    [&fail](entry_context& context)
                                 {
                                     if (fail)
                                     {
-                                        throw std::runtime_error("controlled widget failure");
+                                        context.reject();
                                     }
                                 }},
                                policy);
     session.set_viewport(a, {.height = 20});
     session.set_viewport(b, {.height = 20});
-    session.synchronize();
+    ASSERT_TRUE(session.synchronize());
     const auto original = session.entries(a)[0];
     session.select(a, *original.item, true);
     for (const auto viewport : {first, second})
@@ -141,21 +141,21 @@ TEST(virtual_generation, SharedPublicationRollsBackAllHostsAndCanRetry)
     }
 
     fail = true;
-    EXPECT_THROW(session.synchronize(), std::runtime_error);
+    EXPECT_FALSE(session.synchronize());
     EXPECT_EQ(session.entries(a)[0], original);
     EXPECT_EQ(session.statistics(a).first, 0);
     EXPECT_EQ(session.statistics(b).first, 0);
     EXPECT_EQ(tree.size(), 12);
     fail = false;
-    session.synchronize();
+    ASSERT_TRUE(session.synchronize());
     EXPECT_EQ(session.statistics(a).first, 5);
     EXPECT_EQ(session.statistics(b).first, 5);
     EXPECT_FALSE(session.accepts(original));
     EXPECT_TRUE(session.selected(a, *original.item));
-    EXPECT_THROW(session.request_focus(a, {}), std::invalid_argument);
+    EXPECT_FALSE(session.request_focus(a, {}));
     session.set_viewport(a, {.height = 0});
     session.set_viewport(b, {.height = 0});
-    session.synchronize();
+    ASSERT_TRUE(session.synchronize());
     EXPECT_EQ(tree.size(), 4);
 }
 } // namespace atlas::ui_content::tests

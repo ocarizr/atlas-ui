@@ -73,30 +73,73 @@ TEST_F(native_accessibility_test, FragmentNavigationUsesSemanticParents)
     EXPECT_NE(parent.Get(), nullptr);
 }
 
+/// @brief Failed attachment keeps the channel and window available for a subsequent owner.
+TEST_F(native_accessibility_test, RejectsMissingSourceWithoutAttaching)
+{
+    adapter rejected{target, {}};
+    EXPECT_EQ(rejected.status(), adapter_status::missing_channel);
+    EXPECT_EQ(rejected.notify(), adapter_status::missing_channel);
+    const auto origin = rejected.coordinates();
+    ASSERT_NE(origin.error_if(), nullptr);
+    EXPECT_EQ(*origin.error_if(), adapter_status::missing_channel);
+    adapter attached{target, channel};
+    EXPECT_EQ(attached.status(), adapter_status::ready);
+}
+
+/// @brief Reject non-owner reads and dispatch before inspecting native resources.
+TEST_F(native_accessibility_test, RejectsForeignDispatchWithoutChangingPublication)
+{
+    adapter host{target, channel};
+    ASSERT_EQ(host.status(), adapter_status::ready);
+    const auto prior = channel->read();
+    std::thread other{[&]
+                      {
+                          EXPECT_EQ(host.notify(), adapter_status::wrong_thread);
+                          const auto origin = host.coordinates();
+                          ASSERT_NE(origin.error_if(), nullptr);
+                          EXPECT_EQ(*origin.error_if(), adapter_status::wrong_thread);
+                      }};
+    other.join();
+    EXPECT_EQ(prior, channel->read());
+    EXPECT_EQ(host.notify(), adapter_status::ready);
+}
+
+/// @brief Conversion rejects malformed text before publishing a COM string.
+TEST(accessibility_text_test, RejectsInvalidUtf8AndAcceptsEmptyText)
+{
+    BSTR output{};
+    EXPECT_EQ(detail::text("\xff", output), E_INVALIDARG);
+    EXPECT_EQ(output, nullptr);
+    ASSERT_EQ(detail::text({}, output), S_OK);
+    EXPECT_EQ(SysStringLen(output), 0U);
+    SysFreeString(output);
+}
+
 /// @brief Verify adapter attaches publishes and restores native dispatch.
 TEST_F(native_accessibility_test, AdapterAttachesPublishesAndRestoresNativeDispatch)
 {
     const auto original = target.state();
     adapter host{target, channel};
     const auto coordinates = host.coordinates();
-    EXPECT_GT(coordinates.scale, 0);
-    host.notify();
+    ASSERT_TRUE(coordinates.has_value());
+    EXPECT_GT(coordinates.value_if()->scale, 0);
+    EXPECT_EQ(host.notify(), adapter_status::ready);
     button.focused = true;
     ASSERT_TRUE(channel->publish({button}).has_value());
-    host.notify();
+    EXPECT_EQ(host.notify(), adapter_status::ready);
     EXPECT_EQ(target.state().width, original.width);
     ASSERT_TRUE(channel->close().has_value());
-    host.notify();
+    EXPECT_EQ(host.notify(), adapter_status::ready);
 }
 
 /// @brief Bounds changes construct complete old/new COM arrays and retain the new snapshot.
 TEST_F(native_accessibility_test, BoundsChangeNotificationPreservesPublishedCoordinates)
 {
     adapter host{target, channel};
-    host.notify();
+    EXPECT_EQ(host.notify(), adapter_status::ready);
     button.bounds = {12, 24, 48, 36};
     ASSERT_TRUE(channel->publish({button}).has_value());
-    host.notify();
+    EXPECT_EQ(host.notify(), adapter_status::ready);
     Microsoft::WRL::ComPtr<detail::provider> child;
     child.Attach(new detail::provider{endpoint, button.id});
     UiaRect bounds{};
@@ -174,7 +217,7 @@ TEST_F(native_accessibility_test, UiAutomationClientFindsAndInvokesThePublishedB
     while (result.load() == E_PENDING && std::chrono::steady_clock::now() < deadline)
     {
         target.poll_events();
-        target.wait_for_events(1);
+        EXPECT_TRUE(target.wait_for_events(1).ok());
     }
 
     EXPECT_NE(result.load(), E_PENDING) << "UIA client exceeded the diagnostic deadline";

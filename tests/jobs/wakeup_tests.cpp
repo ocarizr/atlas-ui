@@ -1,7 +1,7 @@
 /** @file @brief Controlled readiness notifications and parallel successor liveness. */
 #include "../../libs/jobs/src/execution_context.hpp"
 #include "../../libs/jobs/src/scheduler_state.hpp"
-#include <atlas/jobs/job_system.hpp>
+#include "job_system_fixture.hpp"
 #include <gtest/gtest.h>
 
 #include <array>
@@ -12,43 +12,30 @@ namespace atlas::jobs::tests
 {
 namespace
 {
-/// @brief Release blocked bodies on early exit; tasks retain independent future copies.
-class promise_gate
+/// @brief Task-owned copies keep the shared gate valid after early fixture exit.
+class shared_gate
 {
   public:
-    /// @brief Always release work before the enclosing runtime begins shutdown.
-    ~promise_gate()
+    /// @brief Always release blocked workers before the enclosing pool is destroyed.
+    ~shared_gate()
     {
-        try
-        {
-            open();
-        }
-        catch (...)
-        {
-            std::terminate();
-        }
+        open();
     }
 
-    /// @brief Copy the signal without borrowing this test helper's lifetime.
-    std::shared_future<void> future() const
+    /// @brief Pin the release state until every callback retires.
+    std::shared_ptr<signal_gate> signal() const noexcept
     {
-        return future_;
+        return shared_;
     }
 
-    /// @brief Release all copies exactly once, including during stack unwinding.
-    void open()
+    /// @brief Explicit release and destructor may both open the gate.
+    void open() noexcept
     {
-        std::call_once(opened_,
-                       [this]
-                       {
-                           promise_.set_value();
-                       });
+        shared_->open();
     }
 
   private:
-    std::promise<void> promise_;                                     ///< Owned release signal.
-    std::shared_future<void> future_{promise_.get_future().share()}; ///< Task-owned copies.
-    std::once_flag opened_; ///< Explicit release and destructor may both open the gate.
+    std::shared_ptr<signal_gate> shared_{std::make_shared<signal_gate>()}; ///< Retained signal.
 };
 } // namespace
 
@@ -64,8 +51,8 @@ TEST_P(joined_wakeup_tests, child_completion_does_not_notify_an_unfinished_paren
     options.worker_count = 1;
     options.profile_scheduler = true;
     job_system pool{options};
-    promise_gate release_root;
-    promise_gate release_last;
+    shared_gate release_root;
+    shared_gate release_last;
     std::promise<detail::scheduler*> entered;
     auto runtime_ready = entered.get_future();
     std::promise<void> children_retired;
@@ -75,17 +62,17 @@ TEST_P(joined_wakeup_tests, child_completion_does_not_notify_an_unfinished_paren
     struct input
     {
         std::promise<detail::scheduler*>* entered; ///< Publishes the protected waiter registry.
-        std::promise<void>* retired;   ///< Last FIFO body starts after earlier leaves retire.
-        std::shared_future<void> root; ///< Hold parent admission until the waiter registers.
-        std::shared_future<void> last; ///< Prevent root completion and idle during observation.
+        std::promise<void>* retired;       ///< Last FIFO body starts after earlier leaves retire.
+        std::shared_ptr<signal_gate> root; ///< Hold parent admission until the waiter registers.
+        std::shared_ptr<signal_gate> last; ///< Prevent root completion and idle during observation.
     };
 
     const auto root = pool.dispatcher().run(
-        "parent", input{&entered, &children_retired, release_root.future(), release_last.future()},
+        "parent", input{&entered, &children_retired, release_root.signal(), release_last.signal()},
         [](job_context& context, input& data)
         {
             data.entered->set_value(detail::current_scheduler);
-            data.root.wait();
+            data.root->wait();
             for (int index = 0; index < 7; ++index)
             {
                 context.spawn("leaf",
@@ -98,7 +85,7 @@ TEST_P(joined_wakeup_tests, child_completion_does_not_notify_an_unfinished_paren
                           [](job_context&, input*& parent)
                           {
                               parent->retired->set_value();
-                              parent->last.wait();
+                              parent->last->wait();
                           });
         });
     const auto entered_status = runtime_ready.wait_for(std::chrono::seconds{3});
@@ -119,7 +106,7 @@ TEST_P(joined_wakeup_tests, child_completion_does_not_notify_an_unfinished_paren
                             }
                             else
                             {
-                                root.wait();
+                                EXPECT_TRUE(root.wait_result().has_value());
                             }
                         }};
     bool registered = false;
@@ -139,7 +126,7 @@ TEST_P(joined_wakeup_tests, child_completion_does_not_notify_an_unfinished_paren
     const auto after = pool.profile_report().coordinator_notify_all;
     release_last.open();
     waiter.join();
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     EXPECT_TRUE(registered);
     EXPECT_EQ(last_status, std::future_status::ready);
     EXPECT_EQ(after, before);
@@ -156,21 +143,21 @@ TEST(wakeup_tests, busy_worker_admission_does_not_notify_workers)
     job_system pool{options};
     auto started = std::make_shared<std::promise<void>>();
     auto running = started->get_future();
-    promise_gate release;
-    auto gate = release.future();
+    shared_gate release;
+    auto gate = release.signal();
 
     /// @brief Owned signals outlive the blocked task and its worker.
     struct input
     {
         std::shared_ptr<std::promise<void>> started; ///< Publishes entry into the controlled body.
-        std::shared_future<void> gate;               ///< Test-controlled release before draining.
+        std::shared_ptr<signal_gate> gate;           ///< Test-controlled release before draining.
     };
 
     const auto source = pool.dispatcher().run("blocked", input{started, gate},
                                               [](job_context&, input& data)
                                               {
                                                   data.started->set_value();
-                                                  data.gate.wait();
+                                                  data.gate->wait();
                                               });
     const auto ready = running.wait_for(std::chrono::seconds{5});
     if (ready != std::future_status::ready)
@@ -188,9 +175,9 @@ TEST(wakeup_tests, busy_worker_admission_does_not_notify_workers)
         });
     const auto after = pool.profile_report();
     release.open();
-    dependent.wait();
-    queued.wait();
-    pool.wait(legacy);
+    EXPECT_TRUE(dependent.wait_result().has_value());
+    EXPECT_TRUE(queued.wait_result().has_value());
+    ASSERT_TRUE(pool.wait_result(legacy).has_value());
     pool.shutdown();
     EXPECT_EQ(after.notify_one, before.notify_one);
     EXPECT_EQ(after.notify_all, before.notify_all);
@@ -204,20 +191,20 @@ TEST(wakeup_tests, successor_publication_wakes_parallel_workers)
     options.worker_count = 4;
     options.profile_scheduler = true;
     job_system pool{options};
-    promise_gate release_source;
-    const auto source = pool.dispatcher().run("source", release_source.future(),
-                                              [](job_context&, std::shared_future<void>& gate)
+    shared_gate release_source;
+    const auto source = pool.dispatcher().run("source", release_source.signal(),
+                                              [](job_context&, std::shared_ptr<signal_gate>& gate)
                                               {
-                                                  gate.wait();
+                                                  gate->wait();
                                               });
-    promise_gate release_children;
-    const auto child_gate = release_children.future();
+    shared_gate release_children;
+    const auto child_gate = release_children.signal();
 
     /// @brief A successor signals entry before holding its worker at the common gate.
     struct input
     {
         std::shared_ptr<std::promise<void>> started; ///< Independently observed body entry.
-        std::shared_future<void> gate; ///< Released before assertions and runtime teardown.
+        std::shared_ptr<signal_gate> gate; ///< Released before assertions and runtime teardown.
     };
 
     std::array<std::future<void>, 4> started;
@@ -231,7 +218,7 @@ TEST(wakeup_tests, successor_publication_wakes_parallel_workers)
                                     [](job_context&, input& data)
                                     {
                                         data.started->set_value();
-                                        data.gate.wait();
+                                        data.gate->wait();
                                     });
     }
 

@@ -5,12 +5,9 @@
 
 #include "allocation_counter.hpp"
 
-#include <algorithm>
+#include "allocation_runtime.hpp"
+
 #include <atomic>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-#include <memory>
 #include <new>
 
 // Preserve the CRT's declared contracts when MSVC /analyze checks replacements.
@@ -26,6 +23,8 @@
 /// @brief Compiler-specific allocation-contract annotation for the benchmark replacement operators.
 #define ATLAS_BENCHMARK_NOTHROW_CONTRACT
 #endif
+
+namespace runtime = atlas::benchmarks::allocation_runtime;
 
 // Replacement allocators are confined to the benchmark executable, never jobs.
 namespace
@@ -47,72 +46,15 @@ void record(std::size_t bytes) noexcept
     }
 }
 
-/// @brief Acquire unaligned backing storage and throw on exhaustion before accounting success.
-void* raw_allocate(std::size_t bytes)
-{
-    while (true)
-    {
-        if (auto* pointer = std::malloc(std::max<std::size_t>(bytes, 1)))
-        {
-            return pointer;
-        }
-
-        if (auto handler = std::get_new_handler())
-        {
-            handler();
-        }
-        else
-        {
-            throw std::bad_alloc{};
-        }
-    }
-}
-
-/// @brief Count a successful ordinary C++ allocation request after obtaining backing storage.
-void* allocate(std::size_t bytes)
-{
-    auto* pointer = raw_allocate(bytes);
-    record(bytes);
-    return pointer;
-}
-
-/// @brief Acquire correctly aligned backing storage and count the successful requested byte size.
-void* allocate_aligned(std::size_t bytes, std::align_val_t requested_alignment)
-{
-    const auto alignment = std::max(static_cast<std::size_t>(requested_alignment), alignof(void*));
-    const auto needed = std::max<std::size_t>(bytes, 1);
-    if (alignment - 1 > std::numeric_limits<std::size_t>::max() - sizeof(void*) ||
-        needed > std::numeric_limits<std::size_t>::max() - (alignment - 1 + sizeof(void*)))
-    {
-        throw std::bad_alloc{};
-    }
-
-    const auto capacity = needed + alignment - 1 + sizeof(void*);
-    auto* original = raw_allocate(capacity);
-    auto* pointer = static_cast<void*>(static_cast<std::byte*>(original) + sizeof(void*));
-    auto space = capacity - sizeof(void*);
-    if (!std::align(alignment, needed, pointer, space))
-    {
-        std::free(original);
-        throw std::bad_alloc{};
-    }
-
-    std::memcpy(static_cast<std::byte*>(pointer) - sizeof(void*),
-                static_cast<const void*>(&original), sizeof(original));
-    record(bytes);
-    return pointer;
-}
-
-/// @brief Recover and free the backing allocation associated with an aligned pointer.
-void release_aligned(void* pointer) noexcept
+/// @brief Count successful requests without observing any runtime padding.
+void* counted(void* pointer, std::size_t bytes) noexcept
 {
     if (pointer)
     {
-        void* original = nullptr;
-        std::memcpy(static_cast<void*>(&original), static_cast<std::byte*>(pointer) - sizeof(void*),
-                    sizeof(original));
-        std::free(original);
+        record(bytes);
     }
+
+    return pointer;
 }
 } // namespace
 
@@ -140,7 +82,7 @@ allocation_counts end_allocation_counting() noexcept
 ATLAS_BENCHMARK_ALLOCATION_CONTRACT
 void* operator new(std::size_t bytes)
 {
-    return allocate(bytes);
+    return counted(runtime::allocate(bytes, 0), bytes);
 }
 
 /// @brief Allocate storage and count only successful allocation requests; nothrow overloads return
@@ -148,31 +90,31 @@ void* operator new(std::size_t bytes)
 ATLAS_BENCHMARK_ALLOCATION_CONTRACT
 void* operator new[](std::size_t bytes)
 {
-    return allocate(bytes);
+    return counted(runtime::allocate(bytes, 0), bytes);
 }
 
 /// @brief Release the matching allocation without counting deallocation as an allocation request.
 void operator delete(void* pointer) noexcept
 {
-    std::free(pointer);
+    runtime::release(pointer, 0);
 }
 
 /// @brief Release the matching allocation without counting deallocation as an allocation request.
 void operator delete[](void* pointer) noexcept
 {
-    std::free(pointer);
+    runtime::release(pointer, 0);
 }
 
 /// @brief Release the matching allocation without counting deallocation as an allocation request.
 void operator delete(void* pointer, std::size_t) noexcept
 {
-    std::free(pointer);
+    runtime::release(pointer, 0);
 }
 
 /// @brief Release the matching allocation without counting deallocation as an allocation request.
 void operator delete[](void* pointer, std::size_t) noexcept
 {
-    std::free(pointer);
+    runtime::release(pointer, 0);
 }
 
 /// @brief Allocate aligned storage and count only successful allocation requests; nothrow overloads
@@ -180,7 +122,7 @@ void operator delete[](void* pointer, std::size_t) noexcept
 ATLAS_BENCHMARK_ALLOCATION_CONTRACT
 void* operator new(std::size_t bytes, std::align_val_t alignment)
 {
-    return allocate_aligned(bytes, alignment);
+    return counted(runtime::allocate(bytes, static_cast<std::size_t>(alignment)), bytes);
 }
 
 /// @brief Allocate aligned storage and count only successful allocation requests; nothrow overloads
@@ -188,35 +130,35 @@ void* operator new(std::size_t bytes, std::align_val_t alignment)
 ATLAS_BENCHMARK_ALLOCATION_CONTRACT
 void* operator new[](std::size_t bytes, std::align_val_t alignment)
 {
-    return allocate_aligned(bytes, alignment);
+    return counted(runtime::allocate(bytes, static_cast<std::size_t>(alignment)), bytes);
 }
 
 /// @brief Release the matching aligned allocation without counting deallocation as an allocation
 /// request.
-void operator delete(void* pointer, std::align_val_t) noexcept
+void operator delete(void* pointer, std::align_val_t alignment) noexcept
 {
-    release_aligned(pointer);
+    runtime::release(pointer, static_cast<std::size_t>(alignment));
 }
 
 /// @brief Release the matching aligned allocation without counting deallocation as an allocation
 /// request.
-void operator delete[](void* pointer, std::align_val_t) noexcept
+void operator delete[](void* pointer, std::align_val_t alignment) noexcept
 {
-    release_aligned(pointer);
+    runtime::release(pointer, static_cast<std::size_t>(alignment));
 }
 
 /// @brief Release the matching aligned allocation without counting deallocation as an allocation
 /// request.
-void operator delete(void* pointer, std::size_t, std::align_val_t) noexcept
+void operator delete(void* pointer, std::size_t, std::align_val_t alignment) noexcept
 {
-    release_aligned(pointer);
+    runtime::release(pointer, static_cast<std::size_t>(alignment));
 }
 
 /// @brief Release the matching aligned allocation without counting deallocation as an allocation
 /// request.
-void operator delete[](void* pointer, std::size_t, std::align_val_t) noexcept
+void operator delete[](void* pointer, std::size_t, std::align_val_t alignment) noexcept
 {
-    release_aligned(pointer);
+    runtime::release(pointer, static_cast<std::size_t>(alignment));
 }
 
 /// @brief Allocate storage and count only successful allocation requests; nothrow overloads return
@@ -224,14 +166,7 @@ void operator delete[](void* pointer, std::size_t, std::align_val_t) noexcept
 ATLAS_BENCHMARK_NOTHROW_CONTRACT
 void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept
 {
-    try
-    {
-        return allocate(bytes);
-    }
-    catch (...)
-    {
-        return nullptr;
-    }
+    return counted(runtime::try_allocate(bytes, 0), bytes);
 }
 
 /// @brief Allocate storage and count only successful allocation requests; nothrow overloads return
@@ -239,26 +174,19 @@ void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept
 ATLAS_BENCHMARK_NOTHROW_CONTRACT
 void* operator new[](std::size_t bytes, const std::nothrow_t&) noexcept
 {
-    try
-    {
-        return allocate(bytes);
-    }
-    catch (...)
-    {
-        return nullptr;
-    }
+    return counted(runtime::try_allocate(bytes, 0), bytes);
 }
 
 /// @brief Release the matching allocation without counting deallocation as an allocation request.
 void operator delete(void* pointer, const std::nothrow_t&) noexcept
 {
-    std::free(pointer);
+    runtime::release(pointer, 0);
 }
 
 /// @brief Release the matching allocation without counting deallocation as an allocation request.
 void operator delete[](void* pointer, const std::nothrow_t&) noexcept
 {
-    std::free(pointer);
+    runtime::release(pointer, 0);
 }
 
 /// @brief Allocate aligned storage and count only successful allocation requests; nothrow overloads
@@ -266,14 +194,7 @@ void operator delete[](void* pointer, const std::nothrow_t&) noexcept
 ATLAS_BENCHMARK_NOTHROW_CONTRACT
 void* operator new(std::size_t bytes, std::align_val_t alignment, const std::nothrow_t&) noexcept
 {
-    try
-    {
-        return allocate_aligned(bytes, alignment);
-    }
-    catch (...)
-    {
-        return nullptr;
-    }
+    return counted(runtime::try_allocate(bytes, static_cast<std::size_t>(alignment)), bytes);
 }
 
 /// @brief Allocate aligned storage and count only successful allocation requests; nothrow overloads
@@ -281,26 +202,19 @@ void* operator new(std::size_t bytes, std::align_val_t alignment, const std::not
 ATLAS_BENCHMARK_NOTHROW_CONTRACT
 void* operator new[](std::size_t bytes, std::align_val_t alignment, const std::nothrow_t&) noexcept
 {
-    try
-    {
-        return allocate_aligned(bytes, alignment);
-    }
-    catch (...)
-    {
-        return nullptr;
-    }
+    return counted(runtime::try_allocate(bytes, static_cast<std::size_t>(alignment)), bytes);
 }
 
 /// @brief Release the matching aligned allocation without counting deallocation as an allocation
 /// request.
-void operator delete(void* pointer, std::align_val_t, const std::nothrow_t&) noexcept
+void operator delete(void* pointer, std::align_val_t alignment, const std::nothrow_t&) noexcept
 {
-    release_aligned(pointer);
+    runtime::release(pointer, static_cast<std::size_t>(alignment));
 }
 
 /// @brief Release the matching aligned allocation without counting deallocation as an allocation
 /// request.
-void operator delete[](void* pointer, std::align_val_t, const std::nothrow_t&) noexcept
+void operator delete[](void* pointer, std::align_val_t alignment, const std::nothrow_t&) noexcept
 {
-    release_aligned(pointer);
+    runtime::release(pointer, static_cast<std::size_t>(alignment));
 }

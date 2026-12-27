@@ -19,7 +19,7 @@ using game_frames =
     render_host::frame_channel<ui_images::frame_payload>; ///< Typed presentation channel.
 
 /// @brief Own all thread-affine graphics and streamer lifetime on the dedicated coordinator.
-class graphics_handler final : public game_frames::handler
+class graphics_handler final
 {
   public:
     graphics_handler(jobs::job_system& workers, const window::presentation_target& target,
@@ -31,49 +31,71 @@ class graphics_handler final : public game_frames::handler
           scene_(graphics_, recording_, memory, destinations), presented_(presented),
           require_image_(require_image)
     {
-        const auto info = graphics_.info();
+        const auto details = graphics_.try_info();
+        if (!details.has_value())
+        {
+            diagnostics::write(destinations_, diagnostics::log_level::warning, "renderer",
+                               "Adapter information unavailable");
+            return;
+        }
+
+        const auto& info = *details.value_if();
         diagnostics::write(destinations_, diagnostics::log_level::info, "renderer",
                            info.adapter_name + (info.debug_layer_active
                                                     ? "; debug layer active"
                                                     : "; debug layer unavailable or disabled"));
     } ///< Construct only on the render thread; main retains window/events and the one worker pool.
 
-    void render(const game_frames::snapshot& frame) override
+    bool ready() const noexcept
+    {
+        return graphics_.initialization().has_value() && surface_.initialization().has_value() &&
+               scene_.ready();
+    } ///< Never admit a frame after a failed graphics initialization.
+
+    bool render(const game_frames::snapshot& frame)
     {
         if (frame.window.close_requested)
         {
-            return;
+            return true;
         }
 
         const renderer::surface_extent extent =
             frame.window.minimized
                 ? renderer::surface_extent{}
                 : renderer::surface_extent{frame.window.width, frame.window.height};
-        surface_.resize(extent);
+        if (!surface_.try_resize(extent).has_value())
+        {
+            return false;
+        }
+
         if (extent.width != 0 && extent.height != 0)
         {
             const auto result =
                 scene_.render(surface_, extent, frame.id, frame.content.get(), require_image_);
-            presented_.result.store(result, std::memory_order_relaxed);
+            if (!result)
+            {
+                return false;
+            }
+
+            presented_.result.store(*result, std::memory_order_relaxed);
             if (result == renderer::frame_result::presented && scene_.content_presented())
             {
                 presented_.presented.fetch_add(1, std::memory_order_relaxed);
             }
         }
+
+        return true;
     } ///< Render accepted snapshots in FIFO order without accessing the main-thread facade.
 
-    void drain() override
+    bool drain()
     {
-        graphics_.wait_idle();
-        scene_.collect();
+        return graphics_.try_wait_idle().has_value() && scene_.collect();
     } ///< Finish accepted GPU work before checking diagnostics.
 
-    void shutdown() override
+    bool shutdown() noexcept
     {
-        if (graphics_.debug_error_count() != 0)
-        {
-            throw std::runtime_error("native graphics validation reported errors");
-        }
+        const auto errors = graphics_.try_debug_error_count();
+        return errors.has_value() && *errors.value_if() == 0;
     } ///< Validate before releasing graphics and before main releases its window.
   private:
     static renderer::device_options options(bool software)

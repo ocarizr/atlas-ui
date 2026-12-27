@@ -1,7 +1,7 @@
 /** @file @brief Synchronized snapshots and an immutable native handle for presentation leases. */
 #pragma once
 #include "window_backend.hpp"
-#include <mutex>
+#include <atomic>
 
 namespace atlas::window::detail
 {
@@ -16,14 +16,12 @@ class presentation_endpoint final : public presentation_backend
 
     void publish(window_state state)
     {
-        const std::lock_guard lock{mutex_};
-        state_ = state;
+        state_.store(state, std::memory_order_release);
     } ///< Publish after owner-thread message processing, resize or close.
 
     window_state state() const override
     {
-        const std::lock_guard lock{mutex_};
-        return state_;
+        return state_.load(std::memory_order_acquire);
     } ///< Never read mutable native window fields on the render thread.
 
     void* native_handle() const override
@@ -34,7 +32,6 @@ class presentation_endpoint final : public presentation_backend
   private:
     std::shared_ptr<presentation_backend> window_; ///< Main must outlive render lease release.
     void* const handle_;                           ///< No SDK type crosses the public boundary.
-    mutable std::mutex mutex_; ///< Protect only snapshots, never DXGI calls or the message pump.
-    window_state state_;       ///< Value-only publication from the window owner.
+    std::atomic<window_state> state_; ///< Publish one coherent snapshot independently of DXGI.
 };
 } // namespace atlas::window::detail

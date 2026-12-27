@@ -87,7 +87,7 @@ TEST_P(invalid_canvas_test, rejects_without_mutation)
     layout_engine engine{pool.dispatcher()};
     engine.update(tree, {0, 0, 100, 50});
     const auto revision = tree.snapshot().revision();
-    EXPECT_THROW(tree.set_canvas_slot(child, GetParam().slot), std::invalid_argument);
+    EXPECT_EQ(tree.set_canvas_slot(child, GetParam().slot).code, frame_errc::invalid_request);
     EXPECT_EQ(tree.canvas_slot_for(child), std::optional{canvas_slot{}});
     EXPECT_EQ(tree.snapshot().revision(), revision);
     EXPECT_TRUE(tree.computed(child));
@@ -111,17 +111,17 @@ TEST(canvas_validation, absolute_measure_rejects_relative_slots_and_conversion_a
     relative.horizontal.anchor_min = relative.horizontal.anchor_max = 0.5f;
     tree.set_canvas_slot(child, relative);
     const auto revision = tree.snapshot().revision();
-    EXPECT_THROW(tree.set_panel(root, canvas_layout{canvas_measure::absolute_children}),
-                 std::invalid_argument);
+    EXPECT_EQ(tree.set_panel(root, canvas_layout{canvas_measure::absolute_children}).code,
+              frame_errc::invalid_request);
     EXPECT_EQ(tree.panel(root), panel_layout{canvas_layout{}});
     EXPECT_EQ(tree.snapshot().revision(), revision);
     tree.reset_canvas_slot(child);
     EXPECT_TRUE(tree.snapshot().canvas_slots().empty());
     tree.set_panel(root, canvas_layout{canvas_measure::absolute_children});
-    EXPECT_THROW(tree.set_canvas_slot(child, relative), std::invalid_argument);
+    EXPECT_EQ(tree.set_canvas_slot(child, relative).code, frame_errc::invalid_request);
     relative = {};
     relative.vertical.sizing = canvas_sizing::stretch;
-    EXPECT_THROW(tree.set_canvas_slot(child, relative), std::invalid_argument);
+    EXPECT_EQ(tree.set_canvas_slot(child, relative).code, frame_errc::invalid_request);
 }
 
 /// @brief Typed spacing and measurement validation retain the previous policy and input identity.
@@ -130,20 +130,20 @@ TEST(canvas_validation, invalid_panels_and_visual_origins_preserve_state)
     element_tree tree;
     const auto root = tree.create();
     const auto revision = tree.snapshot().revision();
-    EXPECT_THROW(tree.set_panel(root, horizontal_layout{-1}), std::invalid_argument);
-    EXPECT_THROW(tree.set_panel(root, vertical_layout{std::numeric_limits<float>::infinity()}),
-                 std::invalid_argument);
+    EXPECT_EQ(tree.set_panel(root, horizontal_layout{-1}).code, frame_errc::invalid_request);
+    EXPECT_EQ(tree.set_panel(root, vertical_layout{std::numeric_limits<float>::infinity()}).code,
+              frame_errc::invalid_request);
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) -- Deliberate rejection.
-    EXPECT_THROW(tree.set_panel(root, canvas_layout{static_cast<canvas_measure>(255)}),
-                 std::invalid_argument);
-    EXPECT_THROW(tree.set_visual(root, {{-1, 0}}), std::invalid_argument);
-    EXPECT_THROW(tree.set_visual(root, {{0, std::numeric_limits<float>::quiet_NaN()}}),
-                 std::invalid_argument);
+    EXPECT_EQ(tree.set_panel(root, canvas_layout{static_cast<canvas_measure>(255)}).code,
+              frame_errc::invalid_request);
+    EXPECT_EQ(tree.set_visual(root, {{-1, 0}}).code, frame_errc::invalid_request);
+    EXPECT_EQ(tree.set_visual(root, {{0, std::numeric_limits<float>::quiet_NaN()}}).code,
+              frame_errc::invalid_request);
     EXPECT_EQ(tree.panel(root), panel_layout{overlay_layout{}});
     EXPECT_EQ(tree.visual(root), visual_style{});
     EXPECT_EQ(tree.snapshot().revision(), revision);
-    EXPECT_THROW(resolve_transform_origin({0, 0, -1, 1}), std::invalid_argument);
-    EXPECT_THROW(resolve_transform_origin({0, 0, 1, 1}, {{0, 2}}), std::invalid_argument);
+    EXPECT_FALSE(try_resolve_transform_origin({0, 0, -1, 1}));
+    EXPECT_FALSE(try_resolve_transform_origin({0, 0, 1, 1}, {{0, 2}}));
 }
 
 /// @brief Checked canvas edges reject overflow without publishing any invalid rectangles.
@@ -162,7 +162,7 @@ TEST(canvas_validation, numeric_overflow_preserves_retained_result_and_allows_re
     canvas_slot slot;
     slot.horizontal.offset_min = std::numeric_limits<float>::max();
     tree.set_canvas_slot(child, slot);
-    EXPECT_THROW(engine.update(tree, {0, 0, 100, 50}), std::overflow_error);
+    EXPECT_EQ(engine.update(tree, {0, 0, 100, 50}).status().code, frame_errc::arithmetic_overflow);
     EXPECT_FALSE(tree.computed(child));
     EXPECT_EQ(require_geometry(before.find(child)).bounds.x, 0.f);
     tree.reset_canvas_slot(child);

@@ -1,93 +1,124 @@
 /** @file @brief Monotonic, bounded owner dispatch with deferred mapping activation. */
 #include "input_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
 #include <cmath>
 
 namespace atlas::input
 {
 /// @brief All metadata validation precedes the first callback or control-state publication.
-void input_system::dispatch(std::uint64_t frame, double time_seconds, std::span<const event> events,
-                            input_listener& listener)
+input_status input_system::dispatch(std::uint64_t frame, double time_seconds,
+                                    std::span<const event> events, input_listener& listener)
 {
-    impl_->check();
+    if (const auto error = impl_ ? impl_->check() : status_; error != input_status::ok)
+    {
+        return error;
+    }
+
     if (impl_->stats.failed)
     {
-        throw std::logic_error("reset failed input dispatch before continuing");
+        return input_status::reset_required;
     }
 
     if (!frame || frame <= impl_->stats.frame || !std::isfinite(time_seconds) ||
         time_seconds < impl_->time)
     {
-        throw std::invalid_argument(
-            "input dispatch requires increasing frame and monotonic finite time");
+        return input_status::invalid_frame;
     }
 
     if (events.size() > impl_->limits.max_events ||
         impl_->epoch >
             std::numeric_limits<std::uint64_t>::max() - events.size() - impl_->contexts.size() - 1)
     {
-        throw std::overflow_error("input event/epoch capacity exhausted");
+        return input_status::event_capacity;
     }
 
     const impl::guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"input.dispatch", "input.cpu"}};
-    impl_->preflight(events);
-    impl_->stats = {frame, 0, 0, false};
+    diagnostics::operation_measurement scope{impl_->destinations, {"input.dispatch", "input.cpu"}};
+    if (const auto error = impl_->preflight(events); error != input_status::ok)
+    {
+        scope.fail();
+        return error;
+    }
+
+    impl_->stats = {.frame = frame};
     impl_->time = time_seconds;
     impl_->listener = &listener;
-    try
+    const auto result = impl_->deliver(events);
+    impl_->listener = nullptr;
+    if (result != input_status::ok)
     {
-        bool changed = false;
-        for (const auto request : impl_->pending)
-        {
-            auto& context = impl_->context(request.context);
-            if (context.enabled != request.enabled)
-            {
-                context.enabled = request.enabled;
-                context.rearm = true;
-            }
-        }
-
-        impl_->pending.clear();
-        for (auto& context : impl_->contexts)
-        {
-            if (!context.rearm)
-            {
-                continue;
-            }
-
-            context.rearm = false;
-            changed = true;
-            if (context.enabled)
-            {
-                context.activated = ++impl_->epoch;
-            }
-        }
-
-        if (changed)
-        {
-            impl_->recompute(true);
-        }
-
-        for (const auto& value : events)
-        {
-            ++impl_->stats.events;
-            impl_->raw(value);
-            impl_->apply(value);
-            const bool cancel = value.kind == event_kind::focus_lost ||
-                                value.kind == event_kind::source_reset ||
-                                value.kind == event_kind::device_disconnected ||
-                                value.kind == event_kind::pointer_cancel;
-            impl_->recompute(cancel);
-        }
-
-        impl_->recompute(false);
-        impl_->listener = nullptr;
+        scope.fail();
+        return impl_->fail(result);
     }
-    catch (...)
+
+    return input_status::ok;
+}
+
+/// @brief Only already validated packets reach this stage. Every failure requires recovery.
+input_status input_system::impl::deliver(std::span<const event> events)
+{
+    bool changed = false;
+    for (const auto request : pending)
     {
-        impl_->fail();
-        throw;
+        auto* map = context(request.context);
+        if (!map)
+        {
+            return input_status::unknown_context;
+        }
+
+        if (map->enabled != request.enabled)
+        {
+            map->enabled = request.enabled;
+            map->rearm = true;
+        }
     }
+
+    pending.clear();
+    for (auto& context : contexts)
+    {
+        if (!context.rearm)
+        {
+            continue;
+        }
+
+        context.rearm = false;
+        changed = true;
+        if (context.enabled)
+        {
+            context.activated = ++epoch;
+        }
+    }
+
+    if (changed)
+    {
+        if (const auto error = recompute(true); error != input_status::ok)
+        {
+            return error;
+        }
+    }
+
+    for (const auto& value : events)
+    {
+        ++stats.events;
+        if (const auto error = raw(value); error != input_status::ok)
+        {
+            return error;
+        }
+
+        if (const auto error = apply(value); error != input_status::ok)
+        {
+            return error;
+        }
+
+        const bool cancel = value.kind == event_kind::focus_lost ||
+                            value.kind == event_kind::source_reset ||
+                            value.kind == event_kind::device_disconnected ||
+                            value.kind == event_kind::pointer_cancel;
+        if (const auto error = recompute(cancel); error != input_status::ok)
+        {
+            return error;
+        }
+    }
+
+    return recompute(false);
 }
 } // namespace atlas::input

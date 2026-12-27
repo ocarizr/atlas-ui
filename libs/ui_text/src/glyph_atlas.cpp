@@ -1,11 +1,11 @@
 /** @file @brief Deterministic shelf packing and mask deduplication across UI labels. */
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/ui_text/glyph_atlas.hpp>
 #include <cmath>
 #include <map>
 #include <optional>
-#include <stdexcept>
+
 #include <tuple>
 
 namespace atlas::ui_text
@@ -32,12 +32,13 @@ struct shelf
 };
 
 /// @brief Validate tightly packed rows and construct a deterministic lookup key.
-auto mask_key(const glyph_bitmap& mask, std::uint32_t side)
+std::optional<std::tuple<std::uint32_t, std::uint32_t, std::size_t>>
+mask_key(const glyph_bitmap& mask, std::uint32_t side)
 {
     if (!mask.width || !mask.height || mask.width > side - 2 || mask.height > side - 2 ||
         mask.coverage.size() != static_cast<std::size_t>(mask.width) * mask.height)
     {
-        throw std::invalid_argument("Invalid UI glyph mask or mask does not fit the atlas");
+        return std::nullopt;
     }
 
     const auto bytes =
@@ -46,12 +47,12 @@ auto mask_key(const glyph_bitmap& mask, std::uint32_t side)
 }
 
 /// @brief Append a new page only if both count and total pixel payload budgets allow it.
-void add_page(std::vector<atlas_page>& pages, atlas_limits limits)
+bool add_page(std::vector<atlas_page>& pages, atlas_limits limits)
 {
     const auto bytes = static_cast<std::size_t>(limits.side) * limits.side * 4;
     if (pages.size() == limits.max_pages || pages.size() == max_atlas_bytes / bytes)
     {
-        throw std::overflow_error("UI glyph atlas page budget exhausted");
+        return false;
     }
 
     auto& rgba = pages.emplace_back().rgba;
@@ -60,11 +61,13 @@ void add_page(std::vector<atlas_page>& pages, atlas_limits limits)
     {
         rgba[i] = std::byte{0};
     }
+
+    return true;
 }
 
 /// @brief Place a unique mask with a transparent white gutter on all sides.
-packed_mask place(const glyph_bitmap& mask, atlas_limits limits, shelf& row,
-                  std::vector<atlas_page>& pages)
+std::optional<packed_mask> place(const glyph_bitmap& mask, atlas_limits limits, shelf& row,
+                                 std::vector<atlas_page>& pages)
 {
     const auto width = mask.width + 2;
     const auto height = mask.height + 2;
@@ -75,7 +78,11 @@ packed_mask place(const glyph_bitmap& mask, atlas_limits limits, shelf& row,
 
     if (pages.empty() || row.y + height > limits.side)
     {
-        add_page(pages, limits);
+        if (!add_page(pages, limits))
+        {
+            return std::nullopt;
+        }
+
         row = {};
     }
 
@@ -94,57 +101,78 @@ packed_mask place(const glyph_bitmap& mask, atlas_limits limits, shelf& row,
     row.x += width;
     row.height = std::max(row.height, height);
     const auto side = static_cast<float>(limits.side);
-    return {&mask,
-            {static_cast<float>(x) / side, static_cast<float>(y) / side,
-             static_cast<float>(mask.width) / side, static_cast<float>(mask.height) / side},
-            pages.size() - 1};
+    return packed_mask{&mask,
+                       {static_cast<float>(x) / side, static_cast<float>(y) / side,
+                        static_cast<float>(mask.width) / side,
+                        static_cast<float>(mask.height) / side},
+                       pages.size() - 1};
 }
 
 using key_type = std::tuple<std::uint32_t, std::uint32_t, std::size_t>; ///< Mask shape and hash.
 using mask_index = std::multimap<key_type, packed_mask>; ///< One entry per unique pixel payload.
 
 /// @brief Reuse matching masks even when layouts were shaped independently.
-packed_mask reuse_or_place(const glyph_bitmap& mask, atlas_limits limits, shelf& row,
-                           std::vector<atlas_page>& pages, mask_index& indexed)
+result<packed_mask, text_error> reuse_or_place(const glyph_bitmap& mask, atlas_limits limits,
+                                               shelf& row, std::vector<atlas_page>& pages,
+                                               mask_index& indexed)
 {
     const auto key = mask_key(mask, limits.side);
-    const auto [first, last] = indexed.equal_range(key);
+    /// @brief A reusable packed mask or validation error.
+    using placement = result<packed_mask, text_error>;
+    if (!key)
+    {
+        return placement::failure(text_error{text_errc::invalid_mask, "validate glyph bitmap"});
+    }
+
+    const auto [first, last] = indexed.equal_range(*key);
     for (auto it = first; it != last; ++it)
     {
         if (it->second.bitmap->coverage == mask.coverage)
         {
-            return it->second;
+            return placement::success(it->second);
         }
     }
 
     const auto placed = place(mask, limits, row, pages);
-    indexed.emplace(key, placed);
-    return placed;
+    if (!placed)
+    {
+        return placement::failure(text_error{text_errc::page_limit, "allocate glyph atlas page"});
+    }
+
+    indexed.emplace(*key, *placed);
+    return placement::success(*placed);
 }
 
 /// @brief An invalid placement never becomes a published atlas draw.
-void validate_placement(const glyph_placement& glyph, std::size_t bitmaps)
+bool valid_placement(const glyph_placement& glyph, std::size_t bitmaps)
 {
     const auto& bounds = glyph.bounds;
     if (glyph.bitmap >= bitmaps || !std::isfinite(bounds.x) || !std::isfinite(bounds.y) ||
         !std::isfinite(bounds.width) || !std::isfinite(bounds.height) || bounds.width <= 0 ||
         bounds.height <= 0)
     {
-        throw std::invalid_argument("Invalid shaped UI glyph placement");
+        return false;
     }
+
+    return true;
 }
 } // namespace
 
 /// @brief Publish only a complete, bounded, immutable pack.
-glyph_atlas glyph_atlas::pack(std::span<const text_layout> labels, atlas_limits limits,
-                              const diagnostics::services& sinks)
+glyph_atlas::packed glyph_atlas::pack(std::span<const text_layout> labels, atlas_limits limits,
+                                      const diagnostics::services& sinks) noexcept
 {
-    const diagnostics::operation_scope scope{sinks, {"ui.text.pack", "ui.text.cpu"}};
+    diagnostics::operation_measurement scope{sinks, {"ui.text.pack", "ui.text.cpu"}};
+    const auto fail = [&](text_error error)
+    {
+        scope.fail();
+        return packed::failure(error);
+    };
     constexpr std::size_t max_glyphs = 65536;
     if (limits.side < 4 || limits.side > 2048 || !limits.max_pages || limits.max_pages > 64 ||
         labels.size() > 4096)
     {
-        throw std::invalid_argument("Invalid UI glyph atlas limits");
+        return fail({text_errc::request, "validate glyph atlas limits"});
     }
 
     glyph_atlas atlas;
@@ -157,7 +185,7 @@ glyph_atlas glyph_atlas::pack(std::span<const text_layout> labels, atlas_limits 
     {
         if (label.glyphs.size() > max_glyphs - total || label.bitmaps.size() > max_glyphs)
         {
-            throw std::overflow_error("UI glyph atlas placement limit exceeded");
+            return fail({text_errc::glyph_limit, "reserve glyph placements"});
         }
 
         total += label.glyphs.size();
@@ -166,19 +194,29 @@ glyph_atlas glyph_atlas::pack(std::span<const text_layout> labels, atlas_limits 
         output.reserve(label.glyphs.size());
         for (const auto& glyph : label.glyphs)
         {
-            validate_placement(glyph, label.bitmaps.size());
+            if (!valid_placement(glyph, label.bitmaps.size()))
+            {
+                return fail({text_errc::invalid_mask, "validate shaped glyph placement"});
+            }
+
             auto& location = locations[glyph.bitmap];
             if (!location)
             {
-                location =
+                const auto placed =
                     reuse_or_place(label.bitmaps[glyph.bitmap], limits, row, atlas.pages_, indexed);
+                if (const auto* error = placed.error_if())
+                {
+                    return fail(*error);
+                }
+
+                location = *placed.value_if();
             }
 
             output.push_back({glyph.bounds, location->uv, location->page});
         }
     }
 
-    return atlas;
+    return packed::success(std::make_shared<const glyph_atlas>(std::move(atlas)));
 }
 
 /// @brief All pages share one square extent.
@@ -194,8 +232,13 @@ std::span<const atlas_page> glyph_atlas::pages() const noexcept
 }
 
 /// @brief Return the glyph sequence for one label in the original input order.
-std::span<const atlas_glyph> glyph_atlas::label(std::size_t index) const
+glyph_atlas::placements glyph_atlas::label(std::size_t index) const noexcept
 {
-    return labels_.at(index);
+    if (index >= labels_.size())
+    {
+        return placements::failure(text_error{text_errc::label_index, "select atlas label"});
+    }
+
+    return placements::success(std::span<const atlas_glyph>{labels_[index]});
 }
 } // namespace atlas::ui_text

@@ -40,8 +40,7 @@ job_cause scheduler::invoke_task(const std::shared_ptr<task_state>& task)
 {
     if (task->delivery_abandoned())
     {
-        return {task->notification->delivery_error,
-                job_failure{job_errc::delivery_failed, 0, task->id}};
+        return {job_failure{job_errc::delivery_failed, 0, task->id}};
     }
 
     if (task->skipped)
@@ -51,14 +50,12 @@ job_cause scheduler::invoke_task(const std::shared_ptr<task_state>& task)
 
     if (task->body_suppressed)
     {
-        return {task->cancellation_error, job_failure{job_errc::cancelled, 0, task->id}};
+        return {job_failure{job_errc::cancelled, 0, task->id}};
     }
 
     job_context context{weak_from_this(), task};
     job_cause cause;
-    auto& error = cause.error;
     auto& failure = cause.failure;
-    try
     {
         const callback_scope scope{this, task.get()};
         const auto result = task->body(context);
@@ -68,40 +65,11 @@ job_cause scheduler::invoke_task(const std::shared_ptr<task_state>& task)
             failure->origin = task->id;
         }
     }
-    catch (const job_cancelled&)
-    {
-        failure = job_failure{job_errc::cancelled, 0, task->id};
-        error = std::current_exception();
-    }
-    catch (...)
-    {
-        failure = job_failure{job_errc::legacy_exception, 0, task->id};
-        error = std::current_exception();
-    }
-
 #if ATLAS_JOBS_SANITIZER
-    try
+    if (sanitizer->finish(*task) && (!failure || failure->code == job_errc::cancelled))
     {
-        if (sanitizer->finish(*task))
-        {
-            // An ownership violation must not disappear behind cancellation.
-            if (!failure || failure->code == job_errc::cancelled)
-            {
-                failure = job_failure{job_errc::ownership_violation, 0, task->id};
-                error = std::make_exception_ptr(
-                    job_sanitizer_error{"A declared access guard escaped its job callback"});
-            }
-        }
+        failure = job_failure{job_errc::ownership_violation, 0, task->id};
     }
-    catch (...)
-    {
-        if (!failure || failure->code == job_errc::cancelled)
-        {
-            failure = job_failure{job_errc::ownership_violation, 0, task->id};
-            error = std::current_exception();
-        }
-    }
-
 #endif
     return cause;
 }

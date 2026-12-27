@@ -6,7 +6,7 @@
 namespace atlas::ui
 {
 /// @brief Preserve logical anchors, resolve requested focus and clamp the new source range.
-float virtual_list::impl::offset(const item_source& source, float height) const
+std::optional<float> virtual_list::impl::offset(const item_source& source, float height) const
 {
     const auto old = navigation->source;
     auto position = std::get<scroll_layout>(tree.panel(viewport)).offset.y;
@@ -38,12 +38,12 @@ float virtual_list::impl::offset(const item_source& source, float height) const
             const auto previous = old ? old->find(*navigation->pending) : std::nullopt;
             if (!previous)
             {
-                throw std::invalid_argument("logical focus item is absent from source");
+                return std::nullopt;
             }
 
             if (!source.count())
             {
-                return 0;
+                return 0.0F;
             }
 
             found = std::min(*previous, source.count() - 1);
@@ -81,7 +81,11 @@ void describe_rows(const phase_range<item_request, realized_row>& range)
 {
     for (std::size_t i = 0; i < range.inputs.size(); ++i)
     {
-        range.throw_if_cancelled();
+        if (range.cancelled())
+        {
+            return;
+        }
+
         const auto& request = range.inputs[i];
         range.outputs[i] = {request.index, request.source->item(request.index), {}};
     }
@@ -89,18 +93,33 @@ void describe_rows(const phase_range<item_request, realized_row>& range)
 } // namespace
 
 /// @brief Admit a bounded visible range, join metadata work and publish tree and handlers together.
-void virtual_list::impl::publish(std::shared_ptr<const item_source> source, float height,
-                                 const jobs::job_options& options)
+frame_status virtual_list::impl::publish(std::shared_ptr<const item_source> source, float height,
+                                         const jobs::job_options& options)
 {
-    detail::input_edit::require_idle(input);
-    if (options.cancellation.stop_requested())
+    if (const auto status = detail::input_edit::require_idle(input); !status)
     {
-        throw jobs::job_cancelled{};
+        return status;
     }
 
-    const auto position = offset(*source, height);
+    if (options.cancellation.stop_requested())
+    {
+        return {frame_errc::cancelled};
+    }
+
+    const auto selected = offset(*source, height);
+    if (!selected)
+    {
+        return {frame_errc::invalid_request};
+    }
+
+    const auto position = *selected;
     const auto range =
         visible_vertical_range(*source, position, height, limits.overscan, limits.max_realized);
+    if (!range.status)
+    {
+        return range.status;
+    }
+
     const auto first = range.first;
     const auto last = range.last;
 
@@ -118,7 +137,12 @@ void virtual_list::impl::publish(std::shared_ptr<const item_source> source, floa
         stats.reused = rows.size();
         stats.admitted_jobs = 0;
         previous_offset = position;
-        return;
+        return {};
+    }
+
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        return {frame_errc::storage_exhausted};
     }
 
     std::pmr::vector<item_request> requests(0, memory.get());
@@ -130,23 +154,47 @@ void virtual_list::impl::publish(std::shared_ptr<const item_source> source, floa
 
     if (frame == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("virtual metadata frame exhausted");
+        return {frame_errc::capacity_exceeded};
     }
 
-    work.begin_frame(++frame, options);
+    if (const auto status = work.begin_frame(++frame, options); !status)
+    {
+        return status;
+    }
+
     const auto described = work.run_phase<realized_row>(
         "virtual.rows", std::span<const item_request>{requests}, describe_rows);
-    work.end_frame();
+    if (!described.status())
+    {
+        return described.status();
+    }
+
+    if (const auto status = work.end_frame(); !status)
+    {
+        return status;
+    }
+
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        return {frame_errc::storage_exhausted};
+    }
+
     std::pmr::vector<realized_row> prepared(described.values().begin(), described.values().end(),
                                             memory.get());
-    commit_rows(std::move(source), {position, height}, prepared, options);
+    return commit_rows(std::move(source), {position, height}, prepared, options);
 }
 
 /// @brief Publish completely staged bindings and rows, retaining source and focus on any failure.
-void virtual_list::impl::commit_rows(std::shared_ptr<const item_source> source, virtual_window view,
-                                     std::pmr::vector<realized_row>& prepared,
-                                     const jobs::job_options& options)
+frame_status virtual_list::impl::commit_rows(std::shared_ptr<const item_source> source,
+                                             virtual_window view,
+                                             std::pmr::vector<realized_row>& prepared,
+                                             const jobs::job_options& options)
 {
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        return {frame_errc::storage_exhausted};
+    }
+
     std::pmr::vector<std::shared_ptr<detail::row_lease>> retained(0, memory.get());
     retained.reserve(prepared.size());
     auto focus = navigation->pending.value_or(navigation->focused);
@@ -157,17 +205,42 @@ void virtual_list::impl::commit_rows(std::shared_ptr<const item_source> source, 
     }
 
     detail::input_edit bindings{input};
-    detail::tree_edit edit{tree};
-    const auto candidate_content = stage(edit, bindings, prepared, source->extent(), retained);
-    auto panel = std::get<scroll_layout>(edit.draft().panel(edit.staged(viewport)));
-    panel.offset.y = view.offset;
-    edit.draft().set_panel(edit.staged(viewport), panel);
-    if (options.cancellation.stop_requested())
+    if (!bindings.status())
     {
-        throw jobs::job_cancelled{};
+        return bindings.status();
     }
 
-    edit.commit();
+    detail::tree_edit edit{tree};
+    if (!edit.status())
+    {
+        return edit.status();
+    }
+
+    element_handle candidate_content{};
+    if (const auto status =
+            stage(candidate_content, edit, bindings, prepared, source->extent(), retained);
+        !status)
+    {
+        return status;
+    }
+
+    auto panel = std::get<scroll_layout>(edit.draft().panel(edit.staged(viewport)));
+    panel.offset.y = view.offset;
+    if (const auto status = edit.draft().set_panel(edit.staged(viewport), panel); !status)
+    {
+        return status;
+    }
+
+    if (options.cancellation.stop_requested())
+    {
+        return {frame_errc::cancelled};
+    }
+
+    if (const auto status = edit.commit(); !status)
+    {
+        return status;
+    }
+
     bindings.commit();
     content = candidate_content;
     stats = {source->count(),
@@ -201,5 +274,6 @@ void virtual_list::impl::commit_rows(std::shared_ptr<const item_source> source, 
     navigation->pending.reset();
     previous_offset = view.offset;
     previous_height = view.height;
+    return {};
 }
 } // namespace atlas::ui

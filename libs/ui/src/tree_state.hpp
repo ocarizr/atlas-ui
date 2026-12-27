@@ -1,5 +1,6 @@
 /** @file @brief Private bounded structural bookkeeping and EnTT-owned component state. */
 #pragma once
+#include "preparation_limit.hpp"
 #include <atlas/ui/element_tree.hpp>
 #include <entt/entity/registry.hpp>
 #include <limits>
@@ -64,7 +65,8 @@ class element_tree::impl
 
     impl(std::uint64_t id, tree_limits limits, std::shared_ptr<std::pmr::memory_resource> resource,
          diagnostics::services services); ///< Allocate fixed slot/free/traversal capacity.
-    void check() const; ///< Affinity is checked before any mutable-state observation.
+    frame_status
+    check() const noexcept; ///< Affinity is checked before any mutable-state observation.
     bool live(element_handle handle) const noexcept;    ///< Called only after the owner guard.
     std::uint32_t require(element_handle handle) const; ///< Reject stale or cross-session targets.
     element_handle handle(std::uint32_t index) const noexcept; ///< Map a link to public identity.
@@ -88,24 +90,28 @@ class element_tree::impl
     bool busy = false;                    ///< Guard shared with the owned command producer.
     std::uint64_t layout_revision = 1;    ///< Nonwrapping geometry-input identity.
     layout_rect viewport{};               ///< Logical root bounds.
-    void ensure_layout_revision() const;  ///< Reject exhaustion before mutation.
+    bool ensure_layout_revision() const;  ///< Reject exhaustion before mutation.
     using canvas_writes =
         std::pmr::map<std::uint32_t, canvas_slot>; ///< Changed slots in stable order.
-    bool prepare_writes(std::span<const property_write> writes,
-                        std::optional<canvas_writes>& canvas); ///< Validate before mutation.
-    void apply_canvas(const canvas_writes& canvas);   ///< Reserve and publish sparse slots.
-    void apply_scalar(const property_write& write);   ///< Apply a preflighted local write.
-    void validate_parent(std::uint32_t parent) const; ///< Enforce arity for a newly attached child.
+    frame_status prepare_writes(std::span<const property_write> writes,
+                                std::optional<canvas_writes>& canvas,
+                                bool& geometry_changed); ///< Validate before mutation.
+    bool compatible_panel(std::uint32_t index,
+                          const panel_layout& panel) const; ///< Preserve compatible slots.
+    frame_status validate_canvas(canvas_writes& canvas); ///< Retain only validated, changed slots.
+    void apply_canvas(const canvas_writes& canvas);      ///< Reserve and publish sparse slots.
+    void apply_scalar(const property_write& write);      ///< Apply a preflighted local write.
+    bool validate_parent(std::uint32_t parent) const; ///< Enforce arity for a newly attached child.
     canvas_slot child_slot(std::uint32_t index) const; ///< Implicit default or sparse override.
     stack_slot
     child_stack_slot(std::uint32_t index) const;          ///< Default or sparse stack relationship.
     visual_style child_visual(std::uint32_t index) const; ///< Default or sparse visual metadata.
     layout_boundaries child_boundaries(std::uint32_t index) const; ///< Sparse dependency lookup.
     /// @brief Reject identity/scope/graph errors without mutation.
-    void validate_boundaries(std::uint32_t index, const layout_boundaries& value);
-    void require_unreferenced(std::uint32_t index) const; ///< Structural source edits need reset.
+    frame_status validate_boundaries(std::uint32_t index, const layout_boundaries& value);
+    bool require_unreferenced(std::uint32_t index) const; ///< Structural source edits need reset.
     /// @brief Only intrinsic canvas domains can own relationships.
-    void validate_boundary_panel(std::uint32_t index, const panel_layout& panel) const;
+    bool validate_boundary_panel(std::uint32_t index, const panel_layout& panel) const;
     void invalidate_boundary_domain(std::uint32_t index); ///< Conservative nonallocating traversal.
     std::unique_ptr<command_buffer> commands; ///< Destroyed before its borrowed busy flag.
 };

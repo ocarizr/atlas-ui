@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/ui/layout_types.hpp>
+#include <atlas/ui/phase_results.hpp>
 #include <atlas/ui/scrollbar.hpp>
 #include <optional>
 
@@ -18,7 +19,13 @@ class layout_snapshot_data; ///< Private allocator-retaining output storage.
 class layout_snapshot
 {
   public:
-    layout_snapshot() = default;                           ///< Empty session/revision-zero result.
+    layout_snapshot() = default; ///< Empty session/revision-zero result.
+
+    [[nodiscard]] frame_status status() const noexcept
+    {
+        return status_;
+    } ///< A failed calculation never exposes a partial forest.
+
     std::uint64_t session() const noexcept;                ///< Captured tree identity.
     std::uint64_t revision() const noexcept;               ///< Captured geometry-input revision.
     layout_rect viewport() const noexcept;                 ///< Captured logical viewport.
@@ -32,6 +39,7 @@ class layout_snapshot
     std::optional<layout_geometry>
     find(element_handle target) const; ///< Reject stale/foreign identities.
   private:
+    frame_status status_;       ///< Checked preflight and worker outcome.
     friend class layout_engine; ///< Only completed calculation publishes storage.
     explicit layout_snapshot(
         std::shared_ptr<const detail::layout_snapshot_data> data); ///< Retain output.

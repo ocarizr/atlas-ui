@@ -30,7 +30,7 @@ TEST(mvvm_batch, RejectsWrongRelativeArgumentType)
     model.begin_frame(1);
     const std::vector<command> batch{
         {model.description().field("count"), update_kind::add_integer, {true}}};
-    EXPECT_THROW(model.submit(batch), std::invalid_argument);
+    EXPECT_FALSE(model.submit(batch));
     EXPECT_EQ(model.inspect().commands, 0);
 }
 
@@ -43,7 +43,7 @@ TEST(mvvm_batch, RejectsWholeBatchWithoutChangingPriorQueue)
     model.set(count, std::int64_t{2});
     const std::vector<command> batch{{count, update_kind::assign, {std::int64_t{3}}},
                                      {count, update_kind::assign, {true}}};
-    EXPECT_THROW(model.submit(batch), std::invalid_argument);
+    EXPECT_FALSE(model.submit(batch));
     model.flush();
     EXPECT_EQ(model.integer(count), 2);
     EXPECT_EQ(model.inspect().commands, 1);

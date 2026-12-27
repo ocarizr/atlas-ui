@@ -71,7 +71,7 @@ a bounded capture; instrumentation affects measured timings.
 
 Shutdown/export order matters: stop producers, drain streamer and GPU surfaces,
 shut down the scheduler, then export the profiler and flush logs. Borrowed
-`operation_scope` labels/destinations must survive until scope exit; integrations
+`operation_measurement` labels/destinations must survive until scope exit; integrations
 use static labels and retained service owners.
 
 ## Platform contract

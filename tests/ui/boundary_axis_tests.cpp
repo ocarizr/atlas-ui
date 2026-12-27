@@ -79,7 +79,8 @@ TEST_P(boundary_axis_test, matches_authored_geometry_or_rejects_incompatible_bou
     tree.set_boundaries(target, boundaries);
     if (xml.attribute("failure").as_bool())
     {
-        EXPECT_THROW(engine.update(tree, {10, 10, 100, 100}), std::invalid_argument);
+        EXPECT_EQ(engine.update(tree, {10, 10, 100, 100}).status().code,
+                  frame_errc::invalid_request);
         EXPECT_FALSE(tree.computed(target));
         EXPECT_FALSE(tree.computed(source));
         return;

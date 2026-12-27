@@ -1,33 +1,59 @@
 /** @file @brief Strict UI document source and deterministic round trips. */
+#include "prepared_support.hpp"
+#include "xml_support.hpp"
 #include <atlas/ui_content/document.hpp>
 #include <atlas/ui_content/prepared.hpp>
 #include <gtest/gtest.h>
 
 namespace atlas::ui_content::tests
 {
+/// @brief Native prepared inputs receive the same checks as authored UI documents.
+TEST(ui_document_xml, RejectsInvalidPreparedInlineStateBeforeEncoding)
+{
+    const assets::asset_ref ref{{assets::parse_namespace("018d0b95cf2673c6a0d7dd8ce5d29b23"), 1},
+                                assets::asset_type::ui};
+    prepared_view source{ref, {}, {{ref, 1}}, {}, {}};
+    auto& root = source.view.elements.emplace_back();
+    root.id = "root";
+    root.paint.material = ui::material_style{.kind = ui::material_kind::shape};
+    const auto encoded = try_encode_prepared(source);
+    ASSERT_TRUE(encoded);
+
+    root.paint.material->morph = 1.5F;
+    EXPECT_FALSE(try_encode_prepared(source));
+    root.paint.material->morph = 0;
+    source.view.presentation.popup.dismiss_outside = true;
+    EXPECT_FALSE(try_encode_prepared(source));
+    source.view.presentation.popup.dismiss_outside = false;
+    root.id.clear();
+    EXPECT_FALSE(try_encode_prepared(source));
+    root.id = "root";
+    EXPECT_EQ(try_encode_prepared(source), encoded);
+}
+
 /// @brief A scroll viewport remains a typed container after an XML round trip.
 TEST(ui_document_xml, RoundTripsScrollViewport)
 {
-    const auto source = parse_xml({R"(<ui version="1">
+    const auto source = parsed_document({R"(<ui version="1">
       <element id="viewport" panel="scroll" scroll-horizontal="true" scroll-y="75" width="100" height="50"/>
       <element id="content" parent="viewport" panel="vertical"/>
     </ui>)"});
     const auto xml = write_xml(source);
     EXPECT_NE(xml.find("panel=\"scroll\""), std::string::npos);
-    EXPECT_EQ(write_xml(parse_xml({xml})), xml);
+    EXPECT_EQ(write_xml(parsed_document({xml})), xml);
     const auto ref =
         assets::asset_ref{assets::parse_id("018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001"),
                           assets::asset_type::ui};
     const prepared_view prepared{ref, source, {{ref, 1}}, {}, {}};
-    const auto bytes = encode_prepared(prepared);
+    const auto bytes = encoded_bytes(prepared);
     EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 5U);
-    EXPECT_EQ(write_xml(decode_prepared(bytes).view), xml);
+    EXPECT_EQ(write_xml(decoded_view(bytes).view), xml);
 }
 
 /// @brief Canonical XML preserves durable references and the order of children.
 TEST(ui_document_xml, RoundTripsPersistentReferences)
 {
-    const auto source = parse_xml({R"(<ui version="1">
+    const auto source = parsed_document({R"(<ui version="1">
       <model name="hud" asset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000001"/>
       <element id="root" panel="canvas"/>
       <element id="icon" parent="root" panel="leaf" width="23">
@@ -39,7 +65,7 @@ TEST(ui_document_xml, RoundTripsPersistentReferences)
       </element>
     </ui>)"});
     const auto xml = write_xml(source);
-    const auto reopened = parse_xml({xml});
+    const auto reopened = parsed_document({xml});
     ASSERT_EQ(reopened.elements.size(), 2U);
     EXPECT_EQ(reopened.elements[1].parent, "root");
     EXPECT_EQ(reopened.elements[1].texture, source.elements[1].texture);
@@ -59,10 +85,10 @@ TEST(ui_document_xml, RoundTripsWidgetBehaviorIndependentlyOfVisualRoot)
       </widget-behavior>
       <element id="old_root"/>
     </ui>)";
-    auto source = parse_xml({xml});
+    auto source = parsed_document({xml});
     source.elements.front().id = "new_root";
     const auto saved = write_xml(source);
-    EXPECT_EQ(write_xml(parse_xml({saved})), saved);
+    EXPECT_EQ(write_xml(parsed_document({saved})), saved);
     EXPECT_NE(saved.find("handler=\"on_changed\""), std::string::npos);
     EXPECT_NE(saved.find("id=\"new_root\""), std::string::npos);
     EXPECT_EQ(saved.find("old_root"), std::string::npos);
@@ -75,18 +101,16 @@ TEST(ui_document_xml, RoundTripsWidgetBehaviorIndependentlyOfVisualRoot)
 
     const auto script = source.script->script.source;
     const assets::asset_ref view{{model.id.space, 3}, assets::asset_type::ui};
-    const auto prepared =
-        encode_prepared({view,
-                         source,
-                         {{model, 1}, {script, 1}, {view, 1}},
-                         {},
-                         {{model, mvvm::compile({"hud", {}, {}, {{"changed"}}})}}});
+    const auto prepared = encoded_bytes({view,
+                                         source,
+                                         {{model, 1}, {script, 1}, {view, 1}},
+                                         {},
+                                         {{model, mvvm::compile({"hud", {}, {}, {{"changed"}}})}}});
     EXPECT_EQ(std::to_integer<unsigned>(prepared.at(4)), 16U);
-    EXPECT_EQ(write_xml(decode_prepared(prepared).view), saved);
-    EXPECT_THROW((void)parse_xml({R"(<ui version="6" kind="ui"><element id="root">
+    EXPECT_EQ(write_xml(decoded_view(prepared).view), saved);
+    EXPECT_FALSE(parse_xml({R"(<ui version="6" kind="ui"><element id="root">
       <widget-behavior model="hud" asset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000002"/>
-    </element></ui>)"}),
-                 std::invalid_argument);
+    </element></ui>)"}));
 }
 
 /// @brief Unknown attributes, duplicate IDs and orphaned elements name their source.
@@ -106,15 +130,9 @@ TEST(ui_document_xml, RejectsMalformedAndUnresolvedSource)
           </ui>)",
           "<ui version='1'><element id='root'></ui>"})
     {
-        try
-        {
-            (void)parse_xml({xml, "dashboard.ui"});
-            ADD_FAILURE() << "Accepted " << xml;
-        }
-        catch (const std::invalid_argument& error)
-        {
-            EXPECT_NE(std::string_view(error.what()).find("dashboard.ui"), std::string_view::npos);
-        }
+        std::string reason;
+        EXPECT_FALSE(parse_xml({xml, "dashboard.ui", &reason})) << xml;
+        EXPECT_NE(reason.find("dashboard.ui"), std::string::npos);
     }
 }
 } // namespace atlas::ui_content::tests

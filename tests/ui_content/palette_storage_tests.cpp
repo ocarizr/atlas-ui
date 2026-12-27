@@ -33,14 +33,14 @@ class palette_storage_test : public testing::Test
 /// @brief Refuse synchronous acquisition before a single worker can strand a callback.
 TEST_F(palette_storage_test, WorkerCannotAdmitAnUnstagedRead)
 {
+    bool refused = false;
     const auto task = jobs.submit(
-        [this]
+        [this, &refused]
         {
-            (void)load_palette(reference, {*storage});
+            refused = !load_palette(reference, {*storage}).has_value();
         });
-    const auto outcome = jobs.wait_result(task);
-    ASSERT_NE(outcome.error_if(), nullptr);
-    EXPECT_EQ(outcome.error_if()->code, jobs::job_errc::legacy_exception);
+    ASSERT_TRUE(jobs.wait_result(task).has_value());
+    EXPECT_TRUE(refused);
     EXPECT_EQ(storage->statistics().pending, 0U);
     EXPECT_EQ(storage->statistics().completed, 0U);
     EXPECT_EQ(storage->statistics().peak_resident_bytes, 0U);
@@ -50,13 +50,18 @@ TEST_F(palette_storage_test, WorkerCannotAdmitAnUnstagedRead)
 TEST_F(palette_storage_test, LoadsAndRejectsForeignGenerationBeforePublication)
 {
     const auto candidate = load_palette(reference, {*storage});
-    ui::palette_context context{candidate.value};
-    auto stale = candidate;
+    if (!candidate)
+    {
+        FAIL() << "Expected a valid palette before testing stale publication";
+    }
+
+    ui::palette_context context{candidate->value};
+    auto stale = *candidate;
     ++stale.stamp.mount_generation;
-    EXPECT_THROW(publish_palette(context, stale, *storage), std::runtime_error);
-    EXPECT_EQ(context.snapshot(), candidate.value);
+    EXPECT_FALSE(publish_palette(context, stale, *storage));
+    EXPECT_EQ(context.snapshot(), candidate->value);
     EXPECT_EQ(context.revision(), 1);
-    publish_palette(context, candidate, *storage);
+    EXPECT_TRUE(publish_palette(context, *candidate, *storage));
     EXPECT_EQ(context.revision(), 1);
 }
 
@@ -67,9 +72,9 @@ TEST_F(palette_storage_test, CancellationAndWrongTypeRejectBeforeRead)
     cancellation.request_stop();
     construction options{*storage};
     options.reads.cancellation = cancellation.get_token();
-    EXPECT_THROW((void)load_palette(reference, options), jobs::job_cancelled);
+    EXPECT_FALSE(load_palette(reference, options));
     auto wrong = reference;
     wrong.type = assets::asset_type::texture;
-    EXPECT_THROW((void)load_palette(wrong, {*storage}), std::invalid_argument);
+    EXPECT_FALSE(load_palette(wrong, {*storage}));
 }
 } // namespace atlas::ui_content::tests

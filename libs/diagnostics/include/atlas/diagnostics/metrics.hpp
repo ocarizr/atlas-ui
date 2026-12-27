@@ -90,14 +90,14 @@ class metrics_output
     /// @brief Release metrics output resources and complete its scoped cleanup.
     virtual ~metrics_output() = default;
     /// @brief Accept a call-scoped cumulative snapshot; asynchronous adapters must retain their own
-    /// owning copy.
-    virtual void publish(const metric_snapshot& snapshot) = 0;
+    /// owning copy. Return false on transport failure.
+    virtual bool publish(const metric_snapshot& snapshot) noexcept = 0;
 };
 
 /// @brief Reject invalid configuration, handles or descriptors before mutating execution state.
 ///
 /// @param options Explicit validated configuration/policy for this instance.
-void validate(const metrics_options& options);
+[[nodiscard]] bool validate(const metrics_options& options) noexcept;
 
 /// @brief Explicit thread-safe counter/gauge registry; no sampling or telemetry transport starts
 /// automatically.
@@ -115,6 +115,8 @@ class metrics
     explicit metrics(metrics_options options = {});
     /// @brief Release metrics resources and complete its scoped cleanup.
     ~metrics();
+    /// @brief Whether initialization succeeded, including intentionally disabled configurations.
+    [[nodiscard]] bool valid() const noexcept;
     /// @brief Create an empty bounded numeric registry; observations and reporting are explicit
     /// caller operations.
     metrics(const metrics&) = delete;
@@ -131,7 +133,7 @@ class metrics
     /// @param attributes Owned copies of bounded dimension pairs; duplicate keys are rejected.
     bool set(std::string_view name, double value,
              const metric_attributes& attributes = {}) noexcept;
-    /// Owning, cumulative snapshot; may throw on allocation failure. Does not reset values.
+    /// Owning, cumulative snapshot using ordinary heap storage. Does not reset values.
     [[nodiscard]] metric_snapshot snapshot() const;
     /// @brief Return an observational snapshot of this instance's counters without resetting them.
     [[nodiscard]] metrics_statistics statistics() const;

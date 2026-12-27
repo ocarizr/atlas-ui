@@ -25,7 +25,5 @@ extern thread_local bool observing_job;
 struct task_state;
 /// @brief Currently executing callback scope; saved contexts cannot substitute another scope.
 extern thread_local task_state* current_task;
-/// @brief Reject blocking lifecycle operations from workers, executing callbacks and terminal
-/// observers.
-void require_coordinator();
+
 } // namespace atlas::jobs::detail

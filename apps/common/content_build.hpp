@@ -35,14 +35,15 @@ struct cooked_project
 };
 
 /// @brief Cook saved assets together with explicitly supplied authoring captures.
-cooked_project cook_project(const arguments& args, const project_sources& sources);
+[[nodiscard]] std::optional<cooked_project> cook_project(const arguments& args,
+                                                         const project_sources& sources);
 /// @brief Assemble and publish a runtime package from a verified cooked directory.
-void package(const arguments& args);
+[[nodiscard]] bool package(const arguments& args);
 
 /// @brief Borrow a complete file buffer for text parsing.
 [[nodiscard]] std::string_view as_text(std::span<const std::byte> bytes);
 /// @brief Read one regular file under an authorized directory within its byte budget.
-[[nodiscard]] std::vector<std::byte> read_file(const std::filesystem::path& directory,
-                                               const std::filesystem::path& name,
-                                               std::size_t limit);
+[[nodiscard]] std::optional<std::vector<std::byte>>
+read_file(const std::filesystem::path& directory, const std::filesystem::path& name,
+          std::size_t limit);
 } // namespace atlas::content_tools

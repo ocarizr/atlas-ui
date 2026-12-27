@@ -1,9 +1,9 @@
-/** @file @brief Exception-safe owner reentrancy guard for host-provided callbacks. */
+/** @file @brief Owner reentrancy guard for host-provided callbacks. */
 #pragma once
 
 namespace atlas::editor_flow::detail
 {
-/// @brief Restrict arbitrary callback reentry while retaining ordinary exception unwinding.
+/// @brief Block callback reentry and restore the previous state on every return.
 class owner_scope
 {
   public:

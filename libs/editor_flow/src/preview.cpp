@@ -3,7 +3,7 @@
 #include "owner_scope.hpp"
 #include "preview_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::editor_flow
 {
@@ -17,12 +17,9 @@ preview::impl::impl(const jobs::job_dispatcher& jobs,
 }
 
 /// @brief Refuse foreign-thread state inspection and dispatch, including cheap status queries.
-void preview::impl::check() const
+bool preview::impl::check() const
 {
-    if (owner != std::this_thread::get_id() || busy)
-    {
-        throw std::logic_error("Flow preview requires its owner thread outside dispatch");
-    }
+    return owner == std::this_thread::get_id() && !busy;
 }
 
 /// @brief Construct an empty isolated editor preview with borrowed application services.
@@ -35,11 +32,7 @@ preview::preview(const jobs::job_dispatcher& jobs,
 /// @brief Best-effort lifecycle cleanup cannot escape destruction.
 preview::~preview()
 {
-    try
-    {
-        stop();
-    }
-    catch (...)
+    if (!stop())
     {
         diagnostics::write(impl_->sinks, diagnostics::log_level::warning, "editor.flow.preview",
                            "Preview destruction could not complete owner lifecycle cleanup");
@@ -57,15 +50,11 @@ void preview::impl::close(std::shared_ptr<runtime>& state)
     state->viewport.reset();
     if (state->flow)
     {
-        try
-        {
-            state->suppress_actions = true;
-            state->flow->shutdown(++clock);
-        }
-        catch (const std::exception& error)
+        state->suppress_actions = true;
+        if (!state->flow->shutdown(++clock))
         {
             diagnostics::write(sinks, diagnostics::log_level::warning, "editor.flow.preview",
-                               error.what());
+                               "Flow shutdown failed");
         }
     }
 
@@ -73,21 +62,27 @@ void preview::impl::close(std::shared_ptr<runtime>& state)
 }
 
 /// @brief Build a replacement privately; no implicit application follows document mutations.
-void preview::apply(runtime_candidate candidate, ui_content::flow_loader loader,
+bool preview::apply(runtime_candidate candidate, ui_content::flow_loader loader,
                     preview_registration registration, std::string entry)
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     const detail::owner_scope guard{impl_->busy};
     const auto& graph = candidate.graph();
-    if (!loader)
+    if (!loader || !candidate.graph_)
     {
-        throw std::invalid_argument("Flow preview requires a screen loader");
+        impl_->diagnostic = "Flow preview requires a screen loader";
+        return false;
     }
 
     if (!entry.empty() && std::ranges::find(graph.screens, entry, &ui_content::flow_screen::id) ==
                               graph.screens.end())
     {
-        throw std::invalid_argument("Selected Flow preview entry no longer exists");
+        impl_->diagnostic = "Selected Flow preview entry no longer exists";
+        return false;
     }
 
     impl_->probe.reset();
@@ -101,15 +96,21 @@ void preview::apply(runtime_candidate candidate, ui_content::flow_loader loader,
     impl_->pending = std::move(next);
     impl_->cursor = 0;
     impl_->diagnostic = "Validating preview screens";
+    return true;
 }
 
 /// @brief Cancellation invalidates private loads and pending navigation, preserving active views.
-void preview::cancel()
+bool preview::cancel()
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     const detail::owner_scope guard{impl_->busy};
     impl_->abandon();
     impl_->diagnostic = "Preview candidate cancelled";
+    return true;
 }
 
 /// @brief Internal cancellation lets stop clean up without reentering a public operation.
@@ -126,27 +127,76 @@ void preview::impl::abandon()
 }
 
 /// @brief Restart uses the immutable active snapshot, never the dirty editor draft.
-void preview::restart()
+bool preview::restart()
 {
-    impl_->check();
-    if (!impl_->active)
+    if (!impl_->check())
     {
-        throw std::logic_error("Restart requires an applied preview");
+        return {};
     }
 
-    apply(impl_->active->candidate, impl_->active->loader, impl_->active->registration,
-          impl_->active->entry_screen);
+    if (!impl_->active)
+    {
+        impl_->diagnostic = "Restart requires an applied preview";
+        return false;
+    }
+
+    return apply(impl_->active->candidate, impl_->active->loader, impl_->active->registration,
+                 impl_->active->entry_screen);
 }
 
 /// @brief Stop is independent from XML source persistence and editor undo history.
-void preview::stop()
+bool preview::stop()
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     const detail::owner_scope guard{impl_->busy};
     impl_->abandon();
     impl_->close(impl_->active);
     impl_->diagnostic = "Preview stopped";
     impl_->status = ui_content::flow_status::idle;
+    return true;
+}
+
+namespace
+{
+/// @brief Bind incoming control probes without dispatching events during validation.
+ui_content::flow_load_request preview_request(const ui_content::flow_document& graph,
+                                              const ui_content::flow_screen& screen)
+{
+    ui_content::flow_load_request request{screen.asset, {}, {}, screen.id};
+    for (const auto& edge : graph.transitions)
+    {
+        if (edge.from == screen.id && !edge.control.empty())
+        {
+            request.controls.push_back({edge.control, edge.id, edge.action});
+        }
+    }
+
+    request.dispatch = [](auto)
+    {
+        return false;
+    };
+    return request;
+}
+} // namespace
+
+/// @brief Rebuild the preview's live screen index only from committed manager snapshots.
+void preview::impl::runtime::sync_presentation(
+    std::span<const ui_content::flow_presentation> visible)
+{
+    live.clear();
+    eligible.clear();
+    for (const auto& item : visible)
+    {
+        live.emplace(item.screen, item.view);
+        if (item.input)
+        {
+            eligible.emplace(item.screen);
+        }
+    }
 }
 
 /// @brief Validate every screen before constructing a separate manager with the same runtime.
@@ -157,35 +207,33 @@ void preview::impl::poll(ui::layout_rect bounds)
         return;
     }
 
-    const diagnostics::operation_scope scope{sinks, {"editor.flow.preview.apply", "editor.flow"}};
+    diagnostics::operation_measurement scope{sinks, {"editor.flow.preview.apply", "editor.flow"}};
     const auto& graph = pending->candidate.graph();
     if (cursor < graph.screens.size())
     {
         if (!probe)
         {
             const auto& screen = graph.screens[cursor];
-            ui_content::flow_load_request request{screen.asset, {}, {}, screen.id};
-            for (const auto& edge : graph.transitions)
-            {
-                if (edge.from == screen.id && !edge.control.empty())
-                {
-                    request.controls.push_back({edge.control, edge.id, edge.action});
-                }
-            }
-
-            request.dispatch = [](auto)
-            {
-                return false;
-            };
-            probe = pending->factory()(std::move(request));
+            probe = pending->factory()(preview_request(graph, screen));
         }
 
         if (!probe)
         {
-            throw std::runtime_error("Flow preview loader returned no load");
+            scope.fail();
+            reject("Flow preview loader returned no load");
+            return;
         }
 
-        if (auto view = probe->poll())
+        auto loaded = probe->poll();
+        if (!loaded.has_value())
+        {
+            scope.fail();
+            reject(*loaded.error_if());
+            return;
+        }
+
+        auto& view = *loaded.value_if();
+        if (view)
         {
             pending->guards.erase(view.get());
             pending->actions.erase(view.get());
@@ -204,32 +252,40 @@ void preview::impl::poll(ui::layout_rect bounds)
                                                                    {
                                                                        return state->guard(edge);
                                                                    });
-        pending->flow->start(pending->entry_screen);
+        if (!pending->flow->start(pending->entry_screen))
+        {
+            scope.fail();
+            reject("Flow preview start rejected");
+            return;
+        }
     }
 
     const auto result = pending->flow->advance(++clock);
     if (result == ui_content::flow_status::failed)
     {
-        std::rethrow_exception(pending->flow->failure());
+        scope.fail();
+        reject(pending->flow->failure().value_or("Flow preview publication failed"));
+        return;
     }
 
     if (result == ui_content::flow_status::committed)
     {
         auto viewport =
             std::make_unique<ui_content::flow_viewport>(*pending->flow, layout, paint, sinks);
-        for (const auto& item : pending->flow->presentation())
+        pending->sync_presentation(pending->flow->presentation());
+
+        if (!viewport->frame(++clock, bounds))
         {
-            pending->live.emplace(item.screen, item.view);
-            if (item.input)
-            {
-                pending->eligible.emplace(item.screen);
-            }
+            scope.fail();
+            viewport.reset();
+            reject("Flow preview frame rejected");
+            return;
         }
 
-        (void)viewport->frame(++clock, bounds);
         if (const auto* missing = pending->candidate.unavailable_screen())
         {
             viewport.reset();
+            scope.fail();
             reject("Flow screen " + missing->id + " has an unavailable asset");
             return;
         }
@@ -242,43 +298,43 @@ void preview::impl::poll(ui::layout_rect bounds)
 }
 
 /// @brief Sync before serial Lua/input; only immutable layout/paint work uses shared jobs.
-std::vector<ui::paint_quad> preview::frame(ui::layout_rect bounds,
-                                           std::span<const ui::input_event> events,
-                                           const ui_content::flow_frame_options& options)
+std::optional<std::vector<ui::paint_quad>>
+preview::frame(ui::layout_rect bounds, std::span<const ui::input_event> events,
+               const ui_content::flow_frame_options& options)
 {
-    impl_->check();
-    const detail::owner_scope guard{impl_->busy};
-    ui::validate_input_events(events);
-    if (events.size() > 256)
-    {
-        throw std::length_error("Flow preview input budget exhausted");
-    }
-
-    try
-    {
-        impl_->poll(bounds);
-    }
-    catch (const std::exception& error)
-    {
-        impl_->reject(error.what());
-    }
-
-    if (!impl_->active)
+    if (!impl_->check())
     {
         return {};
     }
 
-    impl_->step();
-    auto& active = *impl_->active;
-    try
+    const detail::owner_scope guard{impl_->busy};
+    if (events.size() > 256 || !ui::validate_input_events(events))
     {
-        return active.viewport->frame(++impl_->clock, bounds, events, options);
+        return std::nullopt;
     }
-    catch (...)
+
+    impl_->poll(bounds);
+    if (!impl_->active)
+    {
+        return std::vector<ui::paint_quad>{};
+    }
+
+    impl_->step();
+    impl_->active->event_failed = false;
+    auto drawn = impl_->active->viewport->frame(++impl_->clock, bounds, events, options);
+    if (impl_->active->event_failed)
+    {
+        impl_->active->navigation.reset();
+        impl_->diagnostic = "Preview action failed";
+        return std::nullopt;
+    }
+
+    if (!drawn)
     {
         ++impl_->clock;
-        throw;
     }
+
+    return drawn;
 }
 
 /// @brief Synchronize navigation and compact generation-bound cache entries after publication.
@@ -307,14 +363,8 @@ void preview::impl::step()
     }
     if (status == ui_content::flow_status::failed)
     {
-        try
-        {
-            std::rethrow_exception(runtime_state.flow->failure());
-        }
-        catch (const std::exception& error)
-        {
-            diagnostic = runtime_state.request_name() + " failed: " + error.what();
-        }
+        diagnostic = runtime_state.request_name() +
+                     " failed: " + runtime_state.flow->failure().value_or("Navigation failed");
     }
     else if (status == ui_content::flow_status::rejected)
     {
@@ -322,16 +372,7 @@ void preview::impl::step()
     }
 
     const auto visible = runtime_state.flow->presentation();
-    runtime_state.live.clear();
-    runtime_state.eligible.clear();
-    for (const auto& item : visible)
-    {
-        runtime_state.live.emplace(item.screen, item.view);
-        if (item.input)
-        {
-            runtime_state.eligible.emplace(item.screen);
-        }
-    }
+    runtime_state.sync_presentation(visible);
 
     if (status != ui_content::flow_status::loading)
     {
@@ -373,7 +414,11 @@ bool preview::impl::runtime::request(std::string_view id)
 /// @brief Explicit route requests and event replay remain different testing operations.
 bool preview::request(std::string_view route)
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     if (!impl_->active)
     {
         return false;

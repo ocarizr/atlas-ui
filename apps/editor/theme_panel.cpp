@@ -1,5 +1,6 @@
 /** @file @brief Customize semantic chrome colors without editing the preview document. */
 #include "theme_panel.hpp"
+#include "editor_text_field.hpp"
 #include <algorithm>
 
 namespace atlas::editor
@@ -63,14 +64,23 @@ void theme_panel::execute(std::string_view action, editor_theme& theme)
     }
     else if (action == "edit")
     {
-        draft_.begin(ui_content::format_color(color.value));
+        if (!admit_field(draft_.begin(ui_content::format_color(color.value)), status_))
+        {
+            return;
+        }
+
         editing_ = true;
     }
     else if (action == "preset")
     {
         candidate.preset = candidate.preset == "dark" ? "light" : "dark";
         candidate.overrides.clear();
-        theme.configure(std::move(candidate));
+        if (!theme.configure(std::move(candidate)))
+        {
+            status_ = "Cannot save theme";
+            return;
+        }
+
         editing_ = false;
     }
     else if (action == "apply")
@@ -80,28 +90,32 @@ void theme_panel::execute(std::string_view action, editor_theme& theme)
             return;
         }
 
-        try
+        const auto parsed = ui_content::parse_color(draft_.value());
+        if (!parsed)
         {
-            const auto hex = ui_content::format_color(ui_content::parse_color(draft_.value()));
-            const auto found =
-                std::ranges::find(candidate.overrides, color.key, &theme_override::key);
-            if (found == candidate.overrides.end())
-            {
-                candidate.overrides.push_back({color.key, hex});
-            }
-            else
-            {
-                found->value = hex;
-            }
+            status_ = "Expected a hex color";
+            return;
+        }
 
-            theme.configure(std::move(candidate));
-            editing_ = false;
-            status_ = "Swatch saved";
-        }
-        catch (const std::exception& error)
+        const auto hex = ui_content::format_color(*parsed);
+        const auto found = std::ranges::find(candidate.overrides, color.key, &theme_override::key);
+        if (found == candidate.overrides.end())
         {
-            status_ = error.what();
+            candidate.overrides.push_back({color.key, hex});
         }
+        else
+        {
+            found->value = hex;
+        }
+
+        if (!theme.configure(std::move(candidate)))
+        {
+            status_ = "Cannot save theme";
+            return;
+        }
+
+        editing_ = false;
+        status_ = "Swatch saved";
     }
     else if (action == "reset" || action == "reset-all")
     {
@@ -118,7 +132,12 @@ void theme_panel::execute(std::string_view action, editor_theme& theme)
             candidate.overrides.clear();
         }
 
-        theme.configure(std::move(candidate));
+        if (!theme.configure(std::move(candidate)))
+        {
+            status_ = "Cannot save theme";
+            return;
+        }
+
         editing_ = false;
     }
 }

@@ -52,45 +52,42 @@ document make_document(scenario shape, const scenario_assets& dependencies)
 }
 
 /// @brief Warm the same animation on each isolated composition.
-void start(instance& view, update change)
+bool start(instance& view, update change)
 {
     switch (change)
     {
         case update::material:
-            view.play_animation(
+            return view.play_animation(
                 {800ms, {{"panel_0_row_0", ui::property::material_glow, {{0ms, 0}, {800ms, 1}}}}},
                 animation_repeat::loop);
-            break;
         case update::drawer:
-            view.play_animation(
+            return view.play_animation(
                 {800ms, {{"panel_0", ui::property::translate_x, {{0ms, 0}, {800ms, -180}}}}},
                 animation_repeat::loop);
-            break;
         case update::reflow:
-            view.play_animation(
+            return view.play_animation(
                 {800ms, {{"panel_0", ui::property::width, {{0ms, 188}, {800ms, 120}}}}},
                 animation_repeat::loop);
-            break;
         case update::idle:
         case update::resize:
-            break;
+            return true;
     }
+
+    return false;
 }
 
 /// @brief Run the owner lifecycle and publish model and animation effects.
-void dispatch(instance& view, const ui::layout_snapshot& input_geometry, std::uint64_t frame)
+bool dispatch(instance& view, const ui::layout_snapshot& input_geometry, std::uint64_t frame)
 {
-    view.advance_animation(16ms);
-    view.begin_models(frame);
+    if (!view.advance_animation(16ms) || !view.begin_models(frame))
+    {
+        return false;
+    }
+
     auto& tree = view.tree();
     auto& input = view.input();
-    input.begin_frame(frame, tree.snapshot(), input_geometry);
-    input.process({});
-    input.tick();
-    input.late_tick();
-    input.end_frame();
-    view.synchronize();
-    view.publish_animation();
-    tree.apply(tree.commands().seal());
+    return input.begin_frame(frame, tree.snapshot(), input_geometry) && input.process({}) &&
+           input.tick() && input.late_tick() && input.end_frame() && view.synchronize() &&
+           view.publish_animation() && tree.apply(tree.commands().seal());
 }
 } // namespace atlas::ui_content::readiness

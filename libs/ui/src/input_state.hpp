@@ -9,12 +9,8 @@
 
 namespace atlas::ui
 {
-/// @brief Preserve the UI input failure contract for the owner and semantic frame bridge.
-void require_input_owner(bool permitted);
-/// @brief Reject a closed input or semantic publication phase.
-void require_open_input(bool open);
 /// @brief Translate a checked semantic rejection at the existing UI boundary.
-void require_accessibility(const accessibility::channel_result<void>& outcome);
+frame_status accessibility_status(const accessibility::channel_result<void>& outcome);
 
 struct input_lifetime
 {
@@ -42,11 +38,15 @@ class input_session::impl
     impl(element_tree& tree, input_limits limits, std::shared_ptr<std::pmr::memory_resource> memory,
          diagnostics::services destinations);
     ///< Reserve bounded bindings without acquiring another scheduler.
-    void check() const; ///< Owner check precedes mutable observation.
-    void idle() const;  ///< Configuration only between frames or before the first frame.
+    frame_status check() const; ///< Owner check precedes mutable observation.
+    frame_status idle() const;  ///< Configuration only between frames or before the first frame.
     /// @brief Admit a descriptor after the owner and live target checks.
-    void set_accessibility(element_handle target, accessible_element value);
-    void open() const;    ///< Require an admitted successful nonterminal frame.
+    frame_status set_accessibility(element_handle target, accessible_element value);
+    frame_status open() const;             ///< Require an admitted successful nonterminal frame.
+    void reject(frame_errc code) noexcept; ///< Latch first failure; complete cleanup at the public
+                                           ///< boundary.
+    frame_status
+    complete() noexcept;  ///< Publish a successful dispatch or discard the pending writes.
     void fail() noexcept; ///< Preserve original failure and discard only unsealed commands.
     input_binding* find(element_handle target);             ///< Exact generation/session identity.
     const input_binding* find(element_handle target) const; ///< Const identity lookup.
@@ -110,7 +110,7 @@ class input_session::impl
                       layout_point offset); ///< Clamp and coalesce without live mutation.
     void flush_scroll(); ///< Preflight all writes, then publish bounded command requests.
     /// @brief Shared guarded tick, late-tick and end transition.
-    void system_stage(event_kind kind);
+    frame_status system_stage(event_kind kind);
 
     ///< Shared guarded tick/late/end transition.
     /// @brief Restore the owner guard on every exit.
@@ -126,7 +126,7 @@ class input_session::impl
         ~guard()
         {
             busy = false;
-        } ///< Always leave, including callback exceptions.
+        } ///< Always leave, including callback failures.
     };
 
     std::shared_ptr<input_lifetime> lifetime = std::make_shared<input_lifetime>(); ///< Owner lease.
@@ -161,8 +161,9 @@ class input_session::impl
     float delta = 0;                      ///< Finite frame duration.
     unsigned stage = 0;                   ///< 0 closed, 1 input, 2 tick, 3 late, 4 end, 5 failed.
     bool terminal = false;                ///< Explicit shutdown permanently stops admission.
-    bool busy = false;                    ///< Reentrant callback/diagnostic calls are rejected.
-    std::uint64_t session;                ///< Bound tree identity.
+    bool closing = false;  ///< Keep terminal callback delivery best-effort after rejection.
+    bool busy = false;     ///< Reentrant callback/diagnostic calls are rejected.
+    std::uint64_t session; ///< Bound tree identity.
     const std::thread::id owner = std::this_thread::get_id(); ///< Sole serial event owner.
 };
 } // namespace atlas::ui

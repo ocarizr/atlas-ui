@@ -1,7 +1,7 @@
 /** @file @brief Nonblocking owner state transitions over streamer ready-job image requests. */
 #include "cache_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 
 namespace atlas::ui_images
@@ -32,7 +32,7 @@ std::uint64_t next_key()
     {
         if (value == std::numeric_limits<std::uint64_t>::max())
         {
-            throw std::overflow_error("UI image identities exhausted");
+            return 0;
         }
     } while (!next.compare_exchange_weak(value, value + 1));
 
@@ -55,17 +55,13 @@ image_cache::impl::impl(streaming::asset_streamer& source,
 }
 
 /// @brief Check thread identity before observing mutable owner state.
-void image_cache::impl::check() const
+bool image_cache::impl::check() const noexcept
 {
-    jobs::require_coordinator_thread();
-    if (owner != std::this_thread::get_id() || busy)
-    {
-        throw std::logic_error("UI image cache requires its non-reentrant owner");
-    }
+    return jobs::is_coordinator_thread() && owner == std::this_thread::get_id() && !busy;
 }
 
 /// @brief Keys are process-unique; a missing key is stale or foreign to this cache.
-detail::cache_entry& image_cache::impl::require(std::uint64_t key)
+detail::cache_entry* image_cache::impl::find(std::uint64_t key)
 {
     const auto found = std::find_if(entries.begin(), entries.end(),
                                     [key](const auto& entry)
@@ -74,10 +70,10 @@ detail::cache_entry& image_cache::impl::require(std::uint64_t key)
                                     });
     if (found == entries.end())
     {
-        throw std::invalid_argument("unknown UI image key");
+        return nullptr;
     }
 
-    return *found;
+    return &*found;
 }
 
 /// @brief Decoder/file policy is injected; no storage path is interpreted here.
@@ -87,11 +83,10 @@ image_cache::image_cache(streaming::asset_streamer& streamer,
                          std::shared_ptr<std::pmr::memory_resource> memory,
                          diagnostics::services destinations)
 {
-    jobs::require_coordinator_thread();
-    if (!decoder || limits.max_images == 0 || limits.max_images > 4096 ||
-        limits.max_decoded_bytes == 0)
+    if (!jobs::is_coordinator_thread() || !decoder || limits.max_images == 0 ||
+        limits.max_images > 4096 || limits.max_decoded_bytes == 0)
     {
-        throw std::invalid_argument("invalid UI image cache configuration");
+        return;
     }
 
     if (!memory)
@@ -108,6 +103,11 @@ image_cache::image_cache(streaming::asset_streamer& streamer,
 /// @brief Accepted callbacks own decoder/ledger state and never borrow the destroyed facade.
 image_cache::~image_cache()
 {
+    if (!impl_)
+    {
+        return;
+    }
+
     if (impl_->owner != std::this_thread::get_id() || impl_->busy)
     {
         std::terminate();
@@ -124,34 +124,62 @@ image_cache::~image_cache()
 }
 
 /// @brief Worst-case decoded capacity is reserved before storage or ready-job admission.
-std::uint64_t image_cache::request(streaming::read_request source,
-                                   renderer_content::image_limits limits)
+cache_result<std::uint64_t> image_cache::request(streaming::read_request source,
+                                                 const renderer_content::image_limits& limits)
 {
-    impl_->check();
+    using admission = cache_result<std::uint64_t>; ///< Unique accepted key.
+    if (!impl_ || !impl_->check())
+    {
+        return admission::failure(image_cache_errc::owner);
+    }
+
     const owner_guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.images.request", "ui.cpu"}};
-    limits.validate();
+    diagnostics::operation_measurement scope{impl_->destinations, {"ui.images.request", "ui.cpu"}};
+    if (!limits.try_validate().has_value())
+    {
+        scope.fail();
+        return admission::failure(image_cache_errc::invalid_limits);
+    }
+
     if (impl_->entries.size() == impl_->limits.max_images)
     {
-        throw std::overflow_error("UI image entry budget exhausted");
+        scope.fail();
+        return admission::failure(image_cache_errc::entry_limit);
+    }
+
+    auto lease = std::make_shared<detail::decoded_lease>(impl_->budget, limits.max_decoded_bytes);
+    if (!lease->reserved())
+    {
+        scope.fail();
+        return admission::failure(image_cache_errc::byte_limit);
     }
 
     const auto key = next_key();
-    auto lease = std::make_shared<detail::decoded_lease>(impl_->budget, limits.max_decoded_bytes);
+    if (key == 0)
+    {
+        scope.fail();
+        return admission::failure(image_cache_errc::identity_limit);
+    }
+
     auto decoder = std::make_shared<detail::leased_decoder>(impl_->decoder, std::move(lease));
     renderer_content::content_loader loader{impl_->streamer, std::move(decoder), impl_->memory,
                                             impl_->destinations};
     auto request = loader.read_image(std::move(source), limits);
     impl_->entries.push_back({{key, image_status::pending, {}, {}}, std::move(request)});
-    return key;
+    return admission::success(key);
 }
 
 /// @brief Only ready futures are consumed; no worker or coordinator waits for storage here.
-void image_cache::poll()
+bool image_cache::poll()
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        return false;
+    }
+
     const owner_guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.images.poll", "ui.cpu"}};
+    const diagnostics::operation_measurement scope{impl_->destinations,
+                                                   {"ui.images.poll", "ui.cpu"}};
     for (auto& entry : impl_->entries)
     {
         if (!entry.request || !entry.request->ready())
@@ -159,33 +187,52 @@ void image_cache::poll()
             continue;
         }
 
-        try
+        auto prepared = entry.request->get();
+        if (auto* image = prepared.value_if())
         {
-            entry.value.pixels = entry.request->get();
+            entry.value.pixels = std::move(*image);
             entry.value.status = image_status::decoded;
         }
-        catch (const jobs::job_cancelled&)
+        else if (prepared.error_if()->code == renderer_content::content_errc::cancelled)
         {
             entry.value.status = image_status::cancelled;
         }
-        catch (...)
+        else
         {
             entry.value.status = image_status::failed;
-            entry.value.error = std::current_exception();
+            entry.value.error = *prepared.error_if();
             diagnostics::write(impl_->destinations, diagnostics::log_level::warning, "ui.images",
                                "image preparation failed; placeholder retained");
         }
 
         entry.request.reset();
     }
+
+    return true;
+}
+
+/// @brief Construction can reject a missing decoder or invalid configuration.
+bool image_cache::valid() const noexcept
+{
+    return static_cast<bool>(impl_);
 }
 
 /// @brief Cancellation wins even if decoding finished before the coordinator consumed it.
-void image_cache::cancel(std::uint64_t key)
+cache_result<void> image_cache::cancel(std::uint64_t key)
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        return cache_result<void>::failure(image_cache_errc::owner);
+    }
+
     const owner_guard guard{impl_->busy};
-    auto& entry = impl_->require(key);
+    auto* found = impl_->find(key);
+    if (!found)
+    {
+        return cache_result<void>::failure(image_cache_errc::unknown_key);
+    }
+
+    auto& entry = *found;
     if (entry.request)
     {
         entry.request->cancel();
@@ -195,12 +242,18 @@ void image_cache::cancel(std::uint64_t key)
     entry.value.pixels.reset();
     entry.value.error = {};
     entry.value.status = image_status::cancelled;
+    return cache_result<void>::success();
 }
 
 /// @brief Removing one identity never makes an older frame's decoded bytes uncharged.
-void image_cache::release(std::uint64_t key)
+cache_result<void> image_cache::release(std::uint64_t key)
 {
-    cancel(key);
+    auto cancelled = cancel(key);
+    if (!cancelled.has_value())
+    {
+        return cancelled;
+    }
+
     const owner_guard guard{impl_->busy};
     const auto found = std::find_if(impl_->entries.begin(), impl_->entries.end(),
                                     [key](const auto& entry)
@@ -208,14 +261,20 @@ void image_cache::release(std::uint64_t key)
                                         return entry.value.key == key;
                                     });
     impl_->entries.erase(found);
+    return cancelled;
 }
 
 /// @brief Shared pixel aliases retain actual storage without copying decoded buffers.
 image_frame image_cache::snapshot() const
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        return {};
+    }
+
     const owner_guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"ui.images.snapshot", "ui.cpu"}};
+    const diagnostics::operation_measurement scope{impl_->destinations,
+                                                   {"ui.images.snapshot", "ui.cpu"}};
     auto data = std::make_shared<detail::image_frame_data>(impl_->memory);
     data->values.reserve(impl_->entries.size());
     for (const auto& entry : impl_->entries)
@@ -231,7 +290,11 @@ image_frame image_cache::snapshot() const
 /// @brief Outstanding callback/frame leases are included even after their entry was removed.
 image_cache_statistics image_cache::statistics() const
 {
-    impl_->check();
+    if (!impl_ || !impl_->check())
+    {
+        return {};
+    }
+
     return {impl_->entries.size(), impl_->budget->current.load(), impl_->budget->peak.load()};
 }
 
@@ -254,12 +317,13 @@ const image_entry* image_frame::find(std::uint64_t key) const noexcept
 }
 
 /// @brief Placeholder sizing never requires successful acquisition or pixel access.
-ui::layout_extent intrinsic_size(const image_entry& image, ui::layout_extent placeholder)
+std::optional<ui::layout_extent> intrinsic_size(const image_entry& image,
+                                                ui::layout_extent placeholder)
 {
     if (!std::isfinite(placeholder.width) || !std::isfinite(placeholder.height) ||
         placeholder.width < 0 || placeholder.height < 0)
     {
-        throw std::invalid_argument("invalid UI image placeholder size");
+        return std::nullopt;
     }
 
     return image.status == image_status::decoded && image.pixels

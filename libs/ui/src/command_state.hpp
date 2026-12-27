@@ -38,29 +38,6 @@ class command_buffer::impl
         history.reserve(limits.max_commands);
     } ///< Counted construction keeps debug metadata allocation outside a noexcept constructor.
 
-    void check(bool need_frame = true) const
-    {
-        if (owner != std::this_thread::get_id())
-        {
-            throw std::logic_error("UI commands require their owner thread");
-        }
-
-        if (sealing)
-        {
-            throw std::logic_error("UI command sealing cannot be reentered");
-        }
-
-        if (tree_busy && *tree_busy)
-        {
-            throw std::logic_error("UI tree operation cannot be reentered through commands");
-        }
-
-        if (need_frame && frame == 0)
-        {
-            throw std::logic_error("UI commands require begin_frame");
-        }
-    } ///< Check affinity before reading any mutable producer state.
-
     /// @brief History includes sealed writes, which keep their charge until the next frame.
     command_capacity capacity_for(std::size_t writes) const noexcept
     {
@@ -72,20 +49,6 @@ class command_buffer::impl
         return writes > limits.max_commands - history.size() ? command_capacity::commands
                                                              : command_capacity::available;
     }
-
-    void require_capacity(std::size_t writes) const
-    {
-        const auto capacity = capacity_for(writes);
-        if (capacity == command_capacity::batches)
-        {
-            throw std::overflow_error("UI frame batch capacity exhausted");
-        }
-
-        if (capacity == command_capacity::commands)
-        {
-            throw std::overflow_error("UI frame command capacity exhausted");
-        }
-    } ///< Preflight writes after the owner and open-frame checks.
 
     command_limits limits;           ///< Immutable validated admission policy.
     std::uint64_t session = 0;       ///< Nonzero only for a tree-owned producer.

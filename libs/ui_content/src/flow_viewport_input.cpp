@@ -45,18 +45,15 @@ void flow_viewport::impl::focus(std::size_t selected)
     {
         if (const auto found = bookmarks.find(std::string{chosen}); found != bookmarks.end())
         {
-            try
+            const auto target = view.find(found->second);
+            if (!view.tree().contains(target))
             {
-                const auto target = view.find(found->second);
-                if (view.input().can_focus(target))
-                {
-                    view.input().focus(target);
-                }
+                bookmarks.erase(found);
             }
-            catch (const std::out_of_range&)
+            else if (view.input().can_focus(target))
             {
-                bookmarks.erase(std::string{chosen});
-            } // A rebuilt screen can remove its old control.
+                view.input().focus(target);
+            }
         }
     }
 
@@ -72,13 +69,21 @@ void flow_viewport::impl::deliver(std::size_t target, const ui::input_event& eve
         if (index != target && layers[index].item.input &&
             layers[index].item.view->input().hovered().generation)
         {
-            layers[index].item.view->input().process_more({&leave, 1});
+            if (!layers[index].item.view->input().process_more({&leave, 1}))
+            {
+                routed = false;
+                return;
+            }
         }
     }
 
     if (target < layers.size())
     {
-        layers[target].item.view->input().process_more({&event, 1});
+        if (!layers[target].item.view->input().process_more({&event, 1}))
+        {
+            routed = false;
+            return;
+        }
     }
 }
 
@@ -133,7 +138,11 @@ void flow_viewport::impl::route(const ui::input_event& event, std::uint32_t back
         {
             if (layer.item.input)
             {
-                layer.item.view->input().process_more({&event, 1});
+                if (!layer.item.view->input().process_more({&event, 1}))
+                {
+                    routed = false;
+                    return;
+                }
             }
         }
 
@@ -146,7 +155,12 @@ void flow_viewport::impl::route(const ui::input_event& event, std::uint32_t back
         {
             if (layer.item.input && layer.item.screen == keyboard)
             {
-                layer.item.view->input().process_more({&event, 1});
+                if (!layer.item.view->input().process_more({&event, 1}))
+                {
+                    routed = false;
+                    return;
+                }
+
                 return;
             }
         }

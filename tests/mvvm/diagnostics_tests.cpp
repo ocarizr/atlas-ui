@@ -22,7 +22,7 @@ TEST(mvvm_diagnostics, CapturesConfiguredScopesAndReportsCoalescingConflicts)
     EXPECT_EQ(model.inspect().conflicts, 1);
     EXPECT_GE(log->statistics().written, 1);
     std::ostringstream trace;
-    profile->write_chrome_trace(trace);
+    EXPECT_TRUE(profile->write_chrome_trace(trace));
     for (const auto name : {"mvvm.compile", "mvvm.create", "mvvm.flush"})
     {
         EXPECT_EQ(trace.str().find(name) != std::string::npos, diagnostics::instrumentation_enabled)

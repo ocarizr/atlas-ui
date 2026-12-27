@@ -2,14 +2,22 @@
 #include "catalog_limits.hpp"
 #include <algorithm>
 #include <atlas/assets/catalog.hpp>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <optional>
 #include <set>
-#include <stdexcept>
 
 namespace atlas::assets
 {
 namespace
 {
+using rejection = std::optional<catalog_error>; ///< First invalid field, edge or record.
+
+/// @brief Format IDs already validated during record admission.
+std::string label(asset_id id)
+{
+    auto text = try_format_id(id);
+    return text.has_value() ? std::move(*text.value_if()) : "<invalid ID>";
+}
+
 /// @brief Bound authoring keys and portable locator components to a stable alphabet.
 bool token(std::string_view value, std::size_t limit)
 {
@@ -43,14 +51,14 @@ bool reserved_device(std::string_view segment)
 }
 
 /// @brief Reject alternate separators, dot segments, ADS and device paths before mounting.
-std::string validate_path(std::string_view path)
+rejection validate_path(std::string_view path, std::string& folded)
 {
     if (path.empty() || path.size() > 512)
     {
-        throw std::invalid_argument("Invalid asset source path length");
+        return catalog_error{catalog_errc::invalid_path, "Invalid asset source path length"};
     }
 
-    auto folded = fold_ascii(path);
+    folded = fold_ascii(path);
     std::string_view tail = folded;
     while (true)
     {
@@ -58,12 +66,13 @@ std::string validate_path(std::string_view path)
         const auto segment = tail.substr(0, slash);
         if (!token(segment, 255) || segment.ends_with('.') || reserved_device(segment))
         {
-            throw std::invalid_argument("Invalid asset source path: " + std::string{path});
+            return catalog_error{catalog_errc::invalid_path,
+                                 "Invalid asset source path: " + std::string{path}};
         }
 
         if (slash == std::string_view::npos)
         {
-            return folded;
+            return {};
         }
 
         tail.remove_prefix(slash + 1);
@@ -80,34 +89,63 @@ auto find_record(const std::vector<asset_record>& records, asset_id id)
                                     });
 }
 
-/// @brief Distinguish absence from a type mismatch without resolving a physical source.
-const asset_record& require_record(const std::vector<asset_record>& records, asset_ref reference)
+} // namespace
+
+/// @brief Preserve missing and wrong-type distinctions at existing consumer boundaries.
+asset_info catalog::resolve(asset_ref reference) const
 {
+    const auto result = try_resolve(reference);
+    return result.has_value() ? *result.value_if() : asset_info{};
+}
+
+namespace
+{
+/// @brief Distinguish missing assets, invalid tags and stale reference types.
+catalog_result<const asset_record*> lookup(const std::vector<asset_record>& records,
+                                           asset_ref reference)
+{
+    /// @brief Represent a borrowed record or an explicit lookup failure.
+    using answer = catalog_result<const asset_record*>;
     const auto match = find_record(records, reference.id);
     if (match == records.end() || match->reference.id != reference.id)
     {
-        throw std::out_of_range("Missing asset: " + format_id(reference.id));
+        auto name = try_format_id(reference.id);
+        if (auto* error = name.error_if())
+        {
+            return answer::failure(std::move(*error));
+        }
+
+        return answer::failure(
+            catalog_error{catalog_errc::missing, "Missing asset: " + *name.value_if()});
     }
 
     if (match->reference.type != reference.type)
     {
-        throw std::invalid_argument("Asset type mismatch for " + format_id(reference.id) +
-                                    ": expected " + std::string{format_type(reference.type)} +
-                                    ", found " + std::string{format_type(match->reference.type)});
+        auto expected = try_format_type(reference.type);
+        if (auto* error = expected.error_if())
+        {
+            return answer::failure(std::move(*error));
+        }
+
+        const auto actual = try_format_type(match->reference.type);
+        return answer::failure(catalog_error{catalog_errc::type_mismatch,
+                                             "Asset type mismatch for " + label(reference.id) +
+                                                 ": expected " + std::string{*expected.value_if()} +
+                                                 ", found " + std::string{*actual.value_if()}});
     }
 
-    return *match;
+    return answer::success(&*match);
 }
 
 /// @brief Canonicalize per-record edges and reject duplicate IDs or role names.
-void canonicalize_links(asset_record& record)
+rejection canonicalize_links(asset_record& record)
 {
     std::ranges::sort(record.dependencies);
     if (std::ranges::adjacent_find(record.dependencies, {}, &asset_ref::id) !=
         record.dependencies.end())
     {
-        throw std::invalid_argument("Duplicate asset dependency in " +
-                                    format_id(record.reference.id));
+        return catalog_error{catalog_errc::invalid_metadata,
+                             "Duplicate asset dependency in " + label(record.reference.id)};
     }
 
     std::ranges::sort(record.products, {}, &derived_product::role);
@@ -117,21 +155,29 @@ void canonicalize_links(asset_record& record)
         if (!token(product.role, 64) || product.role == prior ||
             product.target.id == record.reference.id)
         {
-            throw std::invalid_argument("Invalid or duplicate derived product in " +
-                                        format_id(record.reference.id));
+            return catalog_error{catalog_errc::invalid_metadata,
+                                 "Invalid or duplicate derived product in " +
+                                     label(record.reference.id)};
         }
 
         prior = product.role;
     }
+
+    return {};
 }
 
 /// @brief Validate namespace ownership, source uniqueness and bounded metadata before graph work.
-void canonicalize_records(catalog_document& draft)
+rejection canonicalize_records(catalog_document& draft)
 {
-    (void)format_namespace(draft.space);
+    if (draft.space == namespace_id{})
+    {
+        return catalog_error{catalog_errc::invalid_identity, "Asset namespace must be nonzero"};
+    }
+
     if (!draft.next_local || draft.records.size() > detail::max_records)
     {
-        throw std::invalid_argument("Invalid asset catalog watermark or record capacity");
+        return catalog_error{catalog_errc::invalid_metadata,
+                             "Invalid asset catalog watermark or record capacity"};
     }
 
     auto& records = draft.records;
@@ -149,7 +195,8 @@ void canonicalize_records(catalog_document& draft)
         if (id.space != draft.space || !id.local || id.local >= draft.next_local ||
             id.local == previous)
         {
-            throw std::invalid_argument("Foreign, duplicate or unallocated asset identity");
+            return catalog_error{catalog_errc::invalid_identity,
+                                 "Foreign, duplicate or unallocated asset identity"};
         }
 
         previous = id.local;
@@ -157,66 +204,94 @@ void canonicalize_records(catalog_document& draft)
             (record.source_hash.size() != 64 ||
              record.source_hash.find_first_not_of("0123456789abcdef") != std::string::npos))
         {
-            throw std::invalid_argument("Invalid SHA-256 source hash");
+            return catalog_error{catalog_errc::invalid_metadata, "Invalid SHA-256 source hash"};
         }
 
-        (void)format_type(record.reference.type);
+        auto type = try_format_type(record.reference.type);
+        if (auto* error = type.error_if())
+        {
+            return std::move(*error);
+        }
+
         if (!record.revision || !record.importer_version || !record.settings_version ||
             !token(record.source.root, 64) || !token(record.importer, 64))
         {
-            throw std::invalid_argument("Invalid revision, root or importer in " + format_id(id));
+            return catalog_error{catalog_errc::invalid_metadata,
+                                 "Invalid revision, root or importer in " + label(id)};
         }
 
-        if (!locations.emplace(record.source.root, validate_path(record.source.path)).second)
+        std::string folded;
+        if (auto error = validate_path(record.source.path, folded))
         {
-            throw std::invalid_argument("Duplicate asset source locator: " + record.source.path);
+            return error;
+        }
+
+        if (!locations.emplace(record.source.root, std::move(folded)).second)
+        {
+            return catalog_error{catalog_errc::invalid_path,
+                                 "Duplicate asset source locator: " + record.source.path};
         }
 
         if (record.dependencies.size() > detail::max_record_links ||
             record.products.size() > detail::max_record_links - record.dependencies.size())
         {
-            throw std::invalid_argument("Asset record link limit exceeded");
+            return catalog_error{catalog_errc::invalid_metadata,
+                                 "Asset record link limit exceeded"};
         }
 
         links += record.dependencies.size() + record.products.size();
         if (links > detail::max_catalog_links)
         {
-            throw std::invalid_argument("Asset catalog link limit exceeded");
+            return catalog_error{catalog_errc::invalid_metadata,
+                                 "Asset catalog link limit exceeded"};
         }
 
-        canonicalize_links(record);
+        if (auto error = canonicalize_links(record))
+        {
+            return error;
+        }
     }
+
+    return {};
 }
 
-/// @brief Validate each edge with its owner in the diagnostic, including missing targets.
-const asset_record& require_link(const std::vector<asset_record>& records, asset_ref link,
-                                 asset_id owner)
+/// @brief Retain the checked cause and identify the author of a broken link.
+catalog_result<const asset_record*> check_link(const std::vector<asset_record>& records,
+                                               asset_ref link, asset_id owner)
 {
-    try
+    auto match = lookup(records, link);
+    if (auto* error = match.error_if())
     {
-        return require_record(records, link);
+        error->message = "Asset " + label(owner) + ": " + error->message;
     }
-    catch (const std::logic_error& error)
-    {
-        throw std::invalid_argument("Asset " + format_id(owner) + ": " + error.what());
-    }
+
+    return match;
 }
 
 /// @brief Prove dependency closure with an iterative topological pass, even for deep graphs.
-void validate_graph(const std::vector<asset_record>& records)
+rejection validate_graph(const std::vector<asset_record>& records)
 {
     std::vector<std::size_t> incoming(records.size());
     for (const auto& record : records)
     {
         for (const auto& link : record.dependencies)
         {
-            const auto& target = require_link(records, link, record.reference.id);
-            ++incoming[static_cast<std::size_t>(&target - records.data())];
+            auto target = check_link(records, link, record.reference.id);
+            if (auto* error = target.error_if())
+            {
+                return std::move(*error);
+            }
+
+            ++incoming[static_cast<std::size_t>(*target.value_if() - records.data())];
         }
 
         for (const auto& product : record.products)
         {
-            (void)require_link(records, product.target, record.reference.id);
+            auto target = check_link(records, product.target, record.reference.id);
+            if (auto* error = target.error_if())
+            {
+                return std::move(*error);
+            }
         }
     }
 
@@ -251,9 +326,11 @@ void validate_graph(const std::vector<asset_record>& records)
                                                       return count != 0;
                                                   });
         const auto index = static_cast<std::size_t>(blocked - incoming.begin());
-        throw std::invalid_argument("Asset dependency cycle involving " +
-                                    format_id(records[index].reference.id));
+        return catalog_error{catalog_errc::cycle, "Asset dependency cycle involving " +
+                                                      label(records[index].reference.id)};
     }
+
+    return {};
 }
 } // namespace
 
@@ -262,25 +339,98 @@ catalog::catalog(std::shared_ptr<const catalog_document> snapshot) : snapshot_(s
 {
 }
 
-/// @brief Canonicalize and validate all metadata before publishing any snapshot.
-catalog catalog::compile(catalog_document draft, const diagnostics::services& sinks)
+namespace detail
 {
-    const diagnostics::operation_scope scope{sinks, {"catalog.compile", "assets.cpu"}};
-    canonicalize_records(draft);
-    validate_graph(draft.records);
-    return catalog{std::make_shared<const catalog_document>(std::move(draft))};
+/// @brief Construct an immutable snapshot after all checks have succeeded.
+struct catalog_builder
+{
+    /// @brief Transfer the validated document to shared, immutable storage.
+    static catalog publish(catalog_document draft)
+    {
+        return catalog{std::make_shared<const catalog_document>(std::move(draft))};
+    }
+
+    /// @brief Preserve an invalid snapshot for direct callers that do not need diagnostics.
+    static catalog snapshot_or_empty(catalog_result<catalog> result)
+    {
+        return result.has_value() ? std::move(*result.value_if()) : catalog{nullptr};
+    }
+};
+} // namespace detail
+
+namespace
+{
+/// @brief Share validation and diagnostics across both publication interfaces.
+rejection prepare_snapshot(catalog_document& draft, const diagnostics::services& sinks)
+{
+    diagnostics::operation_measurement scope{sinks, {"catalog.compile", "assets.cpu"}};
+    auto issue = canonicalize_records(draft);
+    if (!issue)
+    {
+        issue = validate_graph(draft.records);
+    }
+
+    if (issue)
+    {
+        scope.fail();
+    }
+
+    return issue;
+}
+} // namespace
+
+/// @brief Canonicalize and validate all metadata before publishing any snapshot.
+catalog_result<catalog> try_compile(catalog_document draft, const diagnostics::services& sinks)
+{
+    if (auto error = prepare_snapshot(draft, sinks))
+    {
+        return catalog_result<catalog>::failure(std::move(*error));
+    }
+
+    return catalog_result<catalog>::success(detail::catalog_builder::publish(std::move(draft)));
 }
 
-/// @brief Resolve metadata without exposing the authoring locator to a consumer read.
-asset_info catalog::resolve(asset_ref reference) const
+/// @brief Parse strict XML for consumers using the original authoring API.
+catalog read_xml(xml_source source, const diagnostics::services& sinks)
 {
-    const auto& record = require_record(snapshot_->records, reference);
-    return {record.reference, record.revision, record.byte_size};
+    return detail::catalog_builder::snapshot_or_empty(try_read_xml(source, sinks));
+}
+
+/// @brief Keep rejected drafts out of immutable snapshots.
+catalog catalog::compile(catalog_document draft, const diagnostics::services& sinks)
+{
+    if (prepare_snapshot(draft, sinks))
+    {
+        return catalog{nullptr};
+    }
+
+    return detail::catalog_builder::publish(std::move(draft));
+}
+
+/// @brief Resolve metadata without exposing the authoring locator.
+catalog_result<asset_info> catalog::try_resolve(asset_ref reference) const
+{
+    if (!valid())
+    {
+        return catalog_result<asset_info>::failure(
+            catalog_error{catalog_errc::invalid_metadata, "Invalid catalog snapshot"});
+    }
+
+    auto match = lookup(snapshot_->records, reference);
+    if (auto* error = match.error_if())
+    {
+        return catalog_result<asset_info>::failure(std::move(*error));
+    }
+
+    const auto& record = **match.value_if();
+    return catalog_result<asset_info>::success(
+        asset_info{record.reference, record.revision, record.byte_size});
 }
 
 /// @brief Borrow canonical authoring metadata through the snapshot lifetime.
 const catalog_document& catalog::document() const noexcept
 {
-    return *snapshot_;
+    static const catalog_document empty{};
+    return valid() ? *snapshot_ : empty;
 }
 } // namespace atlas::assets

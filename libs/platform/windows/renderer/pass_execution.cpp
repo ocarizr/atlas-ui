@@ -21,7 +21,7 @@ void transition(ID3D12GraphicsCommandList& commands, const pass_resource& value,
 } // namespace
 
 /// @brief Record explicit attachment operations followed by stable-order triangle draws.
-void native_passes::record(pass_batch& batch, const resolved_pass& pass,
+bool native_passes::record(pass_batch& batch, const resolved_pass& pass,
                            const recording_section& section)
 {
     auto& commands = *batch.commands.Get();
@@ -40,7 +40,7 @@ void native_passes::record(pass_batch& batch, const resolved_pass& pass,
     {
         if (!pass.description.depth)
         {
-            throw std::logic_error("resolved depth attachment is missing its operations");
+            return false;
         }
 
         depth.ptr += static_cast<SIZE_T>(section.pass) *
@@ -113,6 +113,8 @@ void native_passes::record(pass_batch& batch, const resolved_pass& pass,
     {
         commands.DiscardResource(resource(*pass.depth), nullptr);
     }
+
+    return true;
 }
 
 } // namespace atlas::renderer::detail

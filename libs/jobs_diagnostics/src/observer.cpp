@@ -9,8 +9,11 @@
 #include <atlas/jobs/job_observer.hpp>
 #include <atlas/jobs_diagnostics/observer.hpp>
 
-#include <stdexcept>
-#include <string>
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <limits>
+#include <new>
 
 namespace atlas::jobs_diagnostics
 {
@@ -34,8 +37,7 @@ std::string_view status_name(jobs::job_status status) noexcept
     }
 }
 
-/// @brief Format an enabled job outcome and preserve original failure text without changing its
-/// result.
+/// @brief Report the bounded scheduler cause without rethrowing on the observer thread.
 void log_completion(diagnostics::logger& log, const jobs::task_event& event) noexcept
 {
     const auto result = status_name(event.status);
@@ -48,40 +50,54 @@ void log_completion(diagnostics::logger& log, const jobs::task_event& event) noe
         return;
     }
 
-    try
+    // The fixed fields require at most four decimal uint64 values and 64 bytes of labels.
+    // Preserve longer caller names without an unbounded allocation on every worker callback.
+    constexpr std::size_t metadata = 160;
+    std::array<char, 384> local;
+    std::unique_ptr<char[]> storage;
+    if (event.name.size() > local.size() - metadata)
     {
-        std::string message = "job " + std::to_string(event.id) + " " + std::string{event.name} +
-                              " " + std::string{result};
-        if (event.failure)
+        if (event.name.size() <= std::numeric_limits<std::size_t>::max() - metadata)
         {
-            message += " code=" + std::to_string(static_cast<unsigned>(event.failure->code)) +
-                       " origin=" + std::to_string(event.failure->origin) +
-                       " detail=" + std::to_string(event.failure->detail);
+            storage.reset(new (std::nothrow) char[event.name.size() + metadata]);
         }
 
-        if (event.exception)
+        if (!storage)
         {
-            try
-            {
-                std::rethrow_exception(event.exception);
-            }
-            catch (const std::exception& error)
-            {
-                message += ": ";
-                message += error.what();
-            }
-            catch (...)
-            {
-                message += ": non-standard exception";
-            }
+            (void)log.write(diagnostics::log_level::error, "jobs",
+                            "Job observation formatting failed");
+            return;
         }
+    }
 
-        (void)log.write(severity, "jobs", message);
-    }
-    catch (...)
+    char* const start = storage ? storage.get() : local.data();
+    char* const end = start + event.name.size() + metadata;
+    auto* cursor = start;
+    const auto text = [&](std::string_view field)
     {
-        (void)log.write(diagnostics::log_level::error, "jobs", "Job observation formatting failed");
+        cursor = std::copy(field.begin(), field.end(), cursor);
+    };
+    const auto number = [&](std::uint64_t field)
+    {
+        cursor = std::to_chars(cursor, end, field).ptr;
+    };
+    text("job ");
+    number(event.id);
+    text(" ");
+    text(event.name);
+    text(" ");
+    text(result);
+    if (event.failure)
+    {
+        text(" code=");
+        number(static_cast<unsigned>(event.failure->code));
+        text(" origin=");
+        number(event.failure->origin);
+        text(" detail=");
+        number(event.failure->detail);
     }
+
+    (void)log.write(severity, "jobs", {start, static_cast<std::size_t>(cursor - start)});
 }
 
 /// @brief Optional adapter translating terminal direct-task metadata into independent
@@ -156,7 +172,7 @@ std::shared_ptr<jobs::job_observer> make_observer(std::shared_ptr<diagnostics::l
 {
     if (!log && !profile)
     {
-        throw std::invalid_argument{"A jobs observer needs a destination"};
+        return {};
     }
 
     if (profile && !profile->enabled())

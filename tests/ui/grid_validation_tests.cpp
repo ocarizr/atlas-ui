@@ -48,7 +48,10 @@ TEST_P(invalid_grid_test, rejects_invalid_definition)
             break;
     }
 
-    EXPECT_THROW((void)grid_layout{std::move(definition)}, std::invalid_argument);
+    const grid_layout rejected{std::move(definition)};
+    EXPECT_FALSE(rejected.valid());
+    EXPECT_NE(rejected, grid_layout{});
+    EXPECT_FALSE(resolve_grid_slots(rejected, {}, {}));
 }
 
 /// @brief Stable indexes label independent policy failures without shared mutable state.

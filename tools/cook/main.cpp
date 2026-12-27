@@ -9,9 +9,9 @@
 namespace atlas::content_tools
 {
 /// @brief Cook the saved catalog roots selected by the content tool.
-void cook(const arguments& args)
+bool cook(const arguments& args)
 {
-    (void)cook_project(args, {});
+    return cook_project(args, {}).has_value();
 }
 } // namespace atlas::content_tools
 

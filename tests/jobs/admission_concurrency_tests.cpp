@@ -31,7 +31,7 @@ TEST(admission_concurrency_tests, shutdown_drains_partial_fan_out_after_closing_
     };
 
     auto root = system.dispatcher().run("root", input{&release, &started, &calls},
-                                        [](job_context& context, input& data)
+                                        [](job_context& context, input& data) noexcept
                                         {
                                             context.spawn("accepted", data.calls,
                                                           [](job_context&, auto& count)
@@ -40,11 +40,13 @@ TEST(admission_concurrency_tests, shutdown_drains_partial_fan_out_after_closing_
                                                           });
                                             data.started->set_value();
                                             data.release->wait();
-                                            context.spawn("rejected",
-                                                          [](job_context&)
-                                                          {
-                                                              FAIL();
-                                                          });
+                                            return context
+                                                .try_spawn("rejected",
+                                                           [](job_context&)
+                                                           {
+                                                               FAIL();
+                                                           })
+                                                .admission();
                                         });
     EXPECT_EQ(ready.wait_for(std::chrono::seconds{3}), std::future_status::ready);
     std::atomic<bool> closed{false};
@@ -55,12 +57,10 @@ TEST(admission_concurrency_tests, shutdown_drains_partial_fan_out_after_closing_
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
             while (std::chrono::steady_clock::now() < deadline)
             {
-                try
-                {
-                    // Empty results retire immediately without needing the blocked worker.
-                    system.submit_graph(empty);
-                }
-                catch (const std::logic_error&)
+                // Empty results retire immediately without needing the blocked worker.
+                const auto attempt = system.submit_graph(empty).admission();
+                if (const auto* failure = attempt.error_if();
+                    failure && failure->code == job_errc::stopped)
                 {
                     closed = true;
                     break;
@@ -74,8 +74,11 @@ TEST(admission_concurrency_tests, shutdown_drains_partial_fan_out_after_closing_
     system.shutdown();
     opener.join();
     EXPECT_TRUE(closed.load());
-    EXPECT_THROW(root.wait(), job_error);
-    EXPECT_THROW(std::rethrow_exception(root.exception()), job_capacity_exceeded);
+    EXPECT_FALSE(root.wait_result().has_value());
+    const auto root_result = root.outcome();
+    ASSERT_NE(root_result.error_if(), nullptr);
+    EXPECT_EQ(root_result.error_if()->code, job_errc::capacity_exceeded);
+    EXPECT_EQ(system.statistics().admission_rejected, 1U);
     EXPECT_EQ(calls.load(), 1);
     EXPECT_EQ(system.statistics().completed, 2U);
     root = {};
@@ -105,16 +108,15 @@ TEST(admission_concurrency_tests, producers_share_an_atomic_limit_and_recover)
                         start.arrive_and_wait();
                         for (std::size_t index = 0; index < 8; ++index)
                         {
-                            try
-                            {
-                                retained[producer * 8 + index] =
-                                    system.dispatcher().run("producer", &calls,
-                                                            [](job_context&, auto& count)
-                                                            {
-                                                                ++*count;
-                                                            });
-                            }
-                            catch (const job_capacity_exceeded&)
+                            auto& slot = retained[producer * 8 + index];
+                            slot = system.dispatcher().try_run("producer", &calls,
+                                                               [](job_context&, auto& count)
+                                                               {
+                                                                   ++*count;
+                                                               });
+                            const auto admission = slot.admission();
+                            if (const auto* error = admission.error_if();
+                                error && error->code == job_errc::capacity_exceeded)
                             {
                                 ++rejected;
                             }
@@ -146,9 +148,10 @@ TEST(admission_concurrency_tests, shutdown_drains_failures_at_capacity)
     for (auto& task : retained)
     {
         task = system.dispatcher().run("failure",
-                                       [](job_context&)
+                                       [](job_context&) noexcept
                                        {
-                                           throw 42;
+                                           return job_result::failure(
+                                               job_failure{job_errc::callback_failed, 42});
                                        });
     }
 
@@ -158,7 +161,10 @@ TEST(admission_concurrency_tests, shutdown_drains_failures_at_capacity)
     EXPECT_EQ(system.statistics().admission_records, 3U);
     for (const auto& task : retained)
     {
-        EXPECT_THROW(std::rethrow_exception(task.exception()), int);
+        const auto task_result = task.outcome();
+        ASSERT_NE(task_result.error_if(), nullptr);
+        EXPECT_EQ(task_result.error_if()->code, job_errc::callback_failed);
+        EXPECT_EQ(task_result.error_if()->detail, 42U);
     }
 
     retained = {};

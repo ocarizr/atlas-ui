@@ -1,5 +1,7 @@
 /** @file @brief Source/prepared scrollbar authoring and runtime input share typed contracts. */
 #include "composition_fixture.hpp"
+#include "prepared_support.hpp"
+#include "xml_support.hpp"
 #include <atlas/ui/layout_engine.hpp>
 #include <atlas/ui_content/prepared.hpp>
 #include <filesystem>
@@ -17,11 +19,12 @@ document scrollbar_document()
     std::ifstream file{path};
     if (!file)
     {
-        throw std::runtime_error("missing scrollbar XML fixture");
+        ADD_FAILURE() << "missing scrollbar XML fixture";
+        return {};
     }
 
     const std::string xml{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
-    return parse_xml({xml, "scrollbar.xml"});
+    return parsed_document({xml, "scrollbar.xml"});
 }
 } // namespace
 
@@ -30,10 +33,10 @@ TEST_F(composition_fixture, ScrollbarXmlAndPreparedConstructionShareInputAndGeom
 {
     const auto source = scrollbar_document();
     const prepared_view prepared{ui_asset, source, {{ui_asset, 1}}, {}, {}};
-    const auto bytes = encode_prepared(prepared);
+    const auto bytes = encoded_bytes(prepared);
     EXPECT_EQ(std::to_integer<unsigned>(bytes.at(4)), 6U);
-    EXPECT_EQ(write_xml(decode_prepared(bytes).view), write_xml(source));
-    auto view = build_prepared(decode_prepared(bytes), {*storage});
+    EXPECT_EQ(write_xml(decoded_view(bytes).view), write_xml(source));
+    auto view = build_prepared(decoded_view(bytes), {*storage});
     ui::layout_engine layout{jobs.dispatcher()};
     const auto geometry = layout.update(view->tree(), {0, 0, 100, 80});
     ASSERT_EQ(geometry.scrollbars().size(), 1U);
@@ -58,14 +61,13 @@ TEST(scrollbar_authoring_test, InvalidLinksAndThumbValuesAreRejected)
     auto link = saved.value_or(scrollbar_link{});
     link.viewport = "missing";
     source.elements.back().scrollbar = link;
-    EXPECT_THROW((void)write_xml(source), std::invalid_argument);
+    EXPECT_TRUE(write_xml(source).empty());
     source.elements.back().scrollbar = saved;
     link = saved.value_or(scrollbar_link{});
     link.minimum_thumb = -1;
     source.elements.back().scrollbar = link;
-    EXPECT_THROW((void)write_xml(source), std::invalid_argument);
-    EXPECT_THROW((void)parse_xml({"<ui version='1'><element id='root' panel='scroll'><scrollbar "
-                                  "viewport='root'/></element></ui>"}),
-                 std::invalid_argument);
+    EXPECT_TRUE(write_xml(source).empty());
+    EXPECT_FALSE(parse_xml({"<ui version='1'><element id='root' panel='scroll'><scrollbar "
+                            "viewport='root'/></element></ui>"}));
 }
 } // namespace atlas::ui_content::tests

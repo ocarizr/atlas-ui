@@ -1,8 +1,9 @@
 /** @file @brief Graph controls and platform-independent input on the editor coordinator. */
 #include "flow_panel.hpp"
+#include "editor_text_field.hpp"
 #include "flow_values.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::editor
 {
@@ -37,15 +38,22 @@ void flow_panel::activate(bool active)
 }
 
 /// @brief Discover descriptors from registered immutable sources without invoking behavior.
-void flow_panel::register_module(std::span<const scripting::source_asset> sources,
+bool flow_panel::register_module(std::span<const scripting::source_asset> sources,
                                  scripting::callable_module entry)
 {
     for (const auto& source : sources)
     {
-        registry_.register_source(source);
+        if (!registry_.try_register_source(source).has_value())
+        {
+            return false;
+        }
     }
 
-    registry_.load_callable_module(entry);
+    if (!registry_.load_callable_module(entry))
+    {
+        return false;
+    }
+
     descriptors_ = registry_.callable_descriptors();
     for (const auto& source : sources)
     {
@@ -63,10 +71,11 @@ void flow_panel::register_module(std::span<const scripting::source_asset> source
                       return old.source == entry.source;
                   });
     preview_modules_.push_back(std::move(entry));
+    return true;
 }
 
 /// @brief Preserve graph changes through the independent atomic recovery contract.
-void flow_panel::checkpoint()
+bool flow_panel::checkpoint()
 {
     const auto& source = document_.edit().current();
     const auto& graph = source.graph;
@@ -77,11 +86,10 @@ void flow_panel::checkpoint()
                        source.conditions.empty();
     if (empty && document_.pristine_creation())
     {
-        document_.discard_recovery();
-        return;
+        return document_.discard_recovery();
     }
 
-    document_.checkpoint();
+    return document_.checkpoint();
 }
 
 /// @brief Materialize a semantic editor command as a regular Atlas control.
@@ -114,10 +122,17 @@ void flow_panel::edit_field(std::string_view key)
     const auto found = fields_.find(std::string{key});
     if (found == fields_.end())
     {
-        throw std::invalid_argument("Inspector changed; select the field again");
+        reject("Inspector changed; select the field again");
+        return;
     }
 
-    text_.begin(found->second.first);
+    if (!admit_field(text_.begin(found->second.first), status_))
+    {
+        diagnostics_open_ = true;
+        diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow", status_);
+        return;
+    }
+
     text_.select_all();
     editing_ = key;
 }
@@ -128,11 +143,33 @@ void flow_panel::commit_field()
     const auto found = fields_.find(editing_);
     if (found == fields_.end())
     {
-        throw std::invalid_argument("Inspector field is no longer available");
+        reject("Inspector field is no longer available");
+        return;
     }
 
+    status_.clear();
     found->second.second(std::string{text_.value()});
-    editing_.clear();
+    if (status_.empty())
+    {
+        editing_.clear();
+    }
+}
+
+/// @brief Keep the last admitted number if the next step no longer fits.
+void flow_panel::step_field(int direction)
+{
+    const auto stepped = step_flow_number(text_.value(), direction);
+    if (stepped.empty())
+    {
+        reject("Cannot step this numeric value");
+        return;
+    }
+
+    if (!admit_field(text_.begin(stepped), status_))
+    {
+        diagnostics_open_ = true;
+        diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow", status_);
+    }
 }
 
 /// @brief Stage bounded field text and modifier changes without entering Atlas callbacks.
@@ -176,59 +213,49 @@ bool flow_panel::key_input(std::uint32_t key, bool pressed)
     }
     else if (pressed)
     {
-        try
+        if (key == static_cast<unsigned>(input::key::enter))
         {
-            if (key == static_cast<unsigned>(input::key::enter))
-            {
-                commit_field();
-            }
-            else if (key == static_cast<unsigned>(input::key::escape))
-            {
-                editing_.clear();
-            }
-            else if (key == static_cast<unsigned>(input::key::backspace))
-            {
-                text_.backspace();
-            }
-            else if (key == static_cast<unsigned>(input::key::erase))
-            {
-                text_.erase();
-            }
-            else if (control_held_ && key == 'A')
-            {
-                text_.select_all();
-            }
-            else if (key == static_cast<unsigned>(input::key::left))
-            {
-                text_.move(input::text_motion::left);
-            }
-            else if (key == static_cast<unsigned>(input::key::right))
-            {
-                text_.move(input::text_motion::right);
-            }
-            else if (key == static_cast<unsigned>(input::key::home))
-            {
-                text_.move(input::text_motion::start);
-            }
-            else if (key == static_cast<unsigned>(input::key::end))
-            {
-                text_.move(input::text_motion::end);
-            }
-            else if (key == static_cast<unsigned>(input::key::up) ||
-                     key == static_cast<unsigned>(input::key::down))
-            {
-                if (editing_ != "asset_search")
-                {
-                    text_.begin(step_flow_number(
-                        text_.value(), key == static_cast<unsigned>(input::key::up) ? 1 : -1));
-                }
-            }
+            commit_field();
         }
-        catch (const std::exception& error)
+        else if (key == static_cast<unsigned>(input::key::escape))
         {
-            diagnostics_open_ = true;
-            status_ = error.what();
-            diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow", status_);
+            editing_.clear();
+        }
+        else if (key == static_cast<unsigned>(input::key::backspace))
+        {
+            text_.backspace();
+        }
+        else if (key == static_cast<unsigned>(input::key::erase))
+        {
+            text_.erase();
+        }
+        else if (control_held_ && key == 'A')
+        {
+            text_.select_all();
+        }
+        else if (key == static_cast<unsigned>(input::key::left))
+        {
+            text_.move(input::text_motion::left);
+        }
+        else if (key == static_cast<unsigned>(input::key::right))
+        {
+            text_.move(input::text_motion::right);
+        }
+        else if (key == static_cast<unsigned>(input::key::home))
+        {
+            text_.move(input::text_motion::start);
+        }
+        else if (key == static_cast<unsigned>(input::key::end))
+        {
+            text_.move(input::text_motion::end);
+        }
+        else if (key == static_cast<unsigned>(input::key::up) ||
+                 key == static_cast<unsigned>(input::key::down))
+        {
+            if (editing_ != "asset_search")
+            {
+                step_field(key == static_cast<unsigned>(input::key::up) ? 1 : -1);
+            }
         }
 
         changed = true;
@@ -320,16 +347,7 @@ bool flow_panel::input(std::span<const input::event> events, float scale)
     bool changed = false;
     const auto flush = [&]
     {
-        try
-        {
-            changed |= canvas_.process(bridge_.values(), extend_, pan_);
-        }
-        catch (const std::exception& error)
-        {
-            status_ = error.what();
-            diagnostics_open_ = true;
-            changed = true;
-        }
+        changed |= canvas_.process(bridge_.values(), extend_, pan_);
 
         bridge_.clear();
     };
@@ -366,7 +384,13 @@ bool flow_panel::input(std::span<const input::event> events, float scale)
 
         if (editing_.empty() || event.device.kind != input::device_kind::pointer)
         {
-            bridge_.on_input(event);
+            if (bridge_.on_input(event) != input::input_status::ok)
+            {
+                bridge_.clear();
+                status_ = "Flow input batch capacity exceeded";
+                diagnostics_open_ = true;
+                return true;
+            }
         }
     }
 
@@ -388,45 +412,38 @@ bool flow_panel::execute(const control_action& action, document_session& ui)
         return false;
     }
 
-    try
+    diagnostics::operation_measurement scope{sinks_, {"editor.flow.command", "editor.flow"}};
+    canvas_.cancel_gesture();
+    if (action.target != "context-screen")
     {
-        const diagnostics::operation_scope scope{sinks_, {"editor.flow.command", "editor.flow"}};
-        canvas_.cancel_gesture();
-        if (action.target != "context-screen")
-        {
-            context_at_.reset();
-        }
-
-        status_.clear();
-        if (!action.target.starts_with("field:"))
-        {
-            editing_.clear();
-        }
-
-        if (action.target.starts_with("field:"))
-        {
-            edit_field(action.target.substr(6));
-        }
-        else if (action.target.starts_with("apply:"))
-        {
-            const auto found = fields_.find(action.target.substr(6));
-            if (found == fields_.end())
-            {
-                throw std::invalid_argument("Inspector command is no longer available");
-            }
-
-            found->second.second({});
-        }
-        else if (!preview_command(action.target) && !command(action.target, ui))
-        {
-            throw std::invalid_argument("Unknown Flow editor command");
-        }
+        context_at_.reset();
     }
-    catch (const std::exception& error)
+
+    status_.clear();
+    if (!action.target.starts_with("field:"))
     {
-        diagnostics_open_ = true;
-        status_ = error.what();
-        diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow", status_);
+        editing_.clear();
+    }
+
+    if (action.target.starts_with("field:"))
+    {
+        edit_field(action.target.substr(6));
+    }
+    else if (action.target.starts_with("apply:"))
+    {
+        const auto found = fields_.find(action.target.substr(6));
+        if (found == fields_.end())
+        {
+            reject("Inspector command is no longer available");
+            return true;
+        }
+
+        found->second.second({});
+    }
+    else if (!preview_command(action.target) && !command(action.target, ui))
+    {
+        reject("Unknown Flow editor command");
+        return true;
     }
 
     return true;

@@ -9,12 +9,12 @@ namespace atlas::editor
 namespace
 {
 /// @brief Read a declaration by ID and return owned values for an independent inspector edit.
-template <class T> T find(const std::vector<T>& values, std::string_view id)
+template <class T> std::optional<T> find(const std::vector<T>& values, std::string_view id)
 {
     const auto found = std::ranges::find(values, id, &T::id);
     if (found == values.end())
     {
-        throw std::invalid_argument("Flow inspector item no longer exists");
+        return {};
     }
 
     return *found;
@@ -52,33 +52,68 @@ void flow_panel::inspect(std::vector<control>& rows, const document_session& ui)
 /// @brief Edit named submenu hosts and region ownership without rewriting identities.
 void flow_panel::inspect_region(std::vector<control>& rows, const std::string& key)
 {
-    const auto region = find(document_.edit().current().graph.regions, key);
+    auto checked_region = find(document_.edit().current().graph.regions, key);
+    if (!checked_region)
+    {
+        reject("Flow inspector item no longer exists");
+        return;
+    }
+
+    const auto region = std::move(*checked_region);
     rows.push_back({{}, {0, 0, 0, 0}, "Region  " + key});
     field(rows, "region_initial", "Entry submenu/screen", region.initial,
           [this, id = key](std::string value)
           {
-              auto region = find(document_.edit().current().graph.regions, id);
+              auto checked_region = find(document_.edit().current().graph.regions, id);
+              if (!checked_region)
+              {
+                  reject("Flow inspector item no longer exists");
+                  return;
+              }
+
+              auto region = std::move(*checked_region);
               region.initial = std::move(value);
               tool_.update_region(std::move(region));
           });
     field(rows, "region_owner", "Owning menu (empty: root)", region.owner,
           [this, id = key](std::string value)
           {
-              auto region = find(document_.edit().current().graph.regions, id);
+              auto checked_region = find(document_.edit().current().graph.regions, id);
+              if (!checked_region)
+              {
+                  reject("Flow inspector item no longer exists");
+                  return;
+              }
+
+              auto region = std::move(*checked_region);
               region.owner = std::move(value);
               tool_.update_region(std::move(region));
           });
     field(rows, "region_host", "Submenu Area element", region.host,
           [this, id = key](std::string value)
           {
-              auto region = find(document_.edit().current().graph.regions, id);
+              auto checked_region = find(document_.edit().current().graph.regions, id);
+              if (!checked_region)
+              {
+                  reject("Flow inspector item no longer exists");
+                  return;
+              }
+
+              auto region = std::move(*checked_region);
               region.host = std::move(value);
               tool_.update_region(std::move(region));
           });
     operation(rows, region.remember ? "Remember tabs: on" : "Remember tabs: off", "region_remember",
               [this, id = key](const auto&)
               {
-                  auto region = find(document_.edit().current().graph.regions, id);
+                  auto checked_region = find(document_.edit().current().graph.regions, id);
+                  if (!checked_region)
+                  {
+                      reject("Flow inspector item no longer exists");
+                      return;
+                  }
+
+                  auto region = std::move(*checked_region);
                   region.remember = !region.remember;
                   tool_.update_region(std::move(region));
               });
@@ -98,7 +133,14 @@ void flow_panel::inspect_screen(std::vector<control>& rows, const document_sessi
     if (!selection.empty() && selection.front().kind == editor_flow::item_kind::screen)
     {
         auto id = selection.front().id;
-        const auto screen = find(source.graph.screens, id);
+        auto checked_screen = find(source.graph.screens, id);
+        if (!checked_screen)
+        {
+            reject("Flow inspector item no longer exists");
+            return;
+        }
+
+        const auto screen = std::move(*checked_screen);
         region_ = screen.region;
         field(rows, "caption", "Caption", tool_.caption(selection.front()),
               [this, id](std::string value)
@@ -122,40 +164,34 @@ void flow_panel::inspect_screen(std::vector<control>& rows, const document_sessi
         field(rows, "node_region", "Region", screen.region,
               [this, id](std::string value)
               {
-                  auto screen = find(document_.edit().current().graph.screens, id);
+                  auto checked_screen = find(document_.edit().current().graph.screens, id);
+                  if (!checked_screen)
+                  {
+                      reject("Flow inspector item no longer exists");
+                      return;
+                  }
+
+                  auto screen = std::move(*checked_screen);
                   screen.region = std::move(value);
                   tool_.update_screen(std::move(screen));
               });
         field(rows, "node_focus", "Initial focus", screen.focus,
               [this, id](std::string value)
               {
-                  auto screen = find(document_.edit().current().graph.screens, id);
+                  auto checked_screen = find(document_.edit().current().graph.screens, id);
+                  if (!checked_screen)
+                  {
+                      reject("Flow inspector item no longer exists");
+                      return;
+                  }
+
+                  auto screen = std::move(*checked_screen);
                   screen.focus = std::move(value);
                   tool_.update_screen(std::move(screen));
               });
         if (screen.asset.type == assets::asset_type::popup)
         {
-            const std::array names{"Modal", "Outside dismiss", "Back dismiss"};
-            const std::array values{screen.popup.modal, screen.popup.dismiss_outside,
-                                    screen.popup.dismiss_back};
-            for (std::size_t i = 0; i < names.size(); ++i)
-            {
-                operation(rows,
-                          std::string{names[i]} + ": " +
-                              (values[i] ? (*values[i] ? "on" : "off") : "inherit"),
-                          "popup_" + std::to_string(i),
-                          [this, id, i](const auto&)
-                          {
-                              auto screen = find(document_.edit().current().graph.screens, id);
-                              std::array slots{&screen.popup.modal, &screen.popup.dismiss_outside,
-                                               &screen.popup.dismiss_back};
-                              auto& slot = *slots[i];
-                              slot = !slot   ? std::optional{true}
-                                     : *slot ? std::optional{false}
-                                             : std::nullopt;
-                              tool_.update_screen(std::move(screen));
-                          });
-            }
+            inspect_popup(rows, screen);
         }
 
         button(rows, "Add history route", "history-route");
@@ -238,7 +274,14 @@ void flow_panel::inspect_asset(std::vector<control>& rows, const ui_content::flo
         operation(rows, title, "asset_" + id,
                   [this, key = screen.id, asset = choice.reference](const auto&)
                   {
-                      auto node = find(document_.edit().current().graph.screens, key);
+                      auto checked_node = find(document_.edit().current().graph.screens, key);
+                      if (!checked_node)
+                      {
+                          reject("Flow inspector item no longer exists");
+                          return;
+                      }
+
+                      auto node = std::move(*checked_node);
                       if (node.asset.type != asset.type)
                       {
                           node.popup = {};
@@ -264,7 +307,14 @@ void flow_panel::inspect_transition(std::vector<control>& rows, const std::strin
 {
     using namespace editor_flow;
     auto id = key;
-    const auto edge = find(document_.edit().current().graph.transitions, id);
+    auto checked_edge = find(document_.edit().current().graph.transitions, id);
+    if (!checked_edge)
+    {
+        reject("Flow inspector item no longer exists");
+        return;
+    }
+
+    const auto edge = std::move(*checked_edge);
     const auto label = std::ranges::find(document_.edit().current().layout,
                                          item_ref{item_kind::transition, id}, &item_layout::item);
     rows.push_back({{}, {0, 0, 0, 0}, "Route  " + tool_.caption({item_kind::transition, id})});
@@ -280,7 +330,14 @@ void flow_panel::inspect_transition(std::vector<control>& rows, const std::strin
         field(rows, "edge_to", "Destination key", edge.to,
               [this, id](std::string value)
               {
-                  auto route = find(document_.edit().current().graph.transitions, id);
+                  auto checked_route = find(document_.edit().current().graph.transitions, id);
+                  if (!checked_route)
+                  {
+                      reject("Flow inspector item no longer exists");
+                      return;
+                  }
+
+                  auto route = std::move(*checked_route);
                   route.to = std::move(value);
                   tool_.update_transition(std::move(route));
               });
@@ -300,7 +357,15 @@ void flow_panel::inspect_transition(std::vector<control>& rows, const std::strin
             operation(rows, std::string{operation_name(choice)}, "edge_op_" + std::to_string(i),
                       [this, id, choice](const auto&)
                       {
-                          auto route = find(document_.edit().current().graph.transitions, id);
+                          auto checked_route =
+                              find(document_.edit().current().graph.transitions, id);
+                          if (!checked_route)
+                          {
+                              reject("Flow inspector item no longer exists");
+                              return;
+                          }
+
+                          auto route = std::move(*checked_route);
                           route.operation = choice;
                           if (!targets_screen(choice))
                           {
@@ -317,7 +382,14 @@ void flow_panel::inspect_transition(std::vector<control>& rows, const std::strin
     operation(rows, edge.enabled ? "Route enabled" : "Route disabled", "edge_enabled",
               [this, id](const auto&)
               {
-                  auto route = find(document_.edit().current().graph.transitions, id);
+                  auto checked_route = find(document_.edit().current().graph.transitions, id);
+                  if (!checked_route)
+                  {
+                      reject("Flow inspector item no longer exists");
+                      return;
+                  }
+
+                  auto route = std::move(*checked_route);
                   route.enabled = !route.enabled;
                   tool_.update_transition(std::move(route));
               });
@@ -335,14 +407,28 @@ void flow_panel::inspect_guard(std::vector<control>& rows, const ui_content::flo
           [this, id](const std::string& value)
           {
               const auto& graph = document_.edit().current().graph;
-              auto route = find(graph.transitions, id);
+              auto checked_route = find(graph.transitions, id);
+              if (!checked_route)
+              {
+                  reject("Flow inspector item no longer exists");
+                  return;
+              }
+
+              auto route = std::move(*checked_route);
               if (value.empty())
               {
                   route.guard.reset();
               }
               else
               {
-                  const auto parameter = find(graph.parameters, value);
+                  auto checked_parameter = find(graph.parameters, value);
+                  if (!checked_parameter)
+                  {
+                      reject("Flow inspector item no longer exists");
+                      return;
+                  }
+
+                  const auto parameter = std::move(*checked_parameter);
                   route.guard = ui_content::flow_guard{parameter.id, parameter.value};
               }
 
@@ -353,15 +439,62 @@ void flow_panel::inspect_guard(std::vector<control>& rows, const ui_content::flo
         field(rows, "guard_value", "Guard equals", flow_value(edge.guard->equals),
               [this, id](const std::string& value)
               {
-                  auto route = find(document_.edit().current().graph.transitions, id);
-                  if (!route.guard)
+                  auto checked_route = find(document_.edit().current().graph.transitions, id);
+                  if (!checked_route)
                   {
-                      throw std::logic_error("Flow guard is no longer available");
+                      reject("Flow inspector item no longer exists");
+                      return;
                   }
 
-                  route.guard->equals = parse_flow_value(route.guard->equals, value);
+                  auto route = std::move(*checked_route);
+                  if (!route.guard)
+                  {
+                      reject("Flow guard is no longer available");
+                      return;
+                  }
+
+                  const auto parsed = parse_flow_value(route.guard->equals, value);
+                  if (!parsed)
+                  {
+                      reject("Invalid guard value");
+                      return;
+                  }
+
+                  route.guard->equals = *parsed;
                   tool_.update_transition(std::move(route));
               });
+    }
+}
+
+/// @brief Display the inherited popup policy with individually editable overrides.
+void flow_panel::inspect_popup(std::vector<control>& rows, const ui_content::flow_screen& screen)
+{
+    const auto& id = screen.id;
+    const std::array names{"Modal", "Outside dismiss", "Back dismiss"};
+    const std::array values{screen.popup.modal, screen.popup.dismiss_outside,
+                            screen.popup.dismiss_back};
+    for (std::size_t i = 0; i < names.size(); ++i)
+    {
+        operation(
+            rows,
+            std::string{names[i]} + ": " + (values[i] ? (*values[i] ? "on" : "off") : "inherit"),
+            "popup_" + std::to_string(i),
+            [this, id, i](const auto&)
+            {
+                auto checked_screen = find(document_.edit().current().graph.screens, id);
+                if (!checked_screen)
+                {
+                    reject("Flow inspector item no longer exists");
+                    return;
+                }
+
+                auto screen = std::move(*checked_screen);
+                std::array slots{&screen.popup.modal, &screen.popup.dismiss_outside,
+                                 &screen.popup.dismiss_back};
+                auto& slot = *slots[i];
+                slot = !slot ? std::optional{true} : *slot ? std::optional{false} : std::nullopt;
+                tool_.update_screen(std::move(screen));
+            });
     }
 }
 } // namespace atlas::editor

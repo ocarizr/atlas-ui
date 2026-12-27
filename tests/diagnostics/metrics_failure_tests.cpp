@@ -7,7 +7,6 @@
 #include <gtest/gtest.h>
 
 #include <limits>
-#include <stdexcept>
 
 namespace atlas::diagnostics::tests
 {
@@ -73,10 +72,10 @@ TEST(metrics_failure_tests, invalid_names_attributes_and_limits_are_rejected)
     EXPECT_FALSE(collection.set("a", std::numeric_limits<double>::infinity()));
     EXPECT_TRUE(collection.snapshot().points.empty());
     options.max_series = 0;
-    EXPECT_THROW((void)metrics{options}, std::invalid_argument);
+    EXPECT_FALSE(metrics{options}.valid());
     options.max_series = 1;
     options.max_text_bytes = 0;
-    EXPECT_THROW((void)metrics{options}, std::invalid_argument);
+    EXPECT_FALSE(metrics{options}.valid());
 }
 
 /// @brief Verify duplicate attribute keys are rejected before registration.

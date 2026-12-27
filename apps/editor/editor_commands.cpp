@@ -1,7 +1,7 @@
 /** @file @brief Document commands and timed checkpointing outside UI dispatch. */
 #include "document_file.hpp"
 #include "editor_view_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::editor
 {
@@ -18,13 +18,19 @@ void editor_view::impl::widget_script_command(std::string_view target)
     {
         if (widget.document().script || models.empty())
         {
-            throw std::invalid_argument("Choose a widget with an attached ViewModel context");
+            status = "Choose a widget with an attached ViewModel context";
+            return;
         }
 
         const auto stem = path().stem().u8string();
         script_prompt.emplace(widget_script_prompt{
             widget.identity(),
             assets->widget_script_destination(std::string{stem.begin(), stem.end()})});
+        if (script_prompt->destination.empty())
+        {
+            script_prompt.reset();
+            status = "No free widget script name";
+        }
     }
     else if (script_prompt && script_prompt->owner == widget.identity() && !models.empty())
     {
@@ -34,9 +40,14 @@ void editor_view::impl::widget_script_command(std::string_view target)
         }
         else if (target == "confirm")
         {
-            assets->create_widget_script(widget, script_prompt->destination,
-                                         models.at(script_prompt->context % models.size()).name,
-                                         jobs, sinks);
+            if (!assets->create_widget_script(
+                    widget, script_prompt->destination,
+                    models.at(script_prompt->context % models.size()).name, jobs, sinks))
+            {
+                status = "Widget script creation rejected";
+                return;
+            }
+
             script_prompt.reset();
             status = "Widget script created";
         }
@@ -57,17 +68,24 @@ bool editor_view::impl::execute_code_action(const control_action& action)
     }
     else if (action.target == "open-project-code")
     {
-        assets->open_code();
+        if (!assets->open_code())
+        {
+            status = "Cannot open project workspace";
+        }
     }
     else if (action.target == "open-widget-code")
     {
         const auto& behavior = session().document().script;
         if (!behavior)
         {
-            throw std::invalid_argument("Attach a Lua source in Widget settings");
+            status = "Attach a Lua source in Widget settings";
+            return true;
         }
 
-        assets->open_code(behavior->script.source);
+        if (!assets->open_code(behavior->script.source))
+        {
+            status = "Cannot open widget source";
+        }
     }
     else
     {
@@ -104,18 +122,22 @@ void editor_view::impl::reveal_material_inspector(const control_action& action)
 }
 
 /// @brief Preserve the original document when starting another authoring session.
-void editor_view::impl::new_session()
+bool editor_view::impl::new_session()
 {
     if (!workspace)
     {
-        session().replace(new_document(), false);
+        if (!session().replace(new_document(), false))
+        {
+            return false;
+        }
+
         animations.forget(session().identity());
-        return;
+        return true;
     }
 
     const auto candidate =
         path().parent_path() / ("untitled-" + std::to_string(next_document++) + ".xml");
-    (void)workspace->create(candidate);
+    return workspace->create(candidate) != 0;
 }
 
 /// @brief Apply document ownership and persistence separately from element editing.
@@ -125,23 +147,37 @@ bool editor_view::impl::execute_document(control_kind kind)
         (kind == control_kind::cycle_document || kind == control_kind::close_document ||
          kind == control_kind::recover_document))
     {
-        throw std::logic_error("This editor view has no document workspace");
+        status = "No document workspace";
+        return true;
     }
 
     switch (kind)
     {
         case control_kind::new_document:
-            new_session();
+            if (!new_session())
+            {
+                status = "New document unavailable";
+                return true;
+            }
             page = 0;
             break;
         case control_kind::save:
             if (workspace)
             {
-                workspace->save();
+                if (!workspace->save())
+                {
+                    status = "Document save failed";
+                    return true;
+                }
             }
             else
             {
-                save_document(path(), session().document(), sinks);
+                if (!save_document(path(), session().document(), sinks))
+                {
+                    status = "Document save failed";
+                    return true;
+                }
+
                 session().mark_saved();
             }
             status = "Document saved";
@@ -149,17 +185,30 @@ bool editor_view::impl::execute_document(control_kind kind)
         case control_kind::reopen:
             if (workspace)
             {
-                workspace->reopen();
+                if (!workspace->reopen())
+                {
+                    status = "Reopen failed";
+                    return true;
+                }
             }
             else
             {
-                session().replace(open_document(path(), jobs, sinks), true);
+                auto source = open_document(path(), jobs, sinks);
+                if (!source || !session().replace(std::move(*source), true))
+                {
+                    status = "Reopen failed";
+                    return true;
+                }
             }
             page = 0;
             status = "Document reopened";
             break;
         case control_kind::cycle_document:
-            workspace->cycle();
+            if (!workspace->cycle())
+            {
+                status = "No documents";
+                return true;
+            }
             page = 0;
             break;
         case control_kind::recover_document:
@@ -170,7 +219,12 @@ bool editor_view::impl::execute_document(control_kind kind)
             if (workspace->size() > 1)
             {
                 const auto closing = session().identity();
-                workspace->close(workspace->active_id(), close_policy::preserve);
+                if (!workspace->close(workspace->active_id(), close_policy::preserve))
+                {
+                    status = "Recovery write failed";
+                    return true;
+                }
+
                 animations.forget(closing);
                 page = 0;
             }
@@ -209,8 +263,14 @@ bool editor_view::impl::execute_view_model_action(const control_action& action)
         change_workspace(std::move(next));
         if (action.target.starts_with("definition:"))
         {
-            view_models->open({assets::parse_id(std::string_view{action.target}.substr(11)),
-                               assets::asset_type::view_model});
+            const auto id = assets::try_parse_id(std::string_view{action.target}.substr(11));
+            if (!id.has_value())
+            {
+                status = "Invalid ViewModel identity";
+                return true;
+            }
+
+            view_models->open({*id.value_if(), assets::asset_type::view_model});
         }
 
         view_models->docked = true;
@@ -275,7 +335,8 @@ void editor_view::impl::execute_element_action(const control_action& action)
         case control_kind::none:
             break;
         default:
-            throw std::invalid_argument("Unknown editor command");
+            status = "Unknown editor command";
+            return;
     }
 }
 
@@ -300,156 +361,93 @@ bool editor_view::impl::execute_localization_action(const control_action& action
 /// @brief Dispatch editor operations and preserve active state when persistence or editing fails.
 void editor_view::impl::execute(const control_action& action)
 {
-    const diagnostics::operation_scope scope{sinks, {"editor.command", "editor"}};
-    try
+    diagnostics::operation_measurement scope{sinks, {"editor.command", "editor"}};
+    status.clear();
+    if (workspace_shell && execute_workspace_shell(action))
     {
-        status.clear();
-        if (workspace_shell && execute_workspace_shell(action))
-        {
-            return;
-        }
-
-        if (execute_view_model_action(action) || execute_localization_action(action))
-        {
-            return;
-        }
-
-        if (action.kind == control_kind::animation)
-        {
-            if (action.target == "maximize")
-            {
-                animations.toggle_maximized(session());
-            }
-            else
-            {
-                animations.execute(action.target, session());
-            }
-
-            return;
-        }
-
-        if (view_models && action.kind == control_kind::select)
-        {
-            view_models->settings = false;
-        }
-
-        if (assets && action.kind == control_kind::select)
-        {
-            assets->close_material_inspector();
-        }
-
-        if (workspace_shell && workspace_shell->active == workspace_mode::designer &&
-            designer.execute(action, session(), status))
-        {
-            return;
-        }
-
-        if (action.kind == control_kind::flow_toggle && project_palettes)
-        {
-            project_palettes->visible = false;
-        }
-
-        if (flow && flow->execute(action, session()))
-        {
-            return;
-        }
-
-        if (execute_code_action(action))
-        {
-            return;
-        }
-
-        if (assets && assets->execute(action, workspace, jobs, sinks))
-        {
-            reveal_material_inspector(action);
-            return;
-        }
-
-        if (execute_document(action.kind) || execute_inspector(action))
-        {
-            return;
-        }
-
-        execute_element_action(action);
+        return;
     }
-    catch (const std::exception& error)
+
+    if (execute_view_model_action(action) || execute_localization_action(action))
     {
-        diagnostics::write(sinks, diagnostics::log_level::warning, "editor", error.what());
-        status =
-            (action.kind == control_kind::workspace_shell &&
-             action.target.starts_with("project-")) ||
-                    action.kind == control_kind::animation ||
-                    action.kind == control_kind::assets_open ||
-                    action.kind == control_kind::assets_shader_select ||
-                    (action.kind == control_kind::assets_content &&
-                     (action.target == "open-project-code" || action.target == "open-widget-code" ||
-                      action.target == "material/open-source" ||
-                      action.target.starts_with("widget-script/")))
-                ? error.what()
-                : "Operation failed. See log.";
+        return;
     }
+
+    if (action.kind == control_kind::animation)
+    {
+        if (action.target == "maximize")
+        {
+            animations.toggle_maximized(session());
+        }
+        else
+        {
+            animations.execute(action.target, session());
+        }
+
+        return;
+    }
+
+    if (view_models && action.kind == control_kind::select)
+    {
+        view_models->settings = false;
+    }
+
+    if (assets && action.kind == control_kind::select)
+    {
+        assets->close_material_inspector();
+    }
+
+    if (workspace_shell && workspace_shell->active == workspace_mode::designer &&
+        designer.execute(action, session(), status))
+    {
+        return;
+    }
+
+    if (action.kind == control_kind::flow_toggle && project_palettes)
+    {
+        project_palettes->visible = false;
+    }
+
+    if (flow && flow->execute(action, session()))
+    {
+        return;
+    }
+
+    if (execute_code_action(action))
+    {
+        return;
+    }
+
+    if (assets && assets->execute(action, workspace, jobs, sinks))
+    {
+        reveal_material_inspector(action);
+        return;
+    }
+
+    if (execute_document(action.kind) || execute_inspector(action))
+    {
+        return;
+    }
+
+    execute_element_action(action);
 }
 
-/// @brief A failed final checkpoint retains every session and exposes an actionable status.
+/// @brief Attempt both recoveries even when the first write fails.
 bool editor_view::preserve()
 {
-    try
-    {
-        std::exception_ptr failure;
-        if (impl_->flow)
-        {
-            try
-            {
-                impl_->flow->checkpoint();
-            }
-            catch (...)
-            {
-                failure = std::current_exception();
-            }
-        }
-
-        if (impl_->workspace)
-        {
-            try
-            {
-                impl_->workspace->checkpoint_all();
-            }
-            catch (...)
-            {
-                if (!failure)
-                {
-                    failure = std::current_exception();
-                }
-            }
-        }
-
-        if (failure)
-        {
-            std::rethrow_exception(failure);
-        }
-    }
-    catch (const std::exception& error)
+    const bool flow = !impl_->flow || impl_->flow->checkpoint();
+    const bool documents = !impl_->workspace || impl_->workspace->checkpoint_all();
+    if (!flow || !documents)
     {
         diagnostics::write(impl_->sinks, diagnostics::log_level::error, "editor.recovery",
-                           error.what());
+                           "Recovery write failed");
         impl_->status = "Recovery write failed. Save or fix storage before closing.";
         impl_->chrome.reset();
         return false;
     }
 
-    try
-    {
-        impl_->checkpoint_workspace_selection();
-        return true;
-    }
-    catch (const std::exception& error)
-    {
-        diagnostics::write(impl_->sinks, diagnostics::log_level::warning, "editor.workspace",
-                           error.what());
-        impl_->status = "Workspace preferences could not be saved.";
-        impl_->chrome.reset();
-        return true;
-    }
+    impl_->checkpoint_workspace_selection();
+    return true;
 }
 
 /// @brief Periodic synchronous checkpointing cannot race document retirement.

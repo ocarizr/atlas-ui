@@ -14,28 +14,35 @@ com_ptr<IDxcBlob> compile(IDxcCompiler3& compiler, const char* source, const wch
     DxcBuffer input{source, std::strlen(source), DXC_CP_UTF8};
     const wchar_t* arguments[]{L"-E", entry, L"-T", profile, L"-Ges", L"-WX"};
     com_ptr<IDxcResult> result;
-    check(compiler.Compile(&input, arguments, static_cast<UINT32>(std::size(arguments)), nullptr,
-                           IID_PPV_ARGS(&result)),
-          "compile builtin shader");
+    if (FAILED(compiler.Compile(&input, arguments, static_cast<UINT32>(std::size(arguments)),
+                                nullptr, IID_PPV_ARGS(&result))))
+    {
+        return {};
+    }
+
     HRESULT status = E_FAIL;
-    check(result->GetStatus(&status), "query shader status");
+    if (FAILED(result->GetStatus(&status)))
+    {
+        return {};
+    }
+
     if (FAILED(status))
     {
-        com_ptr<IDxcBlobUtf8> errors;
-        check(result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr),
-              "read shader diagnostics");
-        throw std::runtime_error(errors ? errors->GetStringPointer()
-                                        : "builtin shader compilation failed");
+        return {};
     }
 
     com_ptr<IDxcBlob> code;
-    check(result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&code), nullptr), "read shader object");
+    if (FAILED(result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&code), nullptr)))
+    {
+        return {};
+    }
+
     return code;
 }
 } // namespace
 
-/// @brief Throw an operation-specific diagnostic before continuing after a native failure.
-void create_triangle_pipeline(native_device& context)
+/// @brief Reject native initialization before exposing incomplete pipeline state.
+bool create_triangle_pipeline(native_device& context)
 {
     static constexpr const char* shader = R"(
 struct output_vertex { float4 position : SV_Position; float4 color : COLOR; };
@@ -47,19 +54,35 @@ output_vertex vertex_main(uint index : SV_VertexID) {
 float4 pixel_main(output_vertex input) : SV_Target { return input.color; }
 )";
     com_ptr<IDxcCompiler3> compiler;
-    check(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)), "create shader compiler");
+    if (FAILED(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))))
+    {
+        return false;
+    }
+
     const auto vertex = compile(*compiler.Get(), shader, L"vertex_main", L"vs_6_0");
     const auto pixel = compile(*compiler.Get(), shader, L"pixel_main", L"ps_6_0");
+    if (!vertex || !pixel)
+    {
+        return false;
+    }
+
     D3D12_ROOT_SIGNATURE_DESC root_description{};
     root_description.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     com_ptr<ID3DBlob> root_blob;
     com_ptr<ID3DBlob> errors;
-    check(D3D12SerializeRootSignature(&root_description, D3D_ROOT_SIGNATURE_VERSION_1, &root_blob,
-                                      &errors),
-          "serialize root signature");
-    check(context.gpu->CreateRootSignature(0, root_blob->GetBufferPointer(),
-                                           root_blob->GetBufferSize(), IID_PPV_ARGS(&context.root)),
-          "create root signature");
+    if (FAILED(D3D12SerializeRootSignature(&root_description, D3D_ROOT_SIGNATURE_VERSION_1,
+                                           &root_blob, &errors)))
+    {
+        return false;
+    }
+
+    if (FAILED(context.gpu->CreateRootSignature(0, root_blob->GetBufferPointer(),
+                                                root_blob->GetBufferSize(),
+                                                IID_PPV_ARGS(&context.root))))
+    {
+        return false;
+    }
+
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
     pipeline.pRootSignature = context.root.Get();
     pipeline.VS = {vertex->GetBufferPointer(), vertex->GetBufferSize()};
@@ -82,7 +105,12 @@ float4 pixel_main(output_vertex input) : SV_Target { return input.color; }
     pipeline.NumRenderTargets = 1;
     pipeline.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
     pipeline.SampleDesc.Count = 1;
-    check(context.gpu->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&context.pipeline)),
-          "create triangle pipeline");
+    if (FAILED(
+            context.gpu->CreateGraphicsPipelineState(&pipeline, IID_PPV_ARGS(&context.pipeline))))
+    {
+        return false;
+    }
+
+    return true;
 }
 } // namespace atlas::renderer::detail

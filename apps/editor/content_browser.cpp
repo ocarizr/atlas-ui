@@ -219,11 +219,11 @@ std::vector<browser_row> collect_rows(const content_listing& files, const conten
 
         const auto type =
             content_root_type(std::string_view{entry.path}.substr(0, entry.path.find('/')));
-        if (query.matches(type, filename(entry.path)))
+        if (type && query.matches(*type, filename(entry.path)))
         {
             rows.push_back(
-                {(supports_content_source(type, content_file_path(entry.path)) ? "Unregistered: "
-                                                                               : "Unsupported: ") +
+                {(supports_content_source(*type, content_file_path(entry.path)) ? "Unregistered: "
+                                                                                : "Unsupported: ") +
                      entry.path,
                  {}});
         }
@@ -348,13 +348,10 @@ void asset_panel::append_content_results(panel_plan& plan, ui::layout_rect bound
 
     if (!files_)
     {
-        try
+        files_ = list_editor_content(root_, folder_, repository_.project_layout());
+        if (!files_)
         {
-            files_ = list_editor_content(root_, folder_, repository_.project_layout());
-        }
-        catch (const std::exception& error)
-        {
-            dock.note(76, error.what());
+            dock.note(76, "Unavailable content folder");
             return;
         }
     }

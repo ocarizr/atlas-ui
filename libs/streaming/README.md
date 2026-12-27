@@ -4,6 +4,15 @@
 request logical asset ranges and receive immutable owned bytes or an acquisition
 failure. Typed mounts support memory, registered loose files and asset bundles.
 
+Use `try_read` for checked admission or `try_read_full` for whole mounted
+assets. A refused request returns an `admission_errc` without publishing
+work, retaining a reservation or invoking the completion. An accepted
+request supplies a ticket. Observe acquisition and delivery separately
+through its `wait()` or `poll()` outcome. The direct-ticket methods retain
+the cause in an immediate `not_admitted` outcome. Check `refusal` before retrying.
+Use `valid()` to check initialization and `catalog_streamer::mount_error()` for a
+rejected mount. A rejected mount starts no persistent I/O worker.
+
 ```cpp
 atlas::jobs::job_system pool{4};
 auto source = std::make_shared<const atlas::streaming::asset_bytes>(
@@ -11,15 +20,22 @@ auto source = std::make_shared<const atlas::streaming::asset_bytes>(
 atlas::streaming::asset_streamer streamer{
     pool, {{"menu", atlas::streaming::memory_asset{source}}}};
 
-auto finished = streamer.read({"menu", 1, 2}, [](atlas::streaming::read_result result)
+auto admitted = streamer.try_read({"menu", 1, 2}, [](atlas::streaming::read_result result)
 {
     // Consume the immutable bytes or inspect read_failure::code on this CPU job.
     // Do not wait on storage, another job, or this streamer's shutdown.
 });
-const auto outcome = finished.wait(); // Coordinator-only observation.
-if (outcome.delivered() && !outcome.failure)
+if (const auto* ticket = admitted.value_if())
 {
-    // The callback handled a complete range.
+    const auto outcome = ticket->wait(); // Coordinator-only observation.
+    if (outcome.delivered() && !outcome.failure)
+    {
+        // The callback handled a complete range.
+    }
+}
+else
+{
+    // Inspect *admitted.error_if() before deciding whether to retry.
 }
 streamer.shutdown();
 ```
@@ -28,8 +44,7 @@ streamer.shutdown();
 
 Create and drain the streamer on the same coordinator. Stop external producers
 before destruction and keep the shared pool alive through shutdown. Producers can
-call `read` concurrently, including from CPU jobs. A synchronous rejection leaves
-the caller without a ticket. Each accepted operation returns a move-only
+call `read` concurrently, including from CPU jobs. A refused direct ticket is ready and has no asynchronous state. Each accepted operation returns a move-only
 `read_ticket`. Dropping it leaves the operation and any registered notification alive.
 
 `read_result` gives the consumer a shared immutable buffer or a `read_failure`.
@@ -41,20 +56,19 @@ Every row ends with zero pending requests and zero bundle temporary bytes.
 | Event | Consumer calls | Coordinator observation | Completed / failed increments | Resident bytes |
 | --- | ---: | --- | ---: | ---: |
 | Invalid request, budget refusal or closed admission | 0 | Synchronous rejection | 0 / 0 | 0 |
-| Stale expected revision | 0 | Synchronous invalid argument | 0 / 0 | 0 |
+| Stale expected revision | 0 | Immediate `stale_revision` refusal | 0 / 0 | 0 |
 | Complete range | 1 | `delivered`, no acquisition failure | 1 / 0 | Bytes still held by the consumer |
 | Missing source, I/O error or damaged payload | 1 | `delivered` with the acquisition code | 1 / 1 | 0 |
 | Changed registered generation | 1 | `delivered` with `source_changed` | 1 / 1 | 0 |
 | Stop observed before delivery | 1 | `delivered` with `cancelled` | 1 / 1 | 0 |
 | Stop after successful delivery began | 1 | Original delivery outcome | 1 / 0 | Bytes still held by the consumer |
-| Callback reports failure or throws | 1 | `callback_failed`, preserving any acquisition code | 1 / 1 | Bytes still held by the consumer |
+| Callback reports failure | 1 | `callback_failed`, preserving any acquisition code | 1 / 1 | Bytes still held by the consumer |
 | Ready dispatch rejected | 0 | `dispatch_rejected` with any known acquisition error | 1 / 1 | 0 |
 
 Consumers may return `void` or return `jobs::job_result` from a `noexcept` callback.
-The latter preserves its numeric cause in `delivery_error`. Legacy callback exceptions
-report `legacy_exception`. The streamer releases callback captures before signaling.
+The latter preserves its numeric cause in `delivery_error`. Callbacks must return failures explicitly. The streamer releases callback captures before signaling.
 Capture owned state when the caller can disappear before completion. A coordinator
-borrowing local state must check `jobs::require_coordinator_thread()` before submission
+borrowing local state must check `jobs::is_coordinator_thread()` before submission
 and keep the state alive through completion.
 
 - `ready()` and `poll()` observe completion from any thread. An empty or pending
@@ -69,10 +83,15 @@ and keep the state alive through completion.
 - `wait()` returns a repeatable snapshot. `wait_for(timeout)` reports readiness.
   Both reject calls by workers, job callbacks and observers, even for a ready
   ticket. Maintain a single owner when moving, consuming or destroying the ticket.
-- Legacy `get()` consumes a ticket on a coordinator and rethrows any original
-  callback or dispatch exception. An explicit callback failure is recorded in
-  its returned outcome. `read_failure::rethrow()` preserves the backend exception
-  for consumers still translating acquisition failures through exceptions.
+- `get()` consumes the coordinator's ticket and returns the same outcome as
+  `wait()`. On a worker or observer both operations report `wrong_thread`
+  without consuming the ticket. `wait_for` returns false there. Delivery refusal
+  preserves the scheduler reason. A callback that reports a failure retains
+  its numeric detail. Acquisition errors carry a `read_errc` and an optional
+  backend status in `read_failure::detail`.
+- `read_for_setup` returns a checked result. It rejects workers before submission,
+  retains the resident charge with successful bytes and reports a missing asset
+  separately from refused admission or failed delivery.
 
 Shutdown closes admission, joins storage and drains accepted deliveries.
 Retained buffers stay valid. Use `catalog_streamer::accepts(stamp)` on the current
@@ -146,11 +165,11 @@ be drained even if a device is slow or an OS cancellation call fails.
 `asset_bytes` is `std::pmr::vector<std::uint8_t>`. Consumers must use matching
 headers and binaries; allocator ownership is part of the buffer contract.
 
-The constructor optionally accepts `std::shared_ptr<std::pmr::memory_resource>`
-after `streamer_limits`. Null selects `new_delete_resource`. The resource must
-support concurrent allocate/deallocate calls. The streamer uses an adapter that
-forwards at least 64-byte alignment, and every output pins both its upstream
-resource and its quota reservation until the last shared result is destroyed.
+The optional `buffer_provider` after `streamer_limits` accepts a retained
+thread-safe allocator with nonthrowing `try_acquire` and `release` methods.
+The default uses aligned nonthrowing system allocation. Each payload reserves
+its exact bytes at 64-byte alignment before constructing a vector. A refusal
+reports `out_of_memory`. Every retained output pins its provider and reservation.
 Weak result observers do not retain byte reservations after the last strong owner
 releases the buffer. An injected resource that itself borrows an upstream resource
 must keep that upstream chain valid for its own lifetime.
@@ -246,16 +265,15 @@ and any retained outputs. Zstandard decoding runs in the shared ready CPU job
 after storage completion. Inspect `catalog_streamer::statistics()` for temporary
 and resident high-water reservations and `bundle.decompress` in profiling traces.
 
-`catalog_streamer::metadata(reference)` looks up the logical length and publication
+`catalog_streamer::try_metadata(reference)` looks up the logical length and publication
 stamp in the immutable mounted catalog. It uses no payload allocation, read slot
-or filesystem access. Missing IDs raise `std::out_of_range` and type mismatches
-raise `std::invalid_argument`.
+or filesystem access. Missing IDs and type mismatches report separate catalog errors.
 
 Use `read_full({reference, max_bytes, expected_revision}, completion, options)`
 to acquire one complete logical asset without supplying its encoded length. The
 ceiling is inclusive, so zero admits only an empty asset. An omitted revision
 accepts the mounted revision. Exceeding the caller ceiling or the streamer's
-per-read ceiling raises `std::length_error` before I/O or callback dispatch.
+per-read ceiling reports `read_limit` before I/O or callback dispatch.
 Request, resident and bundle temporary limits still apply. Exact-range and full
 reads share cancellation, ready callbacks and the publication stamp checked by
 `accepts` on the current mount.

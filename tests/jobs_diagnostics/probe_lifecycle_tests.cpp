@@ -17,23 +17,45 @@ TEST_P(probe_lifecycle_tests, closes_runtime_before_releasing_results)
     jobs::job_system pool{options};
     {
         benchmarks::detail::producers clients{pool, {1, 0}};
+        const auto wave = clients.wave();
         if (GetParam())
         {
-            EXPECT_THROW((void)clients.wave(), jobs::job_capacity_exceeded);
+            ASSERT_NE(wave.error_if(), nullptr);
+            EXPECT_EQ(wave.error_if()->code, jobs::job_errc::capacity_exceeded);
+            EXPECT_EQ(pool.statistics().admission_records, 0U);
+            EXPECT_EQ(pool.statistics().completed, pool.statistics().submitted);
         }
         else
         {
-            EXPECT_NO_THROW((void)clients.wave());
+            EXPECT_TRUE(wave.has_value());
+            EXPECT_TRUE(clients.wave().has_value());
         }
     }
 
     const auto retired = pool.statistics();
     EXPECT_EQ(retired.submitted, retired.completed);
     EXPECT_EQ(retired.admission_records, 0U);
-    EXPECT_THROW(pool.dispatcher().fence("late", {}), std::logic_error);
+    const auto late = pool.dispatcher().try_run("late",
+                                                [](jobs::job_context&)
+                                                {
+                                                });
+    const auto refusal = late.admission();
+    ASSERT_NE(refusal.error_if(), nullptr);
+    EXPECT_EQ(refusal.error_if()->code, jobs::job_errc::stopped);
     EXPECT_EQ(pool.statistics().submitted, retired.submitted);
     EXPECT_EQ(pool.statistics().admission_records, 0U);
 }
 
 INSTANTIATE_TEST_SUITE_P(overload, probe_lifecycle_tests, testing::Bool());
+
+/// @brief An empty wave cannot report a timing sample or submit a task.
+TEST(probe_lifecycle, rejects_zero_producers_before_startup)
+{
+    jobs::job_system pool{1};
+    benchmarks::detail::producers clients{pool, {0, 0}};
+    const auto rejected = clients.wave();
+    ASSERT_NE(rejected.error_if(), nullptr);
+    EXPECT_EQ(rejected.error_if()->code, jobs::job_errc::invalid_range);
+    EXPECT_EQ(pool.statistics().submitted, 0U);
+}
 } // namespace atlas::jobs_diagnostics::tests

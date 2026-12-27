@@ -18,7 +18,7 @@ static const mvvm::schema& fixture_schema()
 fixture_domain::fixture_domain(const mvvm::schema& schema)
     : model(std::make_shared<mvvm::view_model>(schema))
 {
-    scripts.bind_context("state", model);
+    ready = scripts.bind_context("state", model);
 }
 
 /// @brief Each LuaUnit case starts with fresh owner-local state and no issued requests.

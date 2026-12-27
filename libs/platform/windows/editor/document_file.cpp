@@ -1,7 +1,7 @@
 /** @file @brief Windows editor file metadata and durable sibling-temp replacement. */
 #include "document_file.hpp"
 #include <Windows.h>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/jobs/execution.hpp>
 #include <atlas/streaming/bootstrap.hpp>
 #include <atomic>
@@ -17,14 +17,14 @@ std::filesystem::path editor_preferences_path()
     const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
     if (length == 0 || length > 32768)
     {
-        throw std::runtime_error("Missing user configuration directory");
+        return {};
     }
 
     std::wstring directory(length, L'\0');
     const auto copied = GetEnvironmentVariableW(L"LOCALAPPDATA", directory.data(), length);
     if (copied == 0 || copied >= length)
     {
-        throw std::runtime_error("User configuration directory changed");
+        return {};
     }
 
     directory.resize(copied);
@@ -33,14 +33,8 @@ std::filesystem::path editor_preferences_path()
 
 namespace
 {
-/// @brief Surface native errors while preserving the affected operation.
-[[noreturn]] void fail(const char* operation)
-{
-    throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), operation);
-}
-
 /// @brief Probe metadata for streamer registration, distinguishing missing from inaccessible.
-std::optional<std::uint64_t> file_length(const std::filesystem::path& path)
+std::optional<std::uint64_t> file_length(const std::filesystem::path& path, bool& missing)
 {
     WIN32_FILE_ATTRIBUTE_DATA info{};
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info))
@@ -48,15 +42,16 @@ std::optional<std::uint64_t> file_length(const std::filesystem::path& path)
         if (const auto error = GetLastError();
             error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
         {
+            missing = true;
             return std::nullopt;
         }
 
-        fail("Inspect UI document");
+        return {};
     }
 
     if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
     {
-        throw std::invalid_argument("Editor document path names a directory");
+        return {};
     }
 
     return (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32U) | info.nFileSizeLow;
@@ -84,11 +79,11 @@ class pending_file
 
             if (GetLastError() != ERROR_FILE_EXISTS)
             {
-                fail("Create temporary UI document");
+                break;
             }
         }
 
-        throw std::runtime_error("Could not reserve a temporary UI document");
+        path_.clear();
     }
 
     /// @brief Close and remove only the candidate owned by this save.
@@ -109,38 +104,44 @@ class pending_file
     pending_file& operator=(const pending_file&) = delete; ///< Single temporary path owner.
 
     /// @brief Flush complete XML before a same-directory atomic replacement.
-    void publish(std::string_view bytes, const std::filesystem::path& destination,
+    bool publish(std::string_view bytes, const std::filesystem::path& destination,
                  bool replace = true)
     {
+        if (handle_ == INVALID_HANDLE_VALUE)
+        {
+            return false;
+        }
+
         DWORD written = 0;
         if (!WriteFile(handle_, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr))
         {
-            fail("Write UI document");
+            return false;
         }
 
         if (written != bytes.size())
         {
-            throw std::runtime_error("Incomplete UI document write");
+            return false;
         }
 
         if (!FlushFileBuffers(handle_))
         {
-            fail("Flush UI document");
+            return false;
         }
 
         if (!CloseHandle(handle_))
         {
-            fail("Close UI document");
+            return false;
         }
 
         handle_ = INVALID_HANDLE_VALUE;
         if (!MoveFileExW(path_.c_str(), destination.c_str(),
                          (replace ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH))
         {
-            fail("Replace UI document");
+            return false;
         }
 
         path_.clear();
+        return true;
     }
 
   private:
@@ -156,7 +157,7 @@ std::filesystem::path installed_tools_root()
     const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (length == 0 || length >= path.size())
     {
-        fail("Locate installed editor tools");
+        return {};
     }
 
     path.resize(length);
@@ -166,73 +167,102 @@ std::filesystem::path installed_tools_root()
 /// @brief Missing files start a fresh editor document.
 bool document_exists(const std::filesystem::path& path)
 {
-    return file_length(path).has_value();
+    bool missing = false;
+    return file_length(path, missing).has_value();
 }
 
 /// @brief Register exactly the selected document, then delegate byte acquisition to the streamer.
 std::string read_editor_source(const std::filesystem::path& path, jobs::job_system& jobs,
                                const diagnostics::services& sinks)
 {
-    jobs::require_coordinator_thread();
-    const diagnostics::operation_scope scope{sinks, {"editor.open", "editor"}};
-    const auto size = file_length(path);
+    diagnostics::operation_measurement scope{sinks, {"editor.open", "editor"}};
+    bool missing = false;
+    const auto size = jobs::is_coordinator_thread() ? file_length(path, missing) : std::nullopt;
     if (!size || *size == 0 || *size > std::uint64_t{4} * 1024 * 1024)
     {
-        throw std::invalid_argument("Missing, empty or oversized UI document");
+        scope.fail();
+        return {};
+    }
+
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(path, error);
+    if (error)
+    {
+        scope.fail();
+        return {};
     }
 
     streaming::asset_streamer storage{
-        jobs,
-        {{"source", streaming::loose_file_asset{std::filesystem::absolute(path)}}},
-        {},
-        {},
-        sinks};
-    const auto bytes =
+        jobs, {{"source", streaming::loose_file_asset{absolute}}}, {}, {}, sinks};
+    const auto acquired =
         streaming::read_for_setup(storage, {"source", 0, static_cast<std::size_t>(*size)});
+    if (!acquired.has_value())
+    {
+        diagnostics::write(sinks, diagnostics::log_level::error, "storage",
+                           "Could not read the registered document");
+        scope.fail();
+        return {};
+    }
+
+    const auto& bytes = *acquired.value_if();
     return {reinterpret_cast<const char*>(bytes->data()), bytes->size()};
 }
 
 /// @brief Parse authoring bytes with the source filename in validation errors.
-ui_content::document open_document(const std::filesystem::path& path, jobs::job_system& jobs,
-                                   const diagnostics::services& sinks)
+std::optional<ui_content::document> open_document(const std::filesystem::path& path,
+                                                  jobs::job_system& jobs,
+                                                  const diagnostics::services& sinks)
 {
     const auto bytes = read_editor_source(path, jobs, sinks);
+    if (bytes.empty())
+    {
+        return {};
+    }
+
     const auto name = path.filename().string();
     return ui_content::parse_xml({bytes, name}, sinks);
 }
 
 /// @brief Persist canonical authoring values without holding a preview or touching the engine tree.
-void save_document(const std::filesystem::path& path, const ui_content::document& source,
+bool save_document(const std::filesystem::path& path, const ui_content::document& source,
                    const diagnostics::services& sinks)
 {
-    const diagnostics::operation_scope scope{sinks, {"editor.save", "editor"}};
+    diagnostics::operation_measurement scope{sinks, {"editor.save", "editor"}};
     const auto bytes = ui_content::write_xml(source, sinks);
-    write_editor_source(path, bytes);
+    auto measured = !bytes.empty() && write_editor_source(path, bytes);
+    if (!measured)
+    {
+        scope.fail();
+    }
+
+    return measured;
 }
 
 /// @brief The destination is replaced only after all acquired bytes are durable.
-void write_editor_source(const std::filesystem::path& path, std::string_view bytes, bool replace)
+bool write_editor_source(const std::filesystem::path& path, std::string_view bytes, bool replace)
 {
     if (bytes.size() > std::numeric_limits<DWORD>::max())
     {
-        throw std::length_error("Editor write exceeds native byte capacity");
+        return false;
     }
 
     pending_file candidate{path};
-    candidate.publish(bytes, path, replace);
+    return candidate.publish(bytes, path, replace);
 }
 
 /// @brief Removal failure leaves the checkpoint available for retry.
-void remove_document(const std::filesystem::path& path)
+bool remove_document(const std::filesystem::path& path)
 {
     if (!DeleteFileW(path.c_str()))
     {
         const auto error = GetLastError();
         if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
         {
-            fail("Remove editor recovery document");
+            return false;
         }
     }
+
+    return true;
 }
 
 /// @brief The application worker pool outlives the returned workspace services.
@@ -240,28 +270,42 @@ document_storage make_document_storage(jobs::job_system& jobs, diagnostics::serv
 {
     return {[&jobs, sinks](const auto& path) -> std::optional<ui_content::document>
             {
-                return document_exists(path) ? std::optional{open_document(path, jobs, sinks)}
-                                             : std::nullopt;
+                return open_document(path, jobs, sinks);
             },
             [sinks](const auto& path, const auto& source)
             {
-                save_document(path, source, sinks);
+                return save_document(path, source, sinks);
             },
             [](const auto& path)
             {
-                remove_document(path);
+                return remove_document(path);
             },
             [](const std::filesystem::path& left, const std::filesystem::path& right)
             {
-                const auto a =
-                    std::filesystem::weakly_canonical(std::filesystem::absolute(left)).native();
-                const auto b =
-                    std::filesystem::weakly_canonical(std::filesystem::absolute(right)).native();
+                std::error_code error;
+                const auto a = std::filesystem::weakly_canonical(left, error).native();
+                if (error)
+                {
+                    return false;
+                }
+
+                const auto b = std::filesystem::weakly_canonical(right, error).native();
+                if (error)
+                {
+                    return false;
+                }
+
                 return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
             },
             [](const auto& path)
             {
-                return document_exists(path);
+                bool missing = false;
+                if (file_length(path, missing))
+                {
+                    return std::optional{true};
+                }
+
+                return missing ? std::optional{false} : std::optional<bool>{};
             }};
 }
 } // namespace atlas::editor

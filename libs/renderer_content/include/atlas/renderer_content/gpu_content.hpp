@@ -5,6 +5,7 @@
 #pragma once
 #include <atlas/renderer/passes.hpp>
 #include <atlas/renderer_content/images.hpp>
+#include <optional>
 
 namespace atlas::renderer_content
 {
@@ -20,16 +21,22 @@ class texture_upload
 {
   public:
     /// @brief Snapshot decoded pixels with explicit encoding and rollback on failure.
-    texture_upload(renderer::resource_store& resources, std::shared_ptr<const image_data> image,
-                   diagnostics::services destinations = {},
-                   renderer::texture_format format = renderer::texture_format::rgba8_unorm);
+    static renderer::resource_result<std::unique_ptr<texture_upload>>
+    create(renderer::resource_store& resources, const std::shared_ptr<const image_data>& image,
+           const diagnostics::services& destinations = {},
+           renderer::texture_format format = renderer::texture_format::rgba8_unorm);
     ~texture_upload(); ///< Retire native resources through their last GPU fence without waiting.
     texture_upload(const texture_upload&) = delete;            ///< One owner retires the binding.
     texture_upload& operator=(const texture_upload&) = delete; ///< Resource identities are unique.
     bool ready(); ///< Poll upload completion and release decoded pixels when the fence completes.
-    texture_binding binding(); ///< Reject use before GPU initialization or after cancellation.
-    void cancel(); ///< Invalidate handles and retire staging/resources safely after submission.
+    renderer::resource_result<texture_binding>
+    binding(); ///< Reject use before GPU initialization or after cancellation.
+    renderer::resource_result<void>
+    cancel(); ///< Invalidate handles and retire staging/resources safely after submission.
   private:
+    /// @brief Construct an unpublished owner before taking the first native handle.
+    texture_upload(renderer::resource_store& resources, std::shared_ptr<const image_data> image,
+                   diagnostics::services destinations);
     renderer::resource_store& resources_;     ///< Borrowed graphics coordinator registry.
     std::shared_ptr<const image_data> image_; ///< Retain pixels through upload completion.
     diagnostics::services destinations_;      ///< Inherited optional diagnostics endpoints.
@@ -47,11 +54,13 @@ class pipeline_cache
     ~pipeline_cache(); ///< Retire all cached pipelines using renderer fence protection.
     pipeline_cache(const pipeline_cache&) = delete; ///< Cached handles have one retirement owner.
     pipeline_cache& operator=(const pipeline_cache&) = delete; ///< Preserve unique cache ownership.
-    renderer::pipeline_handle get(const renderer::pipeline_description&
-                                      description); ///< Compile once for exact source/entry/state,
-                                                    ///< never cache failed construction.
-    void clear(); ///< Invalidate cached handles; native objects retire after their last GPU use.
-    std::size_t
+    renderer::resource_result<renderer::pipeline_handle>
+    get(const renderer::pipeline_description&
+            description); ///< Compile once for exact source/entry/state,
+                          ///< never cache failed construction.
+    renderer::resource_result<void>
+    clear(); ///< Invalidate cached handles; native objects retire after their last GPU use.
+    std::optional<std::size_t>
     size() const; ///< Number of successful unique descriptions retained; coordinator-only.
   private:
     /// @brief One exact pipeline key and its renderer-owned native identity.

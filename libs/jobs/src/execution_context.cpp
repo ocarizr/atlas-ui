@@ -6,8 +6,6 @@
 #include "execution_context.hpp"
 #include <atlas/jobs/execution.hpp>
 
-#include <stdexcept>
-
 namespace atlas::jobs::detail
 {
 /// @brief Pool currently executing on this thread, used to validate context ownership.
@@ -21,16 +19,6 @@ thread_local bool observing_job = false;
 /// @brief Currently executing callback scope; saved contexts cannot substitute another scope.
 thread_local task_state* current_task = nullptr;
 
-/// @brief Reject blocking lifecycle operations from workers, executing callbacks and terminal
-/// observers.
-void require_coordinator()
-{
-    if (!is_coordinator_thread())
-    {
-        throw std::logic_error{
-            "Job and completion callbacks must not wait, pump callbacks, or shut down the runtime"};
-    }
-}
 } // namespace atlas::jobs::detail
 
 namespace atlas::jobs
@@ -53,9 +41,4 @@ bool is_coordinator_thread() noexcept
     return !detail::worker_thread && !detail::current_task && !detail::observing_job;
 }
 
-/// @brief Reuse the wait restriction as an admission precondition for joined adapters.
-void require_coordinator_thread()
-{
-    detail::require_coordinator();
-}
 } // namespace atlas::jobs

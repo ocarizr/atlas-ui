@@ -1,7 +1,7 @@
 /** @file @brief Repeatable allocation churn probe. Timings are observations. */
 #include <algorithm>
 #include <array>
-#include <atlas/memory/memory_resource.hpp>
+#include <atlas/memory/checked_resource.hpp>
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -118,7 +118,7 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    atlas::memory::memory_resource configured;
+    atlas::memory::checked_resource configured;
     const auto baseline = [](system_slot& slot, std::size_t bytes)
     {
         slot.reset(static_cast<std::byte*>(

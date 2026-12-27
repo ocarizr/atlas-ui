@@ -18,7 +18,7 @@ std::uint64_t identity()
     {
         if (id == std::numeric_limits<std::uint64_t>::max())
         {
-            throw std::overflow_error("UI MVVM identities exhausted");
+            return 0;
         }
     } while (!next.compare_exchange_weak(id, id + 1));
 
@@ -44,28 +44,27 @@ binding_session::impl::impl(ui::element_tree& target, std::shared_ptr<mvvm::view
 }
 
 /// @brief Reject foreign access before mutable guard observations.
-void binding_session::impl::check() const
+bool binding_session::impl::check() const
 {
-    if (owner != std::this_thread::get_id())
-    {
-        throw std::logic_error("UI MVVM requires its owner thread");
-    }
-
-    if (busy)
-    {
-        throw std::logic_error("UI MVVM is not reentrant");
-    }
+    return session && owner == std::this_thread::get_id() && !busy;
 }
 
-/// @brief A borrowed tree and retained independent model form the adapter composition boundary.
+/// @brief Expose configuration admission independently of dispatch.
+bool binding_session::valid() const noexcept
+{
+    return impl_ && impl_->session;
+}
+
+/// @brief Resolve a bounded binding workspace on this owner.
 binding_session::binding_session(ui::element_tree& tree, std::shared_ptr<mvvm::view_model> model,
                                  std::uint64_t producer, binding_limits limits,
                                  std::shared_ptr<std::pmr::memory_resource> memory,
                                  diagnostics::services destinations)
 {
-    if (!model || !producer || !limits.max_bindings || limits.max_bindings > 65536)
+    if (!model || !model->valid() || !producer || !limits.max_bindings ||
+        limits.max_bindings > 65536)
     {
-        throw std::invalid_argument("invalid UI MVVM configuration");
+        return;
     }
 
     if (!memory)
@@ -82,6 +81,11 @@ binding_session::binding_session(ui::element_tree& tree, std::shared_ptr<mvvm::v
 /// @brief Cleanup is owner-only and does not deliver UI or model callbacks.
 binding_session::~binding_session()
 {
+    if (!impl_)
+    {
+        return;
+    }
+
     if (impl_->owner != std::this_thread::get_id() || impl_->busy)
     {
         std::terminate();
@@ -98,11 +102,15 @@ binding_session::~binding_session()
 binding_handle binding_session::bind(ui::element_handle target,
                                      const binding_definition& definition)
 {
-    impl_->check();
+    if (!valid() || !impl_->check())
+    {
+        return {};
+    }
+
     const operation_guard guard{impl_->busy};
     if (!impl_->tree.contains(target) || definition.mode > binding_mode::two_way)
     {
-        throw std::invalid_argument("invalid UI MVVM binding target/mode");
+        return {};
     }
 
     auto& bindings = impl_->state->bindings;
@@ -112,7 +120,7 @@ binding_handle binding_session::bind(ui::element_handle target,
                         return b.active && b.target == target && b.property == definition.target;
                     }))
     {
-        throw std::invalid_argument("duplicate UI MVVM target property");
+        return {};
     }
 
     const auto vacant = std::find_if(bindings.begin(), bindings.end(),
@@ -122,16 +130,20 @@ binding_handle binding_session::bind(ui::element_handle target,
                                      });
     if (vacant == bindings.end() && bindings.size() == impl_->limits.max_bindings)
     {
-        throw std::overflow_error("UI MVVM binding capacity exhausted");
+        return {};
     }
 
     if (impl_->sequence == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("UI MVVM token identities exhausted");
+        return {};
     }
 
     const auto field = impl_->model->description().field(definition.source);
-    (void)to_ui(*impl_->model, field, definition.target);
+    if (!to_ui(*impl_->model, field, definition.target))
+    {
+        return {};
+    }
+
     auto subscription = std::find_if(impl_->subscriptions.begin(), impl_->subscriptions.end(),
                                      [&](const auto& s)
                                      {
@@ -140,6 +152,11 @@ binding_handle binding_session::bind(ui::element_handle target,
     if (subscription == impl_->subscriptions.end())
     {
         const auto token = impl_->model->subscribe(field, impl_->listener);
+        if (!token.sequence)
+        {
+            return {};
+        }
+
         impl_->subscriptions.push_back({field, token, 1});
     }
     else
@@ -165,7 +182,7 @@ binding_record* binding_session::impl::find(binding_handle token)
 {
     if (token.session != session || !token.sequence)
     {
-        throw std::invalid_argument("foreign UI MVVM binding token");
+        return {};
     }
 
     const auto it = std::find_if(state->bindings.begin(), state->bindings.end(),
@@ -196,29 +213,44 @@ void binding_session::impl::retire(binding_record& record)
 }
 
 /// @brief Repeated retirement is harmless while a foreign token is diagnosed.
-void binding_session::unbind(binding_handle token)
+bool binding_session::unbind(binding_handle token)
 {
-    impl_->check();
+    if (!valid() || !impl_->check())
+    {
+        return false;
+    }
+
     const operation_guard guard{impl_->busy};
     if (auto* record = impl_->find(token))
     {
         impl_->retire(*record);
     }
+
+    return token.session == impl_->session && token.sequence != 0;
 }
 
 /// @brief Reverse writes are queued for the next explicit MVVM flush boundary.
-void binding_session::write_back(binding_handle token, ui::property_value value)
+bool binding_session::write_back(binding_handle token, ui::property_value value)
 {
-    impl_->check();
+    if (!valid() || !impl_->check())
+    {
+        return false;
+    }
+
     const operation_guard guard{impl_->busy};
     const auto* record = impl_->find(token);
     if (!record || record->mode != binding_mode::two_way || !impl_->tree.contains(record->target))
     {
-        throw std::invalid_argument("UI MVVM binding is not a live two-way binding");
+        return {};
     }
 
-    impl_->model->set(record->field,
-                      to_model(std::move(value), impl_->model->description().type(record->field),
-                               record->property));
+    const auto type = impl_->model->description().type(record->field);
+    if (!type)
+    {
+        return false;
+    }
+
+    auto converted = to_model(std::move(value), *type, record->property);
+    return converted && impl_->model->set(record->field, std::move(*converted));
 }
 } // namespace atlas::ui_mvvm

@@ -7,19 +7,21 @@ namespace atlas::input
 namespace
 {
 /// @brief Aggregation cannot silently overflow the public float value format.
-float checked(double value)
+bool add(float& destination, float contribution)
 {
+    const auto value = static_cast<double>(destination) + contribution;
     if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max())
     {
-        throw std::overflow_error("input action aggregate overflow");
+        return false;
     }
 
-    return static_cast<float>(value);
+    destination = static_cast<float>(value);
+    return true;
 }
 } // namespace
 
 /// @brief Matching controls are contiguous; work is bounded by mappings and device capacity.
-void input_system::impl::aggregate()
+input_status input_system::impl::aggregate()
 {
     for (auto& a : actions)
     {
@@ -41,7 +43,8 @@ void input_system::impl::aggregate()
             continue;
         }
 
-        for (const auto& b : std::span{bindings}.subspan(context.begin, context.count))
+        for (const auto& b :
+             std::span{bindings.begin(), bindings.size()}.subspan(context.begin, context.count))
         {
             auto& a = actions[b.action];
             if (a.winner && a.winner != context.id)
@@ -82,37 +85,52 @@ void input_system::impl::aggregate()
 
                 auto value = b.definition.modifier ? b.definition.modifier->apply(control->value)
                                                    : control->value;
-                validate_value(value);
+                if (!value || !valid_value(*value))
+                {
+                    return input_status::processor_failure;
+                }
+
                 if (a.type == value_type::button)
                 {
-                    a.sum.x = std::max(a.sum.x, std::max(std::abs(value.x), std::abs(value.y)));
+                    a.sum.x = std::max(a.sum.x, std::max(std::abs(value->x), std::abs(value->y)));
                 }
                 else
                 {
-                    a.sum.x = checked(static_cast<double>(a.sum.x) + value.x);
-                    if (a.type == value_type::axis2d)
+                    if (!add(a.sum.x, value->x) ||
+                        (a.type == value_type::axis2d && !add(a.sum.y, value->y)))
                     {
-                        a.sum.y = checked(static_cast<double>(a.sum.y) + value.y);
+                        return input_status::processor_failure;
                     }
                 }
             }
         }
     }
+
+    return input_status::ok;
 }
 
 /// @brief Publish each sample's ordered phases only after the entire action set is valid.
-void input_system::impl::recompute(bool cancelled)
+input_status input_system::impl::recompute(bool cancelled)
 {
-    aggregate();
+    if (const auto error = aggregate(); error != input_status::ok)
+    {
+        return error;
+    }
+
     transitions.clear();
     for (auto& a : actions)
     {
         if (a.winner && a.modifier)
         {
-            a.sum = a.modifier->apply(a.sum);
+            const auto value = a.modifier->apply(a.sum);
+            if (!value || !valid_value(*value))
+            {
+                return input_status::processor_failure;
+            }
+
+            a.sum = *value;
         }
 
-        validate_value(a.sum);
         if (a.type == value_type::button)
         {
             a.sum = {std::max(std::abs(a.sum.x), std::abs(a.sum.y)) >= 0.5F ? 1.F : 0.F, 0};
@@ -123,15 +141,27 @@ void input_system::impl::recompute(bool cancelled)
             a.sum.y = 0;
         }
 
-        transition(a, cancelled);
+        if (const auto error = transition(a, cancelled); error != input_status::ok)
+        {
+            return error;
+        }
     }
 
-    callback_budget(transitions.size());
+    if (const auto error = callback_budget(transitions.size()); error != input_status::ok)
+    {
+        return error;
+    }
+
     for (const auto& phase : transitions)
     {
         ++stats.callbacks;
         const guard delivery{delivering};
-        listener->on_action(phase);
+        if (const auto error = listener->on_action(phase); error != input_status::ok)
+        {
+            return error;
+        }
     }
+
+    return input_status::ok;
 }
 } // namespace atlas::input

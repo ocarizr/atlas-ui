@@ -7,7 +7,7 @@
 namespace atlas::streaming::tests
 {
 /// @brief Thread-safe resource that signals cancellation at a controlled allocation boundary.
-class cancelling_resource final : public std::pmr::memory_resource
+class cancelling_resource final
 {
   public:
     /// @brief Share the caller's stop state without retaining borrowed test variables.
@@ -16,24 +16,18 @@ class cancelling_resource final : public std::pmr::memory_resource
     {
     }
 
-  private:
+  public:
     /// @brief Signal cancellation after admission but before byte copying can begin.
-    void* do_allocate(std::size_t bytes, std::size_t alignment) override
+    void* try_acquire(std::size_t bytes, std::size_t alignment) noexcept
     {
         cancellation_.request_stop();
-        return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        return ::operator new(bytes, std::align_val_t{alignment}, std::nothrow);
     }
 
     /// @brief Return every admitted allocation with its original size/alignment.
-    void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override
+    void release(void* pointer, std::size_t bytes, std::size_t alignment) noexcept
     {
-        std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment);
-    }
-
-    /// @brief Allocation resources compare by identity.
-    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
-    {
-        return this == &other;
+        ::operator delete(pointer, bytes, std::align_val_t{alignment});
     }
 
     /// @brief Owned shared cancellation capability, safe across allocation threads.

@@ -1,6 +1,6 @@
 /** @file @brief One bounded attached frontier joins before coordinator-only ancestor reduction. */
 #include "layout_partition.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atomic>
 
 namespace atlas::ui::detail
@@ -15,6 +15,8 @@ struct measure_work
     std::stop_token stop;                      ///< Shared cooperative calculation token.
     const diagnostics::services* destinations; ///< Owner retains optional diagnostic services.
     jobs::range_execution assignment; ///< Keep the dependency frontier and select only assignment.
+    std::atomic<jobs::job_errc> error{
+        jobs::job_errc::not_ready};       ///< Deferred rejection from a worker.
     std::atomic<std::size_t> admitted{0}; ///< Actual accepted root/child task count.
 }; ///< Borrowed descriptors do not copy the tree or retain per-job shared_ptr control blocks.
 
@@ -28,15 +30,26 @@ struct measure_chunk
 /// @brief All child dependencies are inside this complete forest; no worker waits on another.
 void run_measure_chunk(jobs::job_context& context, measure_chunk& chunk)
 {
-    const auto& work = *chunk.owner;
-    const diagnostics::operation_scope scope{*work.destinations, {"ui.layout.subtree", "ui.cpu"}};
+    auto& work = *chunk.owner;
+    const diagnostics::operation_measurement scope{*work.destinations,
+                                                   {"ui.layout.subtree", "ui.cpu"}};
     const auto nodes = std::span{work.result->source->nodes};
     const auto output = std::span{work.result->desired}.subspan(
         chunk.interval.first, chunk.interval.last - chunk.interval.first);
-    auto access = context.access(
+    auto access = context.try_access(
         {jobs::memory_access{nodes.data(), nodes.size_bytes(), jobs::access_mode::read},
          jobs::memory_access{output.data(), output.size_bytes(), jobs::access_mode::write}});
-    context.throw_if_cancelled();
+    if (const auto* error = access.error_if())
+    {
+        work.error.store(error->code);
+        return;
+    }
+
+    if (context.stop_requested())
+    {
+        return;
+    }
+
     measure_nodes(*work.result, output, work.stop);
 }
 
@@ -45,7 +58,11 @@ void run_measure_root(jobs::job_context& context, measure_work*& work)
 {
     for (const auto interval : work->ranges)
     {
-        context.throw_if_cancelled();
+        if (context.stop_requested())
+        {
+            return;
+        }
+
         if (work->assignment == jobs::range_execution::single_task)
         {
             measure_chunk chunk{work, interval};
@@ -53,8 +70,15 @@ void run_measure_root(jobs::job_context& context, measure_work*& work)
         }
         else
         {
-            (void)context.spawn({"ui.layout.subtree", "ui.cpu"}, measure_chunk{work, interval},
-                                run_measure_chunk);
+            const auto child = context.try_spawn({"ui.layout.subtree", "ui.cpu"},
+                                                 measure_chunk{work, interval}, run_measure_chunk);
+            const auto admission = child.admission();
+            if (const auto* failure = admission.error_if())
+            {
+                work->error.store(failure->code);
+                return;
+            }
+
             work->admitted.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -62,27 +86,32 @@ void run_measure_root(jobs::job_context& context, measure_work*& work)
 
 /// @brief Coordinator wait only: original child/admission failures propagate after attached
 /// cleanup.
-void join_measure(measure_work& work, const jobs::job_dispatcher& dispatcher,
-                  const jobs::job_options& options)
+frame_status join_measure(measure_work& work, const jobs::job_dispatcher& dispatcher,
+                          const jobs::job_options& options)
 {
-    try
-    {
-        auto completion = dispatcher.with_options(options).run({"ui.layout.measure", "ui.phase"},
+    auto completion = dispatcher.with_options(options).try_run({"ui.layout.measure", "ui.phase"},
                                                                &work, run_measure_root);
-        work.admitted.fetch_add(1, std::memory_order_relaxed);
-        const diagnostics::operation_scope scope{*work.destinations,
-                                                 {"ui.layout.join", "ui.phase"}};
-        completion.wait();
-    }
-    catch (const jobs::job_error& error)
+    const auto admission = completion.admission();
+    if (const auto* failure = admission.error_if())
     {
-        if (error.cause())
-        {
-            std::rethrow_exception(error.cause());
-        }
-
-        throw;
+        return frame_status::from_job(*failure);
     }
+
+    work.admitted.fetch_add(1, std::memory_order_relaxed);
+    const diagnostics::operation_measurement scope{*work.destinations,
+                                                   {"ui.layout.join", "ui.phase"}};
+    const auto outcome = completion.wait_result();
+    if (const auto* failure = outcome.error_if())
+    {
+        return frame_status::from_job(*failure);
+    }
+
+    if (const auto code = work.error.load(); code != jobs::job_errc::not_ready)
+    {
+        return frame_status::from_job(jobs::job_failure{code});
+    }
+
+    return {};
 }
 } // namespace
 
@@ -93,9 +122,15 @@ measure_output measure_subtrees(measure_input source, const jobs::job_dispatcher
 {
     const auto plan = [&]
     {
-        const diagnostics::operation_scope scope{destinations, {"ui.layout.plan", "ui.cpu"}};
+        const diagnostics::operation_measurement scope{destinations, {"ui.layout.plan", "ui.cpu"}};
         return partition_measure(*source, limits, options.cancellation);
     }();
+    if (options.cancellation.stop_requested())
+    {
+        stats.status = {frame_errc::cancelled};
+        return {};
+    }
+
     stats.scheduling_bytes = plan.ends.capacity() * sizeof(std::uint32_t) +
                              plan.ranges.capacity() * sizeof(measure_interval);
     if (plan.ranges.size() < 2)
@@ -112,18 +147,20 @@ measure_output measure_subtrees(measure_input source, const jobs::job_dispatcher
 
     measure_work work{result.get(), plan.ranges, options.cancellation, &destinations,
                       limits.assignment};
-    try
+    stats.status = join_measure(work, dispatcher, options);
+    stats.admitted_jobs += work.admitted.load(std::memory_order_relaxed);
+    if (!stats.status || options.cancellation.stop_requested())
     {
-        join_measure(work, dispatcher, options);
-    }
-    catch (...)
-    {
-        stats.admitted_jobs += work.admitted.load(std::memory_order_relaxed);
-        throw;
+        if (stats.status)
+        {
+            stats.status = {frame_errc::cancelled};
+        }
+
+        return {};
     }
 
-    stats.admitted_jobs += work.admitted.load(std::memory_order_relaxed);
-    const diagnostics::operation_scope scope{destinations, {"ui.layout.measure.parents", "ui.cpu"}};
+    const diagnostics::operation_measurement scope{destinations,
+                                                   {"ui.layout.measure.parents", "ui.cpu"}};
     auto range = plan.ranges.rbegin();
     for (auto position = result->source->nodes.size(); position != 0;)
     {

@@ -1,7 +1,7 @@
 groups:
   testing: [gtest]
   memory: [mimalloc]
-  content: [entt, pugixml, yaml-cpp, spdlog, lua, zstd]
+  content: [entt, pugixml, yaml-cpp, libyaml, lua, zstd]
   media: [dav1d, libwebm, opus]
   # gRPC and asset encryption consume the same pinned OpenSSL product.
   ipc: [grpc, protobuf, re2, openssl]

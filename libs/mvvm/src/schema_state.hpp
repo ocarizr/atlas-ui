@@ -23,7 +23,7 @@ struct schema_data
         events; ///< Sorted name indexes.
 };
 
-/// @brief Restore an owner-only operation flag during exception unwinding.
+/// @brief Restore the owner operation flag on every return.
 struct flag_guard
 {
     bool& flag; ///< Borrowed guard state.
@@ -39,11 +39,11 @@ struct flag_guard
     } ///< Always release the operation guard.
 };
 
-void validate_collection(const collection_definition& source,
-                         schema_limits limits); ///< Bound typed default items.
-std::uint64_t next_identity();             ///< Nonwrapping schema/model owner identity allocator.
-void validate_name(std::string_view name); ///< Bounded portable authoring identifier.
-void validate_value(const value& data,
-                    std::size_t max_text); ///< Type-independent finite/UTF-8 bounds.
-void validate_utf8(std::string_view text); ///< Reject malformed UTF-8 and XML-forbidden characters.
+using rejection = std::optional<schema_error>; ///< First failed schema invariant, if any.
+[[nodiscard]] rejection check_collection(const collection_definition& source,
+                                         schema_limits limits); ///< Validate item defaults.
+[[nodiscard]] std::optional<std::uint64_t> try_next_identity() noexcept; ///< No wraparound.
+[[nodiscard]] rejection check_name(std::string_view name) noexcept;      ///< Validate identifier.
+[[nodiscard]] rejection check_value(const value& data,
+                                    std::size_t max_text) noexcept; ///< Validate scalar.
 } // namespace atlas::mvvm::detail

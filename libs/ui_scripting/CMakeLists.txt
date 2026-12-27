@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_ui_scripting STATIC src/event_handler.cpp)
 add_library(atlas::ui_scripting ALIAS atlas_ui_scripting)
 target_compile_features(atlas_ui_scripting PUBLIC cxx_std_20)

@@ -8,6 +8,8 @@ namespace atlas::renderer::tests
 TEST(renderer_readiness, native_gpu_is_explicitly_unavailable)
 {
     EXPECT_FALSE(backend_available());
-    EXPECT_THROW(device{}, std::runtime_error);
+    const auto created = device::try_create();
+    ASSERT_NE(created.error_if(), nullptr);
+    EXPECT_EQ(*created.error_if(), device_errc::unavailable);
 }
 } // namespace atlas::renderer::tests

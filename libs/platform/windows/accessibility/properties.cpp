@@ -1,13 +1,21 @@
 /** @file @brief UI Automation semantic properties with owned COM string values. */
 #include "provider.hpp"
 #include <array>
+#include <cinttypes>
+#include <cstdio>
 #include <limits>
 
 namespace atlas::accessibility_host::detail
 {
 /// @brief Convert validated bounded text; allocation failure never crosses a COM boundary.
-BSTR text(std::string_view utf8)
+HRESULT text(std::string_view utf8, BSTR& output) noexcept
 {
+    output = nullptr;
+    if (utf8.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    {
+        return E_INVALIDARG;
+    }
+
     const auto size = static_cast<int>(utf8.size());
     // NOLINTBEGIN(bugprone-suspicious-stringview-data-usage) -- Both Win32 calls have explicit byte
     // counts.
@@ -15,22 +23,25 @@ BSTR text(std::string_view utf8)
         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), size, nullptr, 0);
     if (!utf8.empty() && !length)
     {
-        throw std::invalid_argument("invalid accessibility UTF-8");
+        return E_INVALIDARG;
     }
 
-    BSTR output = SysAllocStringLen(nullptr, static_cast<UINT>(length));
+    output = SysAllocStringLen(nullptr, static_cast<UINT>(length));
     if (!output)
     {
-        throw std::bad_alloc{};
+        return E_OUTOFMEMORY;
     }
 
-    if (length)
+    if (length && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), size, output,
+                                      length) != length)
     {
-        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), size, output, length);
+        SysFreeString(output);
+        output = nullptr;
+        return E_INVALIDARG;
     }
 
     // NOLINTEND(bugprone-suspicious-stringview-data-usage)
-    return output;
+    return S_OK;
 }
 
 /// @brief Return only truthful current properties; unsupported properties remain VT_EMPTY.
@@ -49,84 +60,92 @@ HRESULT provider::GetPropertyValue(PROPERTYID property, VARIANT* output)
         return UIA_E_ELEMENTNOTAVAILABLE;
     }
 
-    try
+    const auto boolean = [&](bool state)
     {
-        const auto boolean = [&](bool state)
+        output->vt = VT_BOOL;
+        output->boolVal = state ? VARIANT_TRUE : VARIANT_FALSE;
+    };
+    const auto string = [&](std::string_view content)
+    {
+        const auto status = text(content, output->bstrVal);
+        if (SUCCEEDED(status))
         {
-            output->vt = VT_BOOL;
-            output->boolVal = state ? VARIANT_TRUE : VARIANT_FALSE;
-        };
-        const auto string = [&](std::string_view content)
-        {
-            output->bstrVal = text(content);
             output->vt = VT_BSTR;
-        };
-        switch (property)
-        {
-            case UIA_NamePropertyId:
-                string(value ? value->name : "Atlas UI");
-                break;
-            case UIA_HelpTextPropertyId:
-                if (value)
-                {
-                    string(value->description);
-                }
-                break;
-            case UIA_FrameworkIdPropertyId:
-                string("Atlas UI");
-                break;
-            case UIA_AutomationIdPropertyId:
-                if (value)
-                {
-                    string(std::to_string(id_.session) + ":" + std::to_string(id_.index) + ":" +
-                           std::to_string(id_.generation));
-                }
-                break;
-            case UIA_ControlTypePropertyId:
-            {
-                constexpr std::array types{
-                    UIA_GroupControlTypeId,  UIA_TextControlTypeId,     UIA_ImageControlTypeId,
-                    UIA_ButtonControlTypeId, UIA_TabControlTypeId,      UIA_TabItemControlTypeId,
-                    UIA_ListControlTypeId,   UIA_ListItemControlTypeId, UIA_CheckBoxControlTypeId,
-                    UIA_SliderControlTypeId, UIA_PaneControlTypeId};
-                output->vt = VT_I4;
-                output->lVal =
-                    value ? types.at(static_cast<std::size_t>(value->kind)) : UIA_PaneControlTypeId;
-                break;
-            }
-            case UIA_IsControlElementPropertyId:
-            case UIA_IsContentElementPropertyId:
-                boolean(true);
-                break;
-            case UIA_IsEnabledPropertyId:
-                boolean(!value || value->enabled);
-                break;
-            case UIA_IsOffscreenPropertyId:
-                boolean(value && value->offscreen);
-                break;
-            case UIA_IsKeyboardFocusablePropertyId:
-                boolean(value && value->focusable);
-                break;
-            case UIA_HasKeyboardFocusPropertyId:
-                boolean(value && value->focused);
-                break;
-            case UIA_SelectionItemIsSelectedPropertyId:
-                if (value && value->select)
-                {
-                    boolean(value->selected);
-                }
-                break;
-            default:
-                break;
         }
 
-        return S_OK;
-    }
-    catch (...)
+        return status;
+    };
+    switch (property)
     {
-        VariantClear(output);
-        return E_OUTOFMEMORY;
+        case UIA_NamePropertyId:
+            return string(value ? std::string_view{value->name} : std::string_view{"Atlas UI"});
+        case UIA_HelpTextPropertyId:
+            if (value)
+            {
+                return string(value->description);
+            }
+            break;
+        case UIA_FrameworkIdPropertyId:
+            return string("Atlas UI");
+        case UIA_AutomationIdPropertyId:
+            if (value)
+            {
+                std::array<char, 48> identity{};
+                const auto length = std::snprintf(identity.data(), identity.size(),
+                                                  "%" PRIu64 ":%" PRIu32 ":%" PRIu32, id_.session,
+                                                  id_.index, id_.generation);
+                if (length < 0 || static_cast<std::size_t>(length) >= identity.size())
+                {
+                    return E_FAIL;
+                }
+
+                return string({identity.data(), static_cast<std::size_t>(length)});
+            }
+            break;
+        case UIA_ControlTypePropertyId:
+        {
+            constexpr std::array types{
+                UIA_GroupControlTypeId,  UIA_TextControlTypeId,     UIA_ImageControlTypeId,
+                UIA_ButtonControlTypeId, UIA_TabControlTypeId,      UIA_TabItemControlTypeId,
+                UIA_ListControlTypeId,   UIA_ListItemControlTypeId, UIA_CheckBoxControlTypeId,
+                UIA_SliderControlTypeId, UIA_PaneControlTypeId};
+            if (value && static_cast<std::size_t>(value->kind) >= types.size())
+            {
+                return E_INVALIDARG;
+            }
+
+            output->vt = VT_I4;
+            output->lVal =
+                value ? types[static_cast<std::size_t>(value->kind)] : UIA_PaneControlTypeId;
+            break;
+        }
+        case UIA_IsControlElementPropertyId:
+        case UIA_IsContentElementPropertyId:
+            boolean(true);
+            break;
+        case UIA_IsEnabledPropertyId:
+            boolean(!value || value->enabled);
+            break;
+        case UIA_IsOffscreenPropertyId:
+            boolean(value && value->offscreen);
+            break;
+        case UIA_IsKeyboardFocusablePropertyId:
+            boolean(value && value->focusable);
+            break;
+        case UIA_HasKeyboardFocusPropertyId:
+            boolean(value && value->focused);
+            break;
+        case UIA_SelectionItemIsSelectedPropertyId:
+            if (value && value->select)
+            {
+                boolean(value->selected);
+            }
+            break;
+        default:
+            break;
     }
+
+    return S_OK;
 }
 
 /// @brief Encode session, slot and generation rather than a reusable pointer/index alone.

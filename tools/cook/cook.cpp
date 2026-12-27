@@ -18,12 +18,13 @@ namespace atlas::content_tools
 namespace
 {
 /// @brief Preserve catalog metadata while retaining only the selected dependency and product graph.
-assets::catalog select(const assets::catalog& catalog, std::span<const assets::asset_ref> roots)
+std::optional<assets::catalog> select(const assets::catalog& catalog,
+                                      std::span<const assets::asset_ref> roots)
 {
     const std::set unique(roots.begin(), roots.end());
     if (unique.size() != roots.size())
     {
-        throw std::invalid_argument("Duplicate cook root");
+        return std::nullopt;
     }
 
     const auto& source = catalog.document();
@@ -39,7 +40,11 @@ assets::catalog select(const assets::catalog& catalog, std::span<const assets::a
             continue;
         }
 
-        (void)catalog.resolve(reference);
+        if (!catalog.try_resolve(reference).has_value())
+        {
+            return std::nullopt;
+        }
+
         const auto& record = *std::ranges::lower_bound(source.records, reference, {},
                                                        &assets::asset_record::reference);
         selected.records.push_back(record);
@@ -50,24 +55,46 @@ assets::catalog select(const assets::catalog& catalog, std::span<const assets::a
         }
     }
 
-    return assets::catalog::compile(std::move(selected));
+    auto compiled = assets::try_compile(std::move(selected));
+    if (!compiled.has_value())
+    {
+        return std::nullopt;
+    }
+
+    return std::move(*compiled.value_if());
 }
 
 /// @brief Pin one immutable view of all selected source bytes before any codec consumes them.
-streaming::storage_mount capture(jobs::job_system& jobs, const assets::catalog& catalog,
-                                 const streaming::storage_mount& loose)
+std::optional<streaming::storage_mount> capture(jobs::job_system& jobs,
+                                                const assets::catalog& catalog,
+                                                const streaming::storage_mount& loose)
 {
-    jobs::require_coordinator_thread();
+    if (!jobs::is_coordinator_thread())
+    {
+        return std::nullopt;
+    }
+
     streaming::catalog_streamer storage{jobs, catalog, loose};
+    if (!storage.valid())
+    {
+        return std::nullopt;
+    }
+
     streaming::storage_mount pinned;
     pinned.routes = loose.routes;
     std::size_t remaining = max_payload_bytes;
     for (const auto& route : loose.routes)
     {
-        const auto extent = storage.describe(route.reference).byte_size;
+        const auto metadata = storage.try_metadata(route.reference);
+        if (!metadata.has_value())
+        {
+            return std::nullopt;
+        }
+
+        const auto extent = metadata.value_if()->byte_size;
         if (extent > remaining)
         {
-            throw std::length_error("Source closure exceeds the logical byte budget");
+            return std::nullopt;
         }
 
         remaining -= static_cast<std::size_t>(extent);
@@ -79,20 +106,25 @@ streaming::storage_mount capture(jobs::job_system& jobs, const assets::catalog& 
             const auto size =
                 std::min(limits.max_read_bytes, static_cast<std::size_t>(extent) - bytes->size());
             streaming::read_result acquired;
-            storage
-                .read({route.reference, bytes->size(), size, route.revision},
-                      [&acquired](streaming::read_stamp, streaming::read_result result) noexcept
-                      {
-                          acquired = std::move(result);
-                      })
-                .get();
-            if (const auto* error = std::get_if<streaming::read_failure>(&acquired))
+            auto admission = storage.try_read(
+                {route.reference, bytes->size(), size, route.revision},
+                [&acquired](streaming::read_stamp, streaming::read_result result) noexcept
+                {
+                    acquired = std::move(result);
+                });
+            if (!admission.has_value() || !admission.value_if()->get().delivered())
             {
-                error->rethrow();
+                return std::nullopt;
             }
 
-            const auto& part = *std::get<std::shared_ptr<const streaming::asset_bytes>>(acquired);
-            bytes->insert(bytes->end(), part.begin(), part.end());
+            const auto* part =
+                std::get_if<std::shared_ptr<const streaming::asset_bytes>>(&acquired);
+            if (!part || !*part || (*part)->size() != size)
+            {
+                return std::nullopt;
+            }
+
+            bytes->insert(bytes->end(), (*part)->begin(), (*part)->end());
         }
 
         pinned.sources.emplace(route.backing, streaming::memory_asset{std::move(bytes)});
@@ -100,77 +132,115 @@ streaming::storage_mount capture(jobs::job_system& jobs, const assets::catalog& 
 
     for (const auto& [key, value] : loose.sources)
     {
-        std::get<streaming::file_snapshot>(value).validate();
+        const auto* file = std::get_if<streaming::file_snapshot>(&value);
+        if (!file || !file->valid() || !file->validate())
+        {
+            return std::nullopt;
+        }
     }
 
     return pinned;
 }
 
 /// @brief Check the reference of an unprepared material against its declared typed links.
-void require_material_link(const assets::asset_record& record,
-                           std::optional<assets::asset_ref> link)
+bool known_material_link(const assets::asset_record& record, std::optional<assets::asset_ref> link)
 {
-    if (link && !std::ranges::binary_search(record.dependencies, *link))
-    {
-        throw std::invalid_argument("Undeclared material dependency: " +
-                                    assets::format_id(link->id));
-    }
+    return !link || std::ranges::binary_search(record.dependencies, *link);
 }
 
 /// @brief Reuse the authored and prepared codecs for each supported representation.
-asset_bundles::buffer prepare(const assets::asset_record& record,
-                              const ui_content::construction& context,
-                              std::span<const std::byte> source)
+std::optional<asset_bundles::buffer> prepare(const assets::asset_record& record,
+                                             const ui_content::construction& context,
+                                             std::span<const std::byte> source)
 {
     using enum assets::asset_type;
     const auto ref = record.reference;
     if (assets::is_ui(ref.type))
     {
-        return ui_content::encode_prepared(ui_content::prepare_view(ref, context));
+        const auto prepared = ui_content::prepare_view(ref, context);
+        return prepared ? ui_content::try_encode_prepared(*prepared) : std::nullopt;
     }
 
     if (ref.type == flow)
     {
-        return ui_content::encode_prepared(ui_content::prepare_flow(ref, context));
+        const auto prepared = ui_content::prepare_flow(ref, context);
+        return prepared ? ui_content::try_encode_prepared(*prepared) : std::nullopt;
     }
 
     if (ref.type == view_model)
     {
-        return mvvm_content::encode_prepared(mvvm_content::parse_xml(as_text(source)));
+        const auto parsed = mvvm_content::try_parse_xml(as_text(source));
+        if (!parsed.has_value())
+        {
+            return std::nullopt;
+        }
+
+        auto encoded = mvvm_content::try_encode_prepared(*parsed.value_if());
+        if (!encoded.has_value())
+        {
+            return std::nullopt;
+        }
+
+        return std::move(*encoded.value_if());
     }
 
     const ui_content::xml_source xml{as_text(source), record.source.path};
     if (ref.type == palette)
     {
-        return ui_content::encode_palette(*ui_content::parse_palette_xml(xml));
+        const auto parsed = ui_content::parse_palette_xml(xml);
+        return parsed ? ui_content::try_encode_palette(*parsed) : std::nullopt;
     }
 
     if (ref.type == material)
     {
         const auto value = ui_content::parse_material_xml(xml);
-        if (const auto* base = std::get_if<ui_content::material_template>(&value))
+        if (!value)
         {
-            require_material_link(record, base->shader);
-            require_material_link(record, base->texture);
+            return std::nullopt;
+        }
+
+        if (const auto* base = std::get_if<ui_content::material_template>(&*value))
+        {
+            if (!known_material_link(record, base->shader) ||
+                !known_material_link(record, base->texture))
+            {
+                return std::nullopt;
+            }
         }
         else
         {
-            const auto& instance = std::get<ui_content::material_instance>(value);
-            require_material_link(record, instance.source);
-            require_material_link(record, instance.texture);
+            const auto* instance = std::get_if<ui_content::material_instance>(&*value);
+            if (!instance || !known_material_link(record, instance->source) ||
+                !known_material_link(record, instance->texture))
+            {
+                return std::nullopt;
+            }
         }
     }
 
-    return {source.begin(), source.end()};
+    return asset_bundles::buffer{source.begin(), source.end()};
 }
 
 /// @brief Append an editor-owned capture to the isolated catalog and memory mount.
-assets::asset_ref add_generated(assets::catalog_document& draft, streaming::storage_mount& pinned,
-                                assets::asset_type type, std::string_view xml,
-                                const std::vector<assets::asset_ref>& dependencies = {})
+std::optional<assets::asset_ref>
+add_generated(assets::catalog_document& draft, streaming::storage_mount& pinned,
+              assets::asset_type type, std::string_view xml,
+              const std::vector<assets::asset_ref>& dependencies = {})
 {
-    const assets::asset_ref ref{assets::allocate_id(draft), type};
-    const auto key = assets::format_id(ref.id);
+    const auto allocated = assets::try_allocate_id(draft);
+    if (!allocated.has_value())
+    {
+        return std::nullopt;
+    }
+
+    const assets::asset_ref ref{*allocated.value_if(), type};
+    const auto formatted = assets::try_format_id(ref.id);
+    if (!formatted.has_value())
+    {
+        return std::nullopt;
+    }
+
+    const auto& key = *formatted.value_if();
     draft.records.push_back({.reference = ref,
                              .source = {"generated", payload_name(ref.id)},
                              .byte_size = xml.size(),
@@ -182,11 +252,11 @@ assets::asset_ref add_generated(assets::catalog_document& draft, streaming::stor
 }
 
 /// @brief Prepare a record or skip its compiler after verifying the prior result.
-asset_bundles::buffer cook_record(const assets::asset_record& record,
-                                  const ui_content::construction& context,
-                                  const streaming::storage_mount& captured,
-                                  std::optional<incremental_cook>& incremental,
-                                  std::size_t remaining)
+std::optional<asset_bundles::buffer> cook_record(const assets::asset_record& record,
+                                                 const ui_content::construction& context,
+                                                 const streaming::storage_mount& captured,
+                                                 std::optional<incremental_cook>& incremental,
+                                                 std::size_t remaining)
 {
     if (incremental)
     {
@@ -196,32 +266,56 @@ asset_bundles::buffer cook_record(const assets::asset_record& record,
         }
     }
 
-    const auto key = assets::format_id(record.reference.id);
-    const auto& memory = std::get<streaming::memory_asset>(captured.sources.at(key));
-    auto encoded = prepare(record, context, std::as_bytes(std::span{*memory.bytes}));
-    if (encoded.size() > remaining)
+    const auto key = assets::try_format_id(record.reference.id);
+    if (!key.has_value())
     {
-        throw std::length_error("Cooked closure exceeds the logical byte budget");
+        return std::nullopt;
     }
 
-    if (incremental)
+    const auto source = captured.sources.find(*key.value_if());
+    if (source == captured.sources.end())
     {
-        incremental->remember(record.reference, encoded);
+        return std::nullopt;
+    }
+
+    const auto* memory = std::get_if<streaming::memory_asset>(&source->second);
+    if (!memory || !memory->bytes)
+    {
+        return std::nullopt;
+    }
+
+    auto encoded = prepare(record, context, std::as_bytes(std::span{*memory->bytes}));
+    if (!encoded || encoded->size() > remaining)
+    {
+        return std::nullopt;
+    }
+
+    if (incremental && !incremental->remember(record.reference, *encoded))
+    {
+        return std::nullopt;
     }
 
     return encoded;
 }
 
 /// @brief Validate the entire generation and publish the optional reuse index with its payloads.
-void publish_cooked(const arguments& args, const assets::catalog& selected,
+bool publish_cooked(const arguments& args, const assets::catalog& selected,
                     std::span<const assets::asset_ref> roots,
                     const streaming::storage_mount& captured, jobs::job_system& jobs)
 {
     streaming::catalog_streamer storage{jobs, selected, captured};
+    if (!storage.valid())
+    {
+        return false;
+    }
+
     std::optional<incremental_cook> incremental;
     if (args.incremental || !args.previous.empty())
     {
-        incremental.emplace(selected, captured, args.previous);
+        if (!incremental.emplace(selected, captured, args.previous).valid())
+        {
+            return false;
+        }
     }
 
     auto draft = selected.document();
@@ -235,54 +329,67 @@ void publish_cooked(const arguments& args, const assets::catalog& selected,
     for (auto& record : draft.records)
     {
         const auto ref = record.reference;
-        const auto& encoded =
-            bytes.emplace_back(cook_record(record, {storage}, captured, incremental, remaining));
+        auto candidate = cook_record(record, {storage}, captured, incremental, remaining);
+        if (!candidate)
+        {
+            std::cerr << "Could not prepare " << record.source.path << '\n';
+            return false;
+        }
+
+        const auto& encoded = bytes.emplace_back(std::move(*candidate));
         remaining -= encoded.size();
         record.source = {"cooked", payload_name(ref.id)};
         inputs.push_back({ref, record.revision, encoded, {}, cooked_form(ref.type)});
         files.push_back({record.source.path, encoded});
     }
 
-    const auto catalog = assets::catalog::compile(std::move(draft));
-    asset_bundles::validate_inputs(catalog, roots, inputs);
-    const auto xml = assets::write_xml(catalog);
+    const auto compiled = assets::try_compile(std::move(draft));
+    if (!compiled.has_value())
+    {
+        return false;
+    }
+
+    const auto& catalog = *compiled.value_if();
+    const auto validated = asset_bundles::validate_inputs(catalog, roots, inputs);
+    if (const auto* error = validated.error_if())
+    {
+        std::cerr << error->message << '\n';
+        return false;
+    }
+
+    const auto written = assets::try_write_xml(catalog);
+    if (!written.has_value())
+    {
+        return false;
+    }
+
+    const auto& xml = *written.value_if();
     files.push_back({cooked_catalog_name, std::as_bytes(std::span{xml})});
     if (incremental)
     {
         files.push_back({cook_index_name, std::as_bytes(std::span{incremental->index_text()})});
     }
 
-    publish(args.output, files);
+    if (!publish(args.output, files))
+    {
+        return false;
+    }
+
     if (incremental)
     {
         std::cout << "Reused " << incremental->hits() << " of " << inputs.size()
                   << " cooked assets\n";
     }
+
+    return true;
 }
 
-/// @brief Translate one coherent project selection into a portable cooked generation.
-cooked_project cook_generation(const arguments& args, const project_sources& sources)
+/// @brief Append editor-owned captures only after all source bytes were admitted.
+std::optional<cooked_project> include_captures(const project_sources& sources,
+                                               assets::catalog& selected,
+                                               streaming::storage_mount& pinned,
+                                               std::vector<assets::asset_ref>& roots)
 {
-    const auto project = application::load_project_descriptor(args.input);
-    const streaming::file_snapshot catalog_file{project.catalog()};
-    jobs::job_system jobs{2};
-    auto roots = args.roots;
-    if (!sources.flow.empty())
-    {
-        const auto graph = ui_content::parse_flow_xml({sources.flow, "Project Flow"});
-        for (const auto& screen : graph.screens)
-        {
-            roots.push_back(screen.asset);
-        }
-
-        std::ranges::sort(roots);
-        roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
-    }
-
-    auto selected = select(application::read_project_catalog(project, jobs, {}), roots);
-    const auto loose = application::prepare_project_mount(project, selected, {});
-    auto pinned = capture(jobs, selected, loose);
-    catalog_file.validate();
     cooked_project generated{};
     if (!sources.flow.empty() || !sources.palette.empty())
     {
@@ -291,32 +398,131 @@ cooked_project cook_generation(const arguments& args, const project_sources& sou
         {
             const auto flow =
                 add_generated(draft, pinned, assets::asset_type::flow, sources.flow, roots);
-            generated.flow = flow.id;
-            roots = {flow};
+            if (!flow)
+            {
+                return std::nullopt;
+            }
+
+            generated.flow = flow->id;
+            roots = {*flow};
         }
 
         if (!sources.palette.empty())
         {
             const auto palette =
                 add_generated(draft, pinned, assets::asset_type::palette, sources.palette);
-            generated.palette = palette.id;
-            roots.push_back(palette);
+            if (!palette)
+            {
+                return std::nullopt;
+            }
+
+            generated.palette = palette->id;
+            roots.push_back(*palette);
         }
 
-        selected = assets::catalog::compile(std::move(draft));
+        auto compiled = assets::try_compile(std::move(draft));
+        if (!compiled.has_value())
+        {
+            return std::nullopt;
+        }
+
+        selected = std::move(*compiled.value_if());
     }
 
-    publish_cooked(args, selected, roots, pinned, jobs);
+    return generated;
+}
+
+/// @brief Translate one coherent project selection into a portable cooked generation.
+std::optional<cooked_project> cook_generation(const arguments& args, const project_sources& sources)
+{
+    const auto project = application::load_project_descriptor(args.input);
+    if (!project)
+    {
+        return std::nullopt;
+    }
+
+    const auto path = project->catalog();
+    if (!path)
+    {
+        return std::nullopt;
+    }
+
+    const streaming::file_snapshot catalog_file{*path};
+    if (!catalog_file.valid())
+    {
+        return std::nullopt;
+    }
+
+    jobs::job_system jobs{2};
+    auto roots = args.roots;
+    if (!sources.flow.empty())
+    {
+        const auto graph = ui_content::parse_flow_xml({sources.flow, "Project Flow"});
+        if (!graph)
+        {
+            return std::nullopt;
+        }
+
+        for (const auto& screen : graph->screens)
+        {
+            roots.push_back(screen.asset);
+        }
+
+        std::ranges::sort(roots);
+        roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+    }
+
+    const auto catalog = application::read_project_catalog(*project, jobs, {});
+    if (!catalog)
+    {
+        return std::nullopt;
+    }
+
+    auto selected = select(*catalog, roots);
+    if (!selected)
+    {
+        return std::nullopt;
+    }
+
+    const auto loose = application::prepare_project_mount(*project, *selected, {});
+    if (!loose)
+    {
+        return std::nullopt;
+    }
+
+    auto acquired = capture(jobs, *selected, *loose);
+    if (!acquired)
+    {
+        return std::nullopt;
+    }
+
+    auto& pinned = *acquired;
+    if (!catalog_file.validate())
+    {
+        return std::nullopt;
+    }
+
+    const auto generated = include_captures(sources, *selected, pinned, roots);
+    if (!generated)
+    {
+        return std::nullopt;
+    }
+
+    if (!publish_cooked(args, *selected, roots, pinned, jobs))
+    {
+        return std::nullopt;
+    }
+
     return generated;
 }
 } // namespace
 
 /// @brief Include the editor's captured startup graph and palette in the cooked closure.
-cooked_project cook_project(const arguments& args, const project_sources& sources)
+std::optional<cooked_project> cook_project(const arguments& args, const project_sources& sources)
 {
     if (!sources.flow.empty() && !args.roots.empty())
     {
-        throw std::invalid_argument("Select one packaged Flow");
+        return std::nullopt;
     }
 
     return cook_generation(args, sources);

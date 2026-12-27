@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_ui_images STATIC src/image_cache.cpp src/decoded_budget.cpp src/image_renderer.cpp src/image_residency.cpp)
 add_library(atlas::ui_images ALIAS atlas_ui_images)
 target_include_directories(atlas_ui_images PUBLIC

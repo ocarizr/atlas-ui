@@ -24,7 +24,8 @@ D3D12_RESOURCE_STATES native_state(resource_state state, bool texture)
                            : D3D12_RESOURCE_STATE_GENERIC_READ;
     }
 
-    throw std::invalid_argument("unsupported GPU resource state");
+    // Public state admission rejects unknown values before translation.
+    return D3D12_RESOURCE_STATE_COMMON;
 }
 
 /// @brief Record only nonredundant whole-resource state transitions.
@@ -46,70 +47,103 @@ void barrier(ID3D12GraphicsCommandList& commands, ID3D12Resource* resource,
 }
 
 /// @brief Reuse completed command objects or lazily create within the bounded transfer capacity.
-transfer_batch native_resources::begin(const std::shared_ptr<gpu_resource>& destination,
-                                       std::uint64_t upload_bytes)
+resource_result<void> native_resources::begin(transfer_batch& batch,
+                                              const std::shared_ptr<gpu_resource>& destination,
+                                              std::uint64_t upload_bytes)
 {
-    collect(completed());
+    auto ready = refresh();
+    if (!ready.has_value())
+    {
+        return ready;
+    }
+
     if (pending.size() >= limits.max_transfers)
     {
-        throw std::overflow_error("GPU transfer slots exhausted");
+        return resource_result<void>::failure(resource_errc::capacity_exceeded);
     }
 
     if (upload_bytes > limits.max_staging_bytes - staging_bytes)
     {
-        throw std::length_error("GPU upload staging budget exhausted");
+        return resource_result<void>::failure(resource_errc::staging_budget);
     }
 
-    transfer_batch batch{context->memory.get()};
     if (!reusable.empty())
     {
         batch = std::move(reusable.back());
         reusable.pop_back();
-        check(batch.allocator->Reset(), "reset completed transfer allocator");
-        check(batch.commands->Reset(batch.allocator.Get(), nullptr), "reset transfer commands");
+        if (FAILED(batch.allocator->Reset()))
+        {
+            return resource_result<void>::failure(resource_errc::backend_failed);
+        }
+
+        if (FAILED(batch.commands->Reset(batch.allocator.Get(), nullptr)))
+        {
+            return resource_result<void>::failure(resource_errc::backend_failed);
+        }
     }
     else
     {
-        check(context->gpu->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                                   IID_PPV_ARGS(&batch.allocator)),
-              "create transfer allocator");
-        check(context->gpu->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                              batch.allocator.Get(), nullptr,
-                                              IID_PPV_ARGS(&batch.commands)),
-              "create transfer commands");
+        if (FAILED(context->gpu->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                        IID_PPV_ARGS(&batch.allocator))))
+        {
+            return resource_result<void>::failure(resource_errc::backend_failed);
+        }
+
+        if (FAILED(context->gpu->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                   batch.allocator.Get(), nullptr,
+                                                   IID_PPV_ARGS(&batch.commands))))
+        {
+            return resource_result<void>::failure(resource_errc::backend_failed);
+        }
     }
 
     batch.destination = destination;
-    return batch;
+    return resource_result<void>::success();
 }
 
 /// @brief Execute and retain command resources after all potentially allocating admission steps.
-std::uint64_t native_resources::submit(transfer_batch batch)
+resource_result<std::uint64_t> native_resources::submit(transfer_batch batch)
 {
-    check(batch.commands->Close(), "finish resource commands");
-    ID3D12CommandList* lists[]{batch.commands.Get()};
-    context->queue->ExecuteCommandLists(1, lists);
-    try
+    using submission = resource_result<std::uint64_t>; ///< Fence protecting recorded commands.
+    if (context->next_fence >= UINT64_MAX - 1)
     {
-        batch.fence = context->signal();
-    }
-    catch (...)
-    {
-        context->drain_noexcept();
-        throw;
+        return submission::failure(resource_errc::timeline_exhausted);
     }
 
+    if (FAILED(batch.commands->Close()))
+    {
+        return submission::failure(resource_errc::backend_failed);
+    }
+
+    ID3D12CommandList* lists[]{batch.commands.Get()};
+    context->queue->ExecuteCommandLists(1, lists);
+    const auto issued = context->try_signal();
+    if (!issued.has_value())
+    {
+        context->drain_noexcept();
+        return submission::failure(context->health().lost() ? resource_errc::device_lost
+                                                            : resource_errc::backend_failed);
+    }
+
+    batch.fence = *issued.value_if();
     const auto fence = batch.fence;
     staging_bytes += batch.bytes;
     pending.push_back(std::move(batch));
-    return fence;
+    return submission::success(fence);
 }
 
 /// @brief Schedule an explicit native state change and extend the resource lifetime.
-std::uint64_t native_resources::transition(const std::shared_ptr<gpu_resource>& resource,
-                                           resource_state before, resource_state after)
+resource_result<std::uint64_t>
+native_resources::transition(const std::shared_ptr<gpu_resource>& resource, resource_state before,
+                             resource_state after)
 {
-    auto batch = begin(resource);
+    transfer_batch batch{context->memory.get()};
+    const auto begun = begin(batch, resource);
+    if (const auto* error = begun.error_if())
+    {
+        return resource_result<std::uint64_t>::failure(*error);
+    }
+
     const auto native = std::static_pointer_cast<native_resource>(resource);
     const bool texture = native->description.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     barrier(*batch.commands.Get(), native->get(), native_state(before, texture),

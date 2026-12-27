@@ -12,19 +12,24 @@ namespace atlas::ui::tests
 TEST(frame_resources, failed_output_allocation_latches_without_admission_or_leaks)
 {
     jobs::job_system pool{2};
-    auto memory = std::make_shared<failing_resource>();
+    const auto memory = std::shared_ptr<std::pmr::memory_resource>{std::pmr::null_memory_resource(),
+                                                                   [](std::pmr::memory_resource*)
+                                                                   {
+                                                                   }};
     frame_executor executor{pool.dispatcher(), {}, memory};
     executor.begin_frame(1);
-    const auto retained = memory->live_bytes;
-    memory->remaining = 0;
+    const auto retained = memory.use_count();
     std::array input{1};
-    EXPECT_THROW(executor.run_phase<int>("allocation", std::span<const int>{input},
-                                         [](const phase_range<int, int>&)
-                                         {
-                                             ADD_FAILURE();
-                                         }),
-                 std::bad_alloc);
-    EXPECT_EQ(memory->live_bytes, retained);
+    EXPECT_EQ(executor
+                  .run_phase<int>("allocation", std::span<const int>{input},
+                                  [](const phase_range<int, int>&)
+                                  {
+                                      ADD_FAILURE();
+                                  })
+                  .status()
+                  .code,
+              frame_errc::storage_exhausted);
+    EXPECT_EQ(memory.use_count(), retained);
     EXPECT_EQ(executor.statistics().admitted_jobs, 0U);
     EXPECT_TRUE(executor.statistics().failed);
 }
@@ -67,8 +72,8 @@ TEST(tree_resources, snapshot_failure_preserves_live_state)
     element_tree tree{{4}, memory};
     const auto target = tree.create();
     const auto retained = memory->live_bytes;
-    memory->remaining = 0;
-    EXPECT_THROW(tree.snapshot(), std::bad_alloc);
+    detail::preparation_limit quota{0};
+    EXPECT_EQ(tree.snapshot().session(), 0U);
     EXPECT_EQ(memory->live_bytes, retained);
     EXPECT_EQ(tree.size(), 1U);
     EXPECT_TRUE(tree.dirty(target).layout);

@@ -6,11 +6,14 @@
 
 namespace atlas::streaming::detail
 {
+using handle_result = result<HANDLE, read_failure>; ///< Open handle or original native cause.
+using extent_result = result<std::uint64_t, read_failure>; ///< Exact file length or native cause.
+
 /// @brief Open the registered generation with a writer-excluding per-operation handle.
 struct snapshot_access
 {
     /// @brief Transfer the verified overlapped handle to its IOCP request.
-    static HANDLE open(const file_snapshot& snapshot, read_errc& code);
+    static handle_result open(const file_snapshot& snapshot);
 };
 
 /// @brief One dequeued OS completion or a wake/timeout with no operation.
@@ -30,14 +33,14 @@ class iocp_api
   public:
     /// @brief Release the adapter after its port and files are closed.
     virtual ~iocp_api() = default;
-    /// @brief Create a completion port or throw before admission.
-    virtual HANDLE create_port() = 0;
-    /// @brief Open an overlapped file or throw before admission.
-    virtual HANDLE open_file(const asset_source& source, read_errc& code) = 0;
-    /// @brief Query the current file size or throw before admission.
-    virtual std::uint64_t file_size(HANDLE file) = 0;
-    /// @brief Associate a file with this port or throw before submission.
-    virtual void associate(HANDLE file, HANDLE port) = 0;
+    /// @brief Create a completion port or report failure before admission.
+    virtual handle_result create_port() = 0;
+    /// @brief Open an overlapped file or report failure before admission.
+    virtual handle_result open_file(const asset_source& source) = 0;
+    /// @brief Query the current file size or report failure before admission.
+    virtual extent_result file_size(HANDLE file) = 0;
+    /// @brief Associate a file with this port or report failure before submission.
+    virtual DWORD associate(HANDLE file, HANDLE port) = 0;
     /// @brief Submit a chunk; success still requires consuming its completion packet.
     virtual DWORD read(HANDLE file, std::span<std::uint8_t> bytes, OVERLAPPED& native) noexcept = 0;
     /// @brief Request cancellation without releasing OS ownership.

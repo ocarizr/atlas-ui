@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_renderer_readiness_tests)
 target_link_libraries(atlas_renderer_readiness_tests PRIVATE atlas::renderer atlas::render_host GTest::gtest_main)
 if(ATLAS_BUILD_WINDOWS_INTEGRATION)

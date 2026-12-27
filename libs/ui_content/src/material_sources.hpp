@@ -18,18 +18,23 @@ class material_sources
   public:
     explicit material_sources(const construction& options); ///< Index borrowed prepared values.
     /// @brief Resolve one template or sparse override and its mounted dependencies.
-    [[nodiscard]] const resolved_material& resolve(assets::asset_ref source);
+    [[nodiscard]] const resolved_material* resolve(assets::asset_ref source);
 
     std::map<assets::asset_ref, streaming::read_stamp> dependencies; ///< Exact mount stamps.
     std::vector<material_shader_source> shaders; ///< Owned source for the graphics coordinator.
 
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return valid_;
+    } ///< Prepared values passed admission.
   private:
-    [[nodiscard]] const material_document& load(assets::asset_ref source); ///< Read once.
+    bool valid_{true}; ///< Invalid prepared overrides prevent publication.
+    [[nodiscard]] const material_document* load(assets::asset_ref source); ///< Read once.
     /// @brief Acquire trusted HLSL once per shader and ABI pairing.
     using shader_binding = std::pair<std::uint64_t, std::shared_ptr<const std::string>>;
     /// @brief Acquire the source and shared runtime binding for a shader/ABI pair.
-    [[nodiscard]] const shader_binding& shader(assets::asset_ref source, ui::material_kind kind);
-    void depend_on(assets::asset_ref source); ///< Track a live typed dependency.
+    [[nodiscard]] const shader_binding* shader(assets::asset_ref source, ui::material_kind kind);
+    bool depend_on(assets::asset_ref source); ///< Track a live typed dependency.
     const construction& options_;             ///< Borrowed owner services during composition only.
     std::map<assets::asset_ref, prepared_material> prepared_; ///< Revision-checked native values.
     std::map<assets::asset_ref, material_document> descriptors_; ///< Parsed document cache.

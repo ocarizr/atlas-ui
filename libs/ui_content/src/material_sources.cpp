@@ -3,7 +3,7 @@
 #include "document_validation.hpp"
 #include "material_validation.hpp"
 #include "storage.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atomic>
 
 namespace atlas::ui_content::detail
@@ -27,7 +27,7 @@ std::uint64_t next_shader_key()
         }
     }
 
-    throw std::overflow_error("UI material shader keys exhausted");
+    return 0;
 }
 } // namespace
 
@@ -36,7 +36,8 @@ material_sources::material_sources(const construction& options) : options_{optio
 {
     if (options.materials.size() > max_elements)
     {
-        throw std::invalid_argument("Too many prepared UI materials");
+        valid_ = false;
+        return;
     }
 
     for (const auto& entry : options.materials)
@@ -44,132 +45,211 @@ material_sources::material_sources(const construction& options) : options_{optio
         if (entry.source.type != assets::asset_type::material || !entry.revision || !entry.value ||
             !prepared_.emplace(entry.source, entry).second)
         {
-            throw std::invalid_argument("Invalid or duplicate prepared UI material");
+            valid_ = false;
+            return;
         }
     }
 }
 
 /// @brief Record each dependency once and refuse closed or unrelated mounts.
-void material_sources::depend_on(assets::asset_ref source)
+bool material_sources::depend_on(assets::asset_ref source)
 {
     if (!dependencies.contains(source))
     {
-        const auto stamp = options_.storage.stamp(source);
+        const auto metadata = options_.storage.try_metadata(source);
+        if (!metadata.has_value())
+        {
+            return false;
+        }
+
+        const auto stamp = metadata.value_if()->stamp;
         if (!options_.storage.accepts(stamp))
         {
-            throw std::runtime_error("UI material dependency has a stale mount");
+            return false;
         }
 
         dependencies.emplace(source, stamp);
     }
+
+    return true;
 }
 
 /// @brief Match the mounted revision before accepting a prepared XML replacement.
-const material_document& material_sources::load(assets::asset_ref source)
+const material_document* material_sources::load(assets::asset_ref source)
 {
     if (const auto loaded = descriptors_.find(source); loaded != descriptors_.end())
     {
-        return loaded->second;
+        return &loaded->second;
     }
 
-    depend_on(source);
-    const auto info = options_.storage.describe(source);
+    if (!depend_on(source))
+    {
+        return nullptr;
+    }
+
+    const auto metadata = options_.storage.try_describe(source);
+    if (!metadata.has_value())
+    {
+        return nullptr;
+    }
+
+    const auto& info = *metadata.value_if();
     if (const auto entry = prepared_.find(source); entry != prepared_.end())
     {
         if (entry->second.revision != info.revision)
         {
-            throw std::invalid_argument("Stale prepared UI material revision");
+            return nullptr;
         }
 
-        validate_material_document(*entry->second.value);
-        return descriptors_.emplace(source, *entry->second.value).first->second;
+        if (!validate_material_document(*entry->second.value))
+        {
+            return nullptr;
+        }
+
+        return &descriptors_.emplace(source, *entry->second.value).first->second;
     }
 
     const auto bytes = acquire(info, max_material_bytes, options_);
-    auto value = parse_material_xml({bytes, assets::format_id(source.id)}, options_.diagnostics);
-    return descriptors_.emplace(source, std::move(value)).first->second;
+    if (!bytes)
+    {
+        return nullptr;
+    }
+
+    auto value = parse_material_xml({*bytes, assets::format_id(source.id)}, options_.diagnostics);
+    if (!value)
+    {
+        return nullptr;
+    }
+
+    return &descriptors_.emplace(source, std::move(*value)).first->second;
 }
 
 /// @brief Collect bounded source bytes for later native reflection on the render coordinator.
-const material_sources::shader_binding& material_sources::shader(assets::asset_ref source,
+const material_sources::shader_binding* material_sources::shader(assets::asset_ref source,
                                                                  ui::material_kind kind)
 {
     const auto pair = std::pair{source, kind};
     if (const auto found = shader_keys_.find(pair); found != shader_keys_.end())
     {
-        return found->second;
+        return &found->second;
     }
 
-    depend_on(source);
-    const auto info = options_.storage.describe(source);
+    if (!depend_on(source))
+    {
+        return nullptr;
+    }
+
+    const auto metadata = options_.storage.try_describe(source);
+    if (!metadata.has_value())
+    {
+        return nullptr;
+    }
+
+    const auto& info = *metadata.value_if();
     const auto maximum = std::min(max_shader_bytes, max_retained_shader_bytes - shader_bytes_);
-    auto hlsl = acquire(info, maximum, options_);
+    auto bytes = acquire(info, maximum, options_);
+    if (!bytes)
+    {
+        return nullptr;
+    }
+
+    auto& hlsl = *bytes;
     if (hlsl.starts_with("\xef\xbb\xbf"))
     {
         hlsl.erase(0, 3);
     }
 
-    mvvm::validate_text(hlsl, max_shader_bytes);
-    if (hlsl.empty())
+    if (hlsl.empty() || mvvm::invalid_text_byte(hlsl))
     {
-        throw std::invalid_argument("Empty UI material shader");
+        return nullptr;
     }
 
     shader_bytes_ += hlsl.size();
     const auto key = next_shader_key();
+    if (!key)
+    {
+        return nullptr;
+    }
+
     shaders.push_back({key, kind, hlsl});
-    return shader_keys_
-        .emplace(pair, shader_binding{key, std::make_shared<const std::string>(std::move(hlsl))})
-        .first->second;
+    return &shader_keys_
+                .emplace(pair,
+                         shader_binding{key, std::make_shared<const std::string>(std::move(hlsl))})
+                .first->second;
 }
 
 /// @brief Inherit from a single template before publishing an independent per-element copy.
-const resolved_material& material_sources::resolve(assets::asset_ref source)
+const resolved_material* material_sources::resolve(assets::asset_ref source)
 {
-    const diagnostics::operation_scope scope{options_.diagnostics,
+    diagnostics::operation_measurement scope{options_.diagnostics,
                                              {"ui.material.resolve", "ui.content"}};
     if (const auto found = instances_.find(source); found != instances_.end())
     {
-        return found->second;
+        return &found->second;
     }
 
-    const auto& authored = load(source);
-    const auto* replacement = std::get_if<material_instance>(&authored);
-    const auto& inherited = replacement ? load(replacement->source) : authored;
-    const auto* base = std::get_if<material_template>(&inherited);
+    const auto* authored = load(source);
+    const auto* replacement = std::get_if<material_instance>(authored);
+    const auto* inherited = replacement ? load(replacement->source) : authored;
+    const auto* base = std::get_if<material_template>(inherited);
     if (!base)
     {
-        throw std::invalid_argument("A UI material override must target a material template");
+        scope.fail();
+        return nullptr;
     }
 
     resolved_material result{base->defaults, base->texture};
     if (base->texture)
     {
-        depend_on(*base->texture);
+        if (!depend_on(*base->texture))
+        {
+            scope.fail();
+            return nullptr;
+        }
     }
 
     if (replacement)
     {
-        result.style = ui::resolve_material(base->defaults, replacement->parameters);
+        auto style = ui::try_resolve_material(base->defaults, replacement->parameters);
+        if (!style)
+        {
+            scope.fail();
+            return nullptr;
+        }
+
+        result.style = *style;
         if (replacement->texture)
         {
             if (base->defaults.kind != ui::material_kind::texture)
             {
-                throw std::invalid_argument("Shape material cannot override a texture");
+                scope.fail();
+                return nullptr;
             }
 
-            depend_on(*replacement->texture);
+            if (!depend_on(*replacement->texture))
+            {
+                scope.fail();
+                return nullptr;
+            }
+
             result.texture = replacement->texture;
         }
     }
 
     if (base->shader)
     {
-        const auto& [key, text] = shader(*base->shader, base->defaults.kind);
+        const auto* binding = shader(*base->shader, base->defaults.kind);
+        if (!binding)
+        {
+            scope.fail();
+            return nullptr;
+        }
+
+        const auto& [key, text] = *binding;
         result.style.shader = key;
         result.style.shader_source = text;
     }
 
-    return instances_.emplace(source, result).first->second;
+    return &instances_.emplace(source, result).first->second;
 }
 } // namespace atlas::ui_content::detail

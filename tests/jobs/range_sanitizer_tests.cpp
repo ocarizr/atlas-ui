@@ -38,7 +38,9 @@ TEST_P(range_access_tests, parallel_ranges_automatically_declare_their_chunk_acc
     auto root = system.dispatcher().run("held", input{values, &gate, started},
                                         [](job_context& context, input& data)
                                         {
-                                            auto guard = context.access(write_access(data.values));
+                                            auto guard =
+                                                context.try_access(write_access(data.values));
+                                            ASSERT_TRUE(guard.has_value());
                                             data.started->set_value();
                                             data.gate->wait();
                                         });
@@ -52,15 +54,15 @@ TEST_P(range_access_tests, parallel_ranges_automatically_declare_their_chunk_acc
     const auto enabled = system.sanitizer_report().enabled;
     if (enabled)
     {
-        EXPECT_THROW(range.wait(), job_error);
+        EXPECT_FALSE(range.wait_result().has_value());
     }
     else
     {
-        range.wait();
+        EXPECT_TRUE(range.wait_result().has_value());
     }
 
     gate.open();
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
     EXPECT_EQ(values.front(), enabled ? 0 : 1);
 }
 

@@ -7,43 +7,78 @@
 namespace atlas::application
 {
 /// @brief Stream the bounded catalog XML for the selected project.
-assets::catalog read_project_catalog(const project_descriptor& project, jobs::job_system& jobs,
-                                     const diagnostics::services& sinks)
+std::optional<assets::catalog> read_project_catalog(const project_descriptor& project,
+                                                    jobs::job_system& jobs,
+                                                    const diagnostics::services& sinks)
 {
-    jobs::require_coordinator_thread();
-    const streaming::file_snapshot source{project.catalog()};
-    const streaming::streamer_limits limits;
-    if (!source.size() || source.size() > limits.max_read_bytes)
+    if (!jobs::is_coordinator_thread())
     {
-        throw std::invalid_argument("Empty or oversized project catalog");
+        return std::nullopt;
+    }
+
+    const auto path = project.catalog();
+    if (!path)
+    {
+        return std::nullopt;
+    }
+
+    const streaming::file_snapshot source{*path};
+    const streaming::streamer_limits limits;
+    if (!source.valid() || !source.size() || source.size() > limits.max_read_bytes)
+    {
+        return std::nullopt;
     }
 
     streaming::asset_streamer storage{jobs, {{"project_catalog", source}}, limits, {}, sinks};
-    const auto bytes = streaming::read_for_setup(
+    if (!storage.valid())
+    {
+        return std::nullopt;
+    }
+
+    const auto acquired = streaming::read_for_setup(
         storage, {"project_catalog", 0, static_cast<std::size_t>(source.size())});
+    if (!acquired.has_value() || !source.validate())
+    {
+        diagnostics::write(sinks, diagnostics::log_level::error, "storage",
+                           "Could not read the registered catalog");
+        return std::nullopt;
+    }
+
+    const auto& bytes = *acquired.value_if();
     const std::string_view xml{reinterpret_cast<const char*>(bytes->data()), bytes->size()};
-    return assets::read_xml({xml}, sinks);
+    auto catalog = assets::try_read_xml({xml}, sinks);
+    if (!catalog.has_value())
+    {
+        return std::nullopt;
+    }
+
+    return std::move(*catalog.value_if());
 }
 
 /// @brief Validate source ownership and prepare the immutable read mount.
-streaming::storage_mount prepare_project_mount(const project_descriptor& project,
-                                               const assets::catalog& catalog,
-                                               const diagnostics::services& sinks)
+std::optional<streaming::storage_mount> prepare_project_mount(const project_descriptor& project,
+                                                              const assets::catalog& catalog,
+                                                              const diagnostics::services& sinks)
 {
     std::set<std::string, std::less<>> used_roots;
     for (const auto& record : catalog.document().records)
     {
         const auto& source = record.source;
         const auto type = record.reference.type;
-        if (source.root != assets::format_type(type) &&
-            !(type == assets::asset_type::script && source.root == "application_script"))
+        const auto formatted = assets::try_format_type(type);
+        if (!formatted.has_value() ||
+            (source.root != *formatted.value_if() &&
+             !(type == assets::asset_type::script && source.root == "application_script")))
         {
-            throw std::invalid_argument("Catalog source root does not match asset type: " +
-                                        source.root);
+            return std::nullopt;
         }
 
-        const auto& root = project.source_root(source.root);
-        (void)authorize_project_source(project, source.root, root / source.path);
+        const auto* root = project.source_root(source.root);
+        if (!root || !authorize_project_source(project, source.root, *root / source.path))
+        {
+            return std::nullopt;
+        }
+
         used_roots.insert(source.root);
     }
 
@@ -51,7 +86,7 @@ streaming::storage_mount prepare_project_mount(const project_descriptor& project
     roots.reserve(used_roots.size());
     for (const auto& key : used_roots)
     {
-        roots.push_back({key, project.source_root(key)});
+        roots.push_back({key, *project.source_root(key)});
     }
 
     return streaming::prepare_loose_mount(catalog, roots, sinks);

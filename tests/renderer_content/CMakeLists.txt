@@ -14,6 +14,6 @@ if(ATLAS_BUILD_WINDOWS_INTEGRATION)
     add_custom_command(TARGET atlas_renderer_content_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:Microsoft::DXIL>" "$<TARGET_FILE_DIR:atlas_renderer_content_tests>")
 endif()
-atlas_configure_test(atlas_renderer_content_tests)
+atlas_configure_test(atlas_renderer_content_tests NO_EXCEPTIONS)
 gtest_discover_tests(atlas_renderer_content_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
     PROPERTIES LABELS renderer-content TIMEOUT 60)

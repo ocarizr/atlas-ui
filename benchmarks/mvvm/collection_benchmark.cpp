@@ -1,15 +1,15 @@
 /** @file @brief Descriptive collection snapshot allocation and transaction latency probes. */
-#include "counting_resource.hpp"
+#include "allocation_census.hpp"
 #include <array>
 #include <atlas/mvvm/view_model.hpp>
 #include <chrono>
-#include <iostream>
-#include <stdexcept>
+
+#include <cstdio>
 
 namespace atlas::mvvm::benchmarks
 {
 /// @brief Measure immutable capture costs separately from scalar allocation-free dispatch.
-void collection_probe(bool verify)
+result<void, const char*> collection_probe(bool verify)
 {
     for (const std::size_t count : {1U, 64U, 1024U, 4096U})
     {
@@ -20,10 +20,16 @@ void collection_probe(bool verify)
             source.collections[0].items.push_back({i + 1, {std::int64_t{0}}});
         }
 
-        const auto schema = compile(source);
+        const auto compiled = try_compile(source);
+        if (const auto* error = compiled.error_if())
+        {
+            return atlas::result<void, const char*>::failure(error->message);
+        }
+
+        const auto& schema = *compiled.value_if();
         const auto slot = schema.collection("items");
         const auto field = schema.item_field(slot, "count");
-        auto memory = std::make_shared<counting_resource>();
+        auto memory = std::make_shared<allocation_census>();
         const auto iterations = verify ? 2U : 32U;
         std::size_t allocations = 0;
         double nanoseconds = 0;
@@ -47,21 +53,28 @@ void collection_probe(bool verify)
                     .count() /
                 iterations;
             allocations = memory->allocations - before;
-            memory->reject = true;
             if (model.capture(slot).integer(item, field) != iterations ||
-                retained.integer(item, field) != 0 || !allocations)
+                retained.integer(item, field) != 0 || !allocations ||
+                memory->allocations != before + allocations)
             {
-                throw std::runtime_error("MVVM collection probe invariant failed");
+                return atlas::result<void, const char*>::failure(
+                    "MVVM collection probe invariant failed");
             }
         }
         if (memory->live_bytes)
         {
-            throw std::runtime_error("MVVM collection probe leaked PMR storage");
+            return atlas::result<void, const char*>::failure(
+                "MVVM collection probe leaked PMR storage");
         }
 
-        std::cout << "{\"collection_items\":" << count << ",\"transaction_ns\":" << nanoseconds
-                  << ",\"pmr_allocations_per_transaction\":" << allocations / iterations
-                  << ",\"pmr_peak_bytes\":" << memory->peak_bytes << "}\n";
+        if (std::printf("{\"collection_items\":%zu,\"transaction_ns\":%.9g,"
+                        "\"pmr_allocations_per_transaction\":%zu,\"pmr_peak_bytes\":%zu}\n",
+                        count, nanoseconds, allocations / iterations, memory->peak_bytes) < 0)
+        {
+            return result<void, const char*>::failure("cannot write MVVM collection report");
+        }
     }
+
+    return result<void, const char*>::success();
 }
 } // namespace atlas::mvvm::benchmarks

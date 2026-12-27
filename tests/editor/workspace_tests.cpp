@@ -23,20 +23,27 @@ class workspace_test : public testing::Test
                 {
                     if (fail_write || path == fail_path)
                     {
-                        throw std::runtime_error("fixture write failure");
+                        return false;
                     }
 
                     files[path] = ui_content::write_xml(source);
                     ++writes;
+                    return true;
                 },
                 [this](const auto& path)
                 {
                     if (fail_remove)
                     {
-                        throw std::runtime_error("fixture remove failure");
+                        return false;
                     }
 
                     files.erase(path);
+                    return true;
+                },
+                {},
+                [this](const auto& path)
+                {
+                    return files.contains(path);
                 }};
     }
 
@@ -61,7 +68,7 @@ TEST_F(workspace_test, ProjectSaveRetriesDirtyDocumentsWithoutSwitchingTabs)
     const auto first = workspace.path();
     const auto second = workspace.open("second.xml");
     fail_path = workspace.path();
-    EXPECT_THROW(workspace.save_all(), std::runtime_error);
+    EXPECT_FALSE(workspace.save_all());
     EXPECT_TRUE(files.contains(first));
     EXPECT_TRUE(workspace.active().dirty());
     fail_path.clear();
@@ -173,18 +180,18 @@ TEST_F(workspace_test, FailureAndMalformedRecoveryPreserveLiveState)
     auto& live = workspace.active();
     ASSERT_TRUE(live.apply(edit_kind::add_child));
     files[recovery_path("first.xml")] = "<ui";
-    EXPECT_THROW((void)workspace.recover(), std::invalid_argument);
+    EXPECT_FALSE(workspace.recover());
     EXPECT_EQ(&workspace.active(), &live);
     EXPECT_TRUE(live.can_undo());
     fail_write = true;
-    EXPECT_THROW(workspace.save(), std::runtime_error);
-    EXPECT_THROW(workspace.close(id, close_policy::preserve), std::runtime_error);
+    EXPECT_FALSE(workspace.save());
+    EXPECT_FALSE(workspace.close(id, close_policy::preserve));
     EXPECT_EQ(workspace.active_id(), id);
     EXPECT_TRUE(live.dirty());
     fail_write = false;
-    EXPECT_NO_THROW(workspace.close(id, close_policy::preserve));
+    EXPECT_TRUE(workspace.close(id, close_policy::preserve));
     EXPECT_EQ(workspace.size(), 0U);
-    EXPECT_THROW(workspace.activate(id), std::invalid_argument);
+    EXPECT_FALSE(workspace.activate(id));
 }
 
 /// @brief Saving before recovery cleanup fails must retain dirty state for a safe retry.
@@ -195,7 +202,7 @@ TEST_F(workspace_test, SaveAndDiscardHaveExplicitRecoveryOwnership)
     ASSERT_TRUE(workspace.active().apply(edit_kind::add_child));
     workspace.checkpoint_all();
     fail_remove = true;
-    EXPECT_THROW(workspace.save(), std::runtime_error);
+    EXPECT_FALSE(workspace.save());
     EXPECT_TRUE(workspace.active().dirty());
     fail_remove = false;
     workspace.save();
@@ -218,7 +225,7 @@ TEST_F(workspace_test, ReopenAndShutdownPreserveTheLatestUnsavedRevision)
     ASSERT_TRUE(workspace.active().apply(edit_kind::wider));
     const auto latest = ui_content::write_xml(workspace.active().document());
     files["first.xml"] = "bad XML";
-    EXPECT_THROW(workspace.reopen(), std::invalid_argument);
+    EXPECT_FALSE(workspace.reopen());
     EXPECT_EQ(ui_content::write_xml(workspace.active().document()), latest);
     workspace.close(id, close_policy::preserve);
     EXPECT_EQ(files.at(recovery_path("first.xml")), latest);
@@ -232,7 +239,7 @@ TEST_F(workspace_test, ExplicitStartupRecoveryBypassesMalformedSource)
     checkpoint.elements.back().requested.width = 200;
     files[recovery_path("first.xml")] = ui_content::write_xml(checkpoint);
     document_workspace workspace{{assets}, persistence()};
-    EXPECT_THROW((void)workspace.open("first.xml"), std::invalid_argument);
+    EXPECT_FALSE(workspace.open("first.xml"));
     EXPECT_EQ(workspace.size(), 0U);
     const auto id = workspace.open_recovery("first.xml");
     EXPECT_NE(id, 0U);
@@ -245,19 +252,19 @@ TEST_F(workspace_test, ExplicitStartupRecoveryBypassesMalformedSource)
 TEST_F(workspace_test, RejectsInvalidAndExcessDocumentsWithoutEviction)
 {
     document_workspace workspace{{assets}, persistence()};
-    EXPECT_THROW((void)workspace.open(""), std::invalid_argument);
-    EXPECT_THROW((void)workspace.create(recovery_path("first.xml")), std::invalid_argument);
+    EXPECT_FALSE(workspace.open(""));
+    EXPECT_FALSE(workspace.create(recovery_path("first.xml")));
     const auto first = workspace.open("first.xml");
     for (unsigned index = 1; index < 32; ++index)
     {
         (void)workspace.open("document-" + std::to_string(index) + ".xml");
     }
 
-    EXPECT_THROW((void)workspace.open("excess.xml"), std::overflow_error);
+    EXPECT_FALSE(workspace.open("excess.xml"));
     EXPECT_EQ(workspace.size(), 32U);
-    EXPECT_NO_THROW(workspace.activate(first));
+    EXPECT_TRUE(workspace.activate(first));
     files[recovery_path("reserved.xml")] = ui_content::write_xml(new_document());
-    EXPECT_THROW((void)workspace.create("reserved.xml"), std::invalid_argument);
+    EXPECT_FALSE(workspace.create("reserved.xml"));
 }
 
 /// @brief Undoing back to saved content retires only the checkpoint written by this session.
@@ -288,14 +295,20 @@ TEST_F(workspace_test, ExistingRecoverySurvivesOpenAutosaveAndClose)
     workspace.checkpoint_all();
     EXPECT_EQ(files.at(recovery_path("first.xml")), previous);
     ASSERT_TRUE(workspace.active().apply(edit_kind::add_child));
-    EXPECT_THROW(workspace.close(id, close_policy::preserve), std::logic_error);
+    EXPECT_FALSE(workspace.close(id, close_policy::preserve));
     EXPECT_EQ(workspace.size(), 1U);
     EXPECT_EQ(files.at(recovery_path("first.xml")), previous);
     EXPECT_TRUE(workspace.recover());
     ASSERT_TRUE(workspace.active().undo());
     EXPECT_EQ(workspace.active().document().elements.size(), 3U);
     workspace.close(id, close_policy::preserve);
-    EXPECT_EQ(ui_content::parse_xml({files.at(recovery_path("first.xml"))}).elements.size(), 3U);
+    const auto round_trip = ui_content::parse_xml({files.at(recovery_path("first.xml"))});
+    if (!round_trip)
+    {
+        FAIL() << "Expected round trip";
+    }
+
+    EXPECT_EQ(round_trip->elements.size(), 3U);
 }
 
 /// @brief A failed document cannot prevent other owners from publishing their checkpoints.
@@ -305,11 +318,11 @@ TEST_F(workspace_test, PartialCheckpointFailureStillProtectsOtherDocuments)
     (void)workspace.open("first.xml");
     (void)workspace.open("second.xml");
     fail_path = recovery_path("first.xml");
-    EXPECT_THROW(workspace.checkpoint_all(), std::runtime_error);
+    EXPECT_FALSE(workspace.checkpoint_all());
     EXPECT_TRUE(files.contains(recovery_path("second.xml")));
     EXPECT_EQ(workspace.size(), 2U);
     fail_path.clear();
-    EXPECT_NO_THROW(workspace.checkpoint_all());
+    EXPECT_TRUE(workspace.checkpoint_all());
     EXPECT_TRUE(files.contains(recovery_path("first.xml")));
 }
 } // namespace atlas::editor::tests

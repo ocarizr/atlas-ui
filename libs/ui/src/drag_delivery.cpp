@@ -1,6 +1,6 @@
 /** @file @brief Weak input leases and bounded retained drag callback delivery. */
 #include "drag_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui
 {
@@ -27,7 +27,11 @@ input_session::impl* drag_drop_session::impl::view(const endpoint& value) const
 drag_drop_session::impl::endpoint drag_drop_session::impl::capture(input_session& input,
                                                                    element_handle element) const
 {
-    input.impl_->open();
+    if (!input.impl_ || !input.impl_->open())
+    {
+        return {};
+    }
+
     const auto* binding = input.impl_->find(element);
     return {input.impl_->lifetime, element, binding ? binding->handler : nullptr};
 }
@@ -102,22 +106,39 @@ event_response drag_drop_session::impl::emit(const endpoint& value, event_kind k
         return {};
     }
 
-    state->check();
+    if (!state->check())
+    {
+        reject(frame_errc::invalid_state);
+        return {.stop = true, .rejected = true};
+    }
+
     const input_session::impl::guard lock{state->busy};
     if (state->stats.callbacks == state->limits.max_callbacks)
     {
-        throw std::overflow_error("UI drag callback limit exhausted");
+        reject(frame_errc::capacity_exceeded);
+        state->reject(frame_errc::capacity_exceeded);
+        state->fail();
+        return {.stop = true, .rejected = true};
     }
 
     ++state->stats.callbacks;
     const auto* region = state->region(value.target);
+    const auto local = region ? region->transform.try_local(region->border, feedback.position)
+                              : std::optional{feedback.position};
+    if (!local)
+    {
+        reject(frame_errc::arithmetic_overflow);
+        state->reject(frame_errc::arithmetic_overflow);
+        state->fail();
+        return {.stop = true, .rejected = true};
+    }
+
     routed_event event{kind,
                        route_phase::direct,
                        value.target,
                        value.target,
                        feedback.position,
-                       region ? region->transform.local(region->border, feedback.position)
-                              : feedback.position,
+                       *local,
                        region ? region->bounds : layout_rect{},
                        region ? region->bounds : layout_rect{},
                        region ? region->clip : layout_rect{}};
@@ -125,15 +146,18 @@ event_response drag_drop_session::impl::emit(const endpoint& value, event_kind k
     event.target_alive = state->tree.contains(value.target);
     event.drag = drag_event{source.target, target.target, payload, feedback.operation,
                             reason,        ticket,        frame};
-    const diagnostics::operation_scope scope{sinks, {"ui.drag.callback", "ui.dispatch"}};
-    try
+    diagnostics::operation_measurement scope{sinks, {"ui.drag.callback", "ui.dispatch"}};
     {
-        return value.handler->on_event(event, state->tree.commands());
-    }
-    catch (...)
-    {
-        state->fail();
-        throw;
+        auto response = value.handler->on_event(event, state->tree.commands());
+        if (response.rejected)
+        {
+            scope.fail();
+            reject(frame_errc::callback_failed);
+            state->fail();
+            return {.stop = true, .acceptance = drag_acceptance::reject, .rejected = true};
+        }
+
+        return response;
     }
 }
 

@@ -1,14 +1,17 @@
 /** @file @brief Immutable, bounded drag payload ownership independent of source buffers. */
+#include "preparation_limit.hpp"
 #include <atlas/ui/drag_drop.hpp>
-#include <stdexcept>
 
 namespace atlas::ui
 {
-namespace
-{
 /// @brief Reject invalid Unicode scalars, overlong encodings and embedded terminators.
-void validate_text(std::string_view text)
+bool drag_payload::valid_text(std::string_view text) noexcept
 {
+    if (text.size() > 65536)
+    {
+        return false;
+    }
+
     std::uint32_t scalar = 0, minimum = 0;
     unsigned remaining = 0;
     for (const unsigned char byte : text)
@@ -40,31 +43,32 @@ void validate_text(std::string_view text)
             }
             else
             {
-                throw std::invalid_argument("drag text must be non-null UTF-8");
+                return false;
             }
         }
         else
         {
             if ((byte & 192) != 128)
             {
-                throw std::invalid_argument("invalid drag UTF-8 continuation");
+                return false;
             }
 
             scalar = (scalar << 6) | (byte & 63);
             if (!--remaining &&
                 (scalar < minimum || scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)))
             {
-                throw std::invalid_argument("invalid drag Unicode scalar");
+                return false;
             }
         }
     }
 
     if (remaining)
     {
-        throw std::invalid_argument("truncated drag UTF-8");
+        return false;
     }
+
+    return true;
 }
-} // namespace
 
 /// @brief The resource lease outlives the two PMR containers.
 class drag_payload::data
@@ -83,13 +87,12 @@ class drag_payload::data
     bool textual; ///< Empty text remains distinguishable from binary.
 };
 
-/// @brief ASCII identifiers are portable and never contain paths or whitespace.
-drag_payload drag_payload::binary(std::string_view type, std::span<const std::byte> bytes,
-                                  std::shared_ptr<std::pmr::memory_resource> memory)
+/// @brief Validate the complete type key without allocating a payload.
+bool drag_payload::valid_type(std::string_view type) noexcept
 {
     if (type.empty() || type.size() > 64)
     {
-        throw std::invalid_argument("invalid drag type length");
+        return false;
     }
 
     for (const char value : type)
@@ -98,13 +101,20 @@ drag_payload drag_payload::binary(std::string_view type, std::span<const std::by
               (value >= '0' && value <= '9') || value == '.' || value == '_' || value == '-' ||
               value == ':'))
         {
-            throw std::invalid_argument("invalid drag type key");
+            return false;
         }
     }
 
-    if (bytes.size() > 65536)
+    return true;
+}
+
+/// @brief ASCII identifiers are portable and never contain paths or whitespace.
+drag_payload drag_payload::binary(std::string_view type, std::span<const std::byte> bytes,
+                                  std::shared_ptr<std::pmr::memory_resource> memory)
+{
+    if (!valid_type(type) || bytes.size() > 65536)
     {
-        throw std::length_error("drag payload exceeds 65536 bytes");
+        return {};
     }
 
     if (!memory)
@@ -112,6 +122,11 @@ drag_payload drag_payload::binary(std::string_view type, std::span<const std::by
         memory = {std::pmr::new_delete_resource(), [](auto*)
                   {
                   }};
+    }
+
+    if (!detail::preparation_limit::admit(memory.get()))
+    {
+        return {};
     }
 
     drag_payload result;
@@ -123,14 +138,18 @@ drag_payload drag_payload::binary(std::string_view type, std::span<const std::by
 drag_payload drag_payload::text(std::string_view type, std::string_view text,
                                 std::shared_ptr<std::pmr::memory_resource> memory)
 {
-    if (text.size() > 65536)
+    if (!valid_text(text))
     {
-        throw std::length_error("drag payload exceeds 65536 bytes");
+        return {};
     }
 
-    validate_text(text);
     auto result =
         binary(type, std::as_bytes(std::span{text.data(), text.size()}), std::move(memory));
+    if (!result)
+    {
+        return {};
+    }
+
     // This is the only mutable alias and exists before publication.
     const_cast<data&>(*result.data_).textual = true;
     return result;

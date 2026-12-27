@@ -25,7 +25,12 @@ decoder interface.
 At a main-thread frame boundary, call `poll()` and capture `snapshot()`:
 
 ```cpp
-const auto key = images.request({"menu.icon", 0, encoded_size}, {4096, decoded_limit});
+const auto admission = images.request({"menu.icon", 0, encoded_size}, {4096, decoded_limit});
+if (!admission.has_value())
+{
+    return false;
+}
+const auto key = *admission.value_if();
 // At subsequent frame boundaries; no I/O wait:
 images.poll();
 const auto states = images.snapshot();
@@ -38,8 +43,8 @@ if (const auto* image = states.find(key))
 ```
 
 States are `pending`, `decoded`, `failed` and `cancelled`. Failed entries retain
-their original exception; polling never throws that asynchronous failure into
-the frame loop. Layout can use the explicit placeholder size before decoding.
+their typed content error. Polling publishes a placeholder and lets the coordinator
+inspect the cause. Layout can use the explicit placeholder size before decoding.
 The application decides whether intrinsic-size changes require layout; fixed-size
 widgets can retain geometry. A snapshot contains immutable metadata and shared
 pixel aliases, not a copy of every decoded buffer or native graphics object.
@@ -98,8 +103,8 @@ recreation and asset-ID deduplication/eviction policies are absent.
 | GPU logical resident bytes | 64 MiB | RGBA payload including fallback and retiring owners |
 | Upload attempts per frame | 4 | Bound graphics-coordinator admission work |
 
-CPU admission throws `overflow_error` when entry or decoded capacity is exhausted;
-the caller chooses when to retry. There is no hidden pending-admission queue.
+CPU admission reports `entry_limit` or `byte_limit` when the corresponding
+budget is exhausted. The caller chooses when to retry. There is no hidden pending-admission queue.
 After successful decoding the reservation shrinks to `pixels.capacity()` bytes.
 An accepted callback or old snapshot keeps its lease charged after cancellation,
 entry release or cache destruction. This prevents premature reuse of a budget

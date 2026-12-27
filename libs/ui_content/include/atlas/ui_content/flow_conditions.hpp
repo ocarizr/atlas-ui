@@ -16,7 +16,7 @@ struct flow_condition_binding
 };
 
 /// @brief Borrow the domain and own the bindings; both run only on their common owner thread.
-/// Invalid or failed predicates throw, so Flow preserves its previously published screens.
+/// Rejected predicates preserve previously published screens.
 [[nodiscard]] flow_guard_evaluator
 make_flow_guard_evaluator(scripting::domain& scripts, const flow_document& graph,
                           std::span<const flow_condition_binding> bindings);

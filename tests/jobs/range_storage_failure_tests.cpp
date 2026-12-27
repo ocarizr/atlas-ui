@@ -1,4 +1,5 @@
 /** @file @brief Every worker-side range preparation allocation preserves the accepted prefix. */
+#include "../../libs/jobs/src/preparation_limit.hpp"
 #include "allocation_faults.hpp"
 #include <algorithm>
 #include <array>
@@ -10,21 +11,19 @@ namespace atlas::jobs::tests
 {
 namespace
 {
-/// @brief Empty callable whose copy exposes the allocation/exception boundary of client callables.
-struct allocating_increment
+/// @brief Empty callable whose copy exposes the copy path of client callables.
+struct copied_increment
 {
-    allocating_increment() = default; ///< Empty input still satisfies the capture-free contract.
+    copied_increment() = default; ///< Empty input still satisfies the capture-free contract.
 
-    allocating_increment(const allocating_increment&)
+    copied_increment(const copied_increment&)
     {
-        auto* request = ::operator new(1);
-        ::operator delete(request);
-    } ///< Explicit allocation makes copy failure deterministic under the worker fault scope.
 
-    allocating_increment(allocating_increment&&) = default; ///< Transfer already prepared input.
-    allocating_increment&
-    operator=(const allocating_increment&) = default;                  ///< Ordinary assignment.
-    allocating_increment& operator=(allocating_increment&&) = default; ///< Ordinary assignment.
+    } ///< Nontrivial copy forces shared payload storage.
+
+    copied_increment(copied_increment&&) = default; ///< Transfer already prepared input.
+    copied_increment& operator=(const copied_increment&) = default; ///< Ordinary assignment.
+    copied_increment& operator=(copied_increment&&) = default;      ///< Ordinary assignment.
 
     void operator()(job_context&, std::span<int>& chunk) const
     {
@@ -34,16 +33,12 @@ struct allocating_increment
 
 /// @brief Arm only range preparation, not root binding or later accepted child bodies.
 template <typename Function>
-void exercise_range(job_context& context, std::span<int> values, std::size_t budget,
-                    Function function)
+job_result exercise_range(job_context& context, std::span<int> values, std::size_t budget,
+                          Function function)
 {
     detail::range_payload<int, Function> payload{values, {1}, std::move(function)};
-    const auto result = [&]
-    {
-        const allocation_fault fault{budget};
-        return detail::run_ranges(context, payload);
-    }();
-    EXPECT_TRUE(result.has_value());
+    const detail::preparation_limit limit{budget};
+    return detail::run_ranges(context, payload);
 }
 } // namespace
 
@@ -55,14 +50,10 @@ class range_storage_failure_tests : public testing::TestWithParam<std::tuple<boo
 /// @brief Failure while buffering/preparing a chunk still publishes and joins the prepared prefix.
 TEST_P(range_storage_failure_tests, preparation_failure_joins_prefix_and_reclaims_capacity)
 {
-#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
-    GTEST_SKIP() << "Checked-STL proxy allocation can terminate in noexcept constructors; "
-                    "run allocation-failure boundaries in Release or Release ASan";
-#else
-    std::array<int, 17> values{};
+    std::array<int, 64> values{};
     job_system_options options;
     options.worker_count = 1;
-    options.max_admission_records = 64;
+    options.max_admission_records = 160;
     job_system pool{options};
 
     /// @brief Root owns the failure budget and borrows host output until its join completes.
@@ -70,20 +61,20 @@ TEST_P(range_storage_failure_tests, preparation_failure_joins_prefix_and_reclaim
     {
         std::span<int> values; ///< Host storage outlives root and every admitted chunk.
         std::size_t budget;    ///< Worker-local allocation-failure boundary.
-        bool copying;          ///< Exercise a potentially throwing client callable copy separately.
+        bool copying;          ///< Exercise a non-trivial client callable copy separately.
     };
 
     auto root = pool.dispatcher().run(
         "range", input{values, std::get<1>(GetParam()), std::get<0>(GetParam())},
-        [](job_context& context, input& data)
+        [](job_context& context, input& data) noexcept
         {
             if (data.copying)
             {
-                exercise_range(context, data.values, data.budget, allocating_increment{});
+                return exercise_range(context, data.values, data.budget, copied_increment{});
             }
             else
             {
-                exercise_range(
+                return exercise_range(
                     context, data.values, data.budget,
                     +[](job_context&, std::span<int>& chunk)
                     {
@@ -91,16 +82,15 @@ TEST_P(range_storage_failure_tests, preparation_failure_joins_prefix_and_reclaim
                     });
             }
         });
-    try
+    const auto result = root.wait_result();
+    EXPECT_EQ(result.has_value(), std::get<1>(GetParam()) == 128);
+    if (const auto* failure = result.error_if())
     {
-        root.wait();
+        EXPECT_EQ(failure->origin, root.id());
+        EXPECT_EQ(failure->code, job_errc::storage_exhausted);
+        EXPECT_EQ(root.failure_name(), "range");
     }
-    catch (const job_error& error)
-    {
-        EXPECT_EQ(error.failure().origin, root.id());
-        EXPECT_EQ(error.failure().code, job_errc::legacy_exception);
-        EXPECT_THROW(std::rethrow_exception(error.cause()), std::bad_alloc);
-    }
+
     pool.wait_idle();
     const auto first_unwritten = std::find(values.begin(), values.end(), 0);
     EXPECT_TRUE(std::all_of(values.begin(), first_unwritten,
@@ -114,14 +104,15 @@ TEST_P(range_storage_failure_tests, preparation_failure_joins_prefix_and_reclaim
                                 return value == 0;
                             }));
     const auto written = static_cast<std::size_t>(first_unwritten - values.begin());
+    EXPECT_EQ(written, std::get<1>(GetParam()) / 2);
     EXPECT_EQ(pool.statistics().completed, 1 + written);
     if (std::get<1>(GetParam()) == 128)
     {
         EXPECT_EQ(written, values.size());
     }
+
     root = {};
     EXPECT_EQ(pool.statistics().admission_records, 0U);
-#endif
 }
 
 INSTANTIATE_TEST_SUITE_P(all_preparation_boundaries, range_storage_failure_tests,
@@ -136,9 +127,6 @@ INSTANTIATE_TEST_SUITE_P(all_preparation_boundaries, range_storage_failure_tests
 /// @brief Failed preparation remains charged through destruction of its partially owned payload.
 TEST(range_storage_ownership_tests, failed_preparation_keeps_charge_through_payload_cleanup)
 {
-#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
-    GTEST_SKIP() << "Use unchecked STL to inject the exact task/marker/ready-node boundary";
-#else
     std::atomic<std::size_t> observed{0}, calls{0};
     job_system_options options;
     options.worker_count = 1;
@@ -176,30 +164,21 @@ TEST(range_storage_ownership_tests, failed_preparation_keeps_charge_through_payl
                                            ++*held->calls;
                                            return job_result::success();
                                        }};
-            bool rejected = false;
-            {
-                const allocation_fault fault{2}; // State and marker succeed; the ready node fails.
-                try
-                {
-                    detail::range_access::submit(context, std::span{&request, 1});
-                }
-                catch (const std::bad_alloc&)
-                {
-                    rejected = true;
-                }
-            }
-            if (!rejected)
-            {
-                throw std::runtime_error{"Expected ready-node preparation failure"};
-            }
+            const detail::preparation_limit limit{0}; // State and marker succeed, ready node fails.
+            const auto result = detail::range_access::submit(context, 1,
+                                                             [&]
+                                                             {
+                                                                 return std::move(request);
+                                                             });
+            ASSERT_NE(result.error_if(), nullptr);
+            EXPECT_EQ(result.error_if()->code, job_errc::storage_exhausted);
         });
-    EXPECT_NO_THROW(root.wait());
+    EXPECT_TRUE(root.wait_result().has_value());
     pool.wait_idle();
     EXPECT_EQ(observed.load(), 3U); // One parent plus the failed child's two-record reservation.
     EXPECT_EQ(calls.load(), 0U);
     EXPECT_EQ(pool.statistics().admission_records, 1U);
     root = {};
     EXPECT_EQ(pool.statistics().admission_records, 0U);
-#endif
 }
 } // namespace atlas::jobs::tests

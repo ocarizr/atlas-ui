@@ -7,40 +7,44 @@
 namespace atlas::editor
 {
 /// @brief Existing running instances retain their contract until explicitly stopped.
-void flow_panel::require_preview_palette(const ui::palette& candidate) const
+bool flow_panel::require_preview_palette(const ui::palette& candidate) const
 {
-    if (preview_palette_ && !preview_palette_->snapshot()->compatible(candidate) && preview_ &&
-        (preview_->running() || preview_->applying()))
+    if (preview_palette_ &&
+        (!preview_palette_->snapshot() || !preview_palette_->snapshot()->compatible(candidate)) &&
+        preview_ && (preview_->running() || preview_->applying()))
     {
-        throw std::logic_error("Stop the Flow preview before changing its palette contract");
+        return false;
     }
+
+    return true;
 }
 
 /// @brief Compatible selections reuse the context held by every loaded screen.
-void flow_panel::bind_preview_palette(std::shared_ptr<ui::palette_context> colors)
+bool flow_panel::bind_preview_palette(std::shared_ptr<ui::palette_context> colors)
 {
-    if (!colors)
+    if (!colors || !colors->snapshot() || !require_preview_palette(*colors->snapshot()))
     {
-        throw std::invalid_argument("Flow preview palette is empty");
+        return false;
     }
 
-    require_preview_palette(*colors->snapshot());
     preview_palette_ = std::move(colors);
+    return true;
 }
 
 /// @brief Typed acquisition uses the application mount and shared allocator, never direct files.
-void flow_panel::bind_preview(const jobs::job_dispatcher& jobs,
+bool flow_panel::bind_preview(const jobs::job_dispatcher& jobs,
                               std::shared_ptr<streaming::catalog_streamer> storage,
                               std::shared_ptr<std::pmr::memory_resource> memory)
 {
-    if (!storage)
+    if (!storage || !storage->valid())
     {
-        throw std::invalid_argument("Flow preview requires a typed storage mount");
+        return false;
     }
 
     preview_ = std::make_unique<editor_flow::preview>(jobs, memory, sinks_);
     preview_memory_ = std::move(memory);
     preview_storage_ = std::move(storage);
+    return true;
 }
 
 /// @brief Freeze discovered modules on explicit apply; live authoring never mutates running Lua.
@@ -53,7 +57,8 @@ bool flow_panel::preview_command(std::string_view action)
 
     if (!preview_)
     {
-        throw std::logic_error("Attach preview storage before applying a Flow");
+        reject("Attach preview storage before applying a Flow");
+        return true;
     }
 
     const auto operation = action.substr(8);
@@ -66,7 +71,8 @@ bool flow_panel::preview_command(std::string_view action)
         const auto selected = tool_.selection();
         if (selected.size() != 1 || selected.front().kind != editor_flow::item_kind::screen)
         {
-            throw std::invalid_argument("Select one screen to start the Flow preview");
+            reject("Select one screen to start the Flow preview");
+            return true;
         }
 
         apply_preview(selected.front().id);
@@ -77,7 +83,12 @@ bool flow_panel::preview_command(std::string_view action)
     }
     else if (operation == "restart")
     {
-        preview_->restart();
+        if (!preview_->restart())
+        {
+            reject("Flow restart rejected");
+            return true;
+        }
+
         preview_visible_ = true;
     }
     else if (operation == "show")
@@ -119,22 +130,21 @@ void flow_panel::apply_preview(std::string entry)
     const auto mount = preview_mount_ ? preview_mount_() : preview_storage_;
     if (!mount)
     {
-        throw std::runtime_error("Preview mount factory returned no storage");
+        reject("Preview mount factory returned no storage");
+        return;
     }
 
     const auto candidate = document_.edit().compile(
         [mount](auto reference)
         {
-            try
-            {
-                (void)mount->describe(reference);
-                return true;
-            }
-            catch (const std::exception&)
-            {
-                return false;
-            }
+            return mount->try_describe(reference).has_value();
         });
+    if (!candidate)
+    {
+        reject("Invalid Flow draft");
+        return;
+    }
+
     if (!preview_palette_)
     {
         preview_palette_ = std::make_shared<ui::palette_context>(default_project_palette());
@@ -152,21 +162,34 @@ void flow_panel::apply_preview(std::string entry)
         std::make_shared<const std::vector<scripting::source_asset>>(preview_sources_);
     const auto modules =
         std::make_shared<const std::vector<scripting::callable_module>>(preview_modules_);
-    preview_->apply(
-        candidate, std::move(loader),
-        [sources, modules](auto& scripts)
-        {
-            for (const auto& source : *sources)
+    if (!preview_->apply(
+            *candidate, std::move(loader),
+            [sources, modules](auto& scripts)
             {
-                scripts.register_source(source);
-            }
+                for (const auto& source : *sources)
+                {
+                    if (!scripts.try_register_source(source).has_value())
+                    {
+                        return false;
+                    }
+                }
 
-            for (const auto& module : *modules)
-            {
-                scripts.load_callable_module(module);
-            }
-        },
-        std::move(entry));
+                for (const auto& module : *modules)
+                {
+                    if (!scripts.load_callable_module(module))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            },
+            std::move(entry)))
+    {
+        reject("Flow preview rejected");
+        return;
+    }
+
     preview_visible_ = true;
 }
 
@@ -182,40 +205,30 @@ bool flow_panel::pump_preview(std::span<const input::event> events, float densit
     }
 
     application::ui_input_batch input{nullptr};
-    for (auto event : events)
+    if (input.collect(events, density) != input::input_status::ok)
     {
-        if (event.device.kind == input::device_kind::pointer)
-        {
-            event.position.x /= density;
-            event.position.y /= density;
-            if (event.kind == input::event_kind::pointer_motion)
-            {
-                event.value.x /= density;
-                event.value.y /= density;
-            }
-        }
-
-        input.on_input(event);
-    }
-
-    try
-    {
-        const auto now = std::chrono::steady_clock::now();
-        const auto seconds = preview_tick_ == std::chrono::steady_clock::time_point{}
-                                 ? 0.F
-                                 : std::chrono::duration<float>(now - preview_tick_).count();
-        preview_tick_ = now;
-        preview_quads_ = preview_->frame(
-            preview_bounds_, input.values(),
-            {.delta_seconds = seconds, .accessibility = accessibility, .accessible_text = resolve});
-    }
-    catch (const std::exception& error)
-    {
-        diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow.preview",
-                           error.what());
-        status_ = error.what();
+        status_ = "Preview input batch capacity exceeded";
+        diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.flow.preview", status_);
         preview_->cancel();
+        return true;
     }
+
+    const auto now = std::chrono::steady_clock::now();
+    const auto seconds = preview_tick_ == std::chrono::steady_clock::time_point{}
+                             ? 0.F
+                             : std::chrono::duration<float>(now - preview_tick_).count();
+    preview_tick_ = now;
+    auto frame = preview_->frame(
+        preview_bounds_, input.values(),
+        {.delta_seconds = seconds, .accessibility = accessibility, .accessible_text = resolve});
+    if (!frame)
+    {
+        reject("Flow preview failed");
+        preview_->cancel();
+        return true;
+    }
+
+    preview_quads_ = std::move(*frame);
 
     return true;
 }

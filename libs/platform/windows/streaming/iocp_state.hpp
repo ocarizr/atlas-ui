@@ -6,15 +6,11 @@
 
 namespace atlas::streaming::detail
 {
-/// @brief Capture an allocation-safe terminal error without escaping a noexcept poll.
-std::exception_ptr io_error(DWORD error) noexcept;
-
 /// @brief Stable native request; never moved while the kernel can reference its OVERLAPPED.
 struct iocp_read
 {
-    /// @brief Open last so a throwing constructor cannot leak a native handle.
-    iocp_read(iocp_api& calls, std::shared_ptr<read_operation> operation,
-              const asset_source& source);
+    /// @brief Own the verified handle through terminal completion.
+    iocp_read(iocp_api& calls, std::shared_ptr<read_operation> operation, HANDLE opened);
     /// @brief Close only after the owner consumes completion or explicitly drains the kernel.
     ~iocp_read();
     /// @brief Native request identity cannot be copied while referenced by the kernel.
@@ -58,11 +54,14 @@ class iocp_backend final : public file_io
     /// @brief Wake the owner from admission, shutdown or stop callbacks.
     void wake() noexcept override
     {
-        api_->wake(port_);
+        if (port_)
+        {
+            api_->wake(port_);
+        }
     }
 
     /// @brief Expose a terminal port failure to the common admission pump.
-    std::exception_ptr failure() const noexcept override
+    std::optional<read_failure> failure() const noexcept override
     {
         return failure_;
     }
@@ -76,7 +75,7 @@ class iocp_backend final : public file_io
     /// @brief Send cancellation once for a stopped request without freeing its storage.
     void cancel(iocp_read& request) noexcept;
     /// @brief Remove an acknowledged request and return its immutable result or error.
-    file_completion complete(OVERLAPPED* identity, std::exception_ptr error) noexcept;
+    file_completion complete(OVERLAPPED* identity, std::optional<read_failure> error) noexcept;
     /// @brief Cancel and drain every kernel-owned chunk before releasing native storage.
     void drain() noexcept;
     /// @brief Native adapter retained by the port and all files.
@@ -88,7 +87,7 @@ class iocp_backend final : public file_io
     /// @brief Stable heap requests keyed by their OVERLAPPED addresses.
     std::unordered_map<OVERLAPPED*, std::unique_ptr<iocp_read>> active_;
     /// @brief Fatal port error; queued/new reads fail rather than becoming stranded.
-    std::exception_ptr failure_;
+    std::optional<read_failure> failure_;
     /// @brief Count of actual CancelIoEx attempts.
     std::atomic<std::size_t> cancellations_{0};
     /// @brief Attempts for which completion had already won the native race.

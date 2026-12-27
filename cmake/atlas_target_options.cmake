@@ -1,5 +1,8 @@
 include_guard(GLOBAL)
-option(ATLAS_REQUIRE_NO_EXCEPTIONS "Reject any configured owned target still requiring unwinding" OFF)
+# The former strict-validation switch is accepted for existing presets. No opt-out exists.
+if(DEFINED ATLAS_REQUIRE_NO_EXCEPTIONS AND NOT ATLAS_REQUIRE_NO_EXCEPTIONS)
+    message(STATUS "All Atlas targets require exceptions disabled")
+endif()
 
 set(atlas_exception_guard "${PROJECT_BINARY_DIR}/atlas_exception_guard.hpp")
 file(CONFIGURE OUTPUT "${atlas_exception_guard}" CONTENT [[
@@ -45,19 +48,19 @@ endif()
 
 # In mixed directories, restore the inherited default only on targets still using it.
 # This avoids passing conflicting /EH options to MSVC and clang-cl.
+set(atlas_inherited_eh_default
+    "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<BOOL:$<TARGET_PROPERTY:ATLAS_NO_EXCEPTIONS>>>>:/EHsc>")
 function(atlas_mixed_exception_directory)
     if(MSVC AND CMAKE_CXX_FLAGS MATCHES "(^| )[/-]EHsc( |$)")
         string(REGEX REPLACE "(^| )[/-]EHsc( |$)" " " flags "${CMAKE_CXX_FLAGS}")
         set(CMAKE_CXX_FLAGS "${flags}" PARENT_SCOPE)
-        add_compile_options(
-            "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<BOOL:$<TARGET_PROPERTY:ATLAS_NO_EXCEPTIONS>>>>:/EHsc>")
+        add_compile_options("${atlas_inherited_eh_default}")
     endif()
 endfunction()
 
 # Leaf directories containing only converted targets can drop CMake's inherited MSVC
 # default without editing the cache or changing flags in sibling and vendor directories.
 function(atlas_exception_free_directory)
-    set(atlas_directory_no_exceptions ON PARENT_SCOPE)
     if(MSVC)
         string(REGEX REPLACE "(^| )[/-]EHsc( |$)" " " flags "${CMAKE_CXX_FLAGS}")
         set(CMAKE_CXX_FLAGS "${flags}" PARENT_SCOPE)
@@ -68,9 +71,6 @@ endfunction()
 # declare usage requirements for its public headers (including C++20).
 function(atlas_configure_target target)
     cmake_parse_arguments(PARSE_ARGV 1 policy "NO_EXCEPTIONS" "" "")
-    if(atlas_directory_no_exceptions)
-        set(policy_NO_EXCEPTIONS ON)
-    endif()
     if(policy_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "${target}: unknown target options ${policy_UNPARSED_ARGUMENTS}")
     endif()
@@ -79,10 +79,13 @@ function(atlas_configure_target target)
         "$<$<COMPILE_LANGUAGE:CXX>:${atlas_cxx_options};${atlas_force_guard}>")
     target_link_libraries(${target} PRIVATE $<BUILD_INTERFACE:atlas::instrumentation>)
 
-    if(policy_NO_EXCEPTIONS)
-        set_property(TARGET ${target} PROPERTY ATLAS_NO_EXCEPTIONS ON)
-        target_compile_options(${target} PRIVATE
-            "$<$<COMPILE_LANGUAGE:CXX>:${atlas_exception_option};${atlas_exception_include}>")
+    set_property(TARGET ${target} PROPERTY ATLAS_NO_EXCEPTIONS ON)
+    target_compile_options(${target} PRIVATE
+        "$<$<COMPILE_LANGUAGE:CXX>:${atlas_exception_option};${atlas_exception_include}>")
+
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        # The MSVC STL otherwise instantiates handlers in chrono and stream templates.
+        target_compile_definitions(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:_HAS_EXCEPTIONS=0>")
     endif()
 
     if(ATLAS_ENABLE_MSVC_ANALYSIS)
@@ -90,11 +93,7 @@ function(atlas_configure_target target)
     endif()
     if(ATLAS_ENABLE_CLANG_TIDY)
         set(tidy_command "${ATLAS_CLANG_TIDY_EXECUTABLE};--config-file=${PROJECT_SOURCE_DIR}/.clang-tidy")
-        if(policy_NO_EXCEPTIONS)
-            list(APPEND tidy_command "--extra-arg=${atlas_exception_option}")
-        elseif(MSVC)
-            list(APPEND tidy_command --extra-arg=/EHsc)
-        endif()
+        list(APPEND tidy_command "--extra-arg=${atlas_exception_option}")
         set_property(TARGET ${target} PROPERTY CXX_CLANG_TIDY "${tidy_command}")
     endif()
 endfunction()
@@ -104,11 +103,6 @@ function(atlas_configure_test target)
         set(atlas_cxx_options ${atlas_test_cxx_options})
     endif()
     atlas_configure_target(${target} ${ARGN})
-    get_target_property(disabled ${target} ATLAS_NO_EXCEPTIONS)
-    if(disabled AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-        # MSVC's ostream templates instantiate exception handlers in GoogleTest messages.
-        target_compile_definitions(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:_HAS_EXCEPTIONS=0>")
-    endif()
     if(ATLAS_ENABLE_MSVC_ANALYSIS)
         # GoogleTest assertion macros expand constant comparisons at call sites.
         target_compile_options(${target} PRIVATE /wd6326)
@@ -138,6 +132,8 @@ function(atlas_verify_target_options target)
                 message(FATAL_ERROR "${target} requires generated sources: ${source}")
             endif()
         endforeach()
+        # The directory restores CMake's own /EHsc on non-Atlas targets.
+        list(REMOVE_ITEM options "${atlas_inherited_eh_default}")
         if(options MATCHES "${policy}" OR options MATCHES "${exception_policy}" OR disabled)
             message(FATAL_ERROR "Generated IPC must retain its own compiler defaults")
         endif()
@@ -147,7 +143,7 @@ function(atlas_verify_target_options target)
         if(NOT options MATCHES "${atlas_exception_option}" OR NOT options MATCHES "atlas_exception_guard[.]hpp")
             message(FATAL_ERROR "${target} missing private exception policy")
         endif()
-    elseif(ATLAS_REQUIRE_NO_EXCEPTIONS)
-        message(FATAL_ERROR "${target} requires exception migration before strict validation")
+    else()
+        message(FATAL_ERROR "${target} requires the private exception policy")
     endif()
 endfunction()

@@ -8,6 +8,7 @@
 #include <atlas/ui_content/generation_document.hpp>
 #include <atlas/ui_mvvm/action_handler.hpp>
 #include <atlas/ui_mvvm/binding_session.hpp>
+#include <optional>
 
 namespace atlas::ui_content
 {
@@ -177,7 +178,7 @@ struct presentation_options
 };
 
 /// @brief Validate the UI family, popup-only options and an optional catalog type contract.
-void validate_presentation(presentation_options options,
+bool validate_presentation(presentation_options options,
                            std::optional<assets::asset_type> expected = {});
 
 /// @brief Ordered authoring data shared by parsed XML and prepared/native sources.
@@ -198,13 +199,15 @@ struct xml_source
 {
     std::string_view bytes;                ///< UTF-8 source from the storage boundary.
     std::string_view name = "UI document"; ///< Diagnostic label.
+    std::string* diagnostic{};             ///< Optional destination for a labeled parse error.
 };
 
 /// @brief Validate native authoring data without serializing or loading dependencies.
-void validate_document(const document& source);
+bool validate_document(const document& source);
 
 /// @brief Parse bounded, strict XML and validate document-local names and relationships.
-[[nodiscard]] document parse_xml(xml_source source, const diagnostics::services& sinks = {});
+[[nodiscard]] std::optional<document> parse_xml(xml_source source,
+                                                const diagnostics::services& sinks = {});
 /// @brief Write canonical XML to bytes for the host's persistence boundary.
 [[nodiscard]] std::string write_xml(const document& source,
                                     const diagnostics::services& sinks = {});

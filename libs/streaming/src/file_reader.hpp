@@ -17,8 +17,8 @@ class file_reader
     virtual ~file_reader() = default;
     /// @brief Return the validated nonnegative source length captured when opening.
     [[nodiscard]] virtual std::uint64_t size() const noexcept = 0;
-    /// @brief Fill the entire destination or throw; partial buffers are never published.
-    virtual void read(std::uint64_t offset, std::span<std::uint8_t> destination) = 0;
+    /// @brief Fill the entire destination or report failure; partial buffers are never published.
+    virtual bool read(std::uint64_t offset, std::span<std::uint8_t> destination) = 0;
 };
 
 /// @brief Open a registered path through the CMake-selected native or SDK-free backend.

@@ -1,8 +1,9 @@
 /** @file @brief Prepare and verify Flow graph dependencies using the typed catalog. */
+#include "flow_links.hpp"
 #include "prepared_binary.hpp"
 #include "prepared_flow_loader.hpp"
 #include "storage.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <map>
 #include <set>
 
@@ -14,19 +15,16 @@ using closure_map = std::map<assets::asset_id, prepared_dependency>; ///< Unique
 using screen_set = std::set<assets::asset_ref>; ///< Distinct assets referenced by menu nodes.
 
 /// @brief Catalog dependencies describe authored identities independent of paths or encoding.
-void add_dependency(closure_map& closure, const prepared_dependency& entry)
+bool add_dependency(closure_map& closure, const prepared_dependency& entry)
 {
-    (void)assets::format_id(entry.source.id);
-    const auto [found, inserted] = closure.try_emplace(entry.source.id, entry);
-    if (!entry.revision || (!inserted && found->second != entry))
+    if (!entry.revision || !assets::try_format_id(entry.source.id).has_value())
     {
-        throw std::invalid_argument("Conflicting prepared Flow dependency revisions");
+        return false;
     }
 
-    if (closure.size() > detail::max_prepared_dependencies)
-    {
-        throw std::length_error("Prepared Flow dependency closure exceeds its budget");
-    }
+    const auto [found, inserted] = closure.try_emplace(entry.source.id, entry);
+    return (inserted || found->second == entry) &&
+           closure.size() <= detail::max_prepared_dependencies;
 }
 
 /// @brief View dependencies are restricted to the asset families admitted by the view codec.
@@ -52,11 +50,11 @@ bool view_dependency(assets::asset_ref screen, assets::asset_ref reference)
 }
 
 /// @brief Require a unique sorted closure including each view's own revision.
-void add_screen(closure_map& closure, const prepared_flow_screen& screen)
+bool add_screen(closure_map& closure, const prepared_flow_screen& screen)
 {
     if (screen.dependencies.size() > detail::max_prepared_dependencies)
     {
-        throw std::length_error("Prepared Flow screen dependency budget exceeded");
+        return false;
     }
 
     std::optional<assets::asset_ref> previous;
@@ -66,18 +64,19 @@ void add_screen(closure_map& closure, const prepared_flow_screen& screen)
         if ((previous && *previous >= entry.source) ||
             !view_dependency(screen.source, entry.source))
         {
-            throw std::invalid_argument("Invalid prepared Flow screen dependency table");
+            return false;
         }
 
-        add_dependency(closure, entry);
+        if (!add_dependency(closure, entry))
+        {
+            return false;
+        }
+
         includes_screen |= entry.source == screen.source;
         previous = entry.source;
     }
 
-    if (!includes_screen)
-    {
-        throw std::invalid_argument("Prepared Flow screen is missing its own revision");
-    }
+    return includes_screen;
 }
 
 /// @brief Collect unique typed references even when several menu IDs use one UI document.
@@ -93,7 +92,7 @@ screen_set screen_assets(const flow_document& graph)
 }
 
 /// @brief Reject missing authored element bindings while preparation has the UI document.
-void validate_screen_controls(const flow_document& graph, const prepared_view& view)
+bool validate_screen_controls(const flow_document& graph, const prepared_view& view)
 {
     std::set<std::string_view> ids;
     std::set<std::string_view> menus;
@@ -109,8 +108,7 @@ void validate_screen_controls(const flow_document& graph, const prepared_view& v
             menus.insert(screen.id);
             if (!screen.focus.empty() && !ids.contains(screen.focus))
             {
-                throw std::invalid_argument("Prepared Flow focus element is missing: " +
-                                            screen.focus);
+                return false;
             }
         }
     }
@@ -126,7 +124,7 @@ void validate_screen_controls(const flow_document& graph, const prepared_view& v
         if (host == view.view.elements.end() ||
             std::holds_alternative<ui::leaf_layout>(host->panel))
         {
-            throw std::invalid_argument("Prepared Flow submenu host is missing or not a panel");
+            return false;
         }
     }
 
@@ -135,33 +133,40 @@ void validate_screen_controls(const flow_document& graph, const prepared_view& v
         if (edge.enabled && menus.contains(edge.from) && !edge.control.empty() &&
             !ids.contains(edge.control))
         {
-            throw std::invalid_argument("Prepared Flow control element is missing: " +
-                                        edge.control);
+            return false;
         }
     }
+
+    return true;
 }
 } // namespace
 
 /// @brief Validate exact direct screen mappings and merge their dependency closure.
-std::vector<prepared_dependency> flow_dependencies(const prepared_flow& source)
+std::optional<std::vector<prepared_dependency>> flow_dependencies(const prepared_flow& source)
 {
-    validate_flow(source.graph);
-    if (source.source.source.type != assets::asset_type::flow)
+    if (source.source.source.type != assets::asset_type::flow || !detail::valid_flow(source.graph))
     {
-        throw std::invalid_argument("Prepared Flow record requires a Flow asset identity");
+        return std::nullopt;
     }
 
     const auto expected = screen_assets(source.graph);
     if (!std::ranges::equal(source.screens, expected, {}, &prepared_flow_screen::source))
     {
-        throw std::invalid_argument("Prepared Flow screen table does not match its graph");
+        return std::nullopt;
     }
 
     closure_map closure;
-    add_dependency(closure, source.source);
+    if (!add_dependency(closure, source.source))
+    {
+        return std::nullopt;
+    }
+
     for (const auto& screen : source.screens)
     {
-        add_screen(closure, screen);
+        if (!add_screen(closure, screen))
+        {
+            return std::nullopt;
+        }
     }
 
     std::vector<prepared_dependency> result;
@@ -175,42 +180,81 @@ std::vector<prepared_dependency> flow_dependencies(const prepared_flow& source)
 }
 
 /// @brief Resolve every screen once using the same validation as the normal UI cooker.
-prepared_flow prepare_flow(assets::asset_ref source, const construction& options)
+std::optional<prepared_flow> prepare_flow(assets::asset_ref source, const construction& options)
 {
-    const diagnostics::operation_scope scope{options.diagnostics,
+    diagnostics::operation_measurement scope{options.diagnostics,
                                              {"ui.flow.prepare", "ui.content"}};
     auto graph = load_flow(source, options);
-    prepared_flow result{{source, options.storage.describe(source).revision}, std::move(graph), {}};
+    const auto info = options.storage.try_describe(source);
+    if (!graph || !info.has_value())
+    {
+        scope.fail();
+        return std::nullopt;
+    }
+
+    prepared_flow result{{source, info.value_if()->revision}, std::move(*graph), {}};
     for (const auto& screen : screen_assets(result.graph))
     {
         auto view = prepare_view(screen, options);
-        validate_screen_controls(result.graph, view);
-        result.screens.push_back({screen, std::move(view.dependencies)});
+        if (!view || !validate_screen_controls(result.graph, *view))
+        {
+            scope.fail();
+            return std::nullopt;
+        }
+
+        result.screens.push_back({screen, std::move(view->dependencies)});
     }
 
-    detail::validate_prepared_mount(flow_dependencies(result), options);
+    const auto closure = flow_dependencies(result);
+    if (!closure || !detail::validate_prepared_mount(*closure, options))
+    {
+        scope.fail();
+        return std::nullopt;
+    }
+
     return result;
 }
 
 /// @brief Load the complete graph record and check revisions against the current catalog.
-prepared_flow load_prepared_flow(assets::asset_ref source, const construction& options)
+std::optional<prepared_flow> load_prepared_flow(assets::asset_ref source,
+                                                const construction& options)
 {
-    const diagnostics::operation_scope scope{options.diagnostics,
+    diagnostics::operation_measurement scope{options.diagnostics,
                                              {"ui.flow.load_prepared", "ui.content"}};
     if (source.type != assets::asset_type::flow)
     {
-        throw std::invalid_argument("Prepared Flow load requires a Flow asset");
+        scope.fail();
+        return std::nullopt;
     }
 
-    const auto bytes =
-        detail::acquire(options.storage.describe(source), detail::max_prepared_bytes, options);
-    auto result = decode_prepared_flow(std::as_bytes(std::span{bytes}));
-    if (result.source.source != source)
+    const auto metadata = options.storage.try_describe(source);
+    if (!metadata.has_value())
     {
-        throw std::invalid_argument("Prepared Flow record identity differs from its catalog entry");
+        scope.fail();
+        return std::nullopt;
     }
 
-    detail::validate_prepared_mount(flow_dependencies(result), options);
+    const auto bytes = detail::acquire(*metadata.value_if(), detail::max_prepared_bytes, options);
+    if (!bytes)
+    {
+        scope.fail();
+        return std::nullopt;
+    }
+
+    auto result = try_decode_prepared_flow(std::as_bytes(std::span{*bytes}));
+    if (!result || result->source.source != source)
+    {
+        scope.fail();
+        return std::nullopt;
+    }
+
+    const auto closure = flow_dependencies(*result);
+    if (!closure || !detail::validate_prepared_mount(*closure, options))
+    {
+        scope.fail();
+        return std::nullopt;
+    }
+
     return result;
 }
 
@@ -218,12 +262,19 @@ prepared_flow load_prepared_flow(assets::asset_ref source, const construction& o
 std::unique_ptr<flow_manager> build_prepared_flow(const prepared_flow& source,
                                                   const construction& options)
 {
-    const diagnostics::operation_scope scope{options.diagnostics,
+    diagnostics::operation_measurement scope{options.diagnostics,
                                              {"ui.flow.build_prepared", "ui.content"}};
-    detail::validate_prepared_mount(flow_dependencies(source), options);
+    const auto closure = flow_dependencies(source);
+    if (!closure || !detail::validate_prepared_mount(*closure, options))
+    {
+        scope.fail();
+        return {};
+    }
+
     if (!options.materials.empty() || !options.model_schemas.empty())
     {
-        throw std::invalid_argument("Prepared screens already own their model and material tables");
+        scope.fail();
+        return {};
     }
 
     return std::make_unique<flow_manager>(

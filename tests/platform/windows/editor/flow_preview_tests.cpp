@@ -24,8 +24,14 @@ TEST(flow_editor_preview, DraftMountRetainsUnsavedUiBytesWithoutCatalogWrites)
     const auto bytes =
         std::make_shared<const streaming::asset_bytes>(saved_xml.begin(), saved_xml.end());
     const assets::source_locator locator{"menu", "home.xml"};
-    const auto ref = repository->write_authored(locator, assets::asset_type::menu,
-                                                {bytes, {}, asset_source_hash(*bytes)});
+    const auto created = repository->write_authored(locator, assets::asset_type::menu,
+                                                    {bytes, {}, asset_source_hash(*bytes)});
+    if (!created)
+    {
+        FAIL() << "Expected created";
+    }
+
+    const auto ref = *created;
     const auto source = repository->locate(locator);
     const auto catalog = repository->snapshot().document();
     auto saved_mount = mount_editor_assets(*repository, root, jobs, {});
@@ -48,8 +54,20 @@ TEST(flow_editor_preview, DraftMountRetainsUnsavedUiBytesWithoutCatalogWrites)
                                         element.caption = "Later edit";
                                     }));
 
-    EXPECT_EQ(ui_content::load(ref, {*mount}).elements.front().caption, "First draft");
-    EXPECT_EQ(ui_content::load(ref, {*saved_mount}).elements.front().caption, "");
+    const auto mount_document = ui_content::load(ref, {*mount});
+    if (!mount_document)
+    {
+        FAIL() << "Expected mount document";
+    }
+
+    EXPECT_EQ(mount_document->elements.front().caption, "First draft");
+    const auto saved_mount_document = ui_content::load(ref, {*saved_mount});
+    if (!saved_mount_document)
+    {
+        FAIL() << "Expected saved mount document";
+    }
+
+    EXPECT_EQ(saved_mount_document->elements.front().caption, "");
     EXPECT_EQ(workspace.active_id(), tab);
     EXPECT_TRUE(author.dirty());
     EXPECT_TRUE(author.can_undo());
@@ -110,7 +128,7 @@ TEST(flow_editor_preview, AppliesGraphThroughSharedStreamerAndKeepsUiAuthoringIn
         swatch.value = {1, 0, 0, 1};
     }
 
-    colors->select(ui::palette::compile(changed));
+    colors->select(ui::palette::try_compile(changed));
     (void)panel.pump_preview({}, 1);
     plan = {};
     plan.preview = {0, 0, 960, 500};
@@ -119,13 +137,12 @@ TEST(flow_editor_preview, AppliesGraphThroughSharedStreamerAndKeepsUiAuthoringIn
     ASSERT_FALSE(recolored.empty());
     EXPECT_EQ(recolored.front().vertices.front().color, (ui::rgba{1, 0, 0, 1}));
     changed.contract = "another.project";
-    const auto incompatible = ui::palette::compile(changed);
-    EXPECT_THROW(panel.require_preview_palette(*incompatible), std::logic_error);
+    const auto incompatible = ui::palette::try_compile(changed);
+    EXPECT_FALSE(panel.require_preview_palette(*incompatible));
     EXPECT_EQ(ui_content::write_xml(ui.document()), original);
     EXPECT_TRUE(files.files.empty());
     ASSERT_TRUE(panel.execute({control_kind::flow, "preview:stop"}, ui));
-    EXPECT_NO_THROW(
-        panel.bind_preview_palette(std::make_shared<ui::palette_context>(incompatible)));
+    EXPECT_TRUE(panel.bind_preview_palette(std::make_shared<ui::palette_context>(incompatible)));
     plan = {};
     plan.preview = {0, 0, 960, 500};
     panel.append(plan, layout, paint, ui);
@@ -143,8 +160,14 @@ TEST(flow_editor_preview, RunningPreviewKeepsChromeCaptureUntilStopRelease)
     const std::string xml = "<ui version='2' kind='menu'><element id='root'/></ui>";
     const auto bytes = std::make_shared<const streaming::asset_bytes>(xml.begin(), xml.end());
     auto source = editor_flow::tests::example();
-    source.graph.screens.front().asset = repository->write_authored(
-        {"menu", "home.xml"}, assets::asset_type::menu, {bytes, {}, asset_source_hash(*bytes)});
+    const auto created = repository->write_authored({"menu", "home.xml"}, assets::asset_type::menu,
+                                                    {bytes, {}, asset_source_hash(*bytes)});
+    if (!created)
+    {
+        FAIL() << "Expected created";
+    }
+
+    source.graph.screens.front().asset = *created;
     auto storage = mount_editor_assets(*repository, root, jobs, {});
     document_session ui{new_document(), {*storage}};
     editor_flow::tests::memory_storage persistence;

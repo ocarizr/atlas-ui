@@ -20,7 +20,7 @@ auto joined = jobs.parallel_for(
             value.update();
         }
     });
-joined.wait(); // Coordinator only; input stays alive through this join.
+const auto outcome = joined.wait_result(); // Coordinator only; input stays alive through this join.
 ```
 
 ## Assignment and scheduling
@@ -59,27 +59,29 @@ cancellation. Callbacks remain responsible for checkpoints inside long chunks.
 A pre-cancelled scope invokes no callbacks. Writes already performed survive
 failure or cancellation.
 
-In `chunks`, an exception fails its chunk and the scope joins accepted siblings;
+In `chunks`, a callback failure fails its chunk and the scope joins accepted siblings;
 existing deterministic error selection and indexed chunk labels apply.
-In `single_task`, the first throwing callback stops the loop, suppressing later
+In `single_task`, the first failed callback stops the loop, suppressing later
 chunks. Failure belongs to the scope label, with the original cause available
 through its handle. Logical chunks have no individual outcomes.
 
-Root admission rejection throws `job_capacity_exceeded` without running work.
-Attached-scope rejection throws in its submitting parent body. In `chunks`,
+Check `try_parallel_for(...).admission()` for `capacity_exceeded` before
+observing any worker result. Rejected work never runs.
+The checked `context.try_parallel_for` reports refusal to the submitting parent.
+In `chunks`,
 later child admission may fail inside a publication group; its prepared prefix
 is committed before propagating the failure. Earlier buffered children also
-publish if a later label/callable copy fails. Accepted children join
+publish if a later queue-node allocation fails. Accepted children join
 before the scope reports failure. `single_task` has no internal chunk admission
 and needs only the scope record. Callback-created descendants can still exhaust
-capacity in either mode; accepted descendants join even after a callback throws.
+capacity in either mode; accepted descendants join even after a callback fails.
 
 Input is borrowed: neither mode copies elements or extends caller storage
 lifetime. Keep input alive through scope and descendant completion. An owning
 parent payload remains retained through its attached scopes. Each logical chunk
 uses a separate copied capture-free callable and an automatic access guard: read
 for const input, write otherwise. The guard lasts through that callback and
-releases on exceptions. Callback-created children join the scope; returning from
+releases on return. Callback-created children join the scope; returning from
 a callback does not join its children before the next callback. Descendants
 must obey ordinary borrowed-storage and access rules.
 

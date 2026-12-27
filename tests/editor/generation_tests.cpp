@@ -13,13 +13,20 @@ using generation_editor_test = ui_content::tests::generation_content_fixture;
 /// @brief A staged virtual mode converts a vertical host and remains one undoable source edit.
 TEST_F(generation_editor_test, InspectorPublishesVirtualExtentsAndUndoRestoresOrdinaryHost)
 {
-    document_session session{ui_content::parse_xml({read("generation_host.xml")}), {*storage}};
+    const auto parsed_session = ui_content::parse_xml({read("generation_host.xml")});
+    if (!parsed_session)
+    {
+        FAIL() << "Expected parsed session";
+    }
+
+    document_session session{*parsed_session, {*storage}};
+    ASSERT_TRUE(session.valid());
     generation_inspector inspector;
     const auto revision = session.revision_id();
-    EXPECT_TRUE(inspector.execute("virtual", session));
-    EXPECT_TRUE(inspector.execute("height-up", session));
+    ASSERT_TRUE(inspector.execute("virtual", session));
+    ASSERT_TRUE(inspector.execute("height-up", session));
     EXPECT_EQ(session.revision_id(), revision);
-    EXPECT_TRUE(inspector.execute("apply", session));
+    ASSERT_TRUE(inspector.execute("apply", session));
     const auto& node = session.document().elements.front();
     if (!node.generation || !node.generation->policy.virtualization)
     {
@@ -31,7 +38,7 @@ TEST_F(generation_editor_test, InspectorPublishesVirtualExtentsAndUndoRestoresOr
     EXPECT_TRUE(std::holds_alternative<ui::scroll_layout>(node.panel));
     EXPECT_EQ(session.generation_statistics().logical, 3);
     EXPECT_EQ(session.generation_statistics().realized, 0);
-    EXPECT_TRUE(session.undo());
+    ASSERT_TRUE(session.undo());
     const auto undone = session.document().elements.front().generation;
     if (!undone)
     {
@@ -42,7 +49,7 @@ TEST_F(generation_editor_test, InspectorPublishesVirtualExtentsAndUndoRestoresOr
     EXPECT_FALSE(undone->policy.virtualization);
     EXPECT_TRUE(
         std::holds_alternative<ui::vertical_layout>(session.document().elements.front().panel));
-    EXPECT_TRUE(session.redo());
+    ASSERT_TRUE(session.redo());
     const auto redone = session.document().elements.front().generation;
     if (!redone || !redone->policy.virtualization)
     {
@@ -57,7 +64,14 @@ TEST_F(generation_editor_test, InspectorPublishesVirtualExtentsAndUndoRestoresOr
 /// @brief Invalid settings preserve the source, preview, revision and history.
 TEST_F(generation_editor_test, GenerationEditIsOneUndoableSourceRevision)
 {
-    auto source = ui_content::parse_xml({read("generation_host.xml")});
+    auto parsed_source = ui_content::parse_xml({read("generation_host.xml")});
+    if (!parsed_source)
+    {
+        FAIL() << "Expected parsed source";
+    }
+
+    auto& source = *parsed_source;
+    ASSERT_FALSE(source.elements.empty());
     auto generated = source.elements.front().generation;
     if (!generated)
     {
@@ -67,19 +81,20 @@ TEST_F(generation_editor_test, GenerationEditIsOneUndoableSourceRevision)
 
     source.elements.front().generation.reset();
     document_session session{source, {*storage}};
+    ASSERT_TRUE(session.valid());
     EXPECT_EQ(session.generation_sources().size(), 1);
-    EXPECT_TRUE(session.set_generation(generated));
+    ASSERT_TRUE(session.set_generation(generated));
     EXPECT_EQ(session.document().elements.size(), 1);
     EXPECT_EQ(session.generation_entries().size(), 3);
     EXPECT_FALSE(session.apply(edit_kind::add_child));
     EXPECT_FALSE(session.set_generation(generated));
-    EXPECT_TRUE(session.undo());
+    ASSERT_TRUE(session.undo());
     EXPECT_FALSE(session.document().elements.front().generation);
-    EXPECT_TRUE(session.redo());
+    ASSERT_TRUE(session.redo());
     EXPECT_EQ(session.generation_entries().size(), 3);
     const auto revision = session.revision_id();
     generated.value().collection = "unknown";
-    EXPECT_THROW(session.set_generation(generated), std::invalid_argument);
+    EXPECT_FALSE(session.set_generation(generated));
     EXPECT_EQ(session.revision_id(), revision);
     EXPECT_EQ(session.generation_entries().size(), 3);
 }
@@ -87,11 +102,19 @@ TEST_F(generation_editor_test, GenerationEditIsOneUndoableSourceRevision)
 /// @brief Opening a widget independently presents absence without removing its item contract.
 TEST_F(generation_editor_test, WidgetPreviewShowsAbsentValuesWithoutEditingTemplate)
 {
-    auto source = ui_content::parse_xml({read("generation_widget.xml")});
+    auto parsed_source = ui_content::parse_xml({read("generation_widget.xml")});
+    if (!parsed_source)
+    {
+        FAIL() << "Expected parsed source";
+    }
+
+    auto& source = *parsed_source;
+    ASSERT_FALSE(source.elements.empty());
     document_session session{source, {*storage}};
+    ASSERT_TRUE(session.valid());
     EXPECT_TRUE(session.document().item_context);
     EXPECT_EQ(session.document().elements.front().item_properties.size(), 1);
-    EXPECT_EQ(session.preview().size(), 3);
+    ASSERT_EQ(session.preview().size(), 3);
     EXPECT_EQ(
         session.preview().requested(session.preview().snapshot().elements().front().target).width,
         20);
@@ -100,8 +123,16 @@ TEST_F(generation_editor_test, WidgetPreviewShowsAbsentValuesWithoutEditingTempl
 /// @brief Private drafts never survive a different authored revision.
 TEST_F(generation_editor_test, InspectorStagesChangesUntilApplyAndResetsAfterUndo)
 {
-    auto source = ui_content::parse_xml({read("generation_host.xml")});
+    auto parsed_source = ui_content::parse_xml({read("generation_host.xml")});
+    if (!parsed_source)
+    {
+        FAIL() << "Expected parsed source";
+    }
+
+    auto& source = *parsed_source;
+    ASSERT_FALSE(source.elements.empty());
     document_session session{source, {*storage}};
+    ASSERT_TRUE(session.valid());
     generation_inspector inspector;
     inspector.execute("toggle", session);
     const auto revision = session.revision_id();
@@ -109,7 +140,7 @@ TEST_F(generation_editor_test, InspectorStagesChangesUntilApplyAndResetsAfterUnd
     EXPECT_EQ(session.revision_id(), revision);
     inspector.execute("apply", session);
     EXPECT_EQ(session.generation_entries().size(), 4);
-    EXPECT_TRUE(session.undo());
+    ASSERT_TRUE(session.undo());
     panel_plan plan;
     plan.inspector = {0, 0, 300, 600};
     inspector.append(plan, session);
@@ -120,7 +151,14 @@ TEST_F(generation_editor_test, InspectorStagesChangesUntilApplyAndResetsAfterUnd
 /// @brief Typed assignment registers reusable inputs and history protects their references.
 TEST_F(generation_editor_test, AssetAssignmentRegistersReusableTemplateAndTypedModel)
 {
-    auto source = ui_content::parse_xml({read("generation_host.xml")});
+    auto parsed_source = ui_content::parse_xml({read("generation_host.xml")});
+    if (!parsed_source)
+    {
+        FAIL() << "Expected parsed source";
+    }
+
+    auto& source = *parsed_source;
+    ASSERT_FALSE(source.elements.empty());
     source.elements.front().generation.reset();
     source.models.clear();
     source.entry_templates.clear();
@@ -128,6 +166,7 @@ TEST_F(generation_editor_test, AssetAssignmentRegistersReusableTemplateAndTypedM
                                                               {
                                                               }};
     document_session session{source, {*storage}};
+    ASSERT_TRUE(session.valid());
     session.assign_asset(widget_asset, mount);
     ASSERT_EQ(session.document().entry_templates.size(), 1);
     EXPECT_TRUE(session.references_asset(widget_asset));
@@ -136,7 +175,7 @@ TEST_F(generation_editor_test, AssetAssignmentRegistersReusableTemplateAndTypedM
     const auto revision = session.revision_id();
     session.assign_asset(widget_asset, mount);
     EXPECT_EQ(session.revision_id(), revision);
-    EXPECT_TRUE(session.undo());
+    ASSERT_TRUE(session.undo());
     EXPECT_TRUE(session.document().models.empty());
     EXPECT_TRUE(session.references_asset(model_asset));
 }
@@ -158,12 +197,15 @@ TEST_F(generation_editor_test, SaveReopenAndRecoveryKeepDescriptorsWithoutRealiz
          [&](const auto& key, const auto& source)
          {
              files[key] = ui_content::write_xml(source);
+             return true;
          },
          [&](const auto& key)
          {
              files.erase(key);
+             return true;
          }}};
-    (void)workspace.open(path);
+    ASSERT_NE(workspace.open(path), 0U);
+    ASSERT_NE(workspace.try_active(), nullptr);
     auto value = workspace.active().document().elements.front().generation;
     if (!value)
     {
@@ -173,15 +215,22 @@ TEST_F(generation_editor_test, SaveReopenAndRecoveryKeepDescriptorsWithoutRealiz
 
     value->policy.count = 4;
     ASSERT_TRUE(workspace.active().set_generation(value));
-    workspace.checkpoint_all();
-    EXPECT_EQ(ui_content::parse_xml({files.at(recovery_path(path))}).elements.size(), 1);
-    workspace.reopen();
+    ASSERT_TRUE(workspace.checkpoint_all());
+    ASSERT_TRUE(files.contains(recovery_path(path)));
+    const auto round_trip = ui_content::parse_xml({files.at(recovery_path(path))});
+    if (!round_trip)
+    {
+        FAIL() << "Expected round trip";
+    }
+
+    EXPECT_EQ(round_trip->elements.size(), 1);
+    ASSERT_TRUE(workspace.reopen());
     EXPECT_EQ(workspace.active().generation_entries().size(), 3);
     ASSERT_TRUE(workspace.recover());
     EXPECT_EQ(workspace.active().generation_entries().size(), 4);
-    workspace.save();
+    ASSERT_TRUE(workspace.save());
     EXPECT_FALSE(files.contains(recovery_path(path)));
-    workspace.reopen();
+    ASSERT_TRUE(workspace.reopen());
     EXPECT_EQ(workspace.active().generation_entries().size(), 4);
     EXPECT_EQ(workspace.active().document().elements.size(), 1);
 }
@@ -189,7 +238,14 @@ TEST_F(generation_editor_test, SaveReopenAndRecoveryKeepDescriptorsWithoutRealiz
 /// @brief Generated host ownership rejects authored drag destinations before building a candidate.
 TEST_F(generation_editor_test, GeneratedHostRejectsAuthoredReparent)
 {
-    auto source = ui_content::parse_xml({read("generation_host.xml")});
+    auto parsed_source = ui_content::parse_xml({read("generation_host.xml")});
+    if (!parsed_source)
+    {
+        FAIL() << "Expected parsed source";
+    }
+
+    auto& source = *parsed_source;
+    ASSERT_FALSE(source.elements.empty());
     ui_content::element outer;
     outer.id = "outer";
     outer.panel = ui::vertical_layout{};
@@ -201,6 +257,7 @@ TEST_F(generation_editor_test, GeneratedHostRejectsAuthoredReparent)
     leaf.panel = ui::leaf_layout{};
     source.elements.push_back(leaf);
     document_session session{source, {*storage}};
+    ASSERT_TRUE(session.valid());
     EXPECT_FALSE(session.can_reparent("loose", "items"));
     EXPECT_FALSE(session.reparent("loose", "items"));
 }
@@ -208,7 +265,14 @@ TEST_F(generation_editor_test, GeneratedHostRejectsAuthoredReparent)
 /// @brief Settings paginate within a small inspector rather than leaking controls into other panes.
 TEST_F(generation_editor_test, InspectorControlsFitTheAvailablePanel)
 {
-    document_session session{ui_content::parse_xml({read("generation_host.xml")}), {*storage}};
+    const auto parsed_session = ui_content::parse_xml({read("generation_host.xml")});
+    if (!parsed_session)
+    {
+        FAIL() << "Expected parsed session";
+    }
+
+    document_session session{*parsed_session, {*storage}};
+    ASSERT_TRUE(session.valid());
     generation_inspector inspector;
     inspector.execute("toggle", session);
     panel_plan plan;
@@ -225,8 +289,16 @@ TEST_F(generation_editor_test, InspectorControlsFitTheAvailablePanel)
 /// @brief Equal local revision numbers in separate documents cannot share an inspector draft.
 TEST_F(generation_editor_test, SwitchingDocumentsRetiresThePreviousDraft)
 {
-    auto source = ui_content::parse_xml({read("generation_host.xml")});
+    auto parsed_source = ui_content::parse_xml({read("generation_host.xml")});
+    if (!parsed_source)
+    {
+        FAIL() << "Expected parsed source";
+    }
+
+    auto& source = *parsed_source;
+    ASSERT_FALSE(source.elements.empty());
     document_session first{source, {*storage}};
+    ASSERT_TRUE(first.valid());
     auto& generation = source.elements.front().generation;
     if (!generation)
     {
@@ -236,6 +308,7 @@ TEST_F(generation_editor_test, SwitchingDocumentsRetiresThePreviousDraft)
 
     generation->policy.count = 5;
     document_session second{source, {*storage}};
+    ASSERT_TRUE(second.valid());
     generation_inspector inspector;
     inspector.execute("count-up", first);
     inspector.execute("apply", second);

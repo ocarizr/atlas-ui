@@ -26,15 +26,16 @@ The manifest uses vcpkg's required JSON format, an exception for tool-owned conf
 
 Use the [dependency compatibility matrix](dependency_compatibility.md) when
 changing a port, a compiler mode or an adapter's failure contract. It identifies
-which calls need exception handling and how to exercise their failure paths.
+how adapters report errors and how to exercise their failure paths.
 
 | Capability | Dependency / CMake target |
 | --- | --- |
 | ECS | EnTT / `EnTT::EnTT` |
-| Logging and formatting | spdlog, transitive fmt / `spdlog::spdlog` |
-| CPU allocation | mimalloc / the `atlas::memory` PMR adapter |
+| Diagnostics, project and editor YAML configuration | libyaml / `yaml` |
+| Checked CPU allocation | mimalloc through `atlas::memory` outside ASan builds |
+| Runtime PMR container storage | Standard `new_delete_resource()` with Atlas accounting |
 | XML content | pugixml / `pugixml::pugixml` |
-| YAML configuration | yaml-cpp / `yaml-cpp::yaml-cpp` |
+| Fixed YAML compatibility fixture | yaml-cpp / `yaml-cpp::yaml-cpp` |
 | IPC and code generation | Protobuf and gRPC / `atlas::protocol` |
 | C++ tests | GoogleTest / `GTest::gtest_main` |
 | Shader compilation | DXC / `Microsoft::DirectXShaderCompiler` |

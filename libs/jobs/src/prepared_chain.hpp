@@ -1,5 +1,6 @@
 /** @file @brief Sentinel-free owned links prepared outside scheduler publication locks. */
 #pragma once
+#include "preparation_limit.hpp"
 #include <cstddef>
 #include <iterator>
 #include <memory>
@@ -125,12 +126,18 @@ template <typename T> class prepared_chain
         return cursor<true>{};
     } ///< Empty cursor follows the tail.
 
-    void push_back(T value)
+    [[nodiscard]] bool push_back(T value)
     {
         prepared_chain prepared;
-        prepared.head_ = std::make_unique<node>(std::move(value));
+        prepared.head_ = preparation_limit::allocate<node>(std::move(value));
+        if (!prepared.head_)
+        {
+            return false;
+        }
+
         prepared.tail_ = prepared.head_.get();
         append(prepared);
+        return true;
     } ///< Allocate only during preparation, with strong failure cleanup.
 
     void append(prepared_chain& source) noexcept

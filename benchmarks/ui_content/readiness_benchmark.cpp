@@ -2,7 +2,7 @@
 #include "../consumer_support/stream_load.hpp"
 #include "readiness_measurement.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
@@ -106,25 +106,30 @@ fixture_result reopen(const document& authored, const diagnostics::services& sin
 
     const auto xml = write_xml(authored, sinks);
     auto source = parse_xml({xml}, sinks);
-    const auto parsed = fixture_links("reopened XML", check_document_links(source));
+    if (!source)
+    {
+        return fixture_result::failure(std::string{"Readiness XML rejected"});
+    }
+
+    const auto parsed = fixture_links("reopened XML", check_document_links(*source));
     if (const auto* error = parsed.error_if())
     {
         return fixture_result::failure(std::string{*error});
     }
 
-    if (write_xml(source) != xml)
+    if (write_xml(*source) != xml)
     {
         return fixture_result::failure(std::string{"Readiness authoring round-trip mismatch"});
     }
 
-    return fixture_result::success(std::move(source));
+    return fixture_result::success(std::move(*source));
 }
 
 /// @brief Alternate policy order and check every complete frame.
 benchmark_status run(fixture& assets, scenario shape, std::size_t count,
                      const diagnostics::services& sinks, bool loaded)
 {
-    const diagnostics::operation_scope scope{sinks, {shape.name, "readiness"}};
+    diagnostics::operation_measurement scope{sinks, {shape.name, "readiness"}};
     const auto authored = make_document(
         shape, {.material = assets.source, .model = assets.model, .script = assets.script});
     const auto verified = reopen(authored, sinks);
@@ -143,6 +148,11 @@ benchmark_status run(fixture& assets, scenario shape, std::size_t count,
     const std::array policies{&serial, &parallel, &single};
     const auto traffic =
         loaded ? std::make_unique<atlas::benchmarks::stream_load>(assets.pool) : nullptr;
+    if (traffic && !traffic->ready())
+    {
+        return benchmark_status::failure(std::string{"streamer workload failed to start"});
+    }
+
     for (std::size_t frame = 0; frame < count + warmups; ++frame)
     {
         for (std::size_t step = 0; step < policies.size(); ++step)
@@ -174,7 +184,12 @@ benchmark_status run(fixture& assets, scenario shape, std::size_t count,
 
     if (traffic)
     {
-        const auto stats = traffic->finish();
+        streaming::streamer_statistics stats{};
+        if (!traffic->finish(stats))
+        {
+            return benchmark_status::failure(std::string{"streamer workload did not drain"});
+        }
+
         std::cout << "stream_load reads=" << traffic->completed()
                   << " bytes_per_read=262144 peak_resident=" << stats.peak_resident_bytes
                   << " resident_after=" << stats.resident_bytes << '\n';
@@ -236,95 +251,80 @@ benchmark_status check_mode(std::string_view mode, int argc, bool one_worker)
 int main(int argc, char** argv)
 {
     using namespace atlas::ui_content::readiness;
-    try
+    const std::string_view mode = argc >= 2 ? argv[1] : "";
+    const bool one_worker =
+        mode == "--workers=1" || (argc == 3 && std::string_view{argv[2]} == "--workers=1");
+    const auto invocation = check_mode(mode, argc, one_worker);
+    if (const auto* error = invocation.error_if())
     {
-        const std::string_view mode = argc >= 2 ? argv[1] : "";
-        const bool one_worker =
-            mode == "--workers=1" || (argc == 3 && std::string_view{argv[2]} == "--workers=1");
-        const auto invocation = check_mode(mode, argc, one_worker);
-        if (const auto* error = invocation.error_if())
+        std::cerr << *error << '\n';
+        return 1;
+    }
+
+    const bool trace = mode == "--trace";
+    const bool profile = mode == "--profile";
+    fixture assets{one_worker ? 1U : 4U};
+    const auto capture =
+        (trace || profile)
+            ? std::make_shared<atlas::diagnostics::profiler>(atlas::diagnostics::profiling_options{
+                  true, 1048576, std::size_t{128} * 1024U * 1024U, 1})
+            : nullptr;
+    const atlas::diagnostics::services sinks{{}, capture};
+    const bool full = mode.empty() || mode == "--load" || mode == "--workers=1" || profile;
+    const bool loaded = mode == "--load" || mode == "--load-smoke";
+    const std::size_t count = full ? 100 : 3;
+    const std::size_t panels = full ? 24 : 4;
+    const std::size_t rows = full ? 96 : 36;
+    if (!trace)
+    {
+        std::cout << "compiler=" << ATLAS_READINESS_COMPILER << " config=" << ATLAS_READINESS_BUILD
+                  << " samples=" << count << " warmups=" << warmups
+                  << " workers=" << (one_worker ? 1 : 4) << " viewport=1920x1080"
+                  << " schema=2 stream_load=" << loaded
+                  << " profiling_compiled=" << atlas::diagnostics::instrumentation_enabled
+                  << " capture_enabled=" << profile
+                  << " jobs_checker=" << assets.pool.sanitizer_report().enabled << '\n';
+    }
+
+    for (const auto shape : std::array{scenario{"idle_menu", 2, 12, update::idle},
+                                       scenario{"idle_preview", panels, rows, update::idle},
+                                       scenario{"resize_preview", panels, rows, update::resize},
+                                       scenario{"shape_glow", panels, rows, update::material},
+                                       scenario{"clipped_drawer", panels, rows, update::drawer},
+                                       scenario{"layout_reflow", panels, rows, update::reflow}})
+    {
+        const auto status = run(assets, shape, count, sinks, loaded);
+        if (const auto* error = status.error_if())
         {
-            std::cerr << *error << '\n';
+            std::cerr << shape.name << ": " << *error << '\n';
             return 1;
         }
 
-        const bool trace = mode == "--trace";
-        const bool profile = mode == "--profile";
-        fixture assets{one_worker ? 1U : 4U};
-        const auto capture = (trace || profile)
-                                 ? std::make_shared<atlas::diagnostics::profiler>(
-                                       atlas::diagnostics::profiling_options{
-                                           true, 1048576, std::size_t{128} * 1024U * 1024U, 1})
-                                 : nullptr;
-        const atlas::diagnostics::services sinks{{}, capture};
-        const bool full = mode.empty() || mode == "--load" || mode == "--workers=1" || profile;
-        const bool loaded = mode == "--load" || mode == "--load-smoke";
-        const std::size_t count = full ? 100 : 3;
-        const std::size_t panels = full ? 24 : 4;
-        const std::size_t rows = full ? 96 : 36;
-        if (!trace)
+        if (profile)
         {
-            std::cout << "compiler=" << ATLAS_READINESS_COMPILER
-                      << " config=" << ATLAS_READINESS_BUILD << " samples=" << count
-                      << " warmups=" << warmups << " workers=" << (one_worker ? 1 : 4)
-                      << " viewport=1920x1080"
-                      << " schema=2 stream_load=" << loaded
-                      << " profiling_compiled=" << atlas::diagnostics::instrumentation_enabled
-                      << " capture_enabled=" << profile
-                      << " jobs_checker=" << assets.pool.sanitizer_report().enabled << '\n';
-        }
-
-        for (const auto shape : std::array{scenario{"idle_menu", 2, 12, update::idle},
-                                           scenario{"idle_preview", panels, rows, update::idle},
-                                           scenario{"resize_preview", panels, rows, update::resize},
-                                           scenario{"shape_glow", panels, rows, update::material},
-                                           scenario{"clipped_drawer", panels, rows, update::drawer},
-                                           scenario{"layout_reflow", panels, rows, update::reflow}})
-        {
-            const auto status = run(assets, shape, count, sinks, loaded);
-            if (const auto* error = status.error_if())
+            const auto stats = capture->statistics();
+            if (stats.dropped != 0 || stats.errors != 0)
             {
-                std::cerr << shape.name << ": " << *error << '\n';
+                std::cerr << "consumer policy capture is incomplete\n";
                 return 1;
             }
 
-            if (profile)
-            {
-                const auto stats = capture->statistics();
-                if (stats.dropped != 0 || stats.errors != 0)
-                {
-                    std::cerr << "consumer policy capture is incomplete\n";
-                    return 1;
-                }
-
-                std::cout << "capture events=" << stats.recorded << " dropped=" << stats.dropped
-                          << " errors=" << stats.errors << '\n';
-                capture->clear();
-            }
+            std::cout << "capture events=" << stats.recorded << " dropped=" << stats.dropped
+                      << " errors=" << stats.errors << '\n';
+            capture->clear();
         }
+    }
 
-        if (trace)
+    if (trace)
+    {
+        if (capture->statistics().dropped != 0 || capture->statistics().errors != 0)
         {
-            if (capture->statistics().dropped != 0 || capture->statistics().errors != 0)
-            {
-                std::cerr << "Readiness trace was incomplete\n";
-                return 1;
-            }
-
-            capture->write_chrome_trace(std::cout);
+            std::cerr << "Readiness trace was incomplete\n";
+            return 1;
         }
 
-        return 0;
+        return capture->write_chrome_trace(std::cout) ? 0 : 1;
     }
-    catch (const std::exception& error)
-    {
-        (void)std::fputs(error.what(), stderr);
-        (void)std::fputc('\n', stderr);
-        return 1;
-    }
-    catch (...)
-    {
-        (void)std::fputs("Unclassified UI readiness benchmark failure\n", stderr);
-        return 1;
-    }
+
+    return 0;
 }

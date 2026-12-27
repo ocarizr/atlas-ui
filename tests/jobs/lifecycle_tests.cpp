@@ -7,7 +7,6 @@
 #include <atlas/jobs/execution.hpp>
 
 #include <atomic>
-#include <stdexcept>
 #include <thread>
 
 namespace atlas::jobs::tests
@@ -31,16 +30,15 @@ TEST(execution_context_tests, nested_notification_scopes_restore_coordinator_per
 /// @brief Adapters can validate a coordinator before accepting borrowed work that requires a join.
 TEST(execution_context_tests, preflight_rejects_workers_and_accepts_coordinators)
 {
-    EXPECT_NO_THROW(require_coordinator_thread());
+    EXPECT_TRUE(is_coordinator_thread());
     job_system system{1};
-    auto task =
-        system.dispatcher().run("preflight",
-                                [](job_context&)
-                                {
-                                    EXPECT_THROW(require_coordinator_thread(), std::logic_error);
-                                });
-    task.wait();
-    EXPECT_NO_THROW(require_coordinator_thread());
+    auto task = system.dispatcher().run("preflight",
+                                        [](job_context&)
+                                        {
+                                            EXPECT_FALSE(is_coordinator_thread());
+                                        });
+    EXPECT_TRUE(task.wait_result().has_value());
+    EXPECT_TRUE(is_coordinator_thread());
 }
 
 /// @brief Verify shutdown drains accepted jobs and rejects new work.
@@ -58,12 +56,15 @@ TEST_F(job_system_fixture, shutdown_drains_accepted_jobs_and_rejects_new_work)
 
     system.shutdown();
     EXPECT_EQ(executed.load(), 64);
-    EXPECT_THROW(system.submit(
-                     []
-                     {
-                     }),
-                 std::logic_error);
-    EXPECT_NO_THROW(system.shutdown());
+    const auto stopped = system
+                             .submit(
+                                 []
+                                 {
+                                 })
+                             .admission();
+    ASSERT_NE(stopped.error_if(), nullptr);
+    EXPECT_EQ(stopped.error_if()->code, job_errc::stopped);
+    EXPECT_TRUE(system.try_shutdown().has_value());
     const auto statistics = system.statistics();
     EXPECT_EQ(statistics.submitted, statistics.completed);
     EXPECT_EQ(statistics.queued, 0U);
@@ -95,8 +96,8 @@ TEST_F(job_system_fixture, completion_handles_can_be_observed_more_than_once)
         []
         {
         });
-    EXPECT_NO_THROW(system.wait(job));
-    EXPECT_NO_THROW(system.wait(job));
+    EXPECT_TRUE(system.wait_result(job).has_value());
+    EXPECT_TRUE(system.wait_result(job).has_value());
 }
 
 /// @brief Verify concurrent coordinator shutdown calls are serialized.

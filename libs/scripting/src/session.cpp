@@ -1,25 +1,23 @@
 /** @file @brief Owner lifecycle, transactional VM reload and explicit model frame boundaries. */
 #include "session_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <limits>
-#include <stdexcept>
 
 namespace atlas::scripting
 {
-/// @brief Reject foreign owner, closed state and reentrant operations before mutation.
-void session::impl::check() const
+/// @brief Capture a bounded error prefix without relying on interpreter storage or allocation.
+void script_failure::describe(std::string_view text) noexcept
 {
-    if (owner != std::this_thread::get_id())
-    {
-        throw std::logic_error("scripting requires its owner thread");
-    }
+    size = std::min(text.size(), diagnostic.size());
+    std::copy_n(text.begin(), size, diagnostic.begin());
+}
 
-    if (busy || delivering || closed ||
-        (interpreter && (interpreter->executing || interpreter->dispatching)))
-    {
-        throw std::logic_error("scripting is closed or reentrant");
-    }
+/// @brief Reject foreign owner, closed state and reentrant operations before mutation.
+bool session::impl::available() const noexcept
+{
+    return owner == std::this_thread::get_id() && model && !busy && !delivering && !closed &&
+           (!interpreter || (!interpreter->executing && !interpreter->dispatching));
 }
 
 /// @brief Release all model subscriptions before replacing their interpreter generation.
@@ -52,12 +50,10 @@ session::session(std::shared_ptr<mvvm::view_model> model, session_limits limits,
                  diagnostics::services destinations, script_diagnostics_options script_diagnostics)
     : impl_(std::make_shared<impl>())
 {
-    if (!model)
+    if (!model || !model->valid() || !detail::validate_limits(limits))
     {
-        throw std::invalid_argument("scripting requires a ViewModel");
+        return;
     }
-
-    detail::validate_limits(limits);
 
     (void)model->description();
     if (!memory)
@@ -69,7 +65,7 @@ session::session(std::shared_ptr<mvvm::view_model> model, session_limits limits,
 
     impl_->model = std::move(model);
     impl_->memory = std::move(memory);
-    impl_->limits = limits;
+    impl_->limits = std::move(limits);
     impl_->destinations = std::move(destinations);
     impl_->script_diagnostics = std::move(script_diagnostics);
     impl_->watches.reserve(8);
@@ -78,40 +74,22 @@ session::session(std::shared_ptr<mvvm::view_model> model, session_limits limits,
 /// @brief Require owner-thread quiescence before cancelling work and releasing interpreter state.
 session::~session()
 {
-    if (impl_->owner != std::this_thread::get_id() || impl_->busy || impl_->delivering)
+    if (!shutdown())
     {
         std::terminate();
     }
-
-    if (!detail::contain_host(
-            [this]
-            {
-                shutdown();
-            }))
-    {
-        std::terminate();
-    }
-}
-
-/// @brief Isolate legacy host failures before handing a result back to Lua or a checked caller.
-bool detail::contain_host(void (*operation)(void*), void* context) noexcept
-{
-    try
-    {
-        operation(context);
-    }
-    catch (...)
-    {
-        return false;
-    }
-
-    return true;
 }
 
 /// @brief Prepare a candidate interpreter before retiring the current healthy generation.
-void session::load(std::string_view source, std::string_view source_name)
+bool session::valid() const noexcept
 {
-    load_candidate(source, source_name, nullptr);
+    return impl_->available();
+}
+
+/// @brief Load and publish only a completely initialized handler generation.
+bool session::load(std::string_view source, std::string_view source_name)
+{
+    return try_load(source, source_name).has_value();
 }
 
 /// @brief Report VM failures without retiring healthy subscriptions or work.
@@ -129,20 +107,33 @@ script_result<void> session::try_load(std::string_view source,
 void session::load_candidate(std::string_view source, std::string_view source_name,
                              detail::failure_slot failure)
 {
-    impl_->check();
-    if (source.empty() || source.size() > impl_->limits.max_source_bytes)
+
+    if (!valid())
     {
-        throw std::invalid_argument("invalid script source size");
+        detail::reject(failure, "session unavailable");
+        return;
     }
 
-    mvvm::validate_text(source_name, 1024);
+    if (source.empty() || source.size() > impl_->limits.max_source_bytes)
+    {
+        detail::reject(failure, "invalid script source size");
+        return;
+    }
+
+    if (!mvvm::validate_text(source_name, 1024))
+    {
+        detail::reject(failure, "invalid source name");
+        return;
+    }
+
     if (source_name.empty() || source_name.find_first_of("\r\n") != std::string_view::npos)
     {
-        throw std::invalid_argument("invalid script source identity");
+        detail::reject(failure, "invalid script source identity");
+        return;
     }
 
     const detail::busy_guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations, {"script.load", "script.cpu"}};
+    diagnostics::operation_measurement scope{impl_->destinations, {"script.load", "script.cpu"}};
     auto identity = impl_->script_owner;
     std::unique_ptr<detail::authored_diagnostics> authored;
     if (impl_->script_diagnostics.enabled)
@@ -152,9 +143,10 @@ void session::load_candidate(std::string_view source, std::string_view source_na
             identity.instance = detail::next_owner_identity();
         }
 
-        if (identity.generation == std::numeric_limits<std::uint64_t>::max())
+        if (!identity.instance || identity.generation == std::numeric_limits<std::uint64_t>::max())
         {
-            throw std::overflow_error("script diagnostic generations exhausted");
+            detail::reject(failure, "script diagnostic generations exhausted");
+            return;
         }
 
         ++identity.generation;
@@ -168,12 +160,14 @@ void session::load_candidate(std::string_view source, std::string_view source_na
                                                       std::move(authored), failure);
     if (failure && *failure)
     {
+        scope.fail();
         return;
     }
 
     candidate->load(source, source_name, failure);
     if (failure && *failure)
     {
+        scope.fail();
         return;
     }
 
@@ -196,26 +190,24 @@ void session::load_candidate(std::string_view source, std::string_view source_na
 }
 
 /// @brief Admit increasing frames only when the model has the same healthy identity.
-void session::begin_frame(std::uint64_t frame)
+bool session::begin_frame(std::uint64_t frame)
 {
-    impl_->check();
+
+    if (!valid())
+    {
+        return false;
+    }
+
     const auto state = impl_->model->inspect();
     if (!impl_->vm || impl_->stats.failed || !frame || frame <= impl_->stats.frame ||
         state.frame != frame || state.failed)
     {
-        throw std::logic_error("scripting needs a loaded healthy matching model frame");
+        return false;
     }
 
     impl_->stats.frame = frame;
     impl_->stats.calls = 0;
-}
-
-/// @brief Enter the guarded owner-thread producer boundary; never flush the model implicitly.
-std::vector<mvvm::value> session::call(std::string_view handler, std::span<const mvvm::value> args,
-                                       std::span<const mvvm::value_type> result_types,
-                                       const result_validator& validate)
-{
-    return impl_->call(handler, args, 0, result_types, validate);
+    return true;
 }
 
 /// @brief Report protected failure before any producer demand can reach the model.
@@ -232,16 +224,17 @@ session::try_call(std::string_view handler, std::span<const mvvm::value> argumen
 }
 
 /// @brief Cancel transport and release observers without waiting for caller-owned jobs.
-void session::shutdown()
+bool session::shutdown()
 {
+
     if (impl_->owner != std::this_thread::get_id() || impl_->busy || impl_->delivering)
     {
-        throw std::logic_error("invalid scripting shutdown owner/reentry");
+        return false;
     }
 
     if (impl_->closed)
     {
-        return;
+        return true;
     }
 
     const detail::busy_guard guard{impl_->busy};
@@ -255,12 +248,17 @@ void session::shutdown()
     impl_->vm.reset();
     diagnostics::write(impl_->destinations, diagnostics::log_level::debug, "scripting",
                        "closed behavior session and cancelled outstanding native work");
+    return true;
 }
 
 /// @brief Observe owner statistics and locked transport counts without entering Lua.
 statistics session::inspect() const
 {
-    impl_->check();
+    if (!valid())
+    {
+        return {};
+    }
+
     auto result = impl_->stats;
     if (impl_->vm)
     {

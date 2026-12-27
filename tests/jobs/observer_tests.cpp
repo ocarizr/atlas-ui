@@ -24,19 +24,10 @@ TEST(observer_tests, completion_observers_run_outside_pool_locks_and_idle_waits_
         {
             delivered = event.status == job_status::succeeded && event.name == "observed" &&
                         event.id == 1 && event.parent_id == 0;
-            try
-            {
-                unlocked = pool->statistics().completed == 1;
-                pool->wait_idle();
-            }
-            catch (const std::logic_error&)
-            {
-                rejected = true;
-            }
-            catch (...)
-            {
-                unexpected = true;
-            }
+            unlocked = pool->statistics().completed == 1;
+            const auto idle = pool->try_wait_idle();
+            rejected = idle.error_if() && idle.error_if()->code == job_errc::wrong_thread;
+            unexpected = idle.error_if() && !rejected;
         }
 
         /// @brief Scenario-owned pool used to observe behavior and cleanup without sharing mutable
@@ -130,18 +121,9 @@ TEST_P(caller_observer_tests, caller_identity_survives_optional_worker_child_com
             if (event.name == "notify")
             {
                 notified = event.execution_thread == caller;
-                try
-                {
-                    pool->wait_idle();
-                }
-                catch (const std::logic_error&)
-                {
-                    rejected = true;
-                }
-                catch (...)
-                {
-                    unexpected = true;
-                }
+                const auto idle = pool->try_wait_idle();
+                rejected = idle.error_if() && idle.error_if()->code == job_errc::wrong_thread;
+                unexpected = idle.error_if() && !rejected;
             }
         }
 
@@ -181,7 +163,7 @@ TEST_P(caller_observer_tests, caller_identity_survives_optional_worker_child_com
                                                            });
                                          }
                                      });
-    notification.wait();
+    EXPECT_TRUE(notification.wait_result().has_value());
     pool.wait_idle();
     EXPECT_TRUE(listener->notified);
     EXPECT_TRUE(listener->rejected);

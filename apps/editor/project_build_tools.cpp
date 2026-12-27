@@ -35,33 +35,31 @@ void editor_view::impl::project_build_command(std::string_view target)
     }
 
     build.packaging = target == "project-package";
-    try
+    if (build.packaging ? !projects.package : !projects.cook)
     {
-        if (build.packaging ? !projects.package : !projects.cook)
-        {
-            return;
-        }
-
-        if (projects.save && !save_project())
-        {
-            return;
-        }
-
-        if (build.packaging)
-        {
-            build.pending = projects.package(build.incremental);
-            status = "Cooking content and assembling the package...";
-        }
-        else
-        {
-            build.pending = projects.cook(build.incremental);
-            status = build.incremental ? "Cooking changed project content..."
-                                       : "Cooking all project content...";
-        }
+        return;
     }
-    catch (const std::exception& error)
+
+    if (projects.save && !save_project())
     {
-        status = error.what();
+        return;
+    }
+
+    if (build.packaging)
+    {
+        build.pending = projects.package(build.incremental);
+        status = "Cooking content and assembling the package...";
+    }
+    else
+    {
+        build.pending = projects.cook(build.incremental);
+        status = build.incremental ? "Cooking changed project content..."
+                                   : "Cooking all project content...";
+    }
+
+    if (!build.pending.valid())
+    {
+        status = "Unable to prepare project build";
     }
 }
 
@@ -75,15 +73,15 @@ bool editor_view::impl::poll_project_build()
         return false;
     }
 
-    try
+    const auto path = build.pending.get().u8string();
+    if (path.empty())
     {
-        const auto path = build.pending.get().u8string();
+        status = "Could not read project assets. No output published.";
+    }
+    else
+    {
         status = build.packaging ? "Package created in " : "Cooked content in ";
         status.append(path.begin(), path.end());
-    }
-    catch (const std::exception& error)
-    {
-        status = error.what();
     }
 
     if (!project_modal() && active_workspace_preferences().ribbon == 4)

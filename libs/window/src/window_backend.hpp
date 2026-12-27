@@ -18,16 +18,18 @@ class presentation_backend
 class window_backend : public presentation_backend
 {
   public:
-    virtual window_state poll() = 0;                                    ///< Dispatch messages.
-    virtual input::event_batch take_input() = 0;                        ///< Drain native input.
-    virtual void resize(std::uint32_t width, std::uint32_t height) = 0; ///< Resize client area.
-    virtual void close() = 0;                                           ///< Hide and mark closed.
-    virtual void cancel_close() = 0;                                    ///< Cancel a pending close.
-    virtual void wait(std::uint32_t milliseconds) = 0;                  ///< Wait for messages.
+    virtual window_state poll() = 0;             ///< Dispatch messages.
+    virtual input::event_batch take_input() = 0; ///< Drain native input.
+    virtual window_error resize(std::uint32_t width,
+                                std::uint32_t height) = 0;     ///< Resize client area.
+    virtual void close() = 0;                                  ///< Hide and mark closed.
+    virtual void cancel_close() = 0;                           ///< Cancel a pending close.
+    virtual window_error wait(std::uint32_t milliseconds) = 0; ///< Wait for messages.
 };
 
-std::shared_ptr<window_backend>
-make_window_backend(const window_options& options); ///< Select compiled backend.
+using backend_result =
+    result<std::shared_ptr<window_backend>, window_error>;         ///< Native ownership or failure.
+backend_result make_window_backend(const window_options& options); ///< Select compiled backend.
 
 /// @brief Private bridge used by the presentation backend.
 class window_access

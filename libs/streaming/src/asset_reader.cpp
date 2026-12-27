@@ -10,21 +10,30 @@ namespace atlas::streaming::detail
 /// @brief Return complete owned bytes or the original acquisition error, never a partial buffer.
 acquisition read_file_asset(const loose_file_asset& source, const read_request& request,
                             const std::shared_ptr<buffer_reservation>& reservation,
-                            read_errc& code) noexcept
+                            read_errc&) noexcept
 {
-    try
+    auto file = open_file(source.path);
+    if (!file)
     {
-        auto file = open_file(source.path);
-        validate_range(file->size(), request, code);
-        code = read_errc::out_of_memory;
-        auto output = allocate_buffer(reservation, request.size);
-        code = read_errc::io_error;
-        file->read(request.offset, *output);
-        return output;
+        return read_failure{read_errc::io_error};
     }
-    catch (...)
+
+    if (!valid_range(file->size(), request))
     {
-        return std::current_exception();
+        return read_failure{read_errc::out_of_range};
     }
+
+    auto output = allocate_buffer(reservation, request.size);
+    if (!output)
+    {
+        return read_failure{read_errc::out_of_memory};
+    }
+
+    if (!file->read(request.offset, *output))
+    {
+        return read_failure{read_errc::io_error};
+    }
+
+    return output;
 }
 } // namespace atlas::streaming::detail

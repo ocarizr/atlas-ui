@@ -1,6 +1,5 @@
 /** @file @brief Protected private LuaPanda environment lifecycle. */
 #include "debugger_state.hpp"
-#include <stdexcept>
 
 namespace atlas::scripting::detail
 {
@@ -11,35 +10,28 @@ int lua_vm::hook_mask() const noexcept
 }
 
 /// @brief Attach only while quiescent and keep all debugger setup under the protected entry.
-void lua_vm::attach(debugger_options&& options)
+script_result<void> lua_vm::attach(debugger_options&& options) noexcept
 {
     if (debugger || !options.transport || !options.port || options.agent_source.empty() ||
         options.agent_source.size() > 524288)
     {
-        throw std::invalid_argument("invalid debugger attachment");
+        return script_result<void>::failure();
     }
 
     debugger = std::make_shared<debug_state>();
     debugger->options = std::move(options);
     operation_ = operation::attach;
     privileged = true;
-    try
+    std::optional<script_failure> failure;
+    protect(&failure);
+    privileged = false;
+    if (failure || debugger->connection_failed)
     {
-        protect();
-        if (debugger->connection_failed)
-        {
-            throw std::runtime_error("Lua debugger listener unavailable on 127.0.0.1; start the "
-                                     "selected VS Code debug configuration");
-        }
-
-        privileged = false;
-    }
-    catch (...)
-    {
-        privileged = false;
         detach();
-        throw;
+        return script_result<void>::failure(failure.value_or(script_failure{}));
     }
+
+    return script_result<void>::success();
 }
 
 /// @brief Drop capabilities and connection without running debugger teardown Lua.

@@ -2,7 +2,7 @@
  * scroll_owner. */
 #include "input_state.hpp"
 #include "snapshot_lookup.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <cmath>
 
 namespace atlas::ui
@@ -86,8 +86,8 @@ bool input_session::impl::scroll_wheel(element_handle current, input_event raw)
         wheel_delta.y = 0;
     }
 
-    const diagnostics::operation_scope scope{destinations,
-                                             {"ui.input.scroll.wheel", "ui.dispatch"}};
+    const diagnostics::operation_measurement scope{destinations,
+                                                   {"ui.input.scroll.wheel", "ui.dispatch"}};
     const auto before = pending->offset;
     queue_scroll(
         *pending,
@@ -122,8 +122,8 @@ bool input_session::impl::scroll_response(element_handle current, event_kind kin
         return false;
     }
 
-    const diagnostics::operation_scope scope{destinations,
-                                             {"ui.input.scroll.pointer", "ui.dispatch"}};
+    const diagnostics::operation_measurement scope{destinations,
+                                                   {"ui.input.scroll.pointer", "ui.dispatch"}};
     auto* pending = scroll(bar->viewport);
     if (!pending)
     {

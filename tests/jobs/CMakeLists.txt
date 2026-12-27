@@ -24,16 +24,17 @@ add_executable(atlas_jobs_tests execution_tests.cpp failure_tests.cpp lifecycle_
     "${PROJECT_SOURCE_DIR}/benchmarks/jobs/phased_workload.cpp")
 target_include_directories(atlas_jobs_tests PRIVATE "${PROJECT_SOURCE_DIR}/benchmarks/jobs")
 target_link_libraries(atlas_jobs_tests PRIVATE atlas::jobs GTest::gtest_main)
-atlas_configure_test(atlas_jobs_tests)
+atlas_configure_test(atlas_jobs_tests NO_EXCEPTIONS)
 include(GoogleTest)
 gtest_discover_tests(atlas_jobs_tests
     DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
     PROPERTIES LABELS jobs TIMEOUT 20)
 
-# Allocation failure interception is confined to this executable and its origin thread.
+# Ordinary request counting is confined to this executable.
 add_executable(atlas_jobs_storage_failure_tests storage_failure_tests.cpp range_storage_failure_tests.cpp allocation_faults.cpp)
 target_link_libraries(atlas_jobs_storage_failure_tests PRIVATE atlas::jobs GTest::gtest_main)
-atlas_configure_test(atlas_jobs_storage_failure_tests)
+atlas_link_allocation_runtime(atlas_jobs_storage_failure_tests)
+atlas_configure_test(atlas_jobs_storage_failure_tests NO_EXCEPTIONS)
 gtest_discover_tests(atlas_jobs_storage_failure_tests
     DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
     PROPERTIES LABELS jobs TIMEOUT 20)

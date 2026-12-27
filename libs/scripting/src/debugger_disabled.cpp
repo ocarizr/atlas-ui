@@ -1,13 +1,12 @@
 /** @file @brief Shipping/normal builds retain no debugger implementation or transport activity. */
 #include "session_state.hpp"
-#include <stdexcept>
 
 namespace atlas::scripting::detail
 {
 /// @brief Debug attachment requires an explicit development build configuration.
-void lua_vm::attach(debugger_options&&)
+script_result<void> lua_vm::attach(debugger_options&&) noexcept
 {
-    throw std::logic_error("Lua debugger support disabled");
+    return script_result<void>::failure();
 }
 
 /// @brief Normal sessions have no debug resources.

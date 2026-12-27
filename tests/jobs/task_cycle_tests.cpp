@@ -28,18 +28,14 @@ struct cycle_input
 void attempt_cycle(job_context& context, cycle_input& data)
 {
     data.gate->wait();
-    try
-    {
-        context.after(*data.dependency, "forbidden", 0,
-                      [](job_context&, int&)
-                      {
-                          FAIL();
-                      });
-    }
-    catch (const std::invalid_argument& error)
-    {
-        *data.rejected = std::string{error.what()}.find("cycle") != std::string::npos;
-    }
+    const auto refusal = context
+                             .after(*data.dependency, "forbidden", 0,
+                                    [](job_context&, int&)
+                                    {
+                                        FAIL();
+                                    })
+                             .admission();
+    *data.rejected = refusal.error_if() && refusal.error_if()->code == job_errc::dependency_cycle;
 }
 
 /// @brief Verify a child cannot depend on its own parent completion.
@@ -51,7 +47,7 @@ TEST_F(job_system_fixture, a_child_cannot_depend_on_its_own_parent_completion)
         system.dispatcher().run("parent", cycle_input{&gate, dependency, rejected}, attempt_cycle);
     *dependency = parent;
     gate.open();
-    parent.wait();
+    EXPECT_TRUE(parent.wait_result().has_value());
     EXPECT_TRUE(rejected->load());
     EXPECT_EQ(system.statistics().submitted, 1U);
 }
@@ -69,7 +65,7 @@ TEST_F(job_system_fixture, a_child_cannot_wait_for_an_external_successor_of_its_
                                 });
     *dependency = successor;
     gate.open();
-    successor.wait();
+    EXPECT_TRUE(successor.wait_result().has_value());
     EXPECT_TRUE(rejected->load());
     EXPECT_EQ(system.statistics().submitted, 2U);
 }
@@ -108,7 +104,7 @@ TEST_F(job_system_fixture,
     EXPECT_EQ(ready.wait_for(std::chrono::seconds{3}), std::future_status::ready);
     *dependency = other;
     gate.open();
-    other.wait();
+    EXPECT_TRUE(other.wait_result().has_value());
     EXPECT_TRUE(rejected->load());
     EXPECT_EQ(system.statistics().submitted, 3U);
 }

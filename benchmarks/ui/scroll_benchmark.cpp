@@ -19,41 +19,76 @@ class scroll_probe
         : tree({count + 2}), layout(dispatcher, {}, memory), paint(dispatcher, {}, memory)
     {
         viewport = tree.create();
-        tree.set_panel(viewport, scroll_layout{});
+        if (!tree.set_panel(viewport, scroll_layout{}))
+        {
+            return;
+        }
+
         const auto stack = tree.create(viewport);
-        tree.set_panel(stack, vertical_layout{2});
+        if (!tree.set_panel(stack, vertical_layout{2}))
+        {
+            return;
+        }
+
         for (unsigned index = 0; index < count; ++index)
         {
             const auto child = tree.create(stack);
-            tree.set_panel(child, leaf_layout{});
+            if (!tree.set_panel(child, leaf_layout{}))
+            {
+                return;
+            }
+
             layout_style style;
             style.intrinsic = {100, 18};
-            tree.set_layout(child, style);
+            if (!tree.set_layout(child, style))
+            {
+                return;
+            }
+
             paint_style visual;
             visual.fill = true;
-            tree.set_paint(child, visual);
+            if (!tree.set_paint(child, visual))
+            {
+                return;
+            }
         }
 
-        tree.set_viewport({0, 0, 800, 600});
+        if (!tree.set_viewport({0, 0, 800, 600}))
+        {
+            return;
+        }
+
         result = layout.calculate(tree.snapshot());
     } ///< Startup is outside measured update intervals.
 
-    double sample(unsigned iteration)
+    bool sample(unsigned iteration, double& total)
     {
+        if (!result.status())
+        {
+            return false;
+        }
+
         const auto start = std::chrono::steady_clock::now();
-        tree.set_panel(viewport,
-                       scroll_layout{false, true, {0, static_cast<float>(iteration % 200)}});
+        if (!tree.set_panel(viewport,
+                            scroll_layout{false, true, {0, static_cast<float>(iteration % 200)}}))
+        {
+            return false;
+        }
+
         const auto source = tree.snapshot();
         result = layout.calculate(source);
         const auto output = paint.calculate(source, result);
         const auto end = std::chrono::steady_clock::now();
-        if (layout.statistics().measured_nodes != 0 || layout.statistics().arranged_nodes != 0 ||
-            result.scrolls().size() != 1 || output.quads().empty())
+        if (!result.status() || !output.status() || layout.statistics().measured_nodes != 0 ||
+            layout.statistics().arranged_nodes != 0 || result.scrolls().size() != 1 ||
+            output.quads().empty())
         {
-            throw std::runtime_error("scroll benchmark invalidated numeric layout or lost paint");
+            std::cerr << "scroll benchmark invalidated numeric layout or lost paint" << "\n";
+            return false;
         }
 
-        return std::chrono::duration<double, std::micro>{end - start}.count();
+        total += std::chrono::duration<double, std::micro>{end - start}.count();
+        return true;
     } ///< Include mutation, capture, cached calculation and paint preparation in wall time.
 
     std::shared_ptr<probe_resource> memory = std::make_shared<probe_resource>(); ///< Shared PMR.
@@ -69,27 +104,46 @@ class scroll_probe
 int run_scroll_benchmark(bool smoke)
 {
     jobs::job_system pool{2};
+    if (!pool.initialization().has_value())
+    {
+        return 1;
+    }
+
     std::cout << "<scroll_benchmark profiling_compiled=\"" << diagnostics::instrumentation_enabled
               << "\">\n";
     for (const unsigned count : {32U, 1024U, 8192U})
     {
         scroll_probe probe{pool.dispatcher(), count};
+        double warmup = 0;
         for (unsigned iteration = 0; iteration < 3; ++iteration)
         {
-            (void)probe.sample(iteration);
+            if (!probe.sample(iteration, warmup))
+            {
+                return 1;
+            }
         }
 
         std::vector<double> samples;
         samples.reserve(smoke ? 3U : 30U);
         for (unsigned iteration = 0; iteration < (smoke ? 3U : 30U); ++iteration)
         {
-            samples.push_back(probe.sample(iteration + 3));
+            double elapsed = 0;
+            if (!probe.sample(iteration + 3, elapsed))
+            {
+                return 1;
+            }
+
+            samples.push_back(elapsed);
         }
 
         std::sort(samples.begin(), samples.end());
         probe.memory->reset();
         const auto retained = probe.memory->live.load();
-        (void)probe.sample(100);
+        if (!probe.sample(100, warmup))
+        {
+            return 1;
+        }
+
         std::cout << "  <case nodes=\"" << count + 2 << "\" update_p50_us=\""
                   << samples[(samples.size() - 1) / 2] << "\" update_p95_us=\""
                   << samples[(samples.size() - 1) * 95 / 100] << "\" pmr_calls=\""

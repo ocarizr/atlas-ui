@@ -25,7 +25,6 @@ class controlled_file_io final : public detail::file_io
 
     /// @brief Controlled wait with a persistent notification prevents lost admission wakeups.
     std::optional<detail::file_completion> poll(bool block) noexcept override
-    try
     {
         std::unique_lock lock{mutex};
         if (block)
@@ -51,26 +50,19 @@ class controlled_file_io final : public detail::file_io
         auto work = std::move(pending.front());
         pending.pop_front();
         lock.unlock();
-        try
+        auto bytes = detail::allocate_buffer(work->reservation);
+        if (!bytes)
         {
-            auto bytes = detail::allocate_buffer(work->reservation);
-            if (cancel_after_read)
-            {
-                cancel_after_read->request_stop();
-            }
-
-            return detail::file_completion{std::move(work),
-                                           std::shared_ptr<const asset_bytes>{std::move(bytes)}};
+            return detail::file_completion{std::move(work), read_failure{read_errc::out_of_memory}};
         }
-        catch (...)
+
+        if (cancel_after_read)
         {
-            return detail::file_completion{std::move(work), std::current_exception()};
+            cancel_after_read->request_stop();
         }
-    }
 
-    catch (...)
-    {
-        std::terminate();
+        return detail::file_completion{std::move(work),
+                                       std::shared_ptr<const asset_bytes>{std::move(bytes)}};
     }
 
     /// @brief Wake blocked polling after enqueue, stop request or shutdown.

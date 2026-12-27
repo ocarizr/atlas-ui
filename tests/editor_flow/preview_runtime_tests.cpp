@@ -18,7 +18,8 @@ class preview_runtime_test : public testing::Test
         std::ifstream file{std::string{ATLAS_FLOW_PREVIEW_DATA} + "/" + std::string{name}};
         if (!file)
         {
-            throw std::runtime_error("Missing preview fixture");
+            ADD_FAILURE() << "Missing preview fixture " << name;
+            return {};
         }
 
         return {std::istreambuf_iterator<char>{file}, {}};
@@ -53,14 +54,16 @@ class preview_runtime_test : public testing::Test
     {
         return [](scripting::domain& scripts)
         {
-            scripts.register_source({"callables", 1, "@preview_callables.lua", R"(
+            return scripts
+                       .try_register_source({"callables", 1, "@preview_callables.lua", R"(
                 actions.register({id='project.allow', label='Allow', category='Preview',
                   execute=function(ctx) ctx.set('allowed',true) end})
                 navigation_conditions.register({id='project.allowed',label='Allowed',category='Preview',
                   evaluate=function(ctx) return ctx.get('allowed') end})
                 return {}
-            )"});
-            scripts.load_callable_module({"callables", {"project"}});
+            )"})
+                       .has_value() &&
+                   scripts.load_callable_module({"callables", {"project"}});
         };
     } ///< Frozen discovery snapshot installed into each actual UI/model domain.
 
@@ -99,7 +102,8 @@ TEST_F(preview_runtime_test, LuaActionUpdatesActualModelAndGuardControlsReplayed
 {
     session editor{source};
     preview runtime{jobs.dispatcher()};
-    runtime.apply(editor.compile(), ui_content::make_flow_loader({*mount}), registration());
+    runtime.apply(accepted(editor.compile()), ui_content::make_flow_loader({*mount}),
+                  registration());
     settle(runtime);
     ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
     EXPECT_EQ(runtime.plan("home", "next").conditioned, (std::vector<std::string>{"open"}));
@@ -134,22 +138,41 @@ TEST_F(preview_runtime_test, LuaActionUpdatesActualModelAndGuardControlsReplayed
 TEST_F(preview_runtime_test, round_trips_decorated_authoring_through_runtime_and_prepared_flow)
 {
     const auto draft = write_xml(source);
-    session editor{read_xml({draft})};
+    session editor{accepted(read_xml({draft}))};
     EXPECT_EQ(write_xml(editor.current()), draft);
-    const auto candidate = editor.compile();
+    const auto candidate = accepted(editor.compile());
     const auto xml = candidate.xml();
     EXPECT_EQ(xml.find("project.allowed"), std::string::npos);
     const auto flow = add("flow.xml", assets::asset_type::flow, xml);
     streaming::catalog_streamer files{jobs, assets::catalog::compile(catalog), backing};
     const auto prepared = ui_content::prepare_flow(flow, {files});
-    const auto decoded = ui_content::decode_prepared_flow(ui_content::encode_prepared(prepared));
-    EXPECT_EQ(ui_content::write_flow_xml(decoded.graph), xml);
+    if (!prepared)
+    {
+        FAIL() << "Missing prepared";
+        return;
+    }
+
+    const auto encoded = ui_content::try_encode_prepared(*prepared);
+    if (!encoded)
+    {
+        FAIL() << "Missing encoded";
+        return;
+    }
+
+    const auto decoded = ui_content::try_decode_prepared_flow(*encoded);
+    if (!decoded)
+    {
+        FAIL() << "Missing decoded";
+        return;
+    }
+
+    EXPECT_EQ(ui_content::write_flow_xml(decoded->graph), xml);
     preview runtime{jobs.dispatcher()};
     runtime.apply(candidate, ui_content::make_flow_loader({files}), registration());
     settle(runtime);
     ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
     const auto plan = runtime.plan("home", "next");
-    EXPECT_EQ(plan.routes, ui_content::plan_flow_path(decoded.graph, "home", "next"));
+    EXPECT_EQ(plan.routes, ui_content::plan_flow_path(decoded->graph, "home", "next"));
     EXPECT_EQ(plan.conditioned, plan.routes);
 }
 
@@ -157,7 +180,7 @@ TEST_F(preview_runtime_test, round_trips_decorated_authoring_through_runtime_and
 TEST_F(preview_runtime_test, rejects_changed_catalog_at_preview_commit_without_retiring_old_model)
 {
     session editor{source};
-    ASSERT_TRUE(editor.publish(editor.compile()));
+    ASSERT_TRUE(editor.publish(accepted(editor.compile())));
     const auto previous = editor.published();
     preview runtime{jobs.dispatcher()};
     runtime.apply(*previous, ui_content::make_flow_loader({*mount}), registration());
@@ -170,11 +193,11 @@ TEST_F(preview_runtime_test, rejects_changed_catalog_at_preview_commit_without_r
     editor.apply(source);
     const auto revision = editor.revision();
     bool available = true;
-    const auto replacement = editor.compile(
+    const auto replacement = accepted(editor.compile(
         [&](assets::asset_ref asset)
         {
             return available || asset != source.graph.screens.back().asset;
-        });
+        }));
     runtime.apply(replacement, ui_content::make_flow_loader({*mount}), registration(), "next");
     (void)runtime.frame({0, 0, 100, 80});
     ASSERT_TRUE(runtime.applying());
@@ -205,7 +228,7 @@ TEST_F(preview_runtime_test, failed_reload_keeps_the_previous_live_generation)
     bool available = true;
     preview runtime{jobs.dispatcher()};
     runtime.apply(
-        editor.compile(),
+        accepted(editor.compile()),
         [&](ui_content::flow_load_request request)
         {
             return available ? factory(std::move(request)) : nullptr;
@@ -237,12 +260,14 @@ TEST_F(preview_runtime_test, MissingOrEmptyPredicateCannotReplaceValidPreview)
 {
     session editor{source};
     preview runtime{jobs.dispatcher()};
-    runtime.apply(editor.compile(), ui_content::make_flow_loader({*mount}), registration());
+    runtime.apply(accepted(editor.compile()), ui_content::make_flow_loader({*mount}),
+                  registration());
     settle(runtime);
     ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
     source.conditions.front().expression = {};
     editor.apply(source);
-    runtime.apply(editor.compile(), ui_content::make_flow_loader({*mount}), registration());
+    runtime.apply(accepted(editor.compile()), ui_content::make_flow_loader({*mount}),
+                  registration());
     settle(runtime);
     EXPECT_TRUE(runtime.running());
     EXPECT_EQ(runtime.presentation().front().screen, "home");
@@ -257,20 +282,24 @@ TEST_F(preview_runtime_test, PredicateFailurePreservesActiveScreenAndReportsItsC
     session editor{source};
     preview runtime{jobs.dispatcher()};
     runtime.apply(
-        editor.compile(), ui_content::make_flow_loader({*mount}),
+        accepted(editor.compile()), ui_content::make_flow_loader({*mount}),
         [](auto& scripts)
         {
-            scripts.register_action(
-                {"project"}, {.id = "project.allow", .label = "Allow", .category = "Preview"},
-                [](scripting::action_context&, std::span<const mvvm::value>)
-                {
-                });
-            scripts.register_condition(
-                {"project"}, {.id = "project.allowed", .label = "Allowed", .category = "Preview"},
-                [](const scripting::condition_context&, std::span<const mvvm::value>) -> bool
-                {
-                    throw std::runtime_error("fixture predicate failed");
-                });
+            return scripts.register_action(
+                       {"project"},
+                       {.id = "project.allow", .label = "Allow", .category = "Preview"},
+                       [](scripting::action_context&, std::span<const mvvm::value>)
+                       {
+                       }) &&
+                   scripts.register_condition(
+                       {"project"},
+                       {.id = "project.allowed", .label = "Allowed", .category = "Preview"},
+                       [](const scripting::condition_context& context,
+                          std::span<const mvvm::value>) -> bool
+                       {
+                           context.fail("fixture predicate failed");
+                           return false;
+                       });
         });
     settle(runtime);
     ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
@@ -292,7 +321,8 @@ TEST_F(preview_runtime_test, RejectsOversizedExecutableConditionBeforeRunningAny
     source.conditions.front().expression.children.assign(64, leaf);
     session editor{source};
     preview runtime{jobs.dispatcher()};
-    runtime.apply(editor.compile(), ui_content::make_flow_loader({*mount}), registration());
+    runtime.apply(accepted(editor.compile()), ui_content::make_flow_loader({*mount}),
+                  registration());
     settle(runtime);
     EXPECT_FALSE(runtime.running());
     EXPECT_NE(runtime.diagnostic().find("64 nodes"), std::string_view::npos);
@@ -305,7 +335,8 @@ TEST_F(preview_runtime_test, RejectsUnknownNegatedPredicateBeforeReplacingPrevie
     source.conditions.front().expression.negate = true;
     session editor{source};
     preview runtime{jobs.dispatcher()};
-    runtime.apply(editor.compile(), ui_content::make_flow_loader({*mount}), registration());
+    runtime.apply(accepted(editor.compile()), ui_content::make_flow_loader({*mount}),
+                  registration());
     settle(runtime);
     EXPECT_FALSE(runtime.running());
     EXPECT_NE(runtime.diagnostic().find("Unresolved"), std::string_view::npos);
@@ -314,7 +345,7 @@ TEST_F(preview_runtime_test, RejectsUnknownNegatedPredicateBeforeReplacingPrevie
 /// @brief Retiring a generation during reload cannot queue a route for the replacement instance.
 TEST_F(preview_runtime_test, RetiredFocusExitDoesNotNavigateTheReloadedScreen)
 {
-    auto authored = ui_content::parse_xml({fixture("preview_home.xml")});
+    auto authored = accepted(ui_content::parse_xml({fixture("preview_home.xml")}));
     authored.elements[1].events.push_back(
         {ui_content::authored_event::focus_exit, "atlas.navigate_to", "", "home", "open"});
     const auto xml = ui_content::write_xml(authored);
@@ -333,7 +364,8 @@ TEST_F(preview_runtime_test, RetiredFocusExitDoesNotNavigateTheReloadedScreen)
     source.graph.transitions.push_back({"reload", "home", {}, ui_content::flow_operation::reload});
     session editor{source};
     preview runtime{jobs.dispatcher()};
-    runtime.apply(editor.compile(), ui_content::make_flow_loader({*mount}), registration());
+    runtime.apply(accepted(editor.compile()), ui_content::make_flow_loader({*mount}),
+                  registration());
     settle(runtime);
     ASSERT_TRUE(runtime.running()) << runtime.diagnostic();
     click(runtime, 5);

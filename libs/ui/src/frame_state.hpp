@@ -41,17 +41,18 @@ class frame_executor::impl
     /// @brief Retain destinations and reserve phase admission storage.
     impl(jobs::job_dispatcher client, frame_limits policy,
          std::shared_ptr<std::pmr::memory_resource> resource, diagnostics::services services);
-    void check() const; ///< Reject workers, foreign coordinators and reentrant calls.
-    void
+    frame_status check() const; ///< Reject workers, foreign coordinators and reentrant calls.
+    frame_status
     validate(std::string_view name) const; ///< Validate names/state/capacity without admission.
     phase_identity enter(std::string_view name); ///< Record a validated attempted phase.
-    void cancellation_point() const; ///< Throw the original cooperative cancellation type.
+    frame_status complete(diagnostics::operation_measurement& scope,
+                          jobs::job_result result); ///< Latch admitted failures and cancellation.
     const std::thread::id owner = std::this_thread::get_id(); ///< Sole mutable-state owner.
     jobs::job_dispatcher dispatcher;                          ///< Non-owning injected pool client.
     frame_limits limits;                                      ///< Immutable admission/grain policy.
     std::shared_ptr<std::pmr::memory_resource> memory;        ///< Outlives PMR phase-name storage.
     diagnostics::services destinations; ///< Retained logging/capture endpoints.
-    std::pmr::vector<phase_name> names; ///< Bounded distinct names in stable phase order.
+    std::array<phase_name, 64> names{}; ///< Bounded distinct names in stable phase order.
     jobs::job_options options; ///< Explicit frame cancellation/priority, shared by both paths.
     frame_statistics stats;    ///< Observations of this frame, including failed attempted work.
     bool busy = false;         ///< Covers output construction, joins and diagnostic callbacks.

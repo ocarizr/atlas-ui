@@ -29,8 +29,6 @@ struct notification_state
 {
     std::shared_ptr<callback_mailbox>
         target; ///< Retain the delivery mailbox through task teardown.
-    std::exception_ptr
-        delivery_error; ///< Prepared owner-exit error; released outside scheduler locks.
     std::thread::id origin{std::this_thread::get_id()}; ///< Diagnostic OS identity, not ownership.
     bool abandoned{false};                              ///< Origin exited before delivery.
     bool caller_thread{false}; ///< Dispatched by a caller rather than a pool worker.
@@ -59,7 +57,7 @@ struct dependency_link
 };
 
 /// Cycle metadata must not revive completed task states under the pool mutex:
-/// their stored exception objects may have user-defined cleanup.
+/// their retained payloads may have user-defined cleanup.
 struct task_marker
 {
     /// @brief Charge cycle metadata retained by unfinished parent/dependent scopes.
@@ -108,9 +106,6 @@ struct task_state
     std::uint64_t dispatch_index{0};
     /// @brief Dispatch priority and cooperative cancellation policy.
     job_options options;
-    /// @brief Prepared cancellation cause retained without constructing it during terminal
-    /// publication.
-    std::exception_ptr cancellation_error;
     /// @brief Whether cancellation prevented invocation of the task's body.
     bool body_suppressed{false};
     /// @brief Original worker slot used for execution attribution.

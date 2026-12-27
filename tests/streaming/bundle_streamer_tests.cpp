@@ -19,7 +19,9 @@ TEST(bundle_streaming, resolves_equivalent_ranges_across_members)
     const auto bytes =
         std::make_shared<const asset_bytes>(asset_bytes(logical.begin(), logical.end()));
     jobs::job_system pool{1};
-    catalog_streamer loose{pool, catalog, prepare_loose_mount(catalog, roots)};
+    auto loose_sources = prepare_loose_mount(catalog, roots);
+    ASSERT_TRUE(loose_sources);
+    catalog_streamer loose{pool, catalog, std::move(*loose_sources)};
     catalog_streamer memory{
         pool, catalog, {{{"source", memory_asset{bytes}}}, {{reference, 7, "source", 0}}}};
     catalog_streamer packaged{pool, bundle_mount{directory, "manifest.bin"}};
@@ -60,17 +62,35 @@ TEST(bundle_streaming, resolves_equivalent_ranges_across_members)
     const assets::asset_ref empty{{reference.id.space, 3}, assets::asset_type::texture};
     EXPECT_FALSE(packaged.is_prepared(reference));
     EXPECT_EQ(packaged.describe(empty).byte_size, 0U);
-    EXPECT_THROW((void)packaged.describe({{reference.id.space, 4}, reference.type}),
-                 std::out_of_range);
-    EXPECT_THROW((void)packaged.describe({reference.id, empty.type}), std::invalid_argument);
+    const auto missing = packaged.try_metadata({{reference.id.space, 4}, reference.type});
+    ASSERT_NE(missing.error_if(), nullptr);
+    EXPECT_EQ(missing.error_if()->code, assets::catalog_errc::missing);
+    const auto mismatch = packaged.try_metadata({reference.id, empty.type});
+    ASSERT_NE(mismatch.error_if(), nullptr);
+    EXPECT_EQ(mismatch.error_if()->code, assets::catalog_errc::type_mismatch);
     const auto callback = [](read_stamp, const read_result&)
     {
         ADD_FAILURE() << "Invalid range dispatched";
     };
-    EXPECT_THROW(packaged.read({reference, 18, 2}, callback), std::out_of_range);
-    EXPECT_THROW(packaged.read({reference, std::numeric_limits<std::uint64_t>::max(), 0}, callback),
-                 std::out_of_range);
-    EXPECT_THROW(packaged.read({reference, 19, 0, 6}, callback), std::invalid_argument);
+    auto beyond = packaged.read({reference, 18, 2}, callback);
+    EXPECT_FALSE(beyond.valid());
+    EXPECT_TRUE(beyond.ready());
+    const auto rejected = beyond.poll();
+    if (!rejected)
+    {
+        FAIL() << "An invalid range must produce an immediate rejection";
+    }
+
+    EXPECT_EQ(rejected->delivery, delivery_status::not_admitted);
+    EXPECT_EQ(rejected->refusal, admission_errc::out_of_range);
+    EXPECT_EQ(beyond.get().refusal, admission_errc::out_of_range);
+    EXPECT_EQ(beyond.get().delivery, delivery_status::invalid_ticket);
+    EXPECT_EQ(packaged.read({reference, std::numeric_limits<std::uint64_t>::max(), 0}, callback)
+                  .get()
+                  .refusal,
+              admission_errc::out_of_range);
+    EXPECT_EQ(packaged.read({reference, 19, 0, 6}, callback).get().refusal,
+              admission_errc::stale_revision);
     std::filesystem::remove(directory / "bundle_2.bin");
     EXPECT_EQ(packaged.metadata(reference).byte_size, logical.size());
     packaged
@@ -161,33 +181,27 @@ TEST(bundle_streaming, drains_accepted_chunks_and_preserves_retained_result)
 namespace
 {
 /// @brief Trigger cancellation on the second stored transfer in this fixture.
-class cancel_second_chunk final : public std::pmr::memory_resource
+class cancel_second_chunk final
 {
   public:
     std::stop_source cancellation; ///< Signal owned until the mounted read retires.
 
-  private:
+  public:
     /// @brief The second chunk has 12 encoded bytes and 4 preceding padding bytes.
-    void* do_allocate(std::size_t bytes, std::size_t alignment) override
+    void* try_acquire(std::size_t bytes, std::size_t alignment) noexcept
     {
         if (bytes == 16)
         {
             cancellation.request_stop();
         }
 
-        return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        return ::operator new(bytes, std::align_val_t{alignment}, std::nothrow);
     }
 
     /// @brief Forward the original allocation to its matching resource.
-    void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override
+    void release(void* pointer, std::size_t bytes, std::size_t alignment) noexcept
     {
-        std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment);
-    }
-
-    /// @brief This hook has per-test cancellation state.
-    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
-    {
-        return this == &other;
+        ::operator delete(pointer, bytes, std::align_val_t{alignment});
     }
 };
 } // namespace

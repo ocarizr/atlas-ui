@@ -15,42 +15,41 @@ class controlled_iocp final : public detail::iocp_api
 {
   public:
     /// @brief Return a distinguished fake port, never passed to actual Win32 calls.
-    HANDLE create_port() override
+    detail::handle_result create_port() override
     {
-        return &port_identity;
+        return detail::handle_result::success(&port_identity);
     }
 
     /// @brief Allocate a distinct logical handle or inject an open failure.
-    HANDLE open_file(const asset_source&, read_errc&) override
+    detail::handle_result open_file(const asset_source&) override
     {
         if (fail_open)
         {
-            throw std::system_error{std::make_error_code(std::errc::permission_denied)};
+            return detail::handle_result::failure(
+                read_failure{read_errc::io_error, ERROR_ACCESS_DENIED});
         }
 
         const auto handle = &identities.at(next_handle++);
         handles.insert(handle);
-        return handle;
+        return detail::handle_result::success(handle);
     }
 
     /// @brief Return a configurable size or inject metadata failure.
-    std::uint64_t file_size(HANDLE) override
+    detail::extent_result file_size(HANDLE) override
     {
         if (fail_size)
         {
-            throw std::runtime_error{"size failure"};
+            return detail::extent_result::failure(
+                read_failure{read_errc::io_error, ERROR_READ_FAULT});
         }
 
-        return length;
+        return detail::extent_result::success(length);
     }
 
     /// @brief Inject association failure before any request becomes OS-owned.
-    void associate(HANDLE, HANDLE) override
+    DWORD associate(HANDLE, HANDLE) override
     {
-        if (fail_associate)
-        {
-            throw std::runtime_error{"association failure"};
-        }
+        return fail_associate ? ERROR_INVALID_HANDLE : ERROR_SUCCESS;
     }
 
     /// @brief Record a kernel-owned chunk; synchronous success still needs its queued packet.
@@ -63,13 +62,9 @@ class controlled_iocp final : public detail::iocp_api
             return read_error;
         }
 
-        try
+        if (!owned.emplace(&native, file).second)
         {
-            owned.emplace(&native, file);
-        }
-        catch (...)
-        {
-            return ERROR_NOT_ENOUGH_MEMORY;
+            return ERROR_INVALID_PARAMETER;
         }
 
         current = &native;
@@ -182,7 +177,8 @@ class iocp_test : public ::testing::Test
     {
         if (!result.has_value())
         {
-            throw std::runtime_error{"Expected a terminal I/O result"};
+            ADD_FAILURE() << "Expected a terminal I/O result";
+            return {};
         }
 
         return std::move(*result);
@@ -211,9 +207,8 @@ class iocp_test : public ::testing::Test
     /// @brief Check the exact cancellation diagnostic delivered by a terminal read.
     void expect_cancelled(const detail::file_completion& completion)
     {
-        ASSERT_TRUE(std::holds_alternative<std::exception_ptr>(completion.result));
-        EXPECT_THROW(std::rethrow_exception(std::get<std::exception_ptr>(completion.result)),
-                     jobs::job_cancelled);
+        ASSERT_TRUE(std::holds_alternative<read_failure>(completion.result));
+        EXPECT_EQ(std::get<read_failure>(completion.result).code, read_errc::cancelled);
     }
 
     /// @brief Native call observations outlive backend destruction.

@@ -49,7 +49,8 @@ void editor_view::impl::execute_layout_command(std::string_view target)
     const auto& state = active_workspace_preferences();
     if (state.ribbon != 3 || state.ribbon_collapsed)
     {
-        throw std::invalid_argument("Layout commands require the View ribbon");
+        status = "Layout commands require the View ribbon";
+        return;
     }
 
     const auto index = static_cast<std::size_t>(state.active);
@@ -73,7 +74,7 @@ void editor_view::impl::execute_layout_command(std::string_view target)
     else if (target == "layout-save")
     {
         layout_popup = layout_menu::save;
-        layout_name.begin({});
+        layout_name.clear();
         restored_focus = control_action{ribbon_command, "layout-name"};
     }
     else if (layout_popup == layout_menu::load)
@@ -91,12 +92,17 @@ void editor_view::impl::execute_layout_command(std::string_view target)
             const auto found = presets.find(target.substr(std::string_view{"layout-use:"}.size()));
             if (found == presets.end())
             {
-                throw std::invalid_argument("The selected layout is unavailable");
+                status = "The selected layout is unavailable";
+                return;
             }
 
             auto next = state;
             next.docks[index] = found->second;
-            change_workspace(std::move(next));
+            if (!change_workspace(std::move(next)))
+            {
+                return;
+            }
+
             close_layout_menu();
             return;
         }
@@ -126,7 +132,11 @@ void editor_view::impl::execute_layout_command(std::string_view target)
 
         auto next = state;
         next.layouts(index).insert_or_assign(std::string{name}, next.docks[index]);
-        change_workspace(std::move(next));
+        if (!change_workspace(std::move(next)))
+        {
+            return;
+        }
+
         close_layout_menu();
     }
 }

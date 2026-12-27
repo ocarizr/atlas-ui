@@ -13,7 +13,7 @@ class callable_test : public testing::Test
     /// @brief Bind before admitting the first owner frame; module discovery needs no frame.
     void SetUp() override
     {
-        scripts.bind_context("hud", model);
+        ASSERT_TRUE(scripts.bind_context("hud", model));
     }
 
     /// @brief Flush previous producer demands before moving both owners to the next frame.
@@ -25,14 +25,17 @@ class callable_test : public testing::Test
         }
 
         model->begin_frame(++frame);
-        scripts.begin_frame(frame);
+        ASSERT_TRUE(scripts.begin_frame(frame));
     }
 
     /// @brief Publish a root revision and atomically rediscover its action/condition schema.
-    void load(std::string text)
+    bool load(std::string text)
     {
-        scripts.register_source({"entry", ++revision, "@project/actions.lua", std::move(text)});
-        scripts.load_callable_module({"entry", {"project", callable_origin_kind::project}});
+        return scripts
+                   .try_register_source(
+                       {"entry", ++revision, "@project/actions.lua", std::move(text)})
+                   .has_value() &&
+               scripts.load_callable_module({"entry", {"project", callable_origin_kind::project}});
     }
 
     std::shared_ptr<mvvm::view_model> model = std::make_shared<mvvm::view_model>(mvvm::compile(

@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/ui_content/document.hpp>
+#include <optional>
 #include <variant>
 
 namespace atlas::ui_content
@@ -37,13 +38,13 @@ struct material_edit
 };
 
 /// @brief Reopen a shared template or an editor-only incomplete draft.
-[[nodiscard]] material_edit parse_material_edit_xml(xml_source source);
+[[nodiscard]] std::optional<material_edit> parse_material_edit_xml(xml_source source);
 /// @brief Write a runtime template when complete, otherwise an editor-only draft.
 [[nodiscard]] std::string write_material_edit_xml(const material_edit& source);
 
 /// @brief Parse a strict, versioned material template or override without storage access.
-[[nodiscard]] material_document parse_material_xml(xml_source source,
-                                                   const diagnostics::services& sinks = {});
+[[nodiscard]] std::optional<material_document>
+parse_material_xml(xml_source source, const diagnostics::services& sinks = {});
 /// @brief Produce canonical XML while retaining explicitly authored override values.
 [[nodiscard]] std::string write_material_xml(const material_document& source,
                                              const diagnostics::services& sinks = {});

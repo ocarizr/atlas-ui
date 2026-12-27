@@ -36,7 +36,7 @@ TEST_F(input_fixture, CaptureAndFocusRemainOnTheOwnerAndProduceDeferredCommands)
     {
         if (event.kind == event_kind::pointer_down && event.phase == route_phase::target)
         {
-            EXPECT_NO_THROW(jobs::require_coordinator_thread());
+            EXPECT_TRUE(jobs::is_coordinator_thread());
             commands.set(target, property::opacity, 0.5f, 42);
             return event_response{.capture_pointer = true, .focus = true};
         }

@@ -64,7 +64,7 @@ content sizing and their supported child sizing rules.
 ## Ownership, capture and invalidation
 
 `tree.canvas_slot_for(child)` returns an implicit default slot under a canvas and
-no value under another panel or for a root. Stale/foreign handles throw. Explicit
+no value under another panel or for a root. Stale and foreign handles also return no value. Explicit
 nondefault overrides use sparse EnTT components; default slots do not require a
 component on every node. `reset_canvas_slot()` removes an override through the same
 validated mutation contract. A different parent resets placement, even between

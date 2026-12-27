@@ -1,14 +1,13 @@
 /** @file @brief Dedicated-executable replacement new/delete with generation-tagged ownership. */
 #include "memory_counter.hpp"
+#include "allocation_runtime.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <new>
-#include <stdexcept>
 
 namespace
 {
@@ -18,11 +17,12 @@ struct census
     std::atomic<std::size_t> calls{0}, requested{0}, live{0}, peak{0}; ///< Independent counters.
 };
 
-/// @brief Alignment and original malloc pointer are private to this diagnostic executable.
+/// @brief Alignment and original runtime pointer are private to this diagnostic executable.
 struct alignas(std::max_align_t) allocation_header
 {
-    void* allocation;       ///< Original block returned by malloc, before alignment/header padding.
-    std::size_t bytes;      ///< Caller-requested bytes; zero-sized allocations still own a block.
+    void* allocation;      ///< Original block returned by runtime, before alignment/header padding.
+    std::size_t alignment; ///< Runtime alignment needed for paired release.
+    std::size_t bytes;     ///< Caller-requested bytes; zero-sized allocations still own a block.
     std::size_t generation; ///< Zero excludes an allocation from all census generations.
 };
 
@@ -36,30 +36,16 @@ void* allocate(std::size_t bytes, std::size_t alignment)
     alignment = std::max(alignment, alignof(allocation_header));
     constexpr auto maximum = std::numeric_limits<std::size_t>::max();
     const auto payload = std::max(bytes, std::size_t{1});
-    if ((alignment & (alignment - 1)) != 0 || payload > maximum - sizeof(allocation_header) ||
-        alignment - 1 > maximum - sizeof(allocation_header) - payload)
-    {
-        throw std::bad_alloc{};
-    }
-
-    auto* allocation = std::malloc(payload + sizeof(allocation_header) + alignment - 1);
-    if (!allocation)
-    {
-        throw std::bad_alloc{};
-    }
-
-    void* payload_start = static_cast<std::byte*>(allocation) + sizeof(allocation_header);
-    auto space = payload + alignment - 1;
-    auto* aligned = static_cast<std::byte*>(std::align(alignment, payload, payload_start, space));
-    if (!aligned)
-    {
-        std::free(allocation);
-        throw std::bad_alloc{};
-    }
-
+    // Both the header and requested alignment are powers of two. Round the prefix up
+    // before asking the CRT for storage. An overflowing extent exceeds the address
+    // space, so submit the largest representable request for normal runtime handling.
+    const auto prefix = (sizeof(allocation_header) + alignment - 1) & ~(alignment - 1);
+    const auto extent = payload > maximum - prefix ? maximum : prefix + payload;
+    auto* allocation = atlas::benchmarks::allocation_runtime::allocate(extent, alignment);
+    auto* aligned = static_cast<std::byte*>(allocation) + prefix;
     auto* header = reinterpret_cast<allocation_header*>(aligned - sizeof(allocation_header));
     const auto generation = active_generation.load(std::memory_order_relaxed);
-    *header = {allocation, bytes, generation};
+    *header = {allocation, alignment, bytes, generation};
     if (generation)
     {
         auto& state = generations[generation];
@@ -91,19 +77,20 @@ void deallocate(void* pointer) noexcept
         generations[header->generation].live.fetch_sub(header->bytes, std::memory_order_relaxed);
     }
 
-    std::free(header->allocation);
+    atlas::benchmarks::allocation_runtime::release(header->allocation, header->alignment);
 }
 } // namespace
 
 namespace atlas::jobs_diagnostics::benchmarks
 {
 /// @brief Keep generations distinct so late frees cannot debit a later recovery wave.
-std::size_t begin_memory_census()
+std::size_t begin_memory_census() noexcept
 {
     const auto generation = next_generation.fetch_add(1, std::memory_order_relaxed) + 1;
     if (generation >= generations.size())
     {
-        throw std::runtime_error{"Memory census generation capacity exhausted"};
+        pause_memory_census();
+        return 0;
     }
 
     active_generation.store(generation, std::memory_order_relaxed);
@@ -117,11 +104,11 @@ void pause_memory_census() noexcept
 }
 
 /// @brief Independent atomic observations become stable after the owning work has joined.
-memory_snapshot read_memory_census(std::size_t generation)
+memory_snapshot read_memory_census(std::size_t generation) noexcept
 {
     if (!generation || generation >= generations.size())
     {
-        throw std::invalid_argument{"Invalid memory census generation"};
+        return {};
     }
 
     const auto& state = generations[generation];

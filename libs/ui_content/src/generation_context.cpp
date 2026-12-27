@@ -71,7 +71,7 @@ ui::input_session& entry_context::input() const
 {
     if (!state_.creating)
     {
-        throw std::logic_error("entry input configuration is create-only");
+        state_.rejected = true;
     }
 
     return state_.edit.input();
@@ -101,39 +101,72 @@ entry_ticket entry_context::ticket() const
     return state_.entry->ticket;
 }
 
-/// @brief Scope names are registered only during fresh entry construction.
+/// @brief Propagate a rejected route or callback to the unpublished generation draft.
+void entry_context::reject() noexcept
+{
+    state_.rejected = true;
+}
+
+/// @brief Bind a local name or reject the draft on invalid or duplicate names.
 void entry_context::name(std::string id, ui::element_handle target)
 {
-    state_.require_local(target);
+    if (!state_.require_local(target))
+    {
+        reject();
+        return;
+    }
+
     if (!state_.creating || id.empty() || id.size() > 64 ||
         state_.entry->names.size() >= state_.limits.max_nodes_per_cell ||
         !state_.entry->names.emplace(std::move(id), state_.edit.published(target)).second)
     {
-        throw std::invalid_argument("invalid or duplicate generated entry name");
+        reject();
+        return;
     }
 }
 
 /// @brief Scoped lookup never crosses another entry's local namespace.
 ui::element_handle entry_context::find(std::string_view id) const
 {
-    return state_.edit.staged(state_.entry->names.at(std::string{id}));
+    const auto found = state_.entry->names.find(std::string{id});
+    if (found == state_.entry->names.end())
+    {
+        state_.rejected = true;
+        return {};
+    }
+
+    return state_.edit.staged(found->second);
 }
 
 /// @brief Stage property writes only against this root or its descendants.
 void entry_context::set(ui::element_handle target, ui::property property, ui::property_value value)
 {
-    state_.require_local(target);
-    tree().commands().set(target, property, std::move(value), 1);
+    if (!state_.require_local(target))
+    {
+        reject();
+        return;
+    }
+
+    if (!tree().commands().set(target, property, std::move(value), 1))
+    {
+        reject();
+    }
 }
 
 /// @brief Empty cells have no input registrations; present cells retain bounded cleanup leases.
 void entry_context::bind(ui::element_handle target, std::shared_ptr<ui::input_handler> handler,
                          ui::interaction_options options)
 {
-    state_.require_local(target);
+    if (!state_.require_local(target))
+    {
+        reject();
+        return;
+    }
+
     if (!state_.creating || state_.entry->bindings.size() >= state_.limits.max_bindings_per_cell)
     {
-        throw std::overflow_error("generated input binding admission exhausted");
+        reject();
+        return;
     }
 
     if (!item())
@@ -141,8 +174,15 @@ void entry_context::bind(ui::element_handle target, std::shared_ptr<ui::input_ha
         return;
     }
 
-    state_.edit.bind(target, std::make_shared<generation_handler>(std::move(handler), state_.entry),
-                     options);
+    // An empty application callback still installs the entry's focus and lifetime handler.
+    if (!state_.edit.bind(target,
+                          std::make_shared<generation_handler>(std::move(handler), state_.entry),
+                          options))
+    {
+        reject();
+        return;
+    }
+
     state_.entry->bindings.push_back(state_.edit.published(target));
     state_.entry->root_bound |= target == root();
 }
@@ -153,7 +193,8 @@ void entry_context::retain(std::shared_ptr<void> resource)
     if (!state_.creating || !resource ||
         state_.entry->resources.size() >= state_.limits.max_resources_per_cell)
     {
-        throw std::overflow_error("generated resource admission exhausted");
+        reject();
+        return;
     }
 
     state_.entry->resources.push_back(std::move(resource));
@@ -162,37 +203,38 @@ void entry_context::retain(std::shared_ptr<void> resource)
 /// @brief Refresh can read entry-local state without replacing the publication lease.
 std::shared_ptr<void> entry_context::resource(std::size_t index) const
 {
-    return state_.entry->resources.at(index);
+    if (index >= state_.entry->resources.size())
+    {
+        state_.rejected = true;
+        return {};
+    }
+
+    return state_.entry->resources[index];
 }
 } // namespace atlas::ui_content
 
 namespace atlas::ui_content::detail
 {
 /// @brief Reject out-of-subtree targets before command or input admission.
-void entry_draft::require_local(ui::element_handle target) const
+bool entry_draft::require_local(ui::element_handle target) const
 {
+    if (rejected || !edit.tree().contains(target))
+    {
+        return false;
+    }
+
     const auto root = edit.staged(entry->ticket.root);
     while (target.generation && target != root)
     {
         target = edit.tree().parent(target);
     }
 
-    if (target != root)
-    {
-        throw std::invalid_argument("generated target is outside its entry");
-    }
+    return target == root;
 }
 
 /// @brief Full insertion identity distinguishes removal from same-key reinsertion.
 bool generation_contains(const mvvm::collection_view& source, mvvm::item_handle item)
 {
-    try
-    {
-        return source.find(item.key) == item;
-    }
-    catch (const std::invalid_argument&)
-    {
-        return false;
-    }
+    return item.generation && source.find(item.key) == item;
 }
 } // namespace atlas::ui_content::detail

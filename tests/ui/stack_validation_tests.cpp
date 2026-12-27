@@ -24,8 +24,8 @@ TEST_P(invalid_stack_weight_test, rejects_before_invalidating_geometry)
     layout_engine engine{pool.dispatcher()};
     engine.update(tree, {0, 0, 100, 100});
     const auto revision = tree.snapshot().revision();
-    EXPECT_THROW(tree.set_stack_slot(child, {0, GetParam(), 1}), std::invalid_argument);
-    EXPECT_THROW(tree.set_stack_slot(child, {0, 1, GetParam()}), std::invalid_argument);
+    EXPECT_EQ(tree.set_stack_slot(child, {0, GetParam(), 1}).code, frame_errc::invalid_request);
+    EXPECT_EQ(tree.set_stack_slot(child, {0, 1, GetParam()}).code, frame_errc::invalid_request);
     EXPECT_EQ(tree.snapshot().revision(), revision);
     EXPECT_TRUE(tree.snapshot().stack_slots().empty());
     EXPECT_TRUE(tree.computed(child));
@@ -50,13 +50,13 @@ TEST(stack_validation, malformed_policies_reject_before_mutation)
     vertical_layout column;
     // NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange) -- Deliberate input validation.
     column.distribution = static_cast<stack_distribution>(255);
-    EXPECT_THROW(tree.set_panel(root, column), std::invalid_argument);
+    EXPECT_EQ(tree.set_panel(root, column).code, frame_errc::invalid_request);
     column = {};
     column.fill = static_cast<stack_fill>(255);
-    EXPECT_THROW(tree.set_panel(root, column), std::invalid_argument);
+    EXPECT_EQ(tree.set_panel(root, column).code, frame_errc::invalid_request);
     column = {};
     column.overflow = static_cast<stack_overflow>(255);
-    EXPECT_THROW(tree.set_panel(root, column), std::invalid_argument);
+    EXPECT_EQ(tree.set_panel(root, column).code, frame_errc::invalid_request);
     // NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
     EXPECT_EQ(tree.panel(root), panel_layout{overlay_layout{}});
     EXPECT_EQ(tree.snapshot().revision(), revision);
@@ -70,8 +70,8 @@ TEST(stack_validation, relationship_and_noop_rules_are_explicit)
     const auto child = tree.create(root);
     EXPECT_FALSE(tree.stack_slot_for(root));
     EXPECT_FALSE(tree.stack_slot_for(child));
-    EXPECT_THROW(tree.set_stack_slot(root, {}), std::invalid_argument);
-    EXPECT_THROW(tree.set_stack_slot(child, {}), std::invalid_argument);
+    EXPECT_EQ(tree.set_stack_slot(root, {}).code, frame_errc::invalid_request);
+    EXPECT_EQ(tree.set_stack_slot(child, {}).code, frame_errc::invalid_request);
     tree.set_panel(root, vertical_layout{});
     const auto revision = tree.snapshot().revision();
     tree.set_stack_slot(child, {});
@@ -82,10 +82,10 @@ TEST(stack_validation, relationship_and_noop_rules_are_explicit)
     EXPECT_EQ(tree.snapshot().revision(), changed);
     element_tree other;
     const auto foreign = other.create();
-    EXPECT_THROW(tree.set_stack_slot(foreign, {}), std::invalid_argument);
+    EXPECT_EQ(tree.set_stack_slot(foreign, {}).code, frame_errc::invalid_request);
     tree.reset_stack_slot(child);
     EXPECT_TRUE(tree.snapshot().stack_slots().empty());
     tree.remove(child);
-    EXPECT_THROW(tree.stack_slot_for(child), std::invalid_argument);
+    EXPECT_FALSE(tree.stack_slot_for(child));
 }
 } // namespace atlas::ui::tests

@@ -4,49 +4,57 @@
 namespace atlas::editor
 {
 /// @brief The same policy applies to installed shell and project-supplied extension documents.
-void validate_tool_palette(const ui_content::document& source, const ui::palette& colors)
+bool validate_tool_palette(const ui_content::document& source, const ui::palette& colors)
 {
     if (colors.definition().contract != "atlas.editor.v1")
     {
-        throw std::invalid_argument("Editor extensions require the editor palette contract");
+        return false;
     }
 
     for (const auto& element : source.elements)
     {
         if (element.paint.fill && element.color_key.empty())
         {
-            throw std::invalid_argument("Editor chrome requires a semantic paint color: " +
-                                        element.id);
+            return false;
         }
 
         if (!element.color_key.empty())
         {
-            (void)colors.find(element.color_key);
+            if (!colors.try_find(element.color_key))
+            {
+                return false;
+            }
         }
 
         if (element.material || element.paint.material)
         {
             if (element.material_color_key.empty())
             {
-                throw std::invalid_argument("Editor materials require a semantic tint: " +
-                                            element.id);
+                return false;
             }
 
-            (void)colors.find(element.material_color_key);
+            if (!colors.try_find(element.material_color_key))
+            {
+                return false;
+            }
         }
     }
+
+    return true;
 }
 
 /// @brief Preserve opacity/shape/transform animation while reserving RGBA ownership to the host.
-void validate_tool_palette_commands(const ui::command_batch& batch)
+bool validate_tool_palette_commands(const ui::command_batch& batch)
 {
     for (const auto& write : batch.writes())
     {
         if (write.field >= ui::property::material_red &&
             write.field <= ui::property::material_alpha)
         {
-            throw std::invalid_argument("Editor material colors are owned by its palette");
+            return false;
         }
     }
+
+    return true;
 }
 } // namespace atlas::editor

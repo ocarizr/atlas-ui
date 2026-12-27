@@ -4,8 +4,9 @@
 #include <CommCtrl.h>
 #include <algorithm>
 #include <atlas/accessibility_host/adapter.hpp>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <map>
+#include <new>
 #include <thread>
 #include <tuple>
 #include <wrl/client.h>
@@ -23,12 +24,9 @@ class adapter::impl
     diagnostics::services sinks; ///< Optional setup/shutdown and profiling destinations.
     std::thread::id owner = std::this_thread::get_id(); ///< Native affinity.
 
-    void check() const
+    bool on_owner() const noexcept
     {
-        if (owner != std::this_thread::get_id())
-        {
-            throw std::logic_error("accessibility adapter requires its window owner");
-        }
+        return owner == std::this_thread::get_id();
     } ///< Do not dispatch native lifecycle from CPU jobs.
 
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) -- Required SUBCLASSPROC ABI.
@@ -66,23 +64,39 @@ adapter::adapter(window::window& target, std::shared_ptr<accessibility::channel>
 {
     if (!source)
     {
-        throw std::invalid_argument("accessibility requires a channel");
+        status_ = adapter_status::missing_channel;
+        return;
     }
 
     impl_->window = window::detail::window_access::retain(target);
+    if (!impl_->window)
+    {
+        return;
+    }
+
     impl_->sinks = std::move(sinks);
     impl_->endpoint = std::make_shared<detail::endpoint>();
     impl_->endpoint->window = static_cast<HWND>(impl_->window->native_handle());
     impl_->endpoint->source = std::move(source);
-    impl_->root = new detail::provider{impl_->endpoint};
+    auto* root = new (std::nothrow) detail::provider{impl_->endpoint};
+    if (!root)
+    {
+        status_ = adapter_status::attachment_failed;
+        return;
+    }
+
+    impl_->root = root;
     if (!SetWindowSubclass(impl_->endpoint->window, impl::procedure,
                            reinterpret_cast<UINT_PTR>(impl_.get()),
                            reinterpret_cast<DWORD_PTR>(impl_.get())))
     {
         impl_->root->Release();
-        throw std::runtime_error("cannot attach Windows accessibility provider");
+        impl_->root = nullptr;
+        status_ = adapter_status::attachment_failed;
+        return;
     }
 
+    status_ = adapter_status::ready;
     diagnostics::write(impl_->sinks, diagnostics::log_level::info, "accessibility.host",
                        "Windows UI Automation adapter attached");
 }
@@ -90,7 +104,12 @@ adapter::adapter(window::window& target, std::shared_ptr<accessibility::channel>
 /// @brief Disconnect before releasing the native owner lease; cached providers become unavailable.
 adapter::~adapter()
 {
-    if (impl_->owner != std::this_thread::get_id())
+    if (status_ != adapter_status::ready)
+    {
+        return;
+    }
+
+    if (!impl_->on_owner())
     {
         std::terminate();
     }
@@ -105,36 +124,63 @@ adapter::~adapter()
 }
 
 /// @brief Client origin must refresh when moving a window, not only on resize.
-screen_transform adapter::coordinates() const
+coordinate_result adapter::coordinates() const
 {
-    impl_->check();
+    if (status_ != adapter_status::ready || !impl_->on_owner())
+    {
+        return coordinate_result::failure(
+            status_ == adapter_status::ready ? adapter_status::wrong_thread : status_);
+    }
+
     POINT point{};
     if (!impl_->endpoint->connected.load() || !ClientToScreen(impl_->endpoint->window, &point))
     {
-        throw std::runtime_error("accessibility window unavailable");
+        return coordinate_result::failure(adapter_status::unavailable);
     }
 
-    return {static_cast<double>(point.x), static_cast<double>(point.y),
-            static_cast<double>(GetDpiForWindow(impl_->endpoint->window)) / 96.0};
+    const auto dpi = GetDpiForWindow(impl_->endpoint->window);
+    if (!dpi)
+    {
+        return coordinate_result::failure(adapter_status::unavailable);
+    }
+
+    return coordinate_result::success(screen_transform{static_cast<double>(point.x),
+                                                       static_cast<double>(point.y),
+                                                       static_cast<double>(dpi) / 96.0});
 }
 
 /// @brief Structural invalidation lets clients rebuild; focus events use exact new identities.
-void adapter::notify()
+adapter_status adapter::notify()
 {
-    impl_->check();
-    const diagnostics::operation_scope trace{impl_->sinks,
+    if (status_ != adapter_status::ready)
+    {
+        return status_;
+    }
+
+    if (!impl_->on_owner())
+    {
+        return adapter_status::wrong_thread;
+    }
+
+    diagnostics::operation_measurement trace{impl_->sinks,
                                              {"accessibility.host.notify", "ui.dispatch"}};
     const auto current = impl_->endpoint->source->read();
     if (current == impl_->previous)
     {
-        return;
+        return adapter_status::ready;
     }
 
     const auto prior = impl_->previous;
-    impl_->previous = current;
-    if (!current || !impl_->endpoint->connected.load())
+    if (!impl_->endpoint->connected.load())
     {
-        return;
+        trace.fail();
+        return adapter_status::unavailable;
+    }
+
+    if (!current)
+    {
+        impl_->previous.reset();
+        return adapter_status::ready;
     }
 
     const auto key = [](accessibility::identity id)
@@ -163,10 +209,11 @@ void adapter::notify()
         }
 
         Microsoft::WRL::ComPtr<detail::provider> child;
-        child.Attach(new detail::provider{impl_->endpoint, value.id});
-        if (old)
+        child.Attach(new (std::nothrow) detail::provider{impl_->endpoint, value.id});
+        if (!child || (old && FAILED(detail::notify_changes(child.Get(), *old, value))))
         {
-            detail::notify_changes(child.Get(), *old, value);
+            trace.fail();
+            return adapter_status::notification_failed;
         }
 
         if (value.focused && (!old || !old->focused))
@@ -180,5 +227,8 @@ void adapter::notify()
         UiaRaiseStructureChangedEvent(impl_->root, StructureChangeType_ChildrenInvalidated, nullptr,
                                       0);
     }
+
+    impl_->previous = current;
+    return adapter_status::ready;
 }
 } // namespace atlas::accessibility_host

@@ -6,11 +6,11 @@ from scripts.ci.parallel_plan import plan_components
 
 
 def test_mvvm_runtime_needs_no_ui_xml_renderer_or_jobs():
-    """Runtime-only consumers retrieve the reusable core and diagnostics products."""
+    """Runtime-only consumers retrieve the core, result and diagnostics products."""
     configuration = read_yaml(".ci/components.yaml")
     plan = plan_components(configuration, {"mvvm"})
-    assert plan["components"] == ["diagnostics", "mvvm"]
-    assert plan["prerequisites"]["mvvm"] == ["diagnostics"]
+    assert plan["components"] == ["diagnostics", "mvvm", "result"]
+    assert plan["prerequisites"]["mvvm"] == ["diagnostics", "result"]
     assert plan["groups"] == ["content", "testing"]
 
 

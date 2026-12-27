@@ -31,42 +31,59 @@ TEST(image_contract, reports_bounded_validation_errors)
 TEST(image_contract, validates_exact_storage_and_dimension_limits)
 {
     image_data image;
-    EXPECT_THROW(image.validate(), std::invalid_argument);
+    EXPECT_FALSE(image.try_validate().has_value());
     image.width = 2;
     image.height = 1;
     image.pixels.resize(8);
-    EXPECT_NO_THROW(image.validate());
-    EXPECT_THROW(image.validate({1, 8}), std::length_error);
-    EXPECT_THROW(image.validate({2, 4}), std::length_error);
+    EXPECT_TRUE(image.try_validate().has_value());
+    EXPECT_FALSE(image.try_validate({1, 8}).has_value());
+    EXPECT_FALSE(image.try_validate({2, 4}).has_value());
     image.pixels.push_back(std::byte{});
-    EXPECT_THROW(image.validate(), std::invalid_argument);
+    EXPECT_FALSE(image.try_validate().has_value());
 }
 
 /// @brief Invalid decode policies are rejected even without an installed backend.
 TEST(image_contract, rejects_empty_budgets)
 {
-    EXPECT_THROW((image_limits{0, 4}.validate()), std::invalid_argument);
-    EXPECT_THROW((image_limits{1, 0}.validate()), std::invalid_argument);
+    EXPECT_FALSE((image_limits{0, 4}.try_validate().has_value()));
+    EXPECT_FALSE((image_limits{1, 0}.try_validate().has_value()));
 }
 
-/// @brief Debug container metadata and pixel allocation both propagate PMR failure safely.
-TEST(image_contract, pmr_failure_does_not_terminate)
+/// @brief A refused pixel payload must not escape as a partly initialized image.
+TEST(image_contract, refuses_pixel_storage_before_constructing_output)
 {
-    const auto memory = std::shared_ptr<std::pmr::memory_resource>(std::pmr::null_memory_resource(),
-                                                                   [](std::pmr::memory_resource*)
-                                                                   {
-                                                                   });
-    bool failed = false;
-    try
+    /// @brief Refuse pixel storage deterministically before any decoded image is published.
+    struct refusing_allocator
     {
-        image_data image{memory};
-        image.pixels.resize(4);
-    }
-    catch (const std::bad_alloc&)
-    {
-        failed = true;
-    }
+        void* try_acquire(std::size_t size, std::size_t) noexcept
+        {
+            requested = size;
+            return nullptr;
+        } ///< Reject exactly the requested pixel payload.
 
-    EXPECT_TRUE(failed);
+        void release(void*, std::size_t, std::size_t) noexcept
+        {
+            ++released;
+        } ///< No storage exists.
+
+        std::size_t requested{}; ///< Last requested extent.
+        unsigned released{};     ///< Number of blocks returned.
+    };
+
+    const auto allocator = std::make_shared<refusing_allocator>();
+    image_limits limits{2, 8};
+    limits.pixel_storage = streaming::buffer_provider{allocator};
+    const auto oversized = prepare_image(2, 2, limits);
+    ASSERT_NE(oversized.error_if(), nullptr);
+    EXPECT_EQ(*oversized.error_if(), decode_errc::over_budget);
+    EXPECT_EQ(allocator->requested, 0U);
+    const auto refused = prepare_image(2, 1, limits);
+    ASSERT_NE(refused.error_if(), nullptr);
+    EXPECT_EQ(*refused.error_if(), decode_errc::out_of_memory);
+    EXPECT_EQ(allocator->requested, 8U);
+    EXPECT_EQ(allocator->released, 0U);
+    const auto accepted = prepare_image(2, 1, {2, 8});
+    ASSERT_TRUE(accepted.has_value());
+    EXPECT_TRUE((*accepted.value_if())->try_validate().has_value());
 }
 } // namespace atlas::renderer_content::tests

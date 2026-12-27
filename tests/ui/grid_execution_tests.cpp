@@ -36,8 +36,9 @@ TEST_F(paint_fixture, grid_parallel_forest_matches_sequential_geometry)
     EXPECT_GT(parallel.statistics().admitted_jobs, 0);
     std::stop_source stop;
     stop.request_stop();
-    EXPECT_THROW((void)parallel.calculate(source, {jobs::job_priority::normal, stop.get_token()}),
-                 jobs::job_cancelled);
+    EXPECT_EQ(
+        parallel.calculate(source, {jobs::job_priority::normal, stop.get_token()}).status().code,
+        frame_errc::cancelled);
 }
 
 /// @brief Every observed PMR grid calculation allocation failure preserves previous cached output.
@@ -59,9 +60,10 @@ TEST_F(paint_fixture, grid_allocation_failures_preserve_outputs_and_allow_retry)
     std::size_t allocations = 0;
     {
         layout_engine engine{workers.dispatcher(), {}, probe};
-        const auto before = probe->calls;
+        detail::preparation_limit observed;
         (void)engine.calculate(source);
-        allocations = probe->calls - before;
+        allocations = observed.count();
+        ASSERT_GT(allocations, 0U);
     }
     ASSERT_GT(allocations, 0);
     for (std::size_t failure = 0; failure < allocations; ++failure)
@@ -69,9 +71,9 @@ TEST_F(paint_fixture, grid_allocation_failures_preserve_outputs_and_allow_retry)
         SCOPED_TRACE(failure);
         layout_engine engine{workers.dispatcher(), {}, probe};
         const auto bytes = probe->live_bytes;
-        probe->remaining = failure;
-        EXPECT_THROW((void)engine.calculate(source), std::bad_alloc);
-        probe->remaining = std::numeric_limits<std::size_t>::max();
+        detail::preparation_limit limited{failure};
+        EXPECT_EQ(engine.calculate(source).status().code, frame_errc::storage_exhausted);
+        limited.reset();
         EXPECT_EQ(probe->live_bytes, bytes);
         EXPECT_EQ(engine.calculate(source).items().size(), 9);
     }

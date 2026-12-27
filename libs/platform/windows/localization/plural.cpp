@@ -3,7 +3,6 @@
 #include <cmath>
 #include <icu.h>
 #include <memory>
-#include <stdexcept>
 
 namespace atlas::localization
 {
@@ -14,14 +13,21 @@ bool plural_backend_available() noexcept
 }
 
 /// @brief Use native CLDR data and release ICU rules on every successful or failing request.
-plural_category select_plural(std::string_view locale, double number)
+plural_result select_plural(std::string_view locale, double number) noexcept
 {
     if (!std::isfinite(number))
     {
-        throw std::invalid_argument("nonfinite plural count");
+        return plural_result::failure(
+            catalog_error{catalog_errc::nonfinite_count, catalog_operation::select});
     }
 
-    const auto tag = normalize_tag(locale);
+    const auto normalized = normalize_tag(locale);
+    if (const auto* error = normalized.error_if())
+    {
+        return plural_result::failure(*error);
+    }
+
+    const auto& tag = *normalized.value_if();
     UErrorCode status = U_ZERO_ERROR;
     std::array<char, 128> name{};
     int32_t parsed = 0;
@@ -29,14 +35,16 @@ plural_category select_plural(std::string_view locale, double number)
                               &status);
     if (U_FAILURE(status) || parsed != static_cast<int32_t>(tag.size()))
     {
-        throw std::invalid_argument("ICU rejected language tag");
+        return plural_result::failure(
+            catalog_error{catalog_errc::invalid_subtag, catalog_operation::select});
     }
 
     std::unique_ptr<UPluralRules, decltype(&uplrules_close)> rules{
         uplrules_open(name.data(), &status), uplrules_close};
     if (U_FAILURE(status) || !rules)
     {
-        throw std::runtime_error("ICU plural rules unavailable");
+        return plural_result::failure(
+            catalog_error{catalog_errc::plural_unavailable, catalog_operation::select});
     }
 
     std::array<UChar, 16> keyword{};
@@ -44,7 +52,8 @@ plural_category select_plural(std::string_view locale, double number)
                                       static_cast<int32_t>(keyword.size()), &status);
     if (U_FAILURE(status) || size < 0 || size >= static_cast<int32_t>(keyword.size()))
     {
-        throw std::runtime_error("ICU plural selection failed");
+        return plural_result::failure(
+            catalog_error{catalog_errc::plural_failure, catalog_operation::select});
     }
 
     std::string value;
@@ -58,10 +67,11 @@ plural_category select_plural(std::string_view locale, double number)
     {
         if (value == names[i])
         {
-            return static_cast<plural_category>(i);
+            return plural_result::success(static_cast<plural_category>(i));
         }
     }
 
-    throw std::runtime_error("unknown ICU plural category");
+    return plural_result::failure(
+        catalog_error{catalog_errc::plural_failure, catalog_operation::select});
 }
 } // namespace atlas::localization

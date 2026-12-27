@@ -33,7 +33,7 @@ struct scenario_assets
 /// @brief Build canvas, clipped stacks and shape material instances through authoring data.
 document make_document(scenario shape, const scenario_assets& dependencies);
 /// @brief Begin the matching animation, if any, after composition.
-void start(instance& view, update change);
+bool start(instance& view, update change);
 /// @brief Compose a complete frame and publish the ordered owner-thread writes.
-void dispatch(instance& view, const ui::layout_snapshot& input_geometry, std::uint64_t frame);
+bool dispatch(instance& view, const ui::layout_snapshot& input_geometry, std::uint64_t frame);
 } // namespace atlas::ui_content::readiness

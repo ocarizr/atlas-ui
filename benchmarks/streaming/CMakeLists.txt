@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_streaming_file_read_study
     ${PROJECT_SOURCE_DIR}/tests/platform/windows/streaming/file_read_study.cpp)
 target_link_libraries(atlas_streaming_file_read_study PRIVATE atlas::streaming)

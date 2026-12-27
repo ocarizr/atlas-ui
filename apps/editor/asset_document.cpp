@@ -3,7 +3,7 @@
 #include "document_workspace.hpp"
 #include "widget_preview.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::editor
 {
@@ -30,7 +30,7 @@ bool register_reference(Entries& entries, assets::asset_ref reference, std::stri
 
     if (entries.size() >= 64)
     {
-        throw std::length_error("Document reference limit exceeded");
+        return false;
     }
 
     for (std::size_t i = 0; i < 65; ++i)
@@ -47,7 +47,7 @@ bool register_reference(Entries& entries, assets::asset_ref reference, std::stri
         }
     }
 
-    throw std::length_error("Document reference aliases exhausted");
+    return false;
 }
 } // namespace
 
@@ -58,101 +58,100 @@ document_session::make_preview(const ui_content::document& source,
                                std::shared_ptr<ui::palette_context> palette,
                                std::span<const preview_override> overrides, bool inspection)
 {
-    const diagnostics::operation_scope scope{options_.diagnostics,
+    diagnostics::operation_measurement scope{options_.diagnostics,
                                              {"editor.preview.build", "editor"}};
     if (source.elements.empty() || source.elements.size() > 256)
     {
-        throw std::invalid_argument("Editor document must contain 1 to 256 elements");
+        scope.fail();
+        return {};
     }
 
     const auto& selected = mount ? mount : asset_mount_;
-    ui_content::construction effective{selected ? *selected : options_.storage,
-                                       options_.factories,
-                                       options_.memory,
-                                       options_.diagnostics,
-                                       options_.reads,
-                                       options_.script_diagnostics,
-                                       options_.services,
-                                       options_.materials,
-                                       options_.model_schemas,
-                                       options_.staged,
-                                       options_.navigation,
-                                       options_.navigate,
-                                       options_.dispatch_event,
-                                       palette ? std::move(palette) : options_.palette,
-                                       options_.widgets,
-                                       options_.generation,
-                                       options_.dispatch_entry_event,
-                                       options_.immutable_collections,
-                                       false};
-    if (inspection)
+    auto effective =
+        preview_options(selected ? *selected : options_.storage, std::move(palette), inspection);
+    const auto candidate = widget_preview(source);
+    if (!candidate)
     {
-        effective.navigate = {};
-        effective.dispatch_event = {};
-        effective.dispatch_entry_event = {};
-        effective.services = {};
+        scope.fail();
+        return {};
     }
 
-    try
+    auto preview = ui_content::instance::build(*candidate, effective);
+    if (!preview)
     {
-        auto preview = ui_content::instance::build(widget_preview(source), effective);
-        if (!overrides.empty() || std::ranges::any_of(source.elements,
-                                                      [](const auto& node)
-                                                      {
-                                                          return !node.properties.empty();
-                                                      }))
+        const auto refs = asset_references(source);
+        if (std::ranges::none_of(refs,
+                                 [&](auto ref)
+                                 {
+                                     return !effective.storage.try_metadata(ref).has_value();
+                                 }))
         {
-            preview->begin_models(2);
-            auto& tree = preview->tree();
-            tree.commands().begin_frame(2);
-            for (const auto& override : overrides)
-            {
-                auto& model = preview->model(override.context);
-                model.set(model.description().field(override.field), override.value);
-            }
-
-            preview->synchronize();
-            tree.apply(tree.commands().seal());
-        }
-
-        return preview;
-    }
-    catch (const std::out_of_range&)
-    {
-        bool missing = false;
-        for (const auto ref : asset_references(source))
-        {
-            try
-            {
-                (void)effective.storage.describe(ref);
-            }
-            catch (const std::out_of_range&)
-            {
-                missing = true;
-            }
-        }
-
-        if (!missing)
-        {
-            throw;
+            scope.fail();
+            return {};
         }
 
         diagnostics::write(options_.diagnostics, diagnostics::log_level::warning, "editor.preview",
                            "Preview placeholder: referenced assets are unavailable");
         auto placeholder = new_document();
         placeholder.elements.back().paint.color = {0.7F, 0.15F, 0.2F, 1};
-        return ui_content::instance::build(placeholder, effective);
+        auto measured = ui_content::instance::build(placeholder, effective);
+        if (!measured)
+        {
+            scope.fail();
+        }
+
+        return measured;
     }
+
+    if (!overrides.empty() || std::ranges::any_of(source.elements,
+                                                  [](const auto& node)
+                                                  {
+                                                      return !node.properties.empty();
+                                                  }))
+    {
+
+        auto& tree = preview->tree();
+        if (!preview->begin_models(2) || !tree.commands().begin_frame(2))
+        {
+            scope.fail();
+            return {};
+        }
+
+        for (const auto& override : overrides)
+        {
+            auto* model = preview->try_model(override.context);
+            if (!model)
+            {
+                scope.fail();
+                return {};
+            }
+
+            const auto field = model->description().find_field(override.field);
+            if (!field || !model->set(*field, override.value))
+            {
+                scope.fail();
+                return {};
+            }
+        }
+
+        if (!preview->synchronize() || !tree.apply(tree.commands().seal()))
+        {
+            scope.fail();
+            return {};
+        }
+    }
+
+    return preview;
 }
 
 /// @brief Selection-based reference editing is transactional and participates in document history.
-void document_session::assign_asset(assets::asset_ref reference,
+bool document_session::assign_asset(assets::asset_ref reference,
                                     std::shared_ptr<streaming::catalog_streamer> mount,
                                     std::string_view element)
 {
     if (!mount)
     {
-        throw std::invalid_argument("Asset assignment requires a preview mount");
+        return false;
     }
 
     (void)mount->describe(reference);
@@ -163,7 +162,7 @@ void document_session::assign_asset(assets::asset_ref reference,
                           &ui_content::element::id);
     if (found == candidate.elements.end())
     {
-        throw std::invalid_argument("Unknown asset drop destination");
+        return false;
     }
 
     auto& node = *found;
@@ -185,59 +184,52 @@ void document_session::assign_asset(assets::asset_ref reference,
     {
         if (!register_reference(candidate.entry_templates, reference, "entry_"))
         {
-            return;
+            return false;
         }
     }
     else if (reference.type == assets::asset_type::view_model)
     {
         if (!register_reference(candidate.models, reference, "model_"))
         {
-            return;
+            return false;
         }
     }
     else
     {
-        throw std::invalid_argument("Assignment requires a texture, material, widget or ViewModel");
+        return false;
     }
 
-    auto ready = make_preview(candidate, mount);
-    const auto revision = allocate_revision();
-    auto old_mount = std::move(asset_mount_);
-    auto old_preview = std::move(preview_);
-    if (undo_.size() == 32)
-    {
-        undo_.erase(undo_.begin());
-    }
-
-    undo_.push_back(std::move(current_));
-    current_ = {std::move(candidate), std::move(selected_id), revision};
-    asset_mount_ = std::move(mount);
-    preview_ = std::move(ready);
-    redo_.clear();
+    return publish_edit(std::move(candidate), std::move(selected_id), std::move(mount));
 }
 
 /// @brief Build privately before releasing the previous preview and its retained mount.
-void document_session::refresh_assets(std::shared_ptr<streaming::catalog_streamer> mount)
+bool document_session::refresh_assets(std::shared_ptr<streaming::catalog_streamer> mount)
 {
     if (!mount)
     {
-        throw std::invalid_argument("Preview refresh requires a catalog mount");
+        return false;
     }
 
     auto ready = make_preview(document(), mount);
+    if (!ready)
+    {
+        return false;
+    }
+
     auto old_mount = std::move(asset_mount_);
     auto old_preview = std::move(preview_);
     asset_mount_ = std::move(mount);
     preview_ = std::move(ready);
+    return true;
 }
 
 /// @brief Derived previews change without adding document history or clearing recovery state.
-void document_workspace::refresh_assets(const std::shared_ptr<streaming::catalog_streamer>& mount,
-                                        const std::function<void()>& persist)
+bool document_workspace::refresh_assets(const std::shared_ptr<streaming::catalog_streamer>& mount,
+                                        const std::function<bool()>& persist)
 {
     if (!mount)
     {
-        throw std::invalid_argument("Preview refresh requires a catalog mount");
+        return false;
     }
 
     std::vector<std::unique_ptr<ui_content::instance>> previews;
@@ -245,11 +237,15 @@ void document_workspace::refresh_assets(const std::shared_ptr<streaming::catalog
     for (auto& entry : entries_)
     {
         previews.push_back(entry.view->make_preview(entry.view->document(), mount));
+        if (!previews.back())
+        {
+            return false;
+        }
     }
 
-    if (persist)
+    if (persist && !persist())
     {
-        persist();
+        return false;
     }
 
     for (std::size_t index = 0; index < entries_.size(); ++index)
@@ -259,6 +255,8 @@ void document_workspace::refresh_assets(const std::shared_ptr<streaming::catalog
         view.preview_ = std::move(previews.at(index));
         view.asset_mount_ = mount;
     }
+
+    return true;
 }
 
 /// @brief History is a live consumer because undo can restore a reference.
@@ -290,5 +288,46 @@ bool document_workspace::references_asset(assets::asset_ref reference) const
                                {
                                    return entry.view->references_asset(reference);
                                });
+}
+
+/// @brief Compose a fresh preview while suppressing live behavior during inspection.
+ui_content::construction
+document_session::preview_options(streaming::catalog_streamer& storage,
+                                  std::shared_ptr<ui::palette_context> palette,
+                                  bool inspection) const
+{
+    if (!palette)
+    {
+        palette = options_.palette;
+    }
+
+    ui_content::construction effective{storage,
+                                       options_.factories,
+                                       options_.memory,
+                                       options_.diagnostics,
+                                       options_.reads,
+                                       options_.script_diagnostics,
+                                       options_.services,
+                                       options_.materials,
+                                       options_.model_schemas,
+                                       options_.staged,
+                                       options_.navigation,
+                                       options_.navigate,
+                                       options_.dispatch_event,
+                                       std::move(palette),
+                                       options_.widgets,
+                                       options_.generation,
+                                       options_.dispatch_entry_event,
+                                       options_.immutable_collections,
+                                       false};
+    if (inspection)
+    {
+        effective.navigate = {};
+        effective.dispatch_event = {};
+        effective.dispatch_entry_event = {};
+        effective.services = {};
+    }
+
+    return effective;
 }
 } // namespace atlas::editor

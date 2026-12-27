@@ -1,24 +1,48 @@
 /** @file @brief Bounded transactional interaction changes for recycled rows. */
 #include "virtual_input_edit.hpp"
+#include "preparation_limit.hpp"
 #include <tuple>
 
 namespace atlas::ui::detail
 {
 /// @brief Validate the shared composition boundary before jobs, source callbacks or allocation.
-void input_edit::require_idle(input_session& input, std::uint64_t session)
+frame_status input_edit::require_idle(input_session& input, std::uint64_t session)
 {
-    input.impl_->idle();
+    if (!input.impl_)
+    {
+        return input.initialization();
+    }
+
+    if (const auto status = input.impl_->idle(); !status)
+    {
+        return status;
+    }
+
     if (session && input.impl_->session != session)
     {
-        throw std::invalid_argument("virtual list input belongs to another tree");
+        return {frame_errc::invalid_request};
     }
+
+    return {};
 }
 
 /// @brief Prepare an idle owner registration table without publishing any changes.
 input_edit::input_edit(input_session& input)
-    : input_(input), bindings_(0, input.impl_->memory.get())
+    : input_(input),
+      bindings_(0, input.impl_ ? input.impl_->memory.get() : std::pmr::new_delete_resource())
 {
-    require_idle(input);
+    status_ = require_idle(input);
+    if (!status_)
+    {
+        return;
+    }
+
+    if (!preparation_limit::admit(input.impl_->memory.get()))
+    {
+        status_ = {frame_errc::storage_exhausted};
+        return;
+    }
+
     bindings_.reserve(input.impl_->limits.max_bindings);
     for (const auto& value : input.impl_->bindings)
     {
@@ -34,7 +58,10 @@ input_edit::input_edit(input_session& input)
 /// @brief Release the input owner guard on every exit.
 input_edit::~input_edit()
 {
-    input_.impl_->busy = false;
+    if (status_)
+    {
+        input_.impl_->busy = false;
+    }
 }
 
 /// @brief Retain the old handler generation for ordered disable/end cleanup.
@@ -63,7 +90,7 @@ void input_edit::retire(element_handle target)
 }
 
 /// @brief Virtual source rebasing replaces only this domain's physical focused-anchor compensation.
-void input_edit::manage_anchor(element_handle target)
+frame_status input_edit::manage_anchor(element_handle target)
 {
     for (auto& binding : bindings_)
     {
@@ -83,29 +110,30 @@ void input_edit::manage_anchor(element_handle target)
                 }
             }
 
-            return;
+            return {};
         }
     }
 
-    throw std::logic_error("virtual viewport binding is missing");
+    return {frame_errc::invalid_state};
 }
 
 /// @brief Preflight bounded unique binding admission before tree publication.
-void input_edit::add(element_handle target, std::shared_ptr<input_handler> handler,
-                     interaction_options options)
+frame_status input_edit::add(element_handle target, std::shared_ptr<input_handler> handler,
+                             interaction_options options)
 {
-    if (!handler || std::any_of(bindings_.begin(), bindings_.end(),
-                                [target](const auto& value)
-                                {
-                                    return value.target == target;
-                                }))
+    if (!target.generation || !handler ||
+        std::any_of(bindings_.begin(), bindings_.end(),
+                    [target](const auto& value)
+                    {
+                        return value.target == target;
+                    }))
     {
-        throw std::invalid_argument("duplicate or empty virtual row input binding");
+        return {frame_errc::invalid_request};
     }
 
     if (bindings_.size() >= input_.impl_->limits.max_bindings)
     {
-        throw std::overflow_error("virtual row input admission exhausted");
+        return {frame_errc::capacity_exceeded};
     }
 
     bindings_.push_back({target, std::move(handler), options});
@@ -113,8 +141,10 @@ void input_edit::add(element_handle target, std::shared_ptr<input_handler> handl
     {
         auto translated = target;
         translated.session = configuration_->impl_->session;
-        configuration_->bind(translated, bindings_.back().handler, options);
+        return configuration_->bind(translated, bindings_.back().handler, options);
     }
+
+    return {};
 }
 
 /// @brief Publish completely prepared state without allocating or invoking user callbacks.

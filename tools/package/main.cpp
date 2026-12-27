@@ -10,5 +10,11 @@
 /// status.
 int main(int argc, char** argv)
 {
-    return atlas::content_tools::run(argc, argv, atlas::content_tools::package, false);
+    return atlas::content_tools::run(
+        argc, argv,
+        [](const atlas::content_tools::arguments& args)
+        {
+            return atlas::content_tools::package(args);
+        },
+        false);
 }

@@ -60,9 +60,30 @@ struct plain_bundle : testing::Test
     options profile{8, 96};
 
     /// @brief Compile the current catalog and build a package.
-    package build()
+    auto attempt()
     {
         return write(catalog::compile(draft), roots, inputs, profile);
+    }
+
+    /// @brief Positive fixtures always require fully verified output.
+    package build()
+    {
+        auto candidate = attempt();
+        EXPECT_TRUE(candidate.has_value());
+        return candidate.has_value() ? std::move(*candidate.value_if()) : package{};
+    }
+
+    /// @brief Exercise the caller publication boundary with the last good generation.
+    bool replace(package& previous)
+    {
+        auto candidate = attempt();
+        if (!candidate.has_value())
+        {
+            return false;
+        }
+
+        previous = std::move(*candidate.value_if());
+        return true;
     }
 };
 
@@ -109,7 +130,7 @@ TEST_F(plain_bundle, compresses_repetitive_chunks_and_preserves_plain_media)
     EXPECT_EQ(compressed.manifest[6], std::byte{1});
     EXPECT_EQ(compressed.members.front().bytes[6], std::byte{1});
     EXPECT_EQ(compressed, build());
-    validate(compressed, catalog::compile(draft), roots, inputs, profile);
+    ASSERT_TRUE(validate(compressed, catalog::compile(draft), roots, inputs, profile).has_value());
 
     const auto media = asset_ref{locale.id, asset_type::video};
     draft.records = {{media, {"content", "menu.webm"}, 7, data.size()}};
@@ -120,7 +141,7 @@ TEST_F(plain_bundle, compresses_repetitive_chunks_and_preserves_plain_media)
     EXPECT_EQ(packaged_media, build());
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) -- Exercise codec rejection.
     profile.codec = static_cast<compression>(255);
-    EXPECT_THROW((void)build(), std::invalid_argument);
+    EXPECT_FALSE(attempt().has_value());
 }
 
 /// @brief Keep a header-only member when the selection has no payload bytes.
@@ -139,15 +160,15 @@ TEST_F(plain_bundle, rejects_invalid_snapshots_and_payloads_before_replacement)
     auto previous = build();
     const auto saved = previous;
     inputs.push_back(inputs.front());
-    EXPECT_THROW(previous = build(), std::invalid_argument);
+    EXPECT_FALSE(replace(previous));
     inputs.pop_back();
     inputs.front().revision++;
-    EXPECT_THROW(previous = build(), std::invalid_argument);
+    EXPECT_FALSE(replace(previous));
     inputs.front().revision--;
     inputs.front().source.type = asset_type::audio;
-    EXPECT_THROW(previous = build(), std::invalid_argument);
+    EXPECT_FALSE(replace(previous));
     inputs.erase(inputs.begin());
-    EXPECT_THROW(previous = build(), std::invalid_argument);
+    EXPECT_FALSE(replace(previous));
     EXPECT_EQ(previous, saved);
 }
 
@@ -155,9 +176,9 @@ TEST_F(plain_bundle, rejects_invalid_snapshots_and_payloads_before_replacement)
 TEST_F(plain_bundle, refuses_unrepresentable_or_impossible_limits)
 {
     profile.member_bytes = 75;
-    EXPECT_THROW((void)build(), std::invalid_argument);
+    EXPECT_FALSE(attempt().has_value());
     profile = {UINT64_MAX, UINT64_MAX};
-    EXPECT_THROW((void)build(), std::invalid_argument);
+    EXPECT_FALSE(attempt().has_value());
 }
 
 /// @brief Retain products that have a required edge back to the owner.
@@ -169,7 +190,7 @@ TEST_F(plain_bundle, retains_product_that_depends_on_its_owner)
     std::ranges::reverse(draft.records.front().products);
     EXPECT_EQ(result, build());
     inputs.pop_back();
-    EXPECT_THROW((void)build(), std::invalid_argument);
+    EXPECT_FALSE(attempt().has_value());
 }
 
 /// @brief Verify valid prepared input and reject corruption and stale revisions.
@@ -180,18 +201,31 @@ TEST_F(plain_bundle, prepared_view_checks_identity_revision_and_envelope)
     draft.records.push_back({view, {"content", "view.xml"}, 2, 100});
     roots = {view};
     auto document = ui_content::parse_xml({R"(<ui version="1"><element id="root"/></ui>)"});
-    ui_content::prepared_view source{view, document, {{view, 2}}, {}, {}};
-    auto encoded = ui_content::encode_prepared(source);
-    inputs = {{view, 2, encoded, "", representation::prepared}};
+    ASSERT_TRUE(document);
+    ui_content::prepared_view source{view, *document, {{view, 2}}, {}, {}};
+    auto encoded = ui_content::try_encode_prepared(source);
+    if (!encoded)
+    {
+        FAIL() << "Missing encoded";
+        return;
+    }
+
+    inputs = {{view, 2, *encoded, "", representation::prepared}};
     profile = {};
     auto result = build();
-    validate(result, catalog::compile(draft), roots, inputs, profile);
-    encoded.back() ^= std::byte{1};
-    EXPECT_THROW((void)build(), std::invalid_argument);
+    ASSERT_TRUE(validate(result, catalog::compile(draft), roots, inputs, profile).has_value());
+    encoded->back() ^= std::byte{1};
+    EXPECT_FALSE(attempt().has_value());
     source.dependencies.front().revision = 1;
-    encoded = ui_content::encode_prepared(source);
-    inputs.front().bytes = encoded;
-    EXPECT_THROW((void)build(), std::invalid_argument);
+    encoded = ui_content::try_encode_prepared(source);
+    if (!encoded)
+    {
+        FAIL() << "Missing encoded";
+        return;
+    }
+
+    inputs.front().bytes = *encoded;
+    EXPECT_FALSE(attempt().has_value());
 }
 
 /// @brief Exercise the exact member-count boundary.
@@ -205,14 +239,17 @@ TEST_F(plain_bundle, accepts_member_limit_then_rejects_one_more)
     EXPECT_EQ(build().members.size(), 4096U);
     draft.records.front().byte_size++;
     inputs.front().bytes = data;
-    EXPECT_THROW((void)build(), std::invalid_argument);
+    EXPECT_FALSE(attempt().has_value());
 }
 
 /// @brief Reject a root absent from the snapshot.
 TEST_F(plain_bundle, rejects_missing_root_with_build_diagnostic)
 {
     roots = {{{space, 99}, asset_type::ui}};
-    EXPECT_THROW((void)build(), std::invalid_argument);
+    const auto rejected = attempt();
+    ASSERT_NE(rejected.error_if(), nullptr);
+    EXPECT_EQ(rejected.error_if()->code, bundle_errc::selection);
+    EXPECT_EQ(rejected.error_if()->message, "Missing or mistyped bundle root");
 }
 
 /// @brief Check invalidation on provenance, byte or revision changes.
@@ -221,8 +258,7 @@ TEST_F(plain_bundle, invalidates_previous_output_on_provenance_or_content_change
     const auto previous = build();
     draft.records.front().settings_version++;
     EXPECT_NE(build(), previous);
-    EXPECT_THROW(validate(previous, catalog::compile(draft), roots, inputs, profile),
-                 std::invalid_argument);
+    EXPECT_FALSE(validate(previous, catalog::compile(draft), roots, inputs, profile).has_value());
     draft.records.front().settings_version--;
     inputs[1].bytes = bytes("return 8");
     EXPECT_NE(build(), previous);
@@ -250,9 +286,9 @@ TEST_F(plain_bundle, encodes_binary_tail_and_shared_dependencies_once)
 TEST_F(plain_bundle, refuses_duplicate_and_foreign_inputs_even_at_matching_count)
 {
     inputs.back() = inputs.front();
-    EXPECT_THROW((void)build(), std::invalid_argument);
+    EXPECT_FALSE(attempt().has_value());
     inputs.back().source.id.space.bytes.front() ^= 1;
-    EXPECT_THROW((void)build(), std::invalid_argument);
+    EXPECT_FALSE(attempt().has_value());
 }
 
 /// @brief Named change to an otherwise valid candidate.
@@ -274,8 +310,7 @@ TEST_P(damaged_bundle, fails_full_validation)
 {
     auto result = build();
     GetParam().apply(result);
-    EXPECT_THROW(validate(result, catalog::compile(draft), roots, inputs, profile),
-                 std::invalid_argument);
+    EXPECT_FALSE(validate(result, catalog::compile(draft), roots, inputs, profile).has_value());
 }
 
 /// @brief Independent mutations of framing, extents, payload, padding and names.

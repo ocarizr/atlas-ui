@@ -6,6 +6,7 @@
 #pragma once
 #include "allocation_counter.hpp"
 #include "phased_workload.hpp"
+#include <optional>
 
 #include <iosfwd>
 
@@ -41,10 +42,10 @@ struct benchmark_result
 };
 
 /// @brief Parse and validate benchmark command-line sizes, seeds and execution policy.
-benchmark_options parse_options(int argc, char** argv);
+std::optional<benchmark_options> parse_options(int argc, char** argv);
 /// @brief Warm up, validate and measure the configured deterministic workload and allocation
 /// census.
-benchmark_result measure(const benchmark_options& options);
+std::optional<benchmark_result> measure(const benchmark_options& options);
 /// @brief Write benchmark measurements, provenance, allocations and bounded trace metadata as XML.
 void write_report(std::ostream& output, const benchmark_options& options,
                   const benchmark_result& result);

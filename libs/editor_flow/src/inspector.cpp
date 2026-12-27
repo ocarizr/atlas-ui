@@ -58,12 +58,12 @@ std::vector<mvvm::value> default_arguments(const scripting::callable_descriptor&
 }
 
 /// @brief Validate the full effective argument list before committing an inspector edit.
-void validate_arguments(const scripting::callable_descriptor& descriptor,
+bool validate_arguments(const scripting::callable_descriptor& descriptor,
                         const std::vector<mvvm::value>& arguments)
 {
     if (arguments.size() > descriptor.parameters.size())
     {
-        throw std::invalid_argument("Excess callable arguments");
+        return {};
     }
 
     for (std::size_t i = 0; i < descriptor.parameters.size(); ++i)
@@ -73,7 +73,7 @@ void validate_arguments(const scripting::callable_descriptor& descriptor,
         {
             if (!parameter.default_value)
             {
-                throw std::invalid_argument("Missing callable argument");
+                return {};
             }
 
             continue;
@@ -82,17 +82,20 @@ void validate_arguments(const scripting::callable_descriptor& descriptor,
         const auto& value = arguments[i];
         if (mvvm::type_of(value) != parameter.type)
         {
-            throw std::invalid_argument("Callable argument type mismatch");
+            return {};
         }
 
         if (const auto* text = std::get_if<std::string>(&value))
         {
-            mvvm::validate_text(*text, 4096);
+            if (!mvvm::validate_text(*text, 4096))
+            {
+                return {};
+            }
         }
 
         if (const auto* number = std::get_if<double>(&value); number && !std::isfinite(*number))
         {
-            throw std::invalid_argument("Nonfinite callable argument");
+            return {};
         }
 
         if (!parameter.choices.empty() && std::ranges::none_of(parameter.choices,
@@ -102,9 +105,11 @@ void validate_arguments(const scripting::callable_descriptor& descriptor,
                                                                           mvvm::value{v.value};
                                                                }))
         {
-            throw std::invalid_argument("Unknown callable enum choice");
+            return {};
         }
     }
+
+    return true;
 }
 
 /// @brief Preserve stable declaration order and distinct outgoing route identities.
@@ -153,7 +158,7 @@ std::vector<assets::asset_record> asset_choices(const document& graph, std::stri
     const auto found = std::ranges::find(graph.graph.regions, region, &ui_content::flow_region::id);
     if (found == graph.graph.regions.end())
     {
-        throw std::invalid_argument("Unknown Flow region");
+        return {};
     }
 
     std::vector<assets::asset_record> result;
@@ -173,27 +178,27 @@ std::vector<assets::asset_record> asset_choices(const document& graph, std::stri
 }
 
 /// @brief UI-event bindings stay in UI XML; the graph remains the route permission authority.
-ui_content::document bind_event(ui_content::document source, std::string_view element,
-                                ui_content::event_action binding, const document& graph,
-                                std::span<const scripting::callable_descriptor> registry)
+std::optional<ui_content::document>
+bind_event(ui_content::document source, std::string_view element, ui_content::event_action binding,
+           const document& graph, std::span<const scripting::callable_descriptor> registry)
 {
     const auto node = std::ranges::find(source.elements, element, &ui_content::element::id);
     if (node == source.elements.end())
     {
-        throw std::invalid_argument("Unknown UI event control");
+        return {};
     }
 
     const auto supported = supported_events(*node);
     if (std::ranges::find(supported, binding.event) == supported.end())
     {
-        throw std::invalid_argument("Unsupported control event");
+        return {};
     }
 
     const auto screen =
         std::ranges::find(graph.graph.screens, binding.screen, &ui_content::flow_screen::id);
     if (screen == graph.graph.screens.end())
     {
-        throw std::invalid_argument("Missing Flow binding context");
+        return {};
     }
 
     if (binding.action == "atlas.navigate_to")
@@ -203,7 +208,7 @@ ui_content::document bind_event(ui_content::document source, std::string_view el
             std::ranges::find(routes, binding.route, &ui_content::flow_transition::id);
         if (route == routes.end())
         {
-            throw std::invalid_argument("UI navigation requires a graph-permitted route");
+            return {};
         }
 
         if (!binding.region.empty())
@@ -218,8 +223,7 @@ ui_content::document bind_event(ui_content::document source, std::string_view el
                 target->asset.type != assets::asset_type::submenu ||
                 route->operation != ui_content::flow_operation::replace)
             {
-                throw std::invalid_argument(
-                    "Tab navigation requires its declared Submenu Area and replace route");
+                return {};
             }
         }
     }
@@ -229,16 +233,19 @@ ui_content::document bind_event(ui_content::document source, std::string_view el
             std::ranges::find(registry, binding.action, &scripting::callable_descriptor::id);
         if (found == registry.end() || found->kind != scripting::callable_kind::action)
         {
-            throw std::invalid_argument("Missing or incompatible registered action");
+            return {};
         }
 
         if (std::ranges::find(source.models, binding.context, &ui_content::model_context::name) ==
             source.models.end())
         {
-            throw std::invalid_argument("Unknown action model context");
+            return {};
         }
 
-        validate_arguments(*found, binding.arguments);
+        if (!validate_arguments(*found, binding.arguments))
+        {
+            return {};
+        }
     }
 
     const bool navigation = binding.action == "atlas.navigate_to" ||
@@ -246,7 +253,7 @@ ui_content::document bind_event(ui_content::document source, std::string_view el
                             binding.action == "atlas.close_popup";
     if (navigation && !binding.arguments.empty())
     {
-        throw std::invalid_argument("Built-in navigation has no scalar arguments");
+        return {};
     }
 
     std::erase_if(node->events,
@@ -255,7 +262,11 @@ ui_content::document bind_event(ui_content::document source, std::string_view el
                       return v.event == binding.event && v.input_action == binding.input_action;
                   });
     node->events.push_back(std::move(binding));
-    (void)ui_content::write_xml(source);
+    if (ui_content::write_xml(source).empty())
+    {
+        return std::nullopt;
+    }
+
     return source;
 }
 } // namespace atlas::editor_flow

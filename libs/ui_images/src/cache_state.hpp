@@ -18,9 +18,16 @@ class decoded_lease
   public:
     /// @brief Atomically reserve decoded capacity before any work is admitted.
     decoded_lease(std::shared_ptr<decoded_budget> budget, std::size_t bytes);
+
     ///< Reserve with overflow-safe atomic admission before any decoding work.
+    bool reserved() const noexcept
+    {
+        return bytes_ != 0;
+    } ///< Admission reserved a positive byte ceiling.
+
     ~decoded_lease(); ///< Return the remaining charge only after all holders release it.
-    void shrink(std::size_t actual); ///< Worker-only reduction after validated output allocation.
+    bool shrink(
+        std::size_t actual) noexcept; ///< Worker-only reduction after validated output allocation.
   private:
     std::shared_ptr<decoded_budget> budget_; ///< Shared ledger, never the cache facade.
     std::size_t bytes_ = 0; ///< Mutated only by the decoding owner before publication.
@@ -36,9 +43,10 @@ class leased_decoder final : public renderer_content::image_decoder
     } ///< Callback and immutable pixel aliases both retain the lease.
 
     /// @brief Decode and retain the validated output through an accounting alias.
-    std::shared_ptr<const renderer_content::image_data>
-    decode(std::span<const std::uint8_t> encoded, renderer_content::image_limits limits,
-           std::shared_ptr<std::pmr::memory_resource> memory, std::stop_token stop) const override;
+    renderer_content::decoded_image decode(std::span<const std::uint8_t> encoded,
+                                           const renderer_content::image_limits& limits,
+                                           std::shared_ptr<std::pmr::memory_resource> memory,
+                                           std::stop_token stop) const override;
     ///< Delegate buffer-only decoding on the streamer's ready job, then validate and alias.
   private:
     std::shared_ptr<const renderer_content::image_decoder> decoder_; ///< Reentrant injected codec.
@@ -73,9 +81,9 @@ class image_cache::impl
          std::shared_ptr<const renderer_content::image_decoder> codec, image_cache_limits limits,
          std::shared_ptr<std::pmr::memory_resource> resource,
          diagnostics::services services); ///< Reserve owner entries before admitting any jobs.
-    void check() const; ///< Reject worker, foreign-thread and diagnostic callback reentry.
-    detail::cache_entry& require(std::uint64_t key); ///< Reject foreign/released identities.
-    streaming::asset_streamer& streamer;             ///< Must outlive accepted ready jobs.
+    bool check() const noexcept; ///< Reject worker, foreign-thread and diagnostic callback reentry.
+    detail::cache_entry* find(std::uint64_t key); ///< Reject foreign/released identities.
+    streaming::asset_streamer& streamer;          ///< Must outlive accepted ready jobs.
     std::shared_ptr<const renderer_content::image_decoder> decoder; ///< Reentrant dependency.
     image_cache_limits limits; ///< Bounded live entries and decoded-byte admission.
     std::shared_ptr<std::pmr::memory_resource> memory; ///< Thread-safe pixel/snapshot policy.

@@ -12,6 +12,7 @@ struct fixture_domain
     explicit fixture_domain(const mvvm::schema& schema); ///< Bind the fixture model context.
 
     std::shared_ptr<mvvm::view_model> model; ///< Committed state and queued model demands.
+    bool ready = false;                      ///< Set only after binding the production model.
     domain scripts;                          ///< Restricted production interpreter.
 };
 
@@ -27,8 +28,10 @@ struct fixture
 {
     fixture(); ///< Set up both coordinator-owned domains with the same schema.
 
-    fixture_domain ui;                       ///< Presentation domain and ViewModel.
-    fixture_domain application;              ///< Independent application domain and ViewModel.
+    fixture_domain ui;              ///< Presentation domain and ViewModel.
+    fixture_domain application;     ///< Independent application domain and ViewModel.
+    std::vector<mvvm::value> reply; ///< Own copied scalars across Lua stack growth.
+    script_failure failure; ///< Error bytes outlive producer temporaries during Lua error transfer.
     std::vector<fixture_instance> instances; ///< Scoped handle IDs, including retired handles.
     std::vector<instance_work> requests;     ///< Most recent batch drained by the test coordinator.
 };

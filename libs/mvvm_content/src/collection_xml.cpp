@@ -1,45 +1,38 @@
 /** @file @brief Strict XML collection layouts and ordered typed item records. */
 #include "content_state.hpp"
 #include <charconv>
-#include <stdexcept>
 
 namespace atlas::mvvm_content::detail
 {
-namespace
-{
-/// @brief Bound metadata before appending another authored element.
-void room(std::size_t size, std::size_t maximum)
-{
-    if (size >= maximum)
-    {
-        throw std::overflow_error("MVVM XML collection limit exhausted");
-    }
-}
-
 /// @brief Item fields share the scalar vocabulary with ordinary ViewModel fields.
-void read_fields(pugi::xml_node group, mvvm::collection_definition& collection,
-                 content_limits limits)
+void xml_reader::read_fields(pugi::xml_node group, std::vector<mvvm::field_definition>& fields)
 {
     attributes(group, {});
     for (const auto node : children(group))
     {
         if (std::string_view{node.name()} != "Field")
         {
-            throw std::invalid_argument("unexpected MVVM item field element");
+            reject(node, "unexpected MVVM item field element");
+            return;
         }
 
-        room(collection.fields.size(), limits.schema.max_fields);
+        if (!room(fields.size(), limits.schema.max_fields))
+        {
+            return;
+        }
+
         attributes(node, {"name", "type", "value"});
         empty(node);
-        collection.fields.push_back(
-            {required(node, "name"),
-             parse_value(parse_type(required(node, "type")), required(node, "value"))});
+        fields.push_back({required(node, "name"), parse_value(node)});
+        if (error)
+        {
+            return;
+        }
     }
 }
 
 /// @brief Full unsigned keys never pass through a floating point or signed conversion.
-void read_items(pugi::xml_node group, mvvm::collection_definition& collection,
-                content_limits limits)
+void xml_reader::read_items(pugi::xml_node group, mvvm::collection_definition& collection)
 {
     attributes(group, {});
     std::size_t values = 0;
@@ -47,52 +40,74 @@ void read_items(pugi::xml_node group, mvvm::collection_definition& collection,
     {
         if (std::string_view{node.name()} != "Item")
         {
-            throw std::invalid_argument("unexpected MVVM item element");
+            reject(node, "unexpected MVVM item element");
+            return;
         }
 
-        room(collection.items.size(), limits.schema.max_collection_items);
+        if (!room(collection.items.size(), limits.schema.max_collection_items))
+        {
+            return;
+        }
+
         attributes(node, {"key"});
         const auto text = required(node, "key");
         mvvm::item_record item;
         const auto parsed = std::from_chars(text.data(), text.data() + text.size(), item.key);
         if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || !item.key)
         {
-            throw std::invalid_argument("invalid MVVM item key");
+            reject(node, "invalid MVVM item key");
+            return;
         }
 
         for (const auto field : children(node))
         {
             if (std::string_view{field.name()} != "Value")
             {
-                throw std::invalid_argument("unexpected MVVM item value element");
+                reject(field, "unexpected MVVM item value element");
+                return;
             }
 
-            room(item.fields.size(), limits.schema.max_fields);
-            room(values, limits.schema.max_collection_values);
+            if (!room(item.fields.size(), limits.schema.max_fields))
+            {
+                return;
+            }
+
+            if (!room(values, limits.schema.max_collection_values))
+            {
+                return;
+            }
+
             ++values;
             attributes(field, {"type", "value"});
             empty(field);
-            item.fields.push_back(
-                parse_value(parse_type(required(field, "type")), required(field, "value")));
+            item.fields.push_back(parse_value(field));
+            if (error)
+            {
+                return;
+            }
         }
 
         collection.items.push_back(std::move(item));
     }
 }
-} // namespace
 
 /// @brief Parse each collection namespace and reject duplicate or unknown subgroups.
-void read_collections(pugi::xml_node group, mvvm::definition& result, content_limits limits)
+void xml_reader::read_collections(pugi::xml_node group, mvvm::definition& result)
 {
     attributes(group, {});
     for (const auto node : children(group))
     {
         if (std::string_view{node.name()} != "Collection")
         {
-            throw std::invalid_argument("unexpected MVVM collection element");
+            reject(node, "unexpected MVVM collection element");
+            return;
         }
 
-        room(result.collections.size(), limits.schema.max_collections);
+        if (!room(result.collections.size(), limits.schema.max_collections))
+        {
+            return;
+        }
+
         attributes(node, {"name"});
         mvvm::collection_definition collection{required(node, "name")};
         bool fields = false, items = false;
@@ -102,16 +117,17 @@ void read_collections(pugi::xml_node group, mvvm::definition& result, content_li
             if (name == "Fields" && !fields)
             {
                 fields = true;
-                read_fields(child, collection, limits);
+                read_fields(child, collection.fields);
             }
             else if (name == "Items" && !items)
             {
                 items = true;
-                read_items(child, collection, limits);
+                read_items(child, collection);
             }
             else
             {
-                throw std::invalid_argument("unknown or duplicate MVVM collection group");
+                reject(child, "unknown or duplicate MVVM collection group");
+                return;
             }
         }
 
@@ -120,41 +136,47 @@ void read_collections(pugi::xml_node group, mvvm::definition& result, content_li
 }
 
 /// @brief Serialize explicit typed layouts and ordered records without opening a path.
-void write_collections(pugi::xml_node root, const mvvm::definition& source)
+bool write_collections(pugi::xml_node root, const mvvm::definition& source)
 {
     if (source.collections.empty())
     {
-        return;
+        return true;
     }
 
     auto group = root.append_child("Collections");
     for (const auto& collection : source.collections)
     {
         auto node = group.append_child("Collection");
-        node.append_attribute("name").set_value(collection.name.c_str());
-        auto fields = node.append_child("Fields");
-        for (const auto& field : collection.fields)
+        if (!node.append_attribute("name").set_value(collection.name.c_str()) ||
+            !write_fields(node.append_child("Fields"), collection.fields))
         {
-            auto child = fields.append_child("Field");
-            child.append_attribute("name").set_value(field.name.c_str());
-            const auto type = type_name(mvvm::type_of(field.initial));
-            child.append_attribute("type").set_value(type.data(), type.size());
-            child.append_attribute("value").set_value(value_text(field.initial).c_str());
+            return false;
         }
 
         auto items = node.append_child("Items");
+        if (!items)
+        {
+            return false;
+        }
+
         for (const auto& item : collection.items)
         {
             auto child = items.append_child("Item");
-            child.append_attribute("key").set_value(std::to_string(item.key).c_str());
+            if (!child.append_attribute("key").set_value(std::to_string(item.key).c_str()))
+            {
+                return false;
+            }
+
             for (const auto& field : item.fields)
             {
-                auto entry = child.append_child("Value");
-                const auto type = type_name(mvvm::type_of(field));
-                entry.append_attribute("type").set_value(type.data(), type.size());
-                entry.append_attribute("value").set_value(value_text(field).c_str());
+                if (!write_scalar(child.append_child("Value"), field))
+                {
+                    return false;
+                }
             }
         }
     }
+
+    return true;
 }
 } // namespace atlas::mvvm_content::detail

@@ -26,7 +26,7 @@ TEST(flow_inspector, EngineActionsAreNotMistakenForNavigationBuiltins)
     binding.context = "state";
     binding.screen = "home";
     binding.arguments = {std::int64_t{1}};
-    EXPECT_EQ(bind_event(ui, "button", binding, graph, registry)
+    EXPECT_EQ(accepted(bind_event(ui, "button", binding, graph, registry))
                   .elements.front()
                   .events.front()
                   .arguments,
@@ -52,7 +52,7 @@ TEST(flow_inspector, ShowsOnlyCompatibleRegistryEntriesAndRouteIdentities)
     ASSERT_EQ(actions.size(), 1U);
     EXPECT_EQ(actions.front().id, "project.buy");
     EXPECT_EQ(default_arguments(actions.front()), std::vector<mvvm::value>{std::int64_t{1}});
-    EXPECT_THROW(validate_arguments(actions.front(), {mvvm::value{1.0}}), std::invalid_argument);
+    EXPECT_FALSE(validate_arguments(actions.front(), {mvvm::value{1.0}}));
     auto source = example();
     source.graph.transitions = {{"one", "home", "home"}, {"two", "home", "home"}};
     EXPECT_EQ(route_choices(source, "home").size(), 2U);
@@ -73,14 +73,14 @@ TEST(flow_inspector, EventBindingStaysInUiXmlAndTargetsOnlyPermittedRoutes)
     binding.action = "atlas.navigate_to";
     binding.route = "open";
     binding.screen = "home";
-    auto edited = bind_event(ui, "button", binding, graph, {});
+    auto edited = accepted(bind_event(ui, "button", binding, graph, {}));
     const auto xml = ui_content::write_xml(edited);
-    const auto roundtrip = ui_content::parse_xml({xml});
+    const auto roundtrip = accepted(ui_content::parse_xml({xml}));
     ASSERT_EQ(roundtrip.elements.front().events.size(), 1U);
     EXPECT_EQ(roundtrip.elements.front().events.front().route, "open");
     EXPECT_TRUE(ui.elements.front().events.empty());
     binding.route = "missing";
-    EXPECT_THROW((void)bind_event(ui, "button", binding, graph, {}), std::invalid_argument);
+    EXPECT_FALSE(bind_event(ui, "button", binding, graph, {}));
     EXPECT_TRUE(supported_events(button).size() >= 3);
 }
 
@@ -95,12 +95,12 @@ TEST(flow_inspector, ConditionsRoundtripAndResolveOnlyOnExplicitCompile)
     leaf.negate = true;
     source.conditions.push_back({"open", {{}, {}, {}, {leaf}, true}});
     const auto xml = write_xml(source);
-    const auto restored = read_xml({xml});
+    const auto restored = accepted(read_xml({xml}));
     ASSERT_EQ(restored.conditions.size(), 1U);
     EXPECT_TRUE(restored.conditions.front().expression.negate);
     EXPECT_EQ(restored.conditions.front().expression.children.front().callable, "project.allowed");
     scripting::domain scripts;
-    EXPECT_THROW((void)resolve_conditions(restored, scripts), std::invalid_argument);
-    EXPECT_EQ(read_xml({xml}).conditions.size(), 1U);
+    EXPECT_FALSE(resolve_conditions(restored, scripts));
+    EXPECT_EQ(accepted(read_xml({xml})).conditions.size(), 1U);
 }
 } // namespace atlas::editor_flow::tests

@@ -60,31 +60,39 @@ class view_model::impl
     impl(const schema& description, runtime_limits policy,
          std::shared_ptr<std::pmr::memory_resource> resource,
          diagnostics::services services); ///< Allocate columns and reserve bounded queues.
-    void owner() const;                   ///< Check immutable thread identity before mutable state.
-    void writable() const;                ///< Require an admitted healthy frame.
-    std::uint32_t offset(field_handle slot,
-                         value_type type) const;                ///< Checked typed column offset.
-    value read(field_handle slot) const;                        ///< Generic owned boundary value.
+    bool owner() const;                   ///< Check immutable thread identity before mutable state.
+    bool writable() const;                ///< Require an admitted healthy frame.
+    std::optional<std::uint32_t> offset(field_handle slot,
+                                        value_type type) const; ///< Checked typed column offset.
+    std::optional<value> read(field_handle slot) const;         ///< Generic owned boundary value.
     bool matches(std::uint32_t field, const value& data) const; ///< Nonallocating typed equality.
     std::size_t bucket(notification_kind kind,
                        std::uint32_t index) const; ///< Direct namespace bucket index.
-    void unlink(std::size_t index); ///< Remove a retired slot before reuse at a boundary.
-    void resolve(const queued_command& command,
+    bool unlink(std::size_t index); ///< Remove a retired slot before reuse at a boundary.
+    bool resolve(const queued_command& command,
                  value& argument) const;                 ///< Compute checked relative candidates.
-    void commit(std::uint32_t field, const value& data); ///< Apply one validated distinct value.
+    bool commit(std::uint32_t field, const value& data); ///< Apply one validated distinct value.
     /// @brief Validate and copy a demand before queue publication.
-    void enqueue(notification_kind kind, std::uint32_t index, std::span<const value> args,
+    bool enqueue(notification_kind kind, std::uint32_t index, std::span<const value> args,
                  value* owned_field = nullptr, mutation_kind mutation = mutation_kind::assign);
     ///< Strong admission guarantee for queue/counter state.
     /// @brief Reserve a retained observer outside notification delivery.
     subscription add(notification_kind kind, std::uint32_t index,
                      std::shared_ptr<observer> listener);
     ///< Reserve/reuse one observer entry outside flush.
-    void deliver(const queued_command& command); ///< Stable owner callback traversal.
-    void admit(const command& demand);           ///< Checked atomic-batch producer routing.
-    void initialize_collections();               ///< Build initial owned immutable views.
-    std::uint64_t item_sequence = 0;             ///< Never reused, including cancelled insertions.
-    schema description;                          ///< Shared immutable offsets/defaults.
+    dispatch_result deliver(const queued_command& command); ///< Stable owner callback traversal.
+    bool admit(const command& demand); ///< Checked atomic-batch producer routing.
+    bool initialize_collections();     ///< Build initial owned immutable views.
+
+    /// @brief Admit bounded growth before an allocation against the supplied resource.
+    bool reserve_bytes(std::size_t bytes) const
+    {
+        return !bytes || !limits.admit_storage || limits.admit_storage(bytes);
+    }
+
+    bool valid = false;              ///< Only fully initialized models accept demands.
+    std::uint64_t item_sequence = 0; ///< Never reused, including cancelled insertions.
+    schema description;              ///< Shared immutable offsets/defaults.
     std::shared_ptr<const detail::schema_data> layout; ///< Direct validated metadata.
     runtime_limits limits;                             ///< Frame and lifetime budgets.
     std::shared_ptr<std::pmr::memory_resource> memory; ///< Outlives PMR storage.
@@ -108,7 +116,8 @@ class view_model::impl
     bool admitting = false;                  ///< Admission/diagnostic reentry guard.
     bool flushing = false;                   ///< Recursive flush/structural admission guard.
     view_model* facade = nullptr;            ///< Borrowed while the unique facade exists.
-    const std::uint64_t instance = detail::next_identity();    ///< Token ownership identity.
+    const std::uint64_t instance =
+        detail::try_next_identity().value_or(0);               ///< Token ownership identity.
     const std::thread::id thread = std::this_thread::get_id(); ///< Single serial owner.
 };
 } // namespace atlas::mvvm

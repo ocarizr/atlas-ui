@@ -8,6 +8,7 @@
 #include "scheduler_state.hpp"
 
 #include <algorithm>
+#include <bit>
 
 namespace atlas::jobs::detail
 {
@@ -57,24 +58,49 @@ namespace
 {
 /// @brief Distinguish combined captures without changing runtime-local task numbering.
 std::atomic<std::uint64_t> next_runtime_id{1};
+
+/// @brief Validate configuration before allocating any per-worker or trace storage.
+std::optional<job_errc> configuration_error(const job_system_options& options) noexcept
+{
+    if (options.worker_count == 0)
+    {
+        return job_errc::invalid_worker_count;
+    }
+
+    if (!std::has_single_bit(options.sanitizer.cache_line_size))
+    {
+        return job_errc::invalid_sanitizer;
+    }
+
+    if (!options.scratch.block_size || !options.scratch.max_reserved_bytes ||
+        !options.scratch.upstream)
+    {
+        return job_errc::invalid_scratch;
+    }
+
+    return std::nullopt;
+}
 } // namespace
 
 /// @brief Initialize protected worker-pool state shared by direct dispatch, legacy graphs and
 /// notification delivery.
 scheduler::scheduler(job_system_options options)
-    : admission{std::make_shared<admission_budget>(options.max_admission_records)},
+    : initialization_error{configuration_error(options)},
+      admission{std::make_shared<admission_budget>(options.max_admission_records)},
       profile{options.profile_scheduler ? std::make_unique<scheduler_profile>() : nullptr},
       runtime_id{next_runtime_id.fetch_add(1, std::memory_order_relaxed)},
-      worker_count{options.worker_count}, scratch_config{options.scratch},
-      trace_capacity{options.trace_capacity}, observer{std::move(options.observer)},
-      execution_threads(observer ? worker_count : 0),
+      worker_count{initialization_error ? 0 : options.worker_count},
+      scratch_config{options.scratch},
+      trace_capacity{initialization_error ? 0 : options.trace_capacity},
+      observer{std::move(options.observer)}, execution_threads(observer ? worker_count : 0),
       sanitizer{std::make_shared<access_registry>(options.sanitizer)}, mutex{profile.get()},
       worker_scratch(worker_count)
 {
     const auto count = worker_count;
-    if (count == 0)
+    if (initialization_error)
     {
-        throw std::invalid_argument{"A job system needs at least one worker"};
+        accepting = false;
+        return;
     }
 
     workers.reserve(count);
@@ -86,7 +112,6 @@ scheduler::scheduler(job_system_options options)
         worker_mailboxes.back()->worker_owned = true;
     }
 
-    scratch_resource validate_scratch{scratch_config};
     trace_records.reserve(trace_capacity);
     for (std::size_t index = 0; index < count; ++index)
     {
@@ -175,7 +200,10 @@ void scheduler::run(const std::stop_token& stop, ready_queue& work, std::size_t 
                 break;
             }
 
-            take_work(work, worker_index);
+            if (!take_work(work, worker_index))
+            {
+                continue;
+            }
         }
         if (work.front().task)
         {
@@ -183,25 +211,16 @@ void scheduler::run(const std::stop_token& stop, ready_queue& work, std::size_t 
         }
         else
         {
-            job_cause outcome;
-            auto& error = outcome.error;
-            try
+            std::optional<job_failure> outcome;
+            const auto result = work.front().callback();
+            if (const auto* failure = result.error_if())
             {
-                const auto result = work.front().callback();
-                if (const auto* failure = result.error_if())
-                {
-                    outcome.failure = *failure;
-                }
-            }
-            catch (...)
-            {
-                error = std::current_exception();
-                outcome.failure = job_failure{job_errc::legacy_exception};
+                outcome = *failure;
             }
 
-            if (outcome.failure)
+            if (outcome)
             {
-                outcome.failure->origin = work.front().index + 1;
+                outcome->origin = work.front().index + 1;
             }
 
             finish_legacy(work, outcome);
@@ -220,17 +239,22 @@ void scheduler::run(const std::stop_token& stop, ready_queue& work, std::size_t 
     current_scheduler = nullptr;
 }
 
-/// @brief Publish legacy callback completion and retire user-owned error state outside scheduler
-/// locks.
-void scheduler::finish_legacy(ready_queue& retired, const job_cause& outcome)
+/// @brief Publish graph and independent callback results after retiring input outside the lock.
+void scheduler::finish_legacy(ready_queue& retired, const std::optional<job_failure>& outcome)
 {
+    // Retire independent input outside the scheduler lock, before waking observers.
+    if (retired.front().independent)
+    {
+        retired.front().callback = {};
+    }
+
     auto& work = retired.front();
     const std::lock_guard lock{mutex};
     --running;
     ++completed;
-    if (outcome.failure)
+    if (outcome)
     {
-        if (outcome.failure->code == job_errc::cancelled)
+        if (outcome->code == job_errc::cancelled)
         {
             ++cancelled;
         }
@@ -256,22 +280,11 @@ void scheduler::finish_legacy(ready_queue& retired, const job_cause& outcome)
 
         notify_ready(queue.size() - ready_before);
     }
-    else if (work.completion)
-    {
-        work.independent->failure = outcome.failure;
-        const auto& error = outcome.error;
-        if (error)
-        {
-            work.completion->set_exception(error);
-        }
-        else
-        {
-            work.completion->set_value();
-        }
-    }
     else
     {
-        std::terminate();
+        work.independent->failure = outcome;
+        work.independent->ready.store(true, std::memory_order_release);
+        work.independent->ready.notify_all();
     }
 
     notify_progress();

@@ -223,23 +223,29 @@ void editor_view::impl::compose_accessibility(panel_plan& plan)
     };
     plan.preview = inset(regions.preview, 59);
     plan.preview_selection = document.preview_element(document.selected());
-    semantic_workspace.capture(
-        document, layout, plan.preview,
-        [this](std::string_view key) -> std::optional<localization::resolved_text>
-        {
-            if (custom_accessible_text && accessible_text)
+    if (!semantic_workspace.capture(
+            document, layout, plan.preview,
+            [this](std::string_view key) -> std::optional<localization::resolved_text>
             {
-                auto text = accessible_text(key);
-                if (!text.empty())
+                if (custom_accessible_text && accessible_text)
                 {
-                    return localization::resolved_text{std::move(text), {}};
+                    auto text = accessible_text(key);
+                    if (!text.empty())
+                    {
+                        return localization::resolved_text{std::move(text), {}};
+                    }
+
+                    return std::nullopt;
                 }
 
-                return std::nullopt;
-            }
+                return translations ? translations->inspection_text(key) : std::nullopt;
+            }))
+    {
+        semantic_workspace.clear();
+        status = "Accessibility preview unavailable";
+        return;
+    }
 
-            return translations ? translations->inspection_text(key) : std::nullopt;
-        });
     semantic_workspace.append_toolbar(plan, inset(regions.preview, 29));
     semantic_workspace.append_tree(plan, inset(regions.hierarchy, 29), document.selected());
     if (plan.preview.width > 0.F && plan.preview.height > 0.F)

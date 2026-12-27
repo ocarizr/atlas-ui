@@ -9,9 +9,9 @@ namespace atlas::jobs::tests
 TEST(prepared_chain_tests, fifo_transfer_preserves_addresses_and_reuses_empty_sources)
 {
     detail::prepared_chain<std::unique_ptr<int>> source, destination;
-    source.push_back(std::make_unique<int>(1));
-    source.push_back(std::make_unique<int>(2));
-    destination.push_back(std::make_unique<int>(3));
+    ASSERT_TRUE(source.push_back(std::make_unique<int>(1)));
+    ASSERT_TRUE(source.push_back(std::make_unique<int>(2)));
+    ASSERT_TRUE(destination.push_back(std::make_unique<int>(3)));
     auto* address = std::addressof(source.front());
     destination.take_front(source);
     auto transferred = destination.begin();
@@ -19,13 +19,13 @@ TEST(prepared_chain_tests, fifo_transfer_preserves_addresses_and_reuses_empty_so
     EXPECT_EQ(std::addressof(*transferred), address);
     destination.append(source);
     EXPECT_TRUE(source.empty());
-    source.push_back(std::make_unique<int>(4));
+    ASSERT_TRUE(source.push_back(std::make_unique<int>(4)));
     destination.append(source);
     auto moved = std::move(destination);
     // Chain moves explicitly empty the source; verify that contract and immediate reuse.
     // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     EXPECT_TRUE(destination.empty());
-    destination.push_back(std::make_unique<int>(5));
+    ASSERT_TRUE(destination.push_back(std::make_unique<int>(5)));
     // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     moved.append(destination);
     const std::array expected{3, 1, 2, 4, 5};
@@ -62,13 +62,13 @@ TEST(prepared_chain_tests, deep_retirement_is_iterative_and_clear_allows_reuse)
         detail::prepared_chain<std::unique_ptr<retirement>> links;
         for (std::size_t index = 0; index < count; ++index)
         {
-            links.push_back(std::make_unique<retirement>(&retired));
+            ASSERT_TRUE(links.push_back(std::make_unique<retirement>(&retired)));
         }
 
         links.clear();
         EXPECT_TRUE(links.empty());
         EXPECT_EQ(retired, count);
-        links.push_back(std::make_unique<retirement>(&retired));
+        ASSERT_TRUE(links.push_back(std::make_unique<retirement>(&retired)));
     }
     EXPECT_EQ(retired, count + 1);
 }
@@ -79,14 +79,14 @@ TEST(prepared_chain_tests, move_assignment_retires_destination_once)
     std::size_t retired = 0;
     {
         detail::prepared_chain<std::unique_ptr<retirement>> source, destination;
-        source.push_back(std::make_unique<retirement>(&retired));
-        destination.push_back(std::make_unique<retirement>(&retired));
+        ASSERT_TRUE(source.push_back(std::make_unique<retirement>(&retired)));
+        ASSERT_TRUE(destination.push_back(std::make_unique<retirement>(&retired)));
         destination = std::move(source);
         EXPECT_EQ(retired, 1U);
         // Move assignment also guarantees an empty source that accepts new nodes.
         // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
         EXPECT_TRUE(source.empty());
-        source.push_back(std::make_unique<retirement>(&retired));
+        ASSERT_TRUE(source.push_back(std::make_unique<retirement>(&retired)));
         // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     }
     EXPECT_EQ(retired, 3U);

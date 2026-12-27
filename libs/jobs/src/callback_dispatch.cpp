@@ -53,13 +53,17 @@ bool scheduler::is_idle() const
 }
 
 /// @brief Select weighted ready work, preserving affine notifications and fixed-worker ownership.
-void scheduler::take_work(ready_queue& work, std::size_t worker_index)
+bool scheduler::take_work(ready_queue& work, std::size_t worker_index)
 {
     const scheduler_profile_scope measurement{profile.get(), scheduler_metric::queue_selection};
     auto& local = worker_mailboxes[worker_index]->ready;
     if (!local.empty() && (queue.empty() || callback_turn[worker_index]))
     {
-        local.take(work);
+        if (!local.try_take(work))
+        {
+            return false;
+        }
+
         const auto group = static_cast<std::size_t>(work.front().task->options.priority);
         --affine_queued[group];
         ++callbacks_dispatched[group];
@@ -67,7 +71,11 @@ void scheduler::take_work(ready_queue& work, std::size_t worker_index)
     }
     else
     {
-        queue.take(work);
+        if (!queue.try_take(work))
+        {
+            return false;
+        }
+
         callback_turn[worker_index] = 1;
     }
 
@@ -84,6 +92,8 @@ void scheduler::take_work(ready_queue& work, std::size_t worker_index)
     {
         start_task(*entry.task, worker_index);
     }
+
+    return true;
 }
 
 /// @brief Take and execute one eligible caller-affine notification outside the scheduler lock.
@@ -102,7 +112,11 @@ bool scheduler::dispatch_one(const std::shared_ptr<callback_mailbox>& mailbox)
             return false;
         }
 
-        mailbox->ready.take(work);
+        if (!mailbox->ready.try_take(work))
+        {
+            return false;
+        }
+
         const auto& task = work.front().task;
         --affine_queued[static_cast<std::size_t>(task->options.priority)];
         ++running;
@@ -126,7 +140,6 @@ bool scheduler::dispatch_one(const std::shared_ptr<callback_mailbox>& mailbox)
 /// @brief Deliver up to the requested number of this coordinator's queued notifications.
 std::size_t scheduler::dispatch_callbacks(std::size_t limit)
 {
-    require_coordinator();
     const auto mailbox = current_mailbox(false);
     std::size_t delivered = 0;
     while (delivered < limit && dispatch_one(mailbox))

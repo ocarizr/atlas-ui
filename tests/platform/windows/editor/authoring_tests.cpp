@@ -44,7 +44,13 @@ TEST(editor_authoring, EditsAndReopensThroughAtlasControls)
     click(view, state, {96, 18});
     ASSERT_FALSE(session.dirty());
     const auto saved = ui_content::write_xml(session.document());
-    EXPECT_EQ(ui_content::write_xml(open_document(files.path(), jobs, {})), saved);
+    const auto published = open_document(files.path(), jobs, {});
+    if (!published)
+    {
+        FAIL() << "Cannot read the published widget";
+    }
+
+    EXPECT_EQ(ui_content::write_xml(*published), saved);
     click(view, state, {245, 18});
     EXPECT_TRUE(session.document().elements.back().requested.visible);
     click(view, state, {162, 18});
@@ -63,9 +69,14 @@ TEST(editor_authoring, FailedSavePreservesPreviousXml)
     save_document(files.path(), source, {});
     auto invalid = source;
     invalid.elements.back().parent = "missing";
-    EXPECT_THROW(save_document(files.path(), invalid, {}), std::invalid_argument);
-    EXPECT_EQ(ui_content::write_xml(open_document(files.path(), jobs, {})),
-              ui_content::write_xml(source));
+    EXPECT_FALSE(save_document(files.path(), invalid, {}));
+    const auto published = open_document(files.path(), jobs, {});
+    if (!published)
+    {
+        FAIL() << "Cannot read the published widget";
+    }
+
+    EXPECT_EQ(ui_content::write_xml(*published), ui_content::write_xml(source));
 }
 
 /// @brief A native replacement failure removes its temporary file.
@@ -74,7 +85,7 @@ TEST(editor_authoring, FailedReplacementRetiresTemporaryFile)
     streaming::tests::temporary_assets files;
     const auto destination = files.path();
     ASSERT_TRUE(std::filesystem::create_directory(destination));
-    EXPECT_THROW(save_document(destination, new_document(), {}), std::system_error);
+    EXPECT_FALSE(save_document(destination, new_document(), {}));
     for (const auto& item : std::filesystem::directory_iterator(destination.parent_path()))
     {
         EXPECT_EQ(item.path(), destination);
@@ -111,11 +122,17 @@ TEST(editor_authoring, ResizedDensePreviewSurvivesRejectedReopen)
     ASSERT_TRUE(view.snapshot(wide, {}));
     save_document(files.path(), session.document(), {});
     const auto saved = ui_content::write_xml(session.document());
-    session.replace(open_document(files.path(), jobs, {}), true);
+    auto opened = open_document(files.path(), jobs, {});
+    if (!opened)
+    {
+        FAIL() << "Expected opened";
+    }
+
+    ASSERT_TRUE(session.replace(std::move(*opened), true));
     auto& published = session.preview();
     auto rejected = session.document();
     rejected.elements.back().parent = "missing";
-    EXPECT_THROW(session.replace(std::move(rejected), true), std::invalid_argument);
+    EXPECT_FALSE(session.replace(std::move(rejected), true));
     EXPECT_EQ(&session.preview(), &published);
     EXPECT_EQ(ui_content::write_xml(session.document()), saved);
     EXPECT_FALSE(session.dirty());
@@ -191,7 +208,7 @@ TEST(editor_authoring, RejectsMalformedInputBeforeExecutingValidPrefix)
                             input::event{.kind = input::event_kind::pointer_motion,
                                          .device = {1, input::device_kind::pointer},
                                          .value = {std::numeric_limits<float>::quiet_NaN(), 0}}};
-    EXPECT_THROW((void)view.snapshot(state, events), std::invalid_argument);
+    EXPECT_FALSE(view.snapshot(state, events));
     EXPECT_EQ(ui_content::write_xml(session.document()), before);
     EXPECT_FALSE(session.can_undo());
 }

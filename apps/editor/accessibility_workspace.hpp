@@ -13,7 +13,7 @@ class accessibility_workspace
     bool observe(document_session& document);
     void clear() noexcept; ///< Release the independent widget and retire its interaction state.
     /// @brief Refresh the semantic tree using the current widget viewport.
-    void capture(
+    bool capture(
         document_session& document, ui::layout_engine& layout, ui::layout_rect viewport,
         const std::function<std::optional<localization::resolved_text>(std::string_view)>& resolve);
     /// @brief Apply an inspection-only command or change the authored selection.
@@ -66,7 +66,9 @@ class accessibility_workspace
     /// @brief Discard navigation observations and restore editing.
     void end_walkthrough() noexcept;
     /// @brief Feed only the admitted navigation packets to the private input session.
-    void replay(ui::input_session& input);
+    bool replay(ui::input_session& input);
+    /// @brief Check navigation only after the private widget has opened its input frame.
+    bool inspect_navigation(ui::input_session& input, document_session& document);
     /// @brief Record a transition while retaining a bounded path.
     void record_focus(ui::element_handle focused);
     /// @brief Latest semantic tree ordered for the workspace.

@@ -1,4 +1,5 @@
 /** @file @brief Prepared Flow graph validation and real typed-streamer composition. */
+#include "prepared_support.hpp"
 #include <algorithm>
 #include <atlas/ui_content/prepared.hpp>
 #include <chrono>
@@ -47,9 +48,9 @@ class prepared_flow_test : public testing::Test
     /// @brief Encode independent graph/view records, leaving Lua as streamed code.
     void package(const prepared_flow& flow)
     {
-        replace(source, encode_prepared(flow));
-        replace(home, encode_prepared(prepare_view(home, {*loose})));
-        replace(settings, encode_prepared(prepare_view(settings, {*loose})));
+        replace(source, encoded_bytes(flow));
+        replace(home, encoded_bytes(prepared_fixture(home, {*loose})));
+        replace(settings, encoded_bytes(prepared_fixture(settings, {*loose})));
         replace(model, std::array{std::byte{'!'}});
     }
 
@@ -112,14 +113,30 @@ class prepared_flow_test : public testing::Test
 /// @brief Execute the same history on XML and binary mounts with no runtime authored UI XML.
 TEST_F(prepared_flow_test, MatchesXmlNavigationOnIndependentlyPreparedScreens)
 {
-    const auto cooked = prepare_flow(source, {*loose});
-    ASSERT_EQ(flow_dependencies(cooked).size(), 5U);
+    const auto cooked = flow_fixture(source, {*loose});
+    const auto closure = flow_dependencies(cooked);
+    if (!closure)
+    {
+        FAIL();
+        return;
+    }
+
+    ASSERT_EQ(closure->size(), 5U);
     package(cooked);
     const auto packed = mount();
-    const auto loaded = load_prepared_flow(source, {*packed});
-    EXPECT_EQ(encode_prepared(cooked), encode_prepared(loaded));
+    const auto binary_flow = load_prepared_flow(source, {*packed});
+    ASSERT_TRUE(binary_flow);
+    const auto& loaded = *binary_flow;
+    EXPECT_EQ(encoded_bytes(cooked), encoded_bytes(loaded));
     auto prepared = build_prepared_flow(loaded, {*packed});
-    flow_manager authored{load_flow(source, {*loose}), make_flow_loader({*loose})};
+    auto graph = load_flow(source, {*loose});
+    if (!graph)
+    {
+        FAIL() << "No authored Flow";
+        return;
+    }
+
+    flow_manager authored{std::move(*graph), make_flow_loader({*loose})};
     for (auto* manager : {&authored, prepared.get()})
     {
         manager->start();
@@ -131,8 +148,9 @@ TEST_F(prepared_flow_test, MatchesXmlNavigationOnIndependentlyPreparedScreens)
         const auto shown = manager->presentation();
         ASSERT_EQ(shown.size(), 1U);
         ASSERT_EQ(shown.front().screen, "settings");
-        auto& hud = shown.front().view->model("hud");
-        EXPECT_EQ(hud.integer(hud.description().field("xp")), 7);
+        auto* hud = shown.front().view->try_model("hud");
+        ASSERT_NE(hud, nullptr);
+        EXPECT_EQ(hud->integer(hud->description().field("xp")), 7);
         ASSERT_TRUE(manager->request("back"));
         ASSERT_EQ(finish(*manager), flow_status::committed);
         EXPECT_EQ(manager->presentation().front().screen, "home");
@@ -143,12 +161,12 @@ TEST_F(prepared_flow_test, MatchesXmlNavigationOnIndependentlyPreparedScreens)
 /// @brief Reject revisions and disagreement between the Flow manifest and a candidate view.
 TEST_F(prepared_flow_test, RejectsStaleAndMismatchedViewDataBeforePublication)
 {
-    auto cooked = prepare_flow(source, {*loose});
+    auto cooked = flow_fixture(source, {*loose});
     package(cooked);
     const auto packed = mount();
     auto stale = cooked;
     ++stale.source.revision;
-    EXPECT_THROW((void)build_prepared_flow(stale, {*packed}), std::invalid_argument);
+    EXPECT_FALSE(build_prepared_flow(stale, {*packed}));
     auto contract = std::ranges::find(cooked.screens, settings, &prepared_flow_screen::source);
     ASSERT_NE(contract, cooked.screens.end());
     std::erase_if(contract->dependencies,
@@ -170,31 +188,42 @@ TEST_F(prepared_flow_test, RejectsStaleAndMismatchedViewDataBeforePublication)
 /// @brief Corrupted bytes and invalid dependency contracts fail before runtime construction.
 TEST_F(prepared_flow_test, RejectsCorruptionVersionAndIncompleteScreenTables)
 {
-    auto cooked = prepare_flow(source, {*loose});
-    const auto bytes = encode_prepared(cooked);
+    auto cooked = flow_fixture(source, {*loose});
+    const auto encoded = try_encode_prepared(cooked);
+    ASSERT_TRUE(encoded);
+    const auto& bytes = *encoded;
+    ASSERT_TRUE(try_decode_prepared_flow(bytes));
     auto damaged = bytes;
     damaged.back() ^= std::byte{1};
-    EXPECT_THROW((void)decode_prepared_flow(damaged), std::invalid_argument);
+    EXPECT_FALSE(try_decode_prepared_flow(damaged));
     damaged = bytes;
     damaged.at(4) = std::byte{255};
-    EXPECT_THROW((void)decode_prepared_flow(damaged), std::invalid_argument);
-    EXPECT_THROW((void)decode_prepared_flow(std::span{bytes}.first(bytes.size() - 1)),
-                 std::invalid_argument);
+    EXPECT_FALSE(try_decode_prepared_flow(damaged));
+    EXPECT_FALSE(try_decode_prepared_flow(std::span{bytes}.first(bytes.size() - 1)));
     auto missing = cooked;
     missing.screens.pop_back();
-    EXPECT_THROW((void)encode_prepared(missing), std::invalid_argument);
+    EXPECT_FALSE(try_encode_prepared(missing));
+    auto broken = cooked;
+    broken.graph.screens.front().region = "unknown";
+    EXPECT_FALSE(try_encode_prepared(broken));
     cooked.screens.front().dependencies.front().revision = 0;
-    EXPECT_THROW((void)encode_prepared(cooked), std::invalid_argument);
+    EXPECT_FALSE(try_encode_prepared(cooked));
 }
 
 /// @brief Reject unresolved element bindings before producing any binary Flow record.
 TEST_F(prepared_flow_test, PreparationChecksAuthoredControlBindings)
 {
     auto graph = load_flow(source, {*loose});
-    graph.transitions.front().control = "missing";
-    const auto xml = write_flow_xml(graph);
+    if (!graph)
+    {
+        FAIL() << "No authored Flow";
+        return;
+    }
+
+    graph->transitions.front().control = "missing";
+    const auto xml = write_flow_xml(*graph);
     replace(source, std::as_bytes(std::span{xml}));
     const auto revised = mount();
-    EXPECT_THROW((void)prepare_flow(source, {*revised}), std::invalid_argument);
+    EXPECT_FALSE(prepare_flow(source, {*revised}));
 }
 } // namespace atlas::ui_content::tests

@@ -34,28 +34,58 @@ class accessibility_probe
         for (unsigned i = 0; i < count; ++i)
         {
             const auto node = tree.create(root);
-            input.bind(node, handler, {.focusable = true});
-            input.configure_accessibility(
-                node,
-                {.role = accessibility::role::button,
-                 .name = "Accessible benchmark control with owned text " + std::to_string(i)});
+            if (!input.bind(node, handler, {.focusable = true}))
+            {
+                return;
+            }
+
+            if (!input.configure_accessibility(
+                    node,
+                    {.role = accessibility::role::button,
+                     .name = "Accessible benchmark control with owned text " + std::to_string(i)}))
+            {
+                return;
+            }
         }
 
-        tree.set_viewport({0, 0, 1024, 768});
+        if (!tree.set_viewport({0, 0, 1024, 768}))
+        {
+            return;
+        }
+
         const auto source = tree.snapshot();
-        input.begin_frame(1, source, layout.calculate(source));
-        input.process({});
+        if (!input.begin_frame(1, source, layout.calculate(source)))
+        {
+            return;
+        }
+
+        if (!input.process({}))
+        {
+            return;
+        }
+
+        ready = true;
     } ///< Reuse the same allocator/configured controls throughout the sample.
 
-    void step()
+    bool ready = false; ///< Setup completed.
+
+    bool step()
     {
+        if (!ready)
+        {
+            return false;
+        }
+
         const auto published = output.publish(input.accessibility_nodes());
         const auto view = output.read();
         if (!published.has_value() || !view || view->nodes().size() != count_ ||
             view->nodes().front().name.empty())
         {
-            throw std::runtime_error("accessibility publication reference mismatch");
+            std::cerr << "accessibility publication reference mismatch" << "\n";
+            return false;
         }
+
+        return true;
     } ///< Force a complete owner publication, not native COM querying or application callbacks.
 
     element_tree tree;             ///< Fixed owner capacity.
@@ -69,8 +99,17 @@ class accessibility_probe
 /// @brief Observational timing has no brittle cross-machine speed threshold.
 int run_accessibility_benchmark(bool smoke)
 {
-    jobs::workloads::verify_allocation_counter();
+    if (!jobs::workloads::verify_allocation_counter())
+    {
+        return 1;
+    }
+
     jobs::job_system workers{2};
+    if (!workers.initialization().has_value())
+    {
+        return 1;
+    }
+
     std::cout << "<accessibility_benchmark profiling_compiled=\""
               << diagnostics::instrumentation_enabled << "\">\n";
     for (unsigned count : {64U, 1024U})
@@ -78,30 +117,43 @@ int run_accessibility_benchmark(bool smoke)
         accessibility_probe probe{workers.dispatcher(), count};
         for (unsigned i = 0; i < 8; ++i)
         {
-            probe.step();
+            if (!probe.step())
+            {
+                return 1;
+            }
         }
 
         const unsigned samples = smoke ? 4 : 100;
         const auto start = std::chrono::steady_clock::now();
         for (unsigned i = 0; i < samples; ++i)
         {
-            probe.step();
+            if (!probe.step())
+            {
+                return 1;
+            }
         }
 
         const auto elapsed =
             std::chrono::duration<double, std::micro>{std::chrono::steady_clock::now() - start}
                 .count();
         jobs::workloads::begin_allocation_counting();
-        probe.step();
+        const bool sampled = probe.step();
         const auto census = jobs::workloads::end_allocation_counting();
+        if (!sampled)
+        {
+            return 1;
+        }
+
         std::cout << "  <case nodes=\"" << count << "\" mean_us=\"" << elapsed / samples
                   << "\" cpp_calls=\"" << census.calls << "\" requested_bytes=\""
                   << census.requested_bytes << "\"/>\n";
         const auto disconnected = probe.output.close();
-        probe.input.tick();
-        probe.input.late_tick();
-        probe.input.end_frame();
-        probe.tree.apply(probe.tree.commands().seal());
+        if (!probe.input.tick() || !probe.input.late_tick() || !probe.input.end_frame() ||
+            !probe.tree.apply(probe.tree.commands().seal()))
+        {
+            return 1;
+        }
+
         if (!disconnected.has_value())
         {
             std::cerr << "Accessibility benchmark failed to close its channel.\n";

@@ -31,8 +31,10 @@ enum class layout_menu : std::uint8_t
 /// @brief Transient inputs owned by a single in-editor project prompt.
 struct project_prompt_state
 {
-    input::text_entry name{1020};               ///< Encoded project folder component.
-    input::text_entry location{131072};         ///< Editable parent path, including Unicode.
+    input::text_entry name =
+        input::text_entry::bounded<1020>(); ///< Encoded project folder component.
+    input::text_entry location =
+        input::text_entry::bounded<131072>();   ///< Editable parent path, including Unicode.
     std::filesystem::path destination;          ///< Last checked destination.
     std::string validation;                     ///< Destination validation.
     std::string message;                        ///< Latest clipboard or creation error.
@@ -53,12 +55,13 @@ struct project_settings_state
 {
     project_settings_data data; ///< Loaded settings and stable graph choices.
     std::array<input::text_entry, 5> fields{
-        input::text_entry{1020}, input::text_entry{128}, input::text_entry{131072},
-        input::text_entry{131072}, input::text_entry{131072}}; ///< Name, version and paths.
-    std::array<std::string, 5> captions; ///< Owned display text for the panel plan.
-    std::string message;                 ///< Action result.
-    std::size_t row = 0;                 ///< First visible row on short viewports.
-    bool shift = false, control = false; ///< Held text modifiers.
+        input::text_entry::bounded<1020>(), input::text_entry::bounded<128>(),
+        input::text_entry::bounded<131072>(), input::text_entry::bounded<131072>(),
+        input::text_entry::bounded<131072>()}; ///< Name, version and paths.
+    std::array<std::string, 5> captions;       ///< Owned display text for the panel plan.
+    std::string message;                       ///< Action result.
+    std::size_t row = 0;                       ///< First visible row on short viewports.
+    bool shift = false, control = false;       ///< Held text modifiers.
 };
 
 /// @brief Build mode and the one asynchronous operation admitted by this Ribbon.
@@ -82,21 +85,16 @@ class editor_view::impl
     {
         if (tools)
         {
-            try
+            if (const auto& definition = tools->shell())
             {
-                if (const auto& definition = tools->shell())
-                {
-                    shell = std::make_unique<tool_panel>(*definition, true, sinks, theme.context());
-                }
-                else
-                {
-                    status = "Recovery mode";
-                }
+                shell = std::make_unique<tool_panel>(*definition, true, sinks, theme.context());
             }
-            catch (const std::exception& error)
+
+            if (!shell || !shell->valid())
             {
+                shell.reset();
                 diagnostics::write(sinks, diagnostics::log_level::warning, "editor.shell",
-                                   error.what());
+                                   "Invalid or unavailable editor shell");
                 status = "Recovery mode";
             }
         }
@@ -154,6 +152,9 @@ class editor_view::impl
     void project_prompt_command(std::string_view target); ///< Open, browse, confirm or cancel.
     void widget_script_command(std::string_view target);  ///< Stage or attach a widget Lua source.
     void compose_project_prompt(panel_plan& plan, ui::layout_rect bounds); ///< Shared chrome form.
+
+    /// @brief Admit every saved field before replacing the current settings draft.
+    void open_project_settings();
     void project_settings_command(std::string_view target); ///< Change the modal settings draft.
     void compose_project_settings(panel_plan& plan, ui::layout_rect bounds); ///< Themed settings.
     bool save_project(); ///< Report recovery conflicts before saving or starting an export.
@@ -184,12 +185,12 @@ class editor_view::impl
     bool route_inspection_input(std::span<const input::event>& events,
                                 std::vector<input::event>& forwarded);
     /// @brief Rebuild the chrome and replace its stale semantic contribution.
-    void rebuild_after_input(ui::layout_rect bounds, float scale, ui::accessibility_frame* frame,
+    bool rebuild_after_input(ui::layout_rect bounds, float scale, ui::accessibility_frame* frame,
                              std::size_t checkpoint);
     /// @brief Append the picker or naming controls immediately below their trigger.
     float compose_layout_menu(panel_plan& plan, ui::layout_rect bounds, float top);
     workspace_preferences& active_workspace_preferences(); ///< Require an enabled shell.
-    void change_workspace(workspace_preferences next); ///< Persist preferences before publication.
+    bool change_workspace(workspace_preferences next); ///< Persist preferences before publication.
     void remember_workspace_selection(); ///< Snapshot the departing mode's authored selection.
     void restore_workspace_selection(bool document_changed); ///< Revalidate the arriving selection.
     void restore_workspace_bookmarks(); ///< Resolve saved selections against host-opened sources.
@@ -241,7 +242,7 @@ class editor_view::impl
     void compose_inspectors(panel_plan& plan); ///< Compose one mutually exclusive inspector page.
     bool execute_inspector(
         const control_action& action); ///< Dispatch dedicated color/accessibility inspectors.
-    void new_session(); ///< Create a collision-checked source target beside the active document.
+    bool new_session(); ///< Create a collision-checked source target beside the active document.
 
     document_session* legacy_session;        ///< Compatibility owner when no workspace is supplied.
     document_workspace* workspace = nullptr; ///< Application-owned sessions outlive this view.
@@ -260,6 +261,7 @@ class editor_view::impl
     ui::layout_rect viewport;            ///< Last logical extent.
     float density = 0;                   ///< Last physical/logical ratio.
     std::size_t page = 0;                ///< Hierarchy page.
+    bool rejected_input = false;         ///< Physical input was rejected before command execution.
     std::string status;                  ///< Short ASCII result for the toolbar.
     const tool_registry* tools;          ///< Origin mounts outlive every panel.
     std::unique_ptr<tool_panel> shell;   ///< Authored editor chrome and its Lua behavior.
@@ -284,7 +286,7 @@ class editor_view::impl
     project_build_state project_build;                      ///< Independent project build commands.
     editor_clipboard clipboard; ///< Shared native or test clipboard transport.
     project_actions projects;   ///< Actions available for the current project context.
-    std::function<void(std::string_view)> persist_workspace{}; ///< Host atomic preference writer.
+    std::function<bool(std::string_view)> persist_workspace{}; ///< Host atomic preference writer.
     /// @brief Logical focus for each workspace, without retaining retired tree handles.
     std::array<std::optional<control_action>, workspace_names.size()> workspace_focus{};
     std::array<std::size_t, workspace_names.size()> workspace_pages{}; ///< Hierarchy pagination.
@@ -297,8 +299,9 @@ class editor_view::impl
     std::size_t document_page = 0;                  ///< Page in the document tab strip.
     bool dock_sizing_open = false;                  ///< Expanded keyboard sizing controls in View.
     layout_menu layout_popup = layout_menu::closed; ///< View-owned transient interaction.
-    input::text_entry layout_name{layout_name_bytes}; ///< Uncommitted UTF-8 name.
-    std::size_t layout_offset = 0;                    ///< First visible preset in the dropdown.
+    input::text_entry layout_name =
+        input::text_entry::bounded<layout_name_bytes>(); ///< Uncommitted UTF-8 name.
+    std::size_t layout_offset = 0;                       ///< First visible preset in the dropdown.
     std::size_t layout_rows = 1; ///< Presets that fit in the currently arranged dropdown.
     std::uint64_t tab_owner = 0; ///< Scroll the active tab into view after owner changes.
 };

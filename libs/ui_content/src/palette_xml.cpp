@@ -1,18 +1,18 @@
 /** @file @brief Bounded sRGB authoring colors with strict XML schema validation. */
 #include "document_validation.hpp"
 #include "xml_fields.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/ui_content/palette.hpp>
 #include <cmath>
 
 namespace atlas::ui_content
 {
 /// @brief Convert sRGB RGB channels once; alpha is linear and remains unpremultiplied.
-ui::rgba parse_color(std::string_view value)
+std::optional<ui::rgba> parse_color(std::string_view value) noexcept
 {
     if (value.size() != 9 || value.front() != '#')
     {
-        throw std::invalid_argument("Palette color requires #RRGGBBAA");
+        return {};
     }
 
     ui::rgba result{};
@@ -24,7 +24,7 @@ ui::rgba parse_color(std::string_view value)
             std::from_chars(channel.data(), channel.data() + channel.size(), byte, 16);
         if (parsed.ec != std::errc{} || parsed.ptr != channel.data() + channel.size())
         {
-            throw std::invalid_argument("Invalid palette hex channel");
+            return {};
         }
 
         const auto v = static_cast<float>(byte) / 255.F;
@@ -44,7 +44,7 @@ std::string format_color(ui::rgba value)
         const auto v = value[i];
         if (!std::isfinite(v) || v < 0 || v > 1)
         {
-            throw std::invalid_argument("Invalid linear palette color");
+            return {};
         }
 
         const auto encoded =
@@ -61,21 +61,27 @@ std::string format_color(ui::rgba value)
 std::shared_ptr<const ui::palette> parse_palette_xml(xml_source source,
                                                      const diagnostics::services& sinks)
 {
-    const diagnostics::operation_scope scope{sinks, {"ui.palette.parse", "ui.content"}};
+    diagnostics::operation_measurement scope{sinks, {"ui.palette.parse", "ui.content"}};
     pugi::xml_document xml;
     const auto root = detail::read_root(xml, source.bytes, max_palette_bytes);
-    detail::fields fields{root, true};
+    if (!root)
+    {
+        scope.fail();
+        return {};
+    }
+
+    detail::fields fields{*root, true};
     std::string version;
     ui::palette_definition result;
     fields.value("version", version, true);
     fields.value("contract", result.contract, true);
-    fields.finish();
-    if (std::string_view{root.name()} != "palette" || version != "1")
+    if (!fields.finish() || std::string_view{root->name()} != "palette" || version != "1")
     {
-        throw std::invalid_argument("Unsupported palette root/version");
+        scope.fail();
+        return {};
     }
 
-    for (const auto child : root.children())
+    for (const auto child : root->children())
     {
         if (child.type() == pugi::node_comment)
         {
@@ -85,7 +91,8 @@ std::shared_ptr<const ui::palette> parse_palette_xml(xml_source source,
         if (child.type() != pugi::node_element || std::string_view{child.name()} != "color" ||
             result.colors.size() == ui::max_palette_colors)
         {
-            throw std::invalid_argument("Unexpected or excessive palette color");
+            scope.fail();
+            return {};
         }
 
         detail::fields entry{child, true};
@@ -93,13 +100,30 @@ std::shared_ptr<const ui::palette> parse_palette_xml(xml_source source,
         std::string value;
         entry.value("key", color.key, true);
         entry.value("value", value, true);
-        entry.finish();
-        detail::expect_empty(child);
-        color.value = parse_color(value);
+        if (!entry.finish() || !detail::expect_empty(child))
+        {
+            scope.fail();
+            return {};
+        }
+
+        const auto decoded = parse_color(value);
+        if (!decoded)
+        {
+            scope.fail();
+            return {};
+        }
+
+        color.value = *decoded;
         result.colors.push_back(std::move(color));
     }
 
-    return ui::palette::compile(std::move(result));
+    auto compiled = ui::palette::try_compile(std::move(result));
+    if (!compiled)
+    {
+        scope.fail();
+    }
+
+    return compiled;
 }
 
 /// @brief Identifiers are validated ASCII, so canonical emission needs no free-form escaping.

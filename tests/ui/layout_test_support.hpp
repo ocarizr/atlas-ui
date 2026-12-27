@@ -1,7 +1,7 @@
 /** @file @brief Checked geometry extraction keeps optional failures explicit in every fixture. */
 #pragma once
 #include <atlas/ui/layout_snapshot.hpp>
-#include <stdexcept>
+#include <gtest/gtest.h>
 
 namespace atlas::ui::tests
 {
@@ -10,7 +10,8 @@ inline layout_geometry require_geometry(const std::optional<layout_geometry>& va
 {
     if (!value)
     {
-        throw std::logic_error("expected a complete UI layout geometry value");
+        ADD_FAILURE() << "expected a complete UI layout geometry value";
+        return {};
     }
 
     return *value;

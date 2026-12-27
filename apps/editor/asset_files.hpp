@@ -7,9 +7,9 @@
 namespace atlas::editor
 {
 /// @brief Launch VS Code with the project workspace followed by an optional source.
-void launch_project_code(std::span<const std::filesystem::path> paths);
+bool launch_project_code(std::span<const std::filesystem::path> paths);
 /// @brief Register a Lua handler-table source and atomically admit the owning widget edit.
-[[nodiscard]] assets::asset_ref
+[[nodiscard]] std::optional<assets::asset_ref>
 save_widget_script(asset_repository& repository, const assets::source_locator& target,
                    const asset_repository::authored_publication& publish);
 /// @brief Read the registered and accepted revision through the native streamer.
@@ -18,26 +18,25 @@ save_widget_script(asset_repository& repository, const assets::source_locator& t
                                                  jobs::job_system& jobs,
                                                  const diagnostics::services& sinks);
 /// @brief Persist the sparse authored material and its typed dependencies.
-[[nodiscard]] assets::asset_ref
+[[nodiscard]] std::optional<assets::asset_ref>
 save_material_asset(asset_repository& repository, const assets::source_locator& target,
                     const ui_content::material_edit& material,
                     std::optional<assets::asset_ref> previous,
                     const asset_repository::authored_publication& publish = {});
 /// @brief Publish a sparse override without writing its shared template.
-[[nodiscard]] assets::asset_ref
+[[nodiscard]] std::optional<assets::asset_ref>
 save_material_override(asset_repository& repository, const assets::source_locator& target,
                        const ui_content::material_instance& material, assets::asset_ref previous,
                        const asset_repository::authored_publication& publish);
 /// @brief Publish a shader source for the texture-free Atlas UI material ABI.
-[[nodiscard]] assets::asset_ref create_material_shader(asset_repository& repository,
-                                                       const assets::source_locator& target);
+[[nodiscard]] std::optional<assets::asset_ref>
+create_material_shader(asset_repository& repository, const assets::source_locator& target);
 /// @brief Publish canonical ViewModel XML as a new source or revision of a catalog asset.
-[[nodiscard]] assets::asset_ref save_view_model_asset(asset_repository& repository,
-                                                      std::string_view destination,
-                                                      std::string_view xml,
-                                                      std::optional<assets::asset_ref> previous);
+[[nodiscard]] std::optional<assets::asset_ref>
+save_view_model_asset(asset_repository& repository, std::string_view destination,
+                      std::string_view xml, std::optional<assets::asset_ref> previous);
 /// @brief Publish validated localization XML as a copy-on-write catalog revision.
-[[nodiscard]] assets::asset_ref
+[[nodiscard]] std::optional<assets::asset_ref>
 save_localization_asset(asset_repository& repository, std::string_view destination,
                         std::string_view xml, std::optional<assets::asset_ref> previous,
                         const asset_repository::authored_publication& publish = {});
@@ -68,7 +67,7 @@ struct content_listing
 };
 
 /// @brief Read bounded directory metadata without following directory or file links.
-[[nodiscard]] content_listing
+[[nodiscard]] std::optional<content_listing>
 list_editor_content(const std::filesystem::path& root, std::string_view folder,
                     const application::project_descriptor* project = nullptr);
 /// @brief Resolve a browser folder to its authorized physical directory.
@@ -96,7 +95,7 @@ mount_editor_assets(const asset_repository& repository, const std::filesystem::p
                     const assets::catalog* candidate = nullptr, const ui_draft_lookup& drafts = {});
 /// @brief The host preflights views, invokes persistence, then installs the selected context.
 using palette_activation =
-    std::function<void(std::shared_ptr<const ui::palette>, const std::function<void()>&)>;
+    std::function<bool(std::shared_ptr<const ui::palette>, const std::function<bool()>&)>;
 /// @brief Native storage adapter; read bytes only through the catalog streamer.
 [[nodiscard]] palette_authoring_services
 make_project_palette_services(asset_repository& repository, const std::filesystem::path& root,

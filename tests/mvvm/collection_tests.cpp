@@ -32,7 +32,7 @@ TEST(mvvm_collections, CapturesRetainValuesAndIdentityAcrossReorderAndRemoval)
     const std::vector remove{collection_edit::remove(first)};
     model.submit(slot, remove);
     model.flush();
-    EXPECT_THROW(model.capture(slot).read(first, count), std::invalid_argument);
+    EXPECT_FALSE(model.capture(slot).read(first, count));
     EXPECT_EQ(after.integer(first, count), 9);
 }
 

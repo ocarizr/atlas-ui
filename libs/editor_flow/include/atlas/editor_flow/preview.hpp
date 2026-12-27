@@ -10,7 +10,7 @@
 namespace atlas::editor_flow
 {
 /// @brief Configure callable implementations from immutable native/Lua registration snapshots.
-using preview_registration = std::function<void(scripting::domain&)>;
+using preview_registration = std::function<bool(scripting::domain&)>;
 
 /// @brief Owned diagnostics do not expose runtime pointers across an editor frame.
 struct preview_screen
@@ -40,13 +40,13 @@ class preview
     preview(const preview&) = delete;            ///< Mutable input and Lua domains have one owner.
     preview& operator=(const preview&) = delete; ///< Never alias preview ownership.
     /// @brief Preflight all screens privately; failure preserves the last running preview.
-    void apply(runtime_candidate candidate, ui_content::flow_loader loader,
+    bool apply(runtime_candidate candidate, ui_content::flow_loader loader,
                preview_registration registrations = {}, std::string entry = {});
-    void cancel();  ///< Drop only an unapplied replacement and pending runtime navigation.
-    void restart(); ///< Reconstruct the last applied snapshot, independent of current edits.
-    void stop();    ///< Cancel and retire active views; no source document is modified.
+    bool cancel();  ///< Drop only an unapplied replacement and pending runtime navigation.
+    bool restart(); ///< Reconstruct the last applied snapshot, independent of current edits.
+    bool stop();    ///< Cancel and retire active views; no source document is modified.
     /// @brief Poll, synchronize and process real/replayed input through the shared viewport.
-    [[nodiscard]] std::vector<ui::paint_quad>
+    [[nodiscard]] std::optional<std::vector<ui::paint_quad>>
     frame(ui::layout_rect bounds, std::span<const ui::input_event> events = {},
           const ui_content::flow_frame_options& options = {});
     [[nodiscard]] bool request(std::string_view route); ///< Explicit diagnostic traversal action.

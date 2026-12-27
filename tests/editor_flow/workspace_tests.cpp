@@ -20,7 +20,7 @@ TEST(flow_workspace, CreatesTypedSettingsRegionsAndConnections)
     EXPECT_EQ(owner.current().graph.regions.back().host, "content");
     EXPECT_EQ(tool.routes("audio").front().id, "video_tab");
     EXPECT_TRUE(tool.routes("home").empty());
-    EXPECT_THROW(tool.connect({"wrong_region", "home", "audio"}), std::invalid_argument);
+    EXPECT_FALSE(tool.connect({"wrong_region", "home", "audio"}));
     EXPECT_EQ(owner.current().graph.transitions.size(), 1U);
     EXPECT_TRUE(owner.undo());
     EXPECT_TRUE(owner.current().graph.transitions.empty());
@@ -87,8 +87,8 @@ TEST(flow_workspace, ZoomPreservesPointAndRejectsStaleGesture)
     auto edit = owner.current();
     edit.layout.front().label = "Changed";
     owner.apply(edit);
-    EXPECT_THROW(tool.end_move(), std::logic_error);
+    EXPECT_FALSE(tool.end_move());
     EXPECT_EQ(owner.current().layout.front().label, "Changed");
-    EXPECT_THROW(tool.zoom_at(0, anchor), std::invalid_argument);
+    EXPECT_FALSE(tool.zoom_at(0, anchor));
 }
 } // namespace atlas::editor_flow::tests

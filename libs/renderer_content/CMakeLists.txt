@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_renderer_content STATIC src/images.cpp src/loader.cpp src/gpu_content.cpp)
 add_library(atlas::renderer_content ALIAS atlas_renderer_content)
 target_include_directories(atlas_renderer_content PUBLIC

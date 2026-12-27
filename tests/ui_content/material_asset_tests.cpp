@@ -1,4 +1,6 @@
 /** @file @brief Persistent materials composed through an isolated typed memory mount. */
+#include "prepared_support.hpp"
+#include "xml_support.hpp"
 #include <atlas/ui_content/prepared.hpp>
 #include <gtest/gtest.h>
 
@@ -67,7 +69,7 @@ document screen(assets::asset_ref base, assets::asset_ref variant)
         assets::format_id(base.id) +
         "'/></element><element id='child' parent='root'><paint fill='true' material-asset='" +
         assets::format_id(variant.id) + "'/></element></ui>";
-    return parse_xml({content});
+    return parsed_document({content});
 }
 } // namespace
 
@@ -91,7 +93,7 @@ TEST(ui_material_assets, InheritsWithSparseTextureAndScalarOverrides)
         data.add("override.xml", assets::asset_type::material, write_material_xml(replacement));
     const auto storage = data.mount(jobs);
     const auto definition = screen(base, variant);
-    const auto view = instance::build(parse_xml({write_xml(definition)}), {*storage});
+    const auto view = instance::build(parsed_document({write_xml(definition)}), {*storage});
     const auto root = view->find("root");
     const auto child = view->find("child");
     const auto base_style = view->tree().material(root).value_or(ui::material_style{});
@@ -133,7 +135,7 @@ TEST(ui_material_assets, ValidatesPreparedTemplatesBeforePublication)
     std::array candidates{prepared_material{base, 1, &prepared}};
     construction options{*storage};
     options.materials = candidates;
-    EXPECT_THROW((void)instance::build(definition, options), std::invalid_argument);
+    EXPECT_FALSE(instance::build(definition, options));
     candidates.front().revision = 2;
     const auto view = instance::build(definition, options);
     const auto material = view->tree().material(view->find("root")).value_or(ui::material_style{});
@@ -155,12 +157,12 @@ TEST(ui_material_assets, RejectsInvalidInheritanceAndPresentation)
     const auto chain =
         data.add("chain.xml", assets::asset_type::material, write_material_xml(nested));
     const auto storage = data.mount(jobs);
-    EXPECT_THROW((void)instance::build(screen(base, variant), {*storage}), std::invalid_argument);
-    EXPECT_THROW((void)instance::build(screen(base, chain), {*storage}), std::invalid_argument);
+    EXPECT_FALSE(instance::build(screen(base, variant), {*storage}));
+    EXPECT_FALSE(instance::build(screen(base, chain), {*storage}));
     auto conflict = screen(base, base);
     conflict.elements.front().paint.material = shape.defaults;
-    EXPECT_THROW((void)write_xml(conflict), std::invalid_argument);
-    EXPECT_NO_THROW((void)instance::build(screen(base, base), {*storage}));
+    EXPECT_TRUE(write_xml(conflict).empty());
+    EXPECT_TRUE(instance::build(screen(base, base), {*storage}));
 }
 
 /// @brief XML rejects missing defaults, unsupported versions and duplicate slot names.
@@ -173,7 +175,7 @@ TEST(ui_material_assets, RejectsMalformedMaterialXml)
         "<material-template version='1' kind='shape' material-u-scale='1'/>"};
     for (const auto xml : bad)
     {
-        EXPECT_THROW((void)parse_material_xml({xml}), std::invalid_argument) << xml;
+        EXPECT_FALSE(parse_material_xml({xml})) << xml;
     }
 }
 
@@ -197,17 +199,17 @@ TEST(ui_material_assets, PreparedViewLoadsCompleteMaterialClosureFromBinary)
     authored.models = {{"left", model}, {"right", model}};
     const auto source = data.add("screen.xml", assets::asset_type::ui, write_xml(authored));
     const auto loose = data.mount(jobs);
-    const auto cooked = prepare_view(source, {*loose});
+    const auto cooked = prepared_fixture(source, {*loose});
     EXPECT_EQ(cooked.dependencies.size(), 5U);
     EXPECT_EQ(cooked.materials.size(), 2U);
     EXPECT_EQ(cooked.models.size(), 1U);
-    const auto bytes = encode_prepared(cooked);
+    const auto bytes = encoded_bytes(cooked);
     auto missing = cooked;
     missing.dependencies.erase(missing.dependencies.begin());
-    EXPECT_THROW((void)encode_prepared(missing), std::invalid_argument);
+    EXPECT_FALSE(try_encode_prepared(missing));
     missing = cooked;
     missing.materials.erase(missing.materials.begin());
-    EXPECT_THROW((void)encode_prepared(missing), std::invalid_argument);
+    EXPECT_FALSE(try_encode_prepared(missing));
 
     data.replace(source, "screen.xml", {reinterpret_cast<const char*>(bytes.data()), bytes.size()},
                  false);
@@ -215,14 +217,16 @@ TEST(ui_material_assets, PreparedViewLoadsCompleteMaterialClosureFromBinary)
     data.replace(variant, "override.xml", "unavailable as XML", false);
     data.replace(model, "hud.xml", "unavailable as XML", false);
     const auto packed = data.mount(jobs);
-    const auto decoded = load_prepared(source, {*packed});
+    const auto loaded = load_prepared(source, {*packed});
+    ASSERT_TRUE(loaded);
+    const auto& decoded = *loaded;
     const auto xml = instance::build(authored, {*loose});
     const auto prepared = build_prepared(decoded, {*packed});
     EXPECT_EQ(prepared->texture("root"), image);
     EXPECT_EQ(prepared->tree().material(prepared->find("root")),
               xml->tree().material(xml->find("root")));
-    auto& left = prepared->model("left");
-    auto& right = prepared->model("right");
+    auto& left = *prepared->try_model("left");
+    auto& right = *prepared->try_model("right");
     EXPECT_EQ(left.description().identity(), right.description().identity());
     left.begin_frame(2);
     left.set(left.description().field("xp"), std::int64_t{15});
@@ -231,6 +235,6 @@ TEST(ui_material_assets, PreparedViewLoadsCompleteMaterialClosureFromBinary)
 
     data.replace(image, "icon.bin", "revised image", true);
     const auto stale = data.mount(jobs);
-    EXPECT_THROW((void)build_prepared(decoded, {*stale}), std::invalid_argument);
+    EXPECT_FALSE(build_prepared(decoded, {*stale}));
 }
 } // namespace atlas::ui_content::tests

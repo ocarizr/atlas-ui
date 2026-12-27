@@ -1,4 +1,5 @@
 /** @file @brief Validated palette draft editing and explicit save/selection commands. */
+#include "editor_text_field.hpp"
 #include "palette_panel.hpp"
 #include <algorithm>
 
@@ -7,15 +8,7 @@ namespace atlas::editor
 /// @brief Errors are visible and leave the editor alive with its last valid draft or preview.
 void palette_panel::execute(std::string_view command)
 {
-    try
-    {
-        action(command);
-    }
-    catch (const std::exception& error)
-    {
-        diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.palette", error.what());
-        status_ = error.what();
-    }
+    action(command);
 }
 
 /// @brief Decode only the bounded vocabulary produced by this inspector.
@@ -58,7 +51,13 @@ void palette_panel::action(std::string_view command)
 
     if (command.starts_with("open:"))
     {
-        model_.open({assets::parse_id(command.substr(5)), assets::asset_type::palette});
+        const auto id = assets::try_parse_id(command.substr(5));
+        if (!id.has_value() || !model_.open({*id.value_if(), assets::asset_type::palette}))
+        {
+            status_ = "Palette unavailable";
+            return;
+        }
+
         browser_ = false;
         key_ = page_ = 0;
         editing_.clear();
@@ -72,14 +71,29 @@ void palette_panel::action(std::string_view command)
             commit_field();
         }
 
-        model_.save(name_);
+        if (!editing_.empty())
+        {
+            return;
+        }
+
+        if (!model_.save(name_))
+        {
+            status_ = "Could not save palette";
+            return;
+        }
+
         status_ = "Palette saved; Use applies it to previews";
         return;
     }
 
     if (command == "use")
     {
-        model_.use();
+        if (!model_.use())
+        {
+            status_ = "Save the palette before using it in previews";
+            return;
+        }
+
         status_ = "Project previews use the saved palette";
         return;
     }
@@ -121,10 +135,15 @@ void palette_panel::edit(std::string_view command)
         }
         else
         {
-            throw std::invalid_argument("Unknown palette field");
+            status_ = "Unknown palette field";
+            return;
         }
 
-        text_.begin(value);
+        if (!admit_field(text_.begin(value), status_))
+        {
+            return;
+        }
+
         editing_ = field;
         return;
     }
@@ -151,10 +170,16 @@ void palette_panel::edit(std::string_view command)
     }
     else
     {
-        throw std::invalid_argument("Unknown palette command");
+        status_ = "Unknown palette command";
+        return;
     }
 
-    model_.replace(std::move(candidate));
+    if (!model_.replace(std::move(candidate)))
+    {
+        status_ = "Invalid palette definition";
+        return;
+    }
+
     key_ = std::min(key_, model_.definition().colors.size() - 1);
     editing_.clear();
 }
@@ -166,7 +191,8 @@ void palette_panel::commit_field()
     {
         if (!ui::valid_palette_key(text_.value()))
         {
-            throw std::invalid_argument("Invalid palette filename identifier");
+            status_ = "Invalid palette filename identifier";
+            return;
         }
 
         name_ = text_.value();
@@ -184,14 +210,26 @@ void palette_panel::commit_field()
         }
         else if (editing_ == "color")
         {
-            candidate.colors.at(key_).value = ui_content::parse_color(text_.value());
+            const auto color = ui_content::parse_color(text_.value());
+            if (!color)
+            {
+                status_ = "Invalid palette color";
+                return;
+            }
+
+            candidate.colors.at(key_).value = *color;
         }
         else
         {
-            throw std::logic_error("No palette field is being edited");
+            status_ = "No palette field is being edited";
+            return;
         }
 
-        model_.replace(std::move(candidate));
+        if (!model_.replace(std::move(candidate)))
+        {
+            status_ = "Invalid palette definition";
+            return;
+        }
     }
 
     editing_.clear();
@@ -230,16 +268,7 @@ bool palette_panel::input(std::span<const input::event> events)
             }
             else if (event.control == 13)
             {
-                try
-                {
-                    commit_field();
-                }
-                catch (const std::exception& error)
-                {
-                    diagnostics::write(sinks_, diagnostics::log_level::warning, "editor.palette",
-                                       error.what());
-                    status_ = error.what();
-                }
+                commit_field();
             }
         }
     }

@@ -1,7 +1,8 @@
 /** @file @brief Build-controlled optional library instrumentation contracts. */
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <gtest/gtest.h>
 #include <sstream>
+#include <system_error>
 
 namespace atlas::diagnostics::tests
 {
@@ -13,19 +14,20 @@ class instrumentation_output final : public log_output
     std::string text;  ///< Recorded operation labels for this case only.
 
     /// @brief Append synchronously or simulate a failing diagnostic destination.
-    void
-    append(std::string_view value) override ///< Record or fail without affecting library results.
+    bool append(std::string_view value) noexcept override
     {
         if (fail)
         {
-            throw std::runtime_error("output failed");
+            return false;
         }
 
         text.append(value);
+        return true;
     }
 
-    void flush() override
+    bool flush() noexcept override
     {
+        return true;
     } ///< No external storage requires flushing.
 };
 
@@ -34,8 +36,8 @@ class instrumentation_logging_test : public ::testing::TestWithParam<bool>
 {
 };
 
-/// @brief Unwinding keeps the original exception even if diagnostic output itself fails.
-TEST_P(instrumentation_logging_test, preserves_exception_with_optional_capture_disabled)
+/// @brief Checked operations preserve the original error even if diagnostic output itself fails.
+TEST_P(instrumentation_logging_test, preserves_error_with_optional_capture_disabled)
 {
     auto output = std::make_shared<instrumentation_output>();
     output->fail = GetParam();
@@ -43,13 +45,13 @@ TEST_P(instrumentation_logging_test, preserves_exception_with_optional_capture_d
     options.asynchronous = false;
     auto log = std::make_shared<logger>(options, output);
     services destinations{log, {}};
-    EXPECT_THROW((
-                     [&]
-                     {
-                         operation_scope scope{destinations, {"operation.failed", "test.cpu"}};
-                         throw std::logic_error("original");
-                     }()),
-                 std::logic_error);
+    const auto run = [&]
+    {
+        operation_measurement scope{destinations, {"operation.failed", "test.cpu"}};
+        scope.fail();
+        return std::errc::invalid_argument;
+    };
+    EXPECT_EQ(run(), std::errc::invalid_argument);
     if (GetParam())
     {
         EXPECT_GT(destinations.log->statistics().errors, 0U);
@@ -90,7 +92,7 @@ TEST(instrumentation_tests, records_explicit_failure_in_enabled_trace)
         measured.fail();
     }
     std::ostringstream trace;
-    destinations.profile->write_chrome_trace(trace);
+    ASSERT_TRUE(destinations.profile->write_chrome_trace(trace));
     EXPECT_EQ(trace.str().find("failed") != std::string::npos, instrumentation_enabled);
     EXPECT_EQ(destinations.profile->statistics().recorded, instrumentation_enabled ? 1U : 0U);
 }
@@ -100,26 +102,27 @@ TEST(instrumentation_tests, respects_build_policy_and_explicit_destination)
 {
     services destinations{{}, std::make_shared<profiler>()};
     {
-        operation_scope scope{destinations, {"test.operation", "test.cpu"}};
+        operation_measurement scope{destinations, {"test.operation", "test.cpu"}};
     }
     EXPECT_EQ(destinations.profile->statistics().recorded, instrumentation_enabled ? 1U : 0U);
     services absent;
-    EXPECT_NO_THROW((operation_scope{absent, {"absent", "test.cpu"}}));
+    operation_measurement inactive{absent, {"absent", "test.cpu"}};
+    EXPECT_FALSE(inactive.observed());
 }
 
-/// @brief Unwinding records failure without changing the original exception.
-TEST(instrumentation_tests, contains_failures_and_marks_unwinding)
+/// @brief An early return records the failure without changing the original status.
+TEST(instrumentation_tests, contains_failures_and_marks_early_return)
 {
     services destinations{{}, std::make_shared<profiler>()};
-    EXPECT_THROW((
-                     [&]
-                     {
-                         operation_scope scope{destinations, {"failed.operation", "test.cpu"}};
-                         throw std::runtime_error("original failure");
-                     }()),
-                 std::runtime_error);
+    const auto run = [&]
+    {
+        operation_measurement scope{destinations, {"failed.operation", "test.cpu"}};
+        scope.fail();
+        return std::errc::io_error;
+    };
+    EXPECT_EQ(run(), std::errc::io_error);
     std::ostringstream trace;
-    destinations.profile->write_chrome_trace(trace);
+    ASSERT_TRUE(destinations.profile->write_chrome_trace(trace));
     EXPECT_EQ(trace.str().find("failed.operation") != std::string::npos, instrumentation_enabled);
     if (instrumentation_enabled)
     {

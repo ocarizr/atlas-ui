@@ -6,24 +6,41 @@ namespace atlas::renderer::detail
 namespace
 {
 /// @brief Allocate an independent list/allocator and CPU attachment heaps before scheduling.
-void initialize(pass_batch& batch, native_device& device, std::uint32_t capacity)
+bool initialize(pass_batch& batch, native_device& device, std::uint32_t capacity)
 {
     auto* gpu = device.gpu.Get();
-    check(
-        gpu->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&batch.allocator)),
-        "create recording allocator");
-    check(gpu->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, batch.allocator.Get(), nullptr,
-                                 IID_PPV_ARGS(&batch.commands)),
-          "create recording list");
-    check(batch.commands->Close(), "close initial recording list");
+    if (FAILED(gpu->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                           IID_PPV_ARGS(&batch.allocator))))
+    {
+        return false;
+    }
+
+    if (FAILED(gpu->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, batch.allocator.Get(),
+                                      nullptr, IID_PPV_ARGS(&batch.commands))))
+    {
+        return false;
+    }
+
+    if (FAILED(batch.commands->Close()))
+    {
+        return false;
+    }
+
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
     heap.NumDescriptors = capacity;
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    check(gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&batch.colors)),
-          "create recording RTV heap");
+    if (FAILED(gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&batch.colors))))
+    {
+        return false;
+    }
+
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-    check(gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&batch.depths)),
-          "create recording DSV heap");
+    if (FAILED(gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&batch.depths))))
+    {
+        return false;
+    }
+
+    return true;
 }
 } // namespace
 
@@ -37,9 +54,8 @@ native_passes::native_passes(std::shared_ptr<native_resources> store, pass_limit
 }
 
 /// @brief Move completed frames to the reusable pool without waiting for the GPU.
-void native_passes::collect()
+void native_passes::collect(std::uint64_t done)
 {
-    const auto done = resources->completed();
     for (auto iterator = pending.begin(); iterator != pending.end();)
     {
         if (iterator->fence > done)
@@ -60,15 +76,13 @@ void native_passes::collect()
 }
 
 /// @brief Reset contexts only after their shared fence has completed.
-pass_frame native_passes::begin(std::size_t count)
+recording_result native_passes::begin(pass_frame& frame, std::size_t count)
 {
-    collect();
     if (pending.size() >= limits.max_frames)
     {
-        throw std::overflow_error("render frame slots exhausted; collect completed work");
+        return recording_result::failure(recording_errc::capacity_exceeded);
     }
 
-    pass_frame frame{resources->memory()};
     if (!reusable.empty())
     {
         frame = std::move(reusable.back());
@@ -79,18 +93,28 @@ pass_frame native_passes::begin(std::size_t count)
     while (frame.batches.size() < count)
     {
         frame.batches.emplace_back();
-        initialize(frame.batches.back(), *resources->context, limits.max_passes);
+        if (!initialize(frame.batches.back(), *resources->context, limits.max_passes))
+        {
+            return recording_result::failure(recording_errc::backend_failed);
+        }
     }
 
     for (std::size_t index = 0; index < count; ++index)
     {
         auto& batch = frame.batches[index];
-        check(batch.allocator->Reset(), "reset completed recording allocator");
-        check(batch.commands->Reset(batch.allocator.Get(), nullptr),
-              "reset completed recording list");
+        if (FAILED(batch.allocator->Reset()))
+        {
+            return recording_result::failure(recording_errc::backend_failed);
+        }
+
+        if (FAILED(batch.commands->Reset(batch.allocator.Get(), nullptr)))
+        {
+            return recording_result::failure(recording_errc::backend_failed);
+        }
+
         batch.bindings = {};
     }
 
-    return frame;
+    return recording_result::success();
 }
 } // namespace atlas::renderer::detail

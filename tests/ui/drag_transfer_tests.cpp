@@ -38,7 +38,7 @@ TEST_F(drag_fixture, RejectingOrCancellingNeverReportsMoveCompletion)
     EXPECT_EQ(drag.completion().reason, drag_cancel_reason::rejected);
     EXPECT_EQ(count(*source_handler, event_kind::drag_completed), 0);
     EXPECT_EQ(count(*source_handler, event_kind::drag_cancelled), 1);
-    EXPECT_THROW(drag.resolve(request.transfer, true), std::invalid_argument);
+    EXPECT_EQ(drag.resolve(request.transfer, true).code, frame_errc::invalid_request);
     finish();
 }
 

@@ -1,5 +1,6 @@
 /** @file @brief Selection, toggle and read-only numeric patterns for menu semantics. */
 #include "provider.hpp"
+#include <algorithm>
 #include <wrl/client.h>
 
 namespace atlas::accessibility_host::detail
@@ -19,43 +20,44 @@ HRESULT provider::GetSelection(SAFEARRAY** output)
         return UIA_E_ELEMENTNOTAVAILABLE;
     }
 
-    std::vector<accessibility::identity> selected;
-    try
+    const auto selected = [&](const accessibility::node& value)
     {
-        for (const auto& value : data->nodes())
+        return value.parent == id_ && value.selected && value.select;
+    };
+    const auto count = std::ranges::count_if(data->nodes(), selected);
+    auto* result = SafeArrayCreateVector(VT_UNKNOWN, 0, static_cast<ULONG>(count));
+    if (!result)
+    {
+        return E_OUTOFMEMORY;
+    }
+
+    std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)> guard{result, SafeArrayDestroy};
+    LONG index = 0;
+    for (const auto& value : data->nodes())
+    {
+        if (!selected(value))
         {
-            if (value.parent == id_ && value.selected && value.select)
-            {
-                selected.push_back(value.id);
-            }
+            continue;
         }
 
-        SAFEARRAY* result =
-            SafeArrayCreateVector(VT_UNKNOWN, 0, static_cast<ULONG>(selected.size()));
-        if (!result)
+        Microsoft::WRL::ComPtr<IRawElementProviderSimple> child;
+        child.Attach(new (std::nothrow) provider{endpoint_, value.id});
+        if (!child)
         {
             return E_OUTOFMEMORY;
         }
 
-        std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)> guard{result, SafeArrayDestroy};
-        for (LONG i = 0; i < static_cast<LONG>(selected.size()); ++i)
+        const auto status = SafeArrayPutElement(result, &index, child.Get());
+        if (FAILED(status))
         {
-            Microsoft::WRL::ComPtr<IRawElementProviderSimple> child;
-            child.Attach(new provider{endpoint_, selected[static_cast<std::size_t>(i)]});
-            const auto status = SafeArrayPutElement(result, &i, child.Get());
-            if (FAILED(status))
-            {
-                return status;
-            }
+            return status;
         }
 
-        *output = guard.release();
-        return S_OK;
+        ++index;
     }
-    catch (...)
-    {
-        return E_OUTOFMEMORY;
-    }
+
+    *output = guard.release();
+    return S_OK;
 }
 
 /// @brief This increment exposes only single-selection lists/tab groups.

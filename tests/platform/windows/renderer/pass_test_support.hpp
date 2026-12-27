@@ -14,8 +14,17 @@ class pass_test : public ::testing::Test
     device graphics{{adapter_preference::software}}; ///< Deterministic software device.
     resource_store resources{graphics};              ///< Shared registry.
     pass_renderer renderer{resources};               ///< Generic pass submission.
-    texture_handle target =
-        resources.create_texture({16, 16, texture_role::color_target}); ///< Offscreen output.
+    texture_handle target{};                         ///< Offscreen output.
+
+    /// @brief Allocate a color target before the test body can use the fixture.
+    void SetUp() override
+    {
+        const auto created_target =
+            resources.try_create_texture({16, 16, texture_role::color_target});
+        ASSERT_TRUE(created_target.has_value());
+        target = *created_target.value_if();
+    }
+
     buffer_handle geometry{};   ///< Optional full-screen triangle.
     pipeline_handle pipeline{}; ///< Default colored state.
 
@@ -24,9 +33,13 @@ class pass_test : public ::testing::Test
     {
         const std::array<vertex, 3> vertices{
             {{{-1, -1, z}, color, {}}, {{-1, 3, z}, color, {}}, {{3, -1, z}, color, {}}}};
-        geometry = resources.create_buffer({sizeof(vertices)});
-        resources.upload(geometry, std::as_bytes(std::span{vertices}));
-        pipeline = renderer.create_pipeline({});
+        const auto created_buffer = resources.try_create_buffer({sizeof(vertices)});
+        ASSERT_TRUE(created_buffer.has_value());
+        geometry = *created_buffer.value_if();
+        ASSERT_TRUE(resources.try_upload(geometry, std::as_bytes(std::span{vertices})).has_value());
+        const auto compiled_pipeline = renderer.try_create_pipeline({});
+        ASSERT_NE(compiled_pipeline.value_if(), nullptr);
+        pipeline = *compiled_pipeline.value_if();
     }
 
     /// @brief Build one ordered draw or a clear-only pass.
@@ -49,7 +62,14 @@ class pass_test : public ::testing::Test
     /// @brief Read one tight RGBA pixel after queue completion.
     std::array<unsigned, 4> pixel(std::uint32_t x, std::uint32_t y)
     {
-        const auto bytes = resources.readback(target);
+        const auto bytes_result = resources.try_readback(target);
+        if (!bytes_result.has_value())
+        {
+            ADD_FAILURE() << "Pixel readback rejected";
+            return {};
+        }
+
+        const auto& bytes = *bytes_result.value_if();
         const auto offset = (static_cast<std::size_t>(y) * 16 + x) * 4;
         return {std::to_integer<unsigned>(bytes[offset]),
                 std::to_integer<unsigned>(bytes[offset + 1]),
@@ -60,8 +80,10 @@ class pass_test : public ::testing::Test
     /// @brief Drain before examining validation errors.
     void TearDown() override
     {
-        graphics.wait_idle();
-        EXPECT_EQ(graphics.debug_error_count(), 0U);
+        ASSERT_TRUE(graphics.try_wait_idle().has_value());
+        const auto errors = graphics.try_debug_error_count();
+        ASSERT_TRUE(errors.has_value());
+        EXPECT_EQ(*errors.value_if(), 0U);
     }
 };
 

@@ -24,6 +24,11 @@ bool document_session::set_color_key(std::string key, bool material)
 {
     auto candidate = document();
     const auto target = std::ranges::find(candidate.elements, selected(), &ui_content::element::id);
+    if (target == candidate.elements.end())
+    {
+        return false;
+    }
+
     auto& field = material ? target->material_color_key : target->color_key;
     if (field == key)
     {
@@ -32,7 +37,11 @@ bool document_session::set_color_key(std::string key, bool material)
 
     const auto selection = std::string{selected()};
     field = std::move(key);
-    restore(std::move(candidate));
+    if (!restore(std::move(candidate)))
+    {
+        return false;
+    }
+
     select(selection);
     return true;
 }

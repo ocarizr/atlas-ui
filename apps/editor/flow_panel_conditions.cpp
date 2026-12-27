@@ -10,14 +10,14 @@ namespace
 using condition_path = std::vector<std::size_t>; ///< Persistent within one inspector revision.
 
 /// @brief Resolve only against the current route revision; missing paths fail visibly.
-editor_flow::authored_condition& at(editor_flow::document& source, std::string_view route,
+editor_flow::authored_condition* at(editor_flow::document& source, std::string_view route,
                                     const condition_path& path)
 {
     const auto found = std::ranges::find(source.conditions, route,
                                          &editor_flow::transition_conditions::transition);
     if (found == source.conditions.end())
     {
-        throw std::invalid_argument("Condition group no longer exists");
+        return nullptr;
     }
 
     auto* node = &found->expression;
@@ -25,13 +25,13 @@ editor_flow::authored_condition& at(editor_flow::document& source, std::string_v
     {
         if (index >= node->children.size())
         {
-            throw std::invalid_argument("Condition path is stale");
+            return nullptr;
         }
 
         node = &node->children[index];
     }
 
-    return *node;
+    return node;
 }
 } // namespace
 
@@ -45,13 +45,7 @@ void flow_panel::inspect_conditions(std::vector<control>& rows, const std::strin
                                          &editor_flow::transition_conditions::transition);
     if (found == source.conditions.end())
     {
-        operation(rows, "Add outgoing AND conditions", "condition_root",
-                  [this, route = std::string{route}](const auto&)
-                  {
-                      auto copy = document_.edit().current();
-                      copy.conditions.push_back({route, {}});
-                      document_.edit().apply(std::move(copy));
-                  });
+        add_condition_root(rows, route);
         return;
     }
 
@@ -64,9 +58,20 @@ void flow_panel::inspect_conditions(std::vector<control>& rows, const std::strin
                   [this, route = std::string{route}, path = condition_path{path}](const auto&)
                   {
                       auto copy = document_.edit().current();
-                      auto& node = at(copy, route, path);
+                      auto* selected = at(copy, route, path);
+                      if (!selected)
+                      {
+                          reject("Condition path is stale");
+                          return;
+                      }
+
+                      auto& node = *selected;
                       node.negate = !node.negate;
-                      document_.edit().apply(std::move(copy));
+                      if (!document_.edit().apply(std::move(copy)))
+                      {
+                          reject("Invalid Flow conditions");
+                          return;
+                      }
                   });
         if (node.callable.empty())
         {
@@ -74,8 +79,19 @@ void flow_panel::inspect_conditions(std::vector<control>& rows, const std::strin
                       [this, route = std::string{route}, path = condition_path{path}](const auto&)
                       {
                           auto copy = document_.edit().current();
-                          at(copy, route, path).children.emplace_back();
-                          document_.edit().apply(std::move(copy));
+                          auto* selected = at(copy, route, path);
+                          if (!selected)
+                          {
+                              reject("Condition path is stale");
+                              return;
+                          }
+
+                          selected->children.emplace_back();
+                          if (!document_.edit().apply(std::move(copy)))
+                          {
+                              reject("Invalid Flow conditions");
+                              return;
+                          }
                       });
             operation(rows, "Add chosen predicate", "leaf_" + key,
                       [this, route = std::string{route}, path = condition_path{path}](const auto&)
@@ -85,14 +101,25 @@ void flow_panel::inspect_conditions(std::vector<control>& rows, const std::strin
                           if (descriptor == descriptors_.end() ||
                               descriptor->kind != scripting::callable_kind::condition)
                           {
-                              throw std::invalid_argument("Choose a registered predicate first");
+                              reject("Choose a registered predicate first");
+                              return;
                           }
 
                           auto copy = document_.edit().current();
-                          at(copy, route, path)
-                              .children.push_back({predicate_, "state",
-                                                   editor_flow::default_arguments(*descriptor)});
-                          document_.edit().apply(std::move(copy));
+                          auto* selected = at(copy, route, path);
+                          if (!selected)
+                          {
+                              reject("Condition path is stale");
+                              return;
+                          }
+
+                          selected->children.push_back(
+                              {predicate_, "state", editor_flow::default_arguments(*descriptor)});
+                          if (!document_.edit().apply(std::move(copy)))
+                          {
+                              reject("Invalid Flow conditions");
+                              return;
+                          }
                       });
         }
         else
@@ -121,8 +148,19 @@ void flow_panel::inspect_condition_values(std::vector<control>& rows, const std:
           [this, route = std::string{route}, path = condition_path{path}](std::string value)
           {
               auto copy = document_.edit().current();
-              at(copy, route, path).context = std::move(value);
-              document_.edit().apply(std::move(copy));
+              auto* selected = at(copy, route, path);
+              if (!selected)
+              {
+                  reject("Condition path is stale");
+                  return;
+              }
+
+              selected->context = std::move(value);
+              if (!document_.edit().apply(std::move(copy)))
+              {
+                  reject("Invalid Flow conditions");
+                  return;
+              }
           });
     for (std::size_t i = 0; i < node.arguments.size(); ++i)
     {
@@ -132,17 +170,47 @@ void flow_panel::inspect_condition_values(std::vector<control>& rows, const std:
                i](const std::string& value)
               {
                   auto copy = document_.edit().current();
-                  auto& node = at(copy, route, path);
-                  node.arguments.at(i) = parse_flow_value(node.arguments.at(i), value);
+                  auto* selected = at(copy, route, path);
+                  if (!selected)
+                  {
+                      reject("Condition path is stale");
+                      return;
+                  }
+
+                  auto& node = *selected;
+                  if (i >= node.arguments.size())
+                  {
+                      reject("Invalid argument");
+                      return;
+                  }
+
+                  const auto parsed = parse_flow_value(node.arguments[i], value);
+                  if (!parsed)
+                  {
+                      reject("Invalid argument");
+                      return;
+                  }
+
+                  node.arguments[i] = *parsed;
                   const auto descriptor = std::ranges::find(descriptors_, node.callable,
                                                             &scripting::callable_descriptor::id);
                   if (descriptor == descriptors_.end())
                   {
-                      throw std::invalid_argument("Predicate descriptor is unavailable");
+                      reject("Predicate descriptor is unavailable");
+                      return;
                   }
 
-                  editor_flow::validate_arguments(*descriptor, node.arguments);
-                  document_.edit().apply(std::move(copy));
+                  if (!editor_flow::validate_arguments(*descriptor, node.arguments))
+                  {
+                      reject("Invalid argument");
+                      return;
+                  }
+
+                  if (!document_.edit().apply(std::move(copy)))
+                  {
+                      reject("Invalid Flow conditions");
+                      return;
+                  }
               });
     }
 }
@@ -169,16 +237,44 @@ void flow_panel::inspect_condition_remove(std::vector<control>& rows, const std:
                       auto parent = path;
                       const auto index = parent.back();
                       parent.pop_back();
-                      auto& children = at(copy, route, parent).children;
+                      auto* selected = at(copy, route, parent);
+                      if (!selected)
+                      {
+                          reject("Condition path is stale");
+                          return;
+                      }
+
+                      auto& children = selected->children;
                       if (index >= children.size())
                       {
-                          throw std::invalid_argument("Condition path is stale");
+                          reject("Condition path is stale");
+                          return;
                       }
 
                       children.erase(children.begin() + static_cast<std::ptrdiff_t>(index));
                   }
 
-                  document_.edit().apply(std::move(copy));
+                  if (!document_.edit().apply(std::move(copy)))
+                  {
+                      reject("Invalid Flow conditions");
+                      return;
+                  }
+              });
+}
+
+/// @brief Offer a root AND expression only for routes without conditions.
+void flow_panel::add_condition_root(std::vector<control>& rows, const std::string& route)
+{
+    operation(rows, "Add outgoing AND conditions", "condition_root",
+              [this, route = std::string{route}](const auto&)
+              {
+                  auto copy = document_.edit().current();
+                  copy.conditions.push_back({route, {}});
+                  if (!document_.edit().apply(std::move(copy)))
+                  {
+                      reject("Invalid Flow conditions");
+                      return;
+                  }
               });
 }
 } // namespace atlas::editor

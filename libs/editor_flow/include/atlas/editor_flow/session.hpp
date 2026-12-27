@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/editor_flow/document.hpp>
+#include <optional>
 #include <thread>
 
 namespace atlas::editor_flow
@@ -43,17 +44,18 @@ class session
                      diagnostics::services sinks = {});
     session(const session&) = delete;              ///< One mutable coordinator owner.
     session& operator=(const session&) = delete;   ///< Never copy history ownership.
+    [[nodiscard]] bool valid() const;              ///< Active on its idle opening thread.
     [[nodiscard]] const document& current() const; ///< Borrow until the next accepted edit.
     [[nodiscard]] std::uint64_t revision() const;  ///< Stable revision, restored by undo/redo.
     [[nodiscard]] bool dirty() const;              ///< True until this exact revision is saved.
     [[nodiscard]] bool can_undo() const;           ///< Retained earlier revision exists.
     [[nodiscard]] bool can_redo() const;           ///< Retained later revision exists.
-    void apply(document source); ///< Publish a structurally valid draft as one undoable edit.
+    bool apply(document source); ///< Publish a structurally valid draft as one undoable edit.
     bool undo();                 ///< Restore source, graph metadata and selection together.
     bool redo();                 ///< Restore an exact previously accepted revision.
-    void mark_saved();           ///< Call only after durable source write and recovery cleanup.
+    bool mark_saved();           ///< Call only after durable source write and recovery cleanup.
     /// @brief Validate a private candidate against topology and optional immutable asset catalog.
-    [[nodiscard]] runtime_candidate compile(const asset_check& assets = {}) const;
+    [[nodiscard]] std::optional<runtime_candidate> compile(const asset_check& assets = {}) const;
     /// @brief Reject foreign/stale candidates without changing the last valid runtime snapshot.
     [[nodiscard]] bool publish(const runtime_candidate& candidate);
     /// @brief Retain the last valid runtime independently from dirty drafts and their history.
@@ -69,7 +71,6 @@ class session
         std::uint64_t id; ///< Monotonic allocation, never reused by divergent edits.
     };
 
-    void check() const; ///< Reject access from foreign threads.
     void retain(std::vector<revision_state>& history, revision_state state); ///< Bounded history.
     revision_state current_;                             ///< Current authoring revision.
     std::vector<revision_state> undo_;                   ///< Reserved bounded earlier snapshots.

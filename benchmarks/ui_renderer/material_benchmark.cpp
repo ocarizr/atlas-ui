@@ -60,27 +60,43 @@ void report(std::string_view name, std::vector<double> samples)
 /// @brief Own one shader, render target and persistent worker pool for all observations.
 struct probe
 {
-    /// @brief Collect fenced GPU timestamps when instrumentation was compiled in.
-    probe(bool warp, const diagnostics::services& sinks)
-        : device{device_options(warp), {}, sinks}, adapter{resources, passes, {}, sinks},
-          target{resources.create_texture(
-              {extent.width, extent.height, renderer::texture_role::color_target})}
-    {
-    }
-
-    jobs::job_system workers{4};                ///< CPU layout/paint uses the application pool.
-    renderer::device device;                    ///< Actual graphics adapter.
-    renderer::resource_store resources{device}; ///< Retain resources until completion.
-    renderer::pass_renderer passes{resources};  ///< Timestamp the native graphics pass.
-    paint_renderer adapter;                     ///< Regular production UI submission path.
-    renderer::texture_handle target;            ///< Reused offscreen color attachment.
+    renderer::resource_store& resources; ///< Retain resources until completion.
+    renderer::pass_renderer& passes;     ///< Timestamp the native graphics pass.
+    paint_renderer& adapter;             ///< Regular production UI submission path.
+    renderer::texture_handle target;     ///< Reused offscreen color attachment.
+    jobs::job_system workers{4};         ///< CPU layout/paint uses the application pool.
 };
 
+/// @brief Print the failed invariant and stop the current probe.
+bool rejected(std::string_view message)
+{
+    std::cerr << message << '\n';
+    return false;
+}
+
+/// @brief Read back only after a complete, fence-approved submission.
+std::optional<std::vector<std::byte>>
+capture_frame(probe& host, const paint_result<renderer::completion_token>& submitted)
+{
+    if (!submitted.has_value() || !host.resources.try_wait(*submitted.value_if()).has_value())
+    {
+        return std::nullopt;
+    }
+
+    auto readback = host.resources.try_readback(host.target);
+    if (!readback.has_value())
+    {
+        return std::nullopt;
+    }
+
+    return std::move(*readback.value_if());
+}
+
 /// @brief Publish sampled values into the tree and require unchanged geometry and order.
-ui::paint_snapshot sample_packet(ui::element_tree& tree, ui::paint_engine& paint,
-                                 const ui::layout_snapshot& geometry,
-                                 std::span<const ui::element_handle> cards, scenario shape,
-                                 float phase)
+std::optional<ui::paint_snapshot> sample_packet(ui::element_tree& tree, ui::paint_engine& paint,
+                                                const ui::layout_snapshot& geometry,
+                                                std::span<const ui::element_handle> cards,
+                                                scenario shape, float phase)
 {
     for (std::size_t index = 0; index < cards.size(); ++index)
     {
@@ -90,14 +106,14 @@ ui::paint_snapshot sample_packet(ui::element_tree& tree, ui::paint_engine& paint
     auto packet = paint.calculate(tree.snapshot(), geometry);
     if (packet.revision() != geometry.revision() || packet.quads().size() != cards.size())
     {
-        throw std::logic_error("Material animation invalidated fixed geometry");
+        return std::nullopt;
     }
 
     return packet;
 }
 
 /// @brief Verify GPU shared time matches sampled time, including wrap, seek and replay.
-void verify_pixels(probe& host, ui::element_tree& tree, ui::paint_engine& paint,
+bool verify_pixels(probe& host, ui::element_tree& tree, ui::paint_engine& paint,
                    const ui::layout_snapshot& geometry, std::span<const ui::element_handle> cards,
                    scenario shape, const ui::paint_snapshot& cached)
 {
@@ -105,22 +121,30 @@ void verify_pixels(probe& host, ui::element_tree& tree, ui::paint_engine& paint,
     for (const float phase : {0.9375F, 0.5F, 0.9375F})
     {
         const auto sampled = sample_packet(tree, paint, geometry, cards, shape, phase);
-        host.resources.wait(host.adapter.submit(sampled, host.target, extent));
-        const auto expected = host.resources.readback(host.target);
-        host.resources.wait(host.adapter.submit_quads({cached.viewport(), cached.quads(), phase},
-                                                      host.target, extent));
-        auto actual = host.resources.readback(host.target);
-        if (!pixels_match(expected, actual) || (phase == 0.5F && replay == actual) ||
-            (phase == 0.9375F && !replay.empty() && replay != actual))
+        if (!sampled)
         {
-            throw std::logic_error("Shared and sampled material clocks produced different pixels");
+            return rejected("Material animation invalidated fixed geometry");
+        }
+
+        const auto expected =
+            capture_frame(host, host.adapter.submit(*sampled, host.target, extent));
+        auto actual = capture_frame(
+            host, host.adapter.submit_quads({cached.viewport(), cached.quads(), phase}, host.target,
+                                            extent));
+        if (!expected || !actual || !pixels_match(*expected, *actual) ||
+            (phase == 0.5F && replay == *actual) ||
+            (phase == 0.9375F && !replay.empty() && replay != *actual))
+        {
+            return rejected("Material GPU playback or pixel comparison failed");
         }
 
         if (replay.empty())
         {
-            replay = std::move(actual);
+            replay = std::move(*actual);
         }
     }
+
+    return true;
 }
 
 /// @brief Retain independent CPU and GPU intervals for one material update policy.
@@ -139,23 +163,40 @@ struct frame_input
 }; ///< Submission inputs and observations for one frame.
 
 /// @brief Exercise immutable shared time or per-element sampling through the same pass adapter.
-void measure_frame(probe& host, const ui::paint_snapshot& packet, frame_input frame,
+bool measure_frame(probe& host, const ui::paint_snapshot& packet, frame_input frame,
                    samples* result)
 {
-    const auto before = host.passes.gpu_timing().completed_frames;
+    const auto previous = host.passes.try_gpu_timing();
+    if (!previous.has_value())
+    {
+        return rejected("Initial GPU timing unavailable");
+    }
+
+    const auto before = previous.value_if()->completed_frames;
     const auto start = clock_type::now();
     const auto done = host.adapter.submit_quads(
         {packet.viewport(), packet.quads(), frame.shared_phase}, host.target, extent);
     const double submit_us =
         std::chrono::duration<double, std::micro>(clock_type::now() - start).count();
-    host.resources.wait(done);
-    host.passes.collect();
-    host.resources.collect();
-    const auto timing = host.passes.gpu_timing();
-    if (host.adapter.last_draws() != frame.expected_draws ||
-        host.adapter.last_vertex_bytes() != packet.quads().size() * 6 * sizeof(renderer::vertex))
+    if (!done.has_value() || !host.resources.try_wait(*done.value_if()).has_value() ||
+        !host.passes.try_collect().has_value() || !host.resources.try_collect().has_value())
     {
-        throw std::logic_error("Material draw batching or vertex upload changed");
+        return rejected("Material submission failed");
+    }
+
+    const auto observed = host.passes.try_gpu_timing();
+    if (!observed.has_value())
+    {
+        return rejected("Completed GPU timing unavailable");
+    }
+
+    const auto& timing = *observed.value_if();
+    const auto draws = host.adapter.last_draws();
+    const auto bytes = host.adapter.last_vertex_bytes();
+    if (!draws.has_value() || !bytes.has_value() || *draws.value_if() != frame.expected_draws ||
+        *bytes.value_if() != packet.quads().size() * 6 * sizeof(renderer::vertex))
+    {
+        return rejected("Material draw batching or vertex upload changed");
     }
 
     if (result != nullptr)
@@ -167,6 +208,8 @@ void measure_frame(probe& host, const ui::paint_snapshot& packet, frame_input fr
             result->gpu.push_back(timing.last_duration_us);
         }
     }
+
+    return true;
 }
 
 struct workload_size
@@ -176,7 +219,7 @@ struct workload_size
 }; ///< Select the smoke or full benchmark workload.
 
 /// @brief Match layouts and use known rectangle coverage to compare rasterization pressure.
-void run(probe& host, scenario shape, workload_size size)
+bool run(probe& host, scenario shape, workload_size size)
 {
     ui::element_tree tree;
     const auto cards = populate(tree, shape, size.cards);
@@ -188,20 +231,24 @@ void run(probe& host, scenario shape, workload_size size)
     const auto expected_draws = shape.staggered ? cards.size() : 1U;
     if (cached.quads().size() != cards.size())
     {
-        throw std::logic_error("Material workload no longer has known coverage");
+        return rejected("Material workload no longer has known coverage");
     }
 
     for (std::size_t index = 0; index < cached.quads().size(); ++index)
     {
         const auto& quad = cached.quads()[index];
         if (quad.target != cards[index] || quad.bounds != card_bounds(shape, index) ||
-            ui::intersect_clip(quad.bounds, quad.clip) != quad.bounds)
+            ui::try_intersect_clip(quad.bounds, quad.clip) != quad.bounds)
         {
-            throw std::logic_error("Material workload changed order or rectangle coverage");
+            return rejected("Material workload changed order or rectangle coverage");
         }
     }
 
-    verify_pixels(host, tree, paint, geometry, cards, shape, cached);
+    if (!verify_pixels(host, tree, paint, geometry, cards, shape, cached))
+    {
+        return false;
+    }
+
     std::array<samples, 2> measured;
     for (unsigned frame = 0; frame < warmups + size.frames; ++frame)
     {
@@ -215,14 +262,24 @@ void run(probe& host, scenario shape, workload_size size)
             const double prepare_us =
                 std::chrono::duration<double, std::micro>(clock_type::now() - start).count();
             auto* retained = frame >= warmups ? &measured.at(index) : nullptr;
-            measure_frame(host, packet, {index == 0 ? 0.0F : phase, prepare_us, expected_draws},
-                          retained);
+            if (!packet ||
+                !measure_frame(host, *packet,
+                               {index == 0 ? 0.0F : phase, prepare_us, expected_draws}, retained))
+            {
+                return rejected("Material animation or frame measurement failed");
+            }
         }
+    }
+
+    const auto vertex_bytes = host.adapter.last_vertex_bytes();
+    if (!vertex_bytes.has_value())
+    {
+        return rejected("Material upload statistics unavailable");
     }
 
     constexpr auto card_area = card_width * card_height;
     std::cout << shape.name << " cards=" << size.cards << " draws=" << expected_draws
-              << " vertex_bytes=" << host.adapter.last_vertex_bytes()
+              << " vertex_bytes=" << *vertex_bytes.value_if()
               << " submitted_pixels=" << size.cards * card_area
               << " unique_rectangle_pixels=" << size.cards / shape.layers * card_area
               << " rectangle_overdraw=" << shape.layers << '\n';
@@ -230,7 +287,7 @@ void run(probe& host, scenario shape, workload_size size)
     {
         if (result.gpu.size() != (diagnostics::instrumentation_enabled ? size.frames : 0U))
         {
-            throw std::logic_error("Material GPU samples did not complete");
+            return rejected("Material GPU samples did not complete");
         }
 
         std::cout << (&result == &measured.front() ? "sampled" : "shared");
@@ -239,6 +296,8 @@ void run(probe& host, scenario shape, workload_size size)
         report("gpu_pass_us", std::move(result.gpu));
         std::cout << '\n';
     }
+
+    return true;
 }
 } // namespace
 } // namespace atlas::ui_renderer::benchmarks
@@ -247,44 +306,66 @@ void run(probe& host, scenario shape, workload_size size)
 int main(int argc, char** argv)
 {
     using namespace atlas::ui_renderer::benchmarks;
-    try
+
+    const std::string_view mode = argc == 2 ? argv[1] : "";
+    if (argc > 2 || (argc == 2 && mode != "--warp" && mode != "--smoke"))
     {
-        const std::string_view mode = argc == 2 ? argv[1] : "";
-        if (argc > 2 || (argc == 2 && mode != "--warp" && mode != "--smoke"))
-        {
-            throw std::invalid_argument("use --warp, --smoke or no arguments");
-        }
-
-        const bool smoke = mode == "--smoke";
-        const auto capture = std::make_shared<atlas::diagnostics::profiler>();
-        const atlas::diagnostics::services sinks{{}, capture};
-        probe host{!mode.empty(), sinks};
-        const auto info = host.device.info();
-        std::cout << "adapter=" << info.adapter_name << " software=" << info.software
-                  << " compiler=" << ATLAS_MATERIAL_COMPILER << " config=" << ATLAS_MATERIAL_BUILD
-                  << " profiling=" << atlas::diagnostics::instrumentation_enabled
-                  << " viewport=" << extent.width << 'x' << extent.height
-                  << " samples=" << (smoke ? 2 : 64) << " warmups=" << warmups << '\n';
-        for (const auto shape :
-             {scenario{"uniform_grid", 1, false}, scenario{"staggered_grid", 1, true},
-              scenario{"uniform_overlap", 4, false}})
-        {
-            run(host, shape, {.cards = smoke ? 8U : 192U, .frames = smoke ? 2U : 64U});
-        }
-
-        run(host, {"overlap_baseline", 1, false},
-            {.cards = smoke ? 2U : 48U, .frames = smoke ? 2U : 64U});
-
-        return capture->statistics().errors == 0 ? 0 : 1;
-    }
-    catch (const std::exception& error)
-    {
-        (void)std::fprintf(stderr, "%s\n", error.what());
+        std::cerr << "use --warp, --smoke or no arguments\n";
         return 1;
     }
-    catch (...)
+
+    const bool smoke = mode == "--smoke";
+    const auto capture = std::make_shared<atlas::diagnostics::profiler>();
+    const atlas::diagnostics::services sinks{{}, capture};
+    auto device = atlas::renderer::device::try_create(device_options(!mode.empty()), {}, sinks);
+    if (!device.has_value())
     {
-        (void)std::fputs("Unclassified material benchmark failure\n", stderr);
+        std::cerr << "Could not create the graphics device\n";
         return 1;
     }
+
+    auto& graphics = **device.value_if();
+    const auto details = graphics.try_info();
+    auto storage = atlas::renderer::resource_store::try_create(graphics);
+    if (!details.has_value() || !storage.has_value())
+    {
+        std::cerr << "Could not access device resources\n";
+        return 1;
+    }
+
+    const auto& info = *details.value_if();
+    auto& resources = **storage.value_if();
+    atlas::renderer::pass_renderer passes{resources};
+    auto adapter = atlas::ui_renderer::paint_renderer::create(resources, passes, {}, sinks);
+    const auto target = resources.try_create_texture(
+        {extent.width, extent.height, atlas::renderer::texture_role::color_target});
+    if (!adapter.has_value() || !target.has_value())
+    {
+        std::cerr << "Material renderer admission failed\n";
+        return 1;
+    }
+
+    probe host{resources, passes, **adapter.value_if(), *target.value_if()};
+    std::cout << "adapter=" << info.adapter_name << " software=" << info.software
+              << " compiler=" << ATLAS_MATERIAL_COMPILER << " config=" << ATLAS_MATERIAL_BUILD
+              << " profiling=" << atlas::diagnostics::instrumentation_enabled
+              << " viewport=" << extent.width << 'x' << extent.height
+              << " samples=" << (smoke ? 2 : 64) << " warmups=" << warmups << '\n';
+    for (const auto shape :
+         {scenario{"uniform_grid", 1, false}, scenario{"staggered_grid", 1, true},
+          scenario{"uniform_overlap", 4, false}})
+    {
+        if (!run(host, shape, {.cards = smoke ? 8U : 192U, .frames = smoke ? 2U : 64U}))
+        {
+            return 1;
+        }
+    }
+
+    if (!run(host, {"overlap_baseline", 1, false},
+             {.cards = smoke ? 2U : 48U, .frames = smoke ? 2U : 64U}))
+    {
+        return 1;
+    }
+
+    return capture->statistics().errors == 0 ? 0 : 1;
 }

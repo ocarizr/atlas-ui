@@ -34,13 +34,21 @@ class grid_probe
         for (unsigned root = 0; root < scenario.roots; ++root)
         {
             const auto parent = tree.create();
-            tree.set_panel(parent, grid);
+            if (!tree.set_panel(parent, grid))
+            {
+                return;
+            }
+
             for (unsigned index = 0; index < scenario.side * scenario.side; ++index)
             {
                 const auto child = tree.create(parent);
                 paint_style visual;
                 visual.fill = true;
-                tree.set_paint(child, visual);
+                if (!tree.set_paint(child, visual))
+                {
+                    return;
+                }
+
                 if (index == 0)
                 {
                     changed.push_back(child);
@@ -48,41 +56,59 @@ class grid_probe
             }
         }
 
-        tree.set_viewport({0, 0, 1920, 1080});
+        ready = static_cast<bool>(tree.set_viewport({0, 0, 1920, 1080}));
     } ///< Startup is outside measured frames.
 
-    double sample(unsigned iteration)
+    bool ready = false; ///< Finished building all roots.
+
+    bool sample(unsigned iteration, double& total)
     {
+        if (!ready)
+        {
+            return false;
+        }
+
         const auto start = std::chrono::steady_clock::now();
         for (auto target : changed)
         {
             auto style = tree.layout(target);
             style.intrinsic.width = 10 + static_cast<float>(iteration % 2);
-            tree.set_layout(target, style);
+            if (!tree.set_layout(target, style))
+            {
+                return false;
+            }
         }
 
         source = tree.snapshot();
         result = layout.calculate(source);
         packet = paint.calculate(source, result);
-        return std::chrono::duration<double, std::micro>{std::chrono::steady_clock::now() - start}
-            .count();
+        if (!result.status() || !packet.status())
+        {
+            return false;
+        }
+
+        total += std::chrono::duration<double, std::micro>{std::chrono::steady_clock::now() - start}
+                     .count();
+        return true;
     } ///< Include capture, dirty layout, clipping/paint and previous-packet retirement.
 
-    void equivalent(const grid_probe& reference) const
+    bool equivalent(const grid_probe& reference) const
     {
         const auto actual = result.items();
         const auto expected = reference.result.items();
         if (actual.size() != expected.size() ||
             packet.quads().size() != reference.packet.quads().size())
         {
-            throw std::runtime_error("grid result size mismatch");
+            std::cerr << "grid result size mismatch" << "\n";
+            return false;
         }
 
         for (std::size_t i = 0; i < actual.size(); ++i)
         {
             if (actual[i].geometry != expected[i].geometry)
             {
-                throw std::runtime_error("grid geometry mismatch");
+                std::cerr << "grid geometry mismatch" << "\n";
+                return false;
             }
         }
 
@@ -92,9 +118,12 @@ class grid_probe
             const auto& b = reference.packet.quads()[i];
             if (a.bounds != b.bounds || a.clip != b.clip || a.vertices != b.vertices)
             {
-                throw std::runtime_error("grid paint mismatch");
+                std::cerr << "grid paint mismatch" << "\n";
+                return false;
             }
         }
+
+        return true;
     } ///< Compare ordered numeric values while ignoring different tree session identities.
 
     std::shared_ptr<probe_resource> memory = std::make_shared<probe_resource>(); ///< Shared PMR.
@@ -111,18 +140,35 @@ class grid_probe
 /// @brief No timing pass/fail threshold; only exact reference correctness gates the smoke test.
 int run_grid_benchmark(bool smoke)
 {
-    jobs::workloads::verify_allocation_counter();
+    if (!jobs::workloads::verify_allocation_counter())
+    {
+        return 1;
+    }
+
     jobs::job_system workers{4};
+    if (!workers.initialization().has_value())
+    {
+        return 1;
+    }
+
     std::cout << "<grid_benchmark profiling_compiled=\"" << diagnostics::instrumentation_enabled
               << "\">\n";
     for (const grid_case scenario : {grid_case{1, 16}, grid_case{1, 32}, grid_case{4, 32}})
     {
         grid_probe serial{workers.dispatcher(), scenario, false};
         grid_probe candidate{workers.dispatcher(), scenario, true};
+        double warmup = 0;
         for (unsigned i = 0; i < 3; ++i)
         {
-            (void)serial.sample(i);
-            (void)candidate.sample(i);
+            if (!serial.sample(i, warmup))
+            {
+                return 1;
+            }
+
+            if (!candidate.sample(i, warmup))
+            {
+                return 1;
+            }
         }
 
         const unsigned samples = smoke ? 3 : 20;
@@ -133,24 +179,46 @@ int run_grid_benchmark(bool smoke)
         {
             if (i % 2 == 0)
             {
-                total[0] += serial.sample(i);
-                total[1] += candidate.sample(i);
+                if (!serial.sample(i, total[0]))
+                {
+                    return 1;
+                }
+
+                if (!candidate.sample(i, total[1]))
+                {
+                    return 1;
+                }
             }
             else
             {
-                total[1] += candidate.sample(i);
-                total[0] += serial.sample(i);
+                if (!candidate.sample(i, total[1]))
+                {
+                    return 1;
+                }
+
+                if (!serial.sample(i, total[0]))
+                {
+                    return 1;
+                }
             }
 
-            candidate.equivalent(serial);
+            if (!candidate.equivalent(serial))
+            {
+                return 1;
+            }
         }
 
         for (unsigned policy = 0; policy < 2; ++policy)
         {
             auto& probe = policy ? candidate : serial;
             jobs::workloads::begin_allocation_counting();
-            (void)probe.sample(samples);
+            const auto measured = probe.sample(samples, warmup);
             const auto allocations = jobs::workloads::end_allocation_counting();
+            if (!measured)
+            {
+                return 1;
+            }
+
             std::cout << "  <case roots=\"" << scenario.roots << "\" side=\"" << scenario.side
                       << "\" policy=\"" << (policy ? "forest" : "serial") << "\" nodes=\""
                       << probe.tree.size() << "\" mean_us=\"" << total[policy] / samples

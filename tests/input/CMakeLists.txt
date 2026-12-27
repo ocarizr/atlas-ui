@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_executable(atlas_input_tests action_tests.cpp)
 target_sources(atlas_input_tests PRIVATE text_entry_tests.cpp)
 target_sources(atlas_input_tests PRIVATE context_tests.cpp interaction_tests.cpp failure_tests.cpp)

@@ -248,7 +248,13 @@ TEST_F(drag_document_test, RenamesWithoutBreakingLocalReferences)
                   .source,
               "element_0");
     const auto saved = ui_content::write_xml(session.document());
-    EXPECT_EQ(ui_content::parse_xml({saved}).elements[1].name, "Project logo");
+    const auto round_trip = ui_content::parse_xml({saved});
+    if (!round_trip)
+    {
+        FAIL() << "Expected round trip";
+    }
+
+    EXPECT_EQ(round_trip->elements[1].name, "Project logo");
     ASSERT_TRUE(session.undo());
     EXPECT_EQ(ui_content::write_xml(session.document()), ui_content::write_xml(source));
 }

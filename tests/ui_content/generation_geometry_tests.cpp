@@ -54,23 +54,26 @@ TEST_P(generation_geometry_test, MatchesAuthoredHeterogeneousGeometry)
     authored.set_viewport({0, 0, 100, 100});
     ui::input_session input{generated};
     generation_session session{generated, input};
-    const auto host = session.add(
-        generated_root, model, collection,
-        {.refresh = [field](entry_context& context)
-         {
-             auto style = context.tree().layout(context.root());
-             style.intrinsic = {static_cast<float>(context.source().number(*context.item(), field)),
-                                10};
-             context.tree().set_layout(context.root(), style);
-         }});
-    session.synchronize();
+    const auto host = session.add(generated_root, model, collection,
+                                  {.refresh = [field](entry_context& context)
+                                   {
+                                       auto style = context.tree().layout(context.root());
+                                       const auto extent =
+                                           context.source().number(*context.item(), field);
+                                       ASSERT_TRUE(extent.has_value());
+                                       style.intrinsic = {static_cast<float>(*extent), 10};
+                                       context.tree().set_layout(context.root(), style);
+                                   }});
+    ASSERT_TRUE(session.synchronize());
     const auto source = model->capture(collection);
     std::vector<ui::element_handle> reference;
     for (std::size_t i = 0; i < source.size(); ++i)
     {
         const auto target = authored.create(authored_root);
         auto style = authored.layout(target);
-        style.intrinsic = {static_cast<float>(source.number(source.item(i), field)), 10};
+        const auto extent = source.number(source.item(i), field);
+        ASSERT_TRUE(extent.has_value());
+        style.intrinsic = {static_cast<float>(*extent), 10};
         authored.set_layout(target, style);
         reference.push_back(target);
     }
@@ -125,7 +128,7 @@ TEST(item_generation_focus, RetainsChildFocusAndFallsBackAfterRemoval)
                                        context.name("button", child);
                                        context.bind(child, {}, {true, true, true});
                                    }});
-    session.synchronize();
+    ASSERT_TRUE(session.synchronize());
     const auto ticket = session.entries(host)[0];
     const auto child = session.find(ticket, "button");
     auto snapshot = tree.snapshot();
@@ -140,13 +143,15 @@ TEST(item_generation_focus, RetainsChildFocusAndFallsBackAfterRemoval)
     const std::array move{mvvm::collection_edit::move(*ticket.item, 1)};
     model->submit(collection, move);
     model->flush();
-    session.synchronize();
+    ASSERT_TRUE(session.synchronize());
     EXPECT_EQ(input.focused(), child);
     const auto fallback = session.entries(host)[0].root;
     const std::array remove{mvvm::collection_edit::remove(*ticket.item)};
     model->submit(collection, remove);
     model->flush();
-    session.synchronize();
+    ASSERT_TRUE(session.synchronize());
+    // A premature restoration must leave the fallback pending for an open input frame.
+    session.restore_focus();
     snapshot = tree.snapshot();
     input.begin_frame(2, snapshot, layout.calculate(snapshot));
     session.restore_focus();

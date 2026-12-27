@@ -1,5 +1,4 @@
 /** @file @brief Software D3D12 validates ordered UI pixels, clips, textures and retirement. */
-#include "../../../ui/resource_test_support.hpp"
 #include <atlas/jobs/job_system.hpp>
 #include <atlas/ui/element_tree.hpp>
 #include <atlas/ui_renderer/paint_renderer.hpp>
@@ -20,14 +19,38 @@ class pixel_test : public ::testing::Test
 
     void TearDown() override
     {
-        graphics.wait_idle();
-        EXPECT_EQ(graphics.debug_error_count(), 0u);
+        ASSERT_TRUE(graphics.try_wait_idle().has_value());
+        const auto errors = graphics.try_debug_error_count();
+        ASSERT_TRUE(errors.has_value());
+        EXPECT_EQ(*errors.value_if(), 0u);
     } ///< Drain every frame before checking native validation.
 
     renderer::device graphics{{renderer::adapter_preference::software}}; ///< WARP reference.
-    renderer::resource_store resources{graphics};   ///< Fence-retained resources.
-    renderer::pass_renderer passes{resources};      ///< Generic ordered pass submission.
-    paint_renderer renderer{resources, passes};     ///< Platform-neutral UI adapter.
+    renderer::resource_store resources{graphics}; ///< Fence-retained resources.
+    renderer::pass_renderer passes{resources};    ///< Generic ordered pass submission.
+
+    /// @brief Publish the adapter only after both default pipelines are admitted.
+    void SetUp() override
+    {
+        auto created = paint_renderer::create(resources, passes);
+        ASSERT_NE(created.value_if(), nullptr);
+        renderer = std::move(*created.value_if());
+    }
+
+    /// @brief Only a complete submission may produce a GPU wait.
+    bool wait(const paint_result<renderer::completion_token>& submitted)
+    {
+        return submitted.has_value() && resources.try_wait(*submitted.value_if()).has_value();
+    }
+
+    /// @brief Read the most recent upload size or batch count on the owner.
+    static std::size_t count_of(const paint_result<std::size_t>& count)
+    {
+        EXPECT_NE(count.value_if(), nullptr);
+        return count.has_value() ? *count.value_if() : 0;
+    }
+
+    std::unique_ptr<paint_renderer> renderer;       ///< Platform-neutral UI adapter.
     jobs::job_system workers{2};                    ///< Shared CPU pool.
     ui::element_tree tree;                          ///< Owner-local test content.
     ui::layout_engine layout{workers.dispatcher()}; ///< Geometry source.
@@ -53,51 +76,71 @@ TEST_F(material_pixel_test, MaterialShapeChangesPixelsWithoutChangingGeometry)
     style.material = ui::material_style{.kind = ui::material_kind::shape};
     tree.set_paint(node, style);
     const auto geometry = layout.update(tree, {0, 0, 64, 64});
-    const auto target = resources.create_texture({64, 64, renderer::texture_role::color_target});
+    const auto target_result =
+        resources.try_create_texture({64, 64, renderer::texture_role::color_target});
+    ASSERT_TRUE(target_result.has_value());
+    const auto target = *target_result.value_if();
     const auto render = [&](const ui::material_style& value)
     {
         tree.set_material(node, value);
         const auto packet = paint.calculate(tree.snapshot(), geometry);
         EXPECT_EQ(packet.revision(), geometry.revision());
-        resources.wait(renderer.submit(packet, target, {64, 64}));
-        EXPECT_EQ(renderer.last_vertex_bytes(), 6 * sizeof(renderer::vertex));
-        EXPECT_EQ(renderer.last_draws(), 1U);
-        return resources.readback(target);
+        EXPECT_TRUE(wait(renderer->submit(packet, target, {64, 64})));
+        EXPECT_EQ(count_of(renderer->last_vertex_bytes()), 6 * sizeof(renderer::vertex));
+        EXPECT_EQ(count_of(renderer->last_draws()), 1U);
+        return resources.try_readback(target);
     };
     const auto red = [](const auto& pixels, std::size_t x, std::size_t y)
     {
         return std::to_integer<unsigned>(pixels[(y * 64 + x) * 4]);
     };
     ui::material_style shape{.kind = ui::material_kind::shape};
-    const auto rectangle = render(shape);
+    auto rectangle_result = render(shape);
+    ASSERT_TRUE(rectangle_result.has_value());
+    const auto& rectangle = *rectangle_result.value_if();
     EXPECT_EQ(red(rectangle, 32, 32), 255U);
     EXPECT_GT(red(rectangle, 11, 11), 220U);
     shape.radius[0] = 1;
     shape.bevel = 1;
-    const auto cut_corner = render(shape);
+    auto cut_corner_result = render(shape);
+    ASSERT_TRUE(cut_corner_result.has_value());
+    const auto& cut_corner = *cut_corner_result.value_if();
     EXPECT_LT(red(cut_corner, 11, 11), 32U);
     EXPECT_GT(red(cut_corner, 52, 11), 220U);
     shape.morph = 1;
-    const auto circle = render(shape);
+    auto circle_result = render(shape);
+    ASSERT_TRUE(circle_result.has_value());
+    const auto& circle = *circle_result.value_if();
     EXPECT_LT(red(circle, 52, 11), 32U);
     shape.glow = 1;
-    const auto bright = render(shape);
+    auto bright_result = render(shape);
+    ASSERT_TRUE(bright_result.has_value());
+    const auto& bright = *bright_result.value_if();
     const auto cached = paint.calculate(tree.snapshot(), geometry);
     const auto start = std::chrono::steady_clock::now();
     const auto done =
-        renderer.submit_quads({cached.viewport(), cached.quads(), 0.5f}, target, {64, 64});
+        renderer->submit_quads({cached.viewport(), cached.quads(), 0.5f}, target, {64, 64});
     const auto cpu_time =
         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
-    resources.wait(done);
-    passes.collect();
-    const auto dim = resources.readback(target);
+    ASSERT_TRUE(wait(done));
+    ASSERT_TRUE(passes.try_collect().has_value());
+    const auto dim_result = resources.try_readback(target);
+    ASSERT_TRUE(dim_result.has_value());
+    const auto& dim = *dim_result.value_if();
     EXPECT_GT(red(bright, 59, 32), red(dim, 59, 32));
-    EXPECT_GE(passes.gpu_timing().last_duration_us, 0);
-    EXPECT_EQ(passes.gpu_timing().completed_frames > 0, diagnostics::instrumentation_enabled);
+    const auto timing = passes.try_gpu_timing();
+    ASSERT_TRUE(timing.has_value());
+    EXPECT_GE(timing.value_if()->last_duration_us, 0);
+    const auto timing_2 = passes.try_gpu_timing();
+    ASSERT_TRUE(timing_2.has_value());
+    EXPECT_EQ(timing_2.value_if()->completed_frames > 0, diagnostics::instrumentation_enabled);
     RecordProperty("cached_phase_submit_us", std::to_string(cpu_time));
-    RecordProperty("cached_phase_gpu_us", std::to_string(passes.gpu_timing().last_duration_us));
-    RecordProperty("cached_phase_vertex_bytes", static_cast<int>(renderer.last_vertex_bytes()));
-    RecordProperty("cached_phase_draws", static_cast<int>(renderer.last_draws()));
+    const auto timing_3 = passes.try_gpu_timing();
+    ASSERT_TRUE(timing_3.has_value());
+    RecordProperty("cached_phase_gpu_us", std::to_string(timing_3.value_if()->last_duration_us));
+    RecordProperty("cached_phase_vertex_bytes",
+                   static_cast<int>(count_of(renderer->last_vertex_bytes())));
+    RecordProperty("cached_phase_draws", static_cast<int>(count_of(renderer->last_draws())));
 }
 
 /// @brief A textured material modulates sampled pixels and rejects a retired descriptor.
@@ -111,20 +154,31 @@ TEST_F(pixel_test, TextureMaterialsTintAndBatchWithoutWeakeningResidency)
     tree.set_paint(tree.create(), style);
     const auto geometry = layout.update(tree, {0, 0, 16, 16});
     const auto packet = paint.calculate(tree.snapshot(), geometry);
-    const auto image = resources.create_texture({1, 1});
+    const auto image_result = resources.try_create_texture({1, 1});
+    ASSERT_TRUE(image_result.has_value());
+    const auto image = *image_result.value_if();
     const std::array white{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
-    resources.upload(image, white);
-    const auto view = resources.create_view(image);
+    ASSERT_TRUE(resources.try_upload(image, white).has_value());
+    const auto view_result = resources.try_create_view(image);
+    ASSERT_TRUE(view_result.has_value());
+    const auto view = *view_result.value_if();
     const std::array bindings{texture_binding{5, view}};
-    const auto target = resources.create_texture({16, 16, renderer::texture_role::color_target});
-    resources.wait(renderer.submit(packet, target, {16, 16}, bindings));
-    const auto pixels = resources.readback(target);
+    const auto target_result =
+        resources.try_create_texture({16, 16, renderer::texture_role::color_target});
+    ASSERT_TRUE(target_result.has_value());
+    const auto target = *target_result.value_if();
+    EXPECT_TRUE(wait(renderer->submit(packet, target, {16, 16}, bindings)));
+    const auto pixels_result = resources.try_readback(target);
+    ASSERT_TRUE(pixels_result.has_value());
+    const auto& pixels = *pixels_result.value_if();
     EXPECT_EQ(std::to_integer<unsigned>(pixels[0]), 0U);
     EXPECT_EQ(std::to_integer<unsigned>(pixels[1]), 255U);
-    EXPECT_EQ(renderer.last_draws(), 1U);
-    EXPECT_EQ(renderer.last_vertex_bytes(), 12 * sizeof(renderer::vertex));
-    resources.release(view);
-    EXPECT_THROW(renderer.submit(packet, target, {16, 16}, bindings), std::invalid_argument);
+    EXPECT_EQ(count_of(renderer->last_draws()), 1U);
+    EXPECT_EQ(count_of(renderer->last_vertex_bytes()), 12 * sizeof(renderer::vertex));
+    ASSERT_TRUE(resources.try_release(view).has_value());
+    const auto stale = renderer->submit(packet, target, {16, 16}, bindings);
+    ASSERT_NE(stale.error_if(), nullptr);
+    EXPECT_EQ(*stale.error_if(), paint_errc::submission);
 }
 
 /// @brief Verify foreground and clip produce reference pixels and retire geometry.
@@ -150,17 +204,24 @@ TEST_F(pixel_test, ForegroundAndClipProduceReferencePixelsAndRetireGeometry)
     tree.set_viewport({0, 0, 16, 16});
     const auto input = tree.snapshot();
     const auto packet = paint.calculate(input, layout.calculate(input));
-    const auto target = resources.create_texture({16, 16, renderer::texture_role::color_target});
-    const auto done = renderer.submit(packet, target, {16, 16});
-    resources.wait(done);
-    const auto pixels = resources.readback(target);
+    const auto target_result =
+        resources.try_create_texture({16, 16, renderer::texture_role::color_target});
+    ASSERT_TRUE(target_result.has_value());
+    const auto target = *target_result.value_if();
+    const auto done = renderer->submit(packet, target, {16, 16});
+    ASSERT_TRUE(wait(done));
+    const auto pixels_result = resources.try_readback(target);
+    ASSERT_TRUE(pixels_result.has_value());
+    const auto& pixels = *pixels_result.value_if();
     EXPECT_EQ(std::to_integer<unsigned>(pixels[0]), 0u);
     EXPECT_EQ(std::to_integer<unsigned>(pixels[1]), 255u);
     const auto far = (12u * 16u + 12u) * 4u;
     EXPECT_EQ(std::to_integer<unsigned>(pixels[far]), 255u);
     EXPECT_EQ(std::to_integer<unsigned>(pixels[far + 1]), 0u);
-    resources.collect();
-    EXPECT_EQ(resources.statistics().retired_resources, 0u);
+    ASSERT_TRUE(resources.try_collect().has_value());
+    const auto occupancy = resources.try_statistics();
+    ASSERT_TRUE(occupancy.has_value());
+    EXPECT_EQ(occupancy.value_if()->retired_resources, 0u);
 }
 
 /// @brief Verify resident texture clips oversized child and survives handle retirement.
@@ -187,23 +248,36 @@ TEST_F(pixel_test, ResidentTextureClipsOversizedChildAndSurvivesHandleRetirement
     tree.set_viewport({0, 0, 16, 16});
     const auto input = tree.snapshot();
     const auto packet = paint.calculate(input, layout.calculate(input));
-    const auto image = resources.create_texture({1, 1});
+    const auto image_result = resources.try_create_texture({1, 1});
+    ASSERT_TRUE(image_result.has_value());
+    const auto image = *image_result.value_if();
     const std::array<std::byte, 4> blue{std::byte{0}, std::byte{0}, std::byte{255}, std::byte{255}};
-    resources.upload(image, blue);
-    const auto view = resources.create_view(image);
-    const auto target = resources.create_texture({16, 16, renderer::texture_role::color_target});
+    ASSERT_TRUE(resources.try_upload(image, blue).has_value());
+    const auto view_result = resources.try_create_view(image);
+    ASSERT_TRUE(view_result.has_value());
+    const auto view = *view_result.value_if();
+    const auto target_result =
+        resources.try_create_texture({16, 16, renderer::texture_role::color_target});
+    ASSERT_TRUE(target_result.has_value());
+    const auto target = *target_result.value_if();
     const std::array bindings{texture_binding{7, view}};
-    const auto done = renderer.submit(packet, target, {16, 16}, bindings);
-    resources.release(view);
-    resources.release(image);
-    resources.wait(done);
-    const auto pixels = resources.readback(target);
+    const auto done = renderer->submit(packet, target, {16, 16}, bindings);
+    ASSERT_TRUE(resources.try_release(view).has_value());
+    ASSERT_TRUE(resources.try_release(image).has_value());
+    ASSERT_TRUE(wait(done));
+    const auto pixels_result = resources.try_readback(target);
+    ASSERT_TRUE(pixels_result.has_value());
+    const auto& pixels = *pixels_result.value_if();
     EXPECT_EQ(std::to_integer<unsigned>(pixels[2]), 255u);
     const auto outside = (12u * 16u + 12u) * 4u;
     EXPECT_NE(std::to_integer<unsigned>(pixels[outside + 2]), 255u);
-    resources.collect();
-    EXPECT_EQ(resources.statistics().retired_descriptors, 0u);
-    EXPECT_EQ(resources.statistics().retired_resources, 0u);
+    ASSERT_TRUE(resources.try_collect().has_value());
+    const auto occupancy_2 = resources.try_statistics();
+    ASSERT_TRUE(occupancy_2.has_value());
+    EXPECT_EQ(occupancy_2.value_if()->retired_descriptors, 0u);
+    const auto occupancy_3 = resources.try_statistics();
+    ASSERT_TRUE(occupancy_3.has_value());
+    EXPECT_EQ(occupancy_3.value_if()->retired_resources, 0u);
 }
 
 /// @brief Verify missing texture and duplicate keys reject before gpu allocation or target write.
@@ -217,23 +291,46 @@ TEST_F(pixel_test, MissingTextureAndDuplicateKeysRejectBeforeGpuAllocationOrTarg
     tree.set_viewport({0, 0, 16, 16});
     const auto source = tree.snapshot();
     const auto packet = paint.calculate(source, layout.calculate(source));
-    const auto target = resources.create_texture({16, 16, renderer::texture_role::color_target});
+    const auto target_result =
+        resources.try_create_texture({16, 16, renderer::texture_role::color_target});
+    ASSERT_TRUE(target_result.has_value());
+    const auto target = *target_result.value_if();
     renderer::pass_description initial;
     initial.color.target = target;
     initial.color.clear_color = {0.2f, 0.4f, 0.6f, 1};
     const std::array initial_passes{initial};
-    resources.wait(passes.submit(renderer::frame_plan{initial_passes}));
-    const auto before_pixels = resources.readback(target);
-    const auto before = resources.statistics();
-    EXPECT_THROW(renderer.submit(packet, target, {16, 16}), std::invalid_argument);
-    EXPECT_EQ(resources.statistics().live_resources, before.live_resources);
-    EXPECT_EQ(resources.statistics().pending_transfers, before.pending_transfers);
-    const auto view = resources.create_view(target);
+    const auto initial_frame = renderer::frame_plan::try_create(initial_passes);
+    ASSERT_NE(initial_frame.value_if(), nullptr);
+    const auto initial_submission = passes.try_submit(*initial_frame.value_if());
+    ASSERT_NE(initial_submission.value_if(), nullptr);
+    ASSERT_TRUE(resources.try_wait(*initial_submission.value_if()).has_value());
+    const auto before_pixels_result = resources.try_readback(target);
+    ASSERT_TRUE(before_pixels_result.has_value());
+    const auto& before_pixels = *before_pixels_result.value_if();
+    const auto before_result = resources.try_statistics();
+    ASSERT_TRUE(before_result.has_value());
+    const auto before = *before_result.value_if();
+    const auto missing = renderer->submit(packet, target, {16, 16});
+    ASSERT_NE(missing.error_if(), nullptr);
+    EXPECT_EQ(*missing.error_if(), paint_errc::binding);
+    const auto occupancy_4 = resources.try_statistics();
+    ASSERT_TRUE(occupancy_4.has_value());
+    EXPECT_EQ(occupancy_4.value_if()->live_resources, before.live_resources);
+    const auto occupancy_5 = resources.try_statistics();
+    ASSERT_TRUE(occupancy_5.has_value());
+    EXPECT_EQ(occupancy_5.value_if()->pending_transfers, before.pending_transfers);
+    const auto view_result = resources.try_create_view(target);
+    ASSERT_TRUE(view_result.has_value());
+    const auto view = *view_result.value_if();
     const std::array duplicate{texture_binding{7, view}, texture_binding{7, view}};
-    EXPECT_THROW(renderer.submit(packet, target, {16, 16}, duplicate), std::invalid_argument);
-    EXPECT_EQ(renderer.last_draws(), 0);
-    EXPECT_EQ(resources.readback(target), before_pixels);
-    resources.release(view);
+    const auto invalid = renderer->submit(packet, target, {16, 16}, duplicate);
+    ASSERT_NE(invalid.error_if(), nullptr);
+    EXPECT_EQ(*invalid.error_if(), paint_errc::binding);
+    EXPECT_EQ(count_of(renderer->last_draws()), 0);
+    const auto readback = resources.try_readback(target);
+    ASSERT_TRUE(readback.has_value());
+    EXPECT_EQ(*readback.value_if(), before_pixels);
+    ASSERT_TRUE(resources.try_release(view).has_value());
 }
 
 /// @brief Verify adjacent compatible quads batch without reordering alpha.
@@ -250,10 +347,15 @@ TEST_F(pixel_test, AdjacentCompatibleQuadsBatchWithoutReorderingAlpha)
     tree.set_viewport({0, 0, 16, 16});
     const auto source = tree.snapshot();
     const auto packet = paint.calculate(source, layout.calculate(source));
-    const auto target = resources.create_texture({16, 16, renderer::texture_role::color_target});
-    resources.wait(renderer.submit(packet, target, {16, 16}));
-    EXPECT_EQ(renderer.last_draws(), 1);
-    const auto pixels = resources.readback(target);
+    const auto target_result =
+        resources.try_create_texture({16, 16, renderer::texture_role::color_target});
+    ASSERT_TRUE(target_result.has_value());
+    const auto target = *target_result.value_if();
+    EXPECT_TRUE(wait(renderer->submit(packet, target, {16, 16})));
+    EXPECT_EQ(count_of(renderer->last_draws()), 1);
+    const auto pixels_result = resources.try_readback(target);
+    ASSERT_TRUE(pixels_result.has_value());
+    const auto& pixels = *pixels_result.value_if();
     EXPECT_NEAR(std::to_integer<unsigned>(pixels[0]), 128, 1);
     EXPECT_NEAR(std::to_integer<unsigned>(pixels[1]), 128, 1);
     EXPECT_EQ(std::to_integer<unsigned>(pixels[2]), 0);
@@ -283,44 +385,89 @@ TEST_F(pixel_test, OffsetLogicalViewportScalesClipToPhysicalAttachment)
     tree.set_viewport({100, 50, 16, 16});
     const auto source = tree.snapshot();
     const auto packet = paint.calculate(source, layout.calculate(source));
-    const auto target = resources.create_texture({32, 32, renderer::texture_role::color_target});
-    resources.wait(renderer.submit(packet, target, {32, 32}));
-    const auto pixels = resources.readback(target);
+    const auto target_result =
+        resources.try_create_texture({32, 32, renderer::texture_role::color_target});
+    ASSERT_TRUE(target_result.has_value());
+    const auto target = *target_result.value_if();
+    EXPECT_TRUE(wait(renderer->submit(packet, target, {32, 32})));
+    const auto pixels_result = resources.try_readback(target);
+    ASSERT_TRUE(pixels_result.has_value());
+    const auto& pixels = *pixels_result.value_if();
     const auto inside = (15u * 32u + 15u) * 4u;
     const auto outside = (16u * 32u + 16u) * 4u;
     EXPECT_EQ(std::to_integer<unsigned>(pixels[inside]), 255);
     EXPECT_NE(std::to_integer<unsigned>(pixels[outside]), 255);
 }
 
-/// @brief Every injected PMR failure unwinds CPU preparation without allocating GPU geometry.
-TEST_F(pixel_test, PmrFailurePointsReleaseScratchAndPermitRetry)
+/// @brief Account every allocation and release in one paint attempt.
+class scratch_probe final : public paint_scratch
 {
-    const auto node = tree.create();
-    ui::paint_style style;
-    style.fill = true;
-    tree.set_paint(node, style);
-    tree.set_viewport({0, 0, 16, 16});
-    const auto source = tree.snapshot();
-    const auto packet = paint.calculate(source, layout.calculate(source));
-    const auto target = resources.create_texture({16, 16, renderer::texture_role::color_target});
-    auto memory = std::make_shared<ui::tests::failing_resource>();
-    paint_renderer checked{resources, passes, memory};
-    const auto calls = memory->calls;
-    const auto retained_bytes = memory->live_bytes;
-    resources.wait(checked.submit(packet, target, {16, 16}));
-    const auto count = memory->calls - calls;
-    resources.collect();
-    const auto baseline = resources.statistics().live_resources;
-    for (std::size_t i = 0; i < count; ++i)
+  public:
+    std::size_t remaining = 2; ///< Allow bounded allocation before deterministic refusal.
+    std::size_t live = 0;      ///< Outstanding scratch allocations.
+
+    void* allocate(std::size_t bytes) noexcept override
+    {
+        if (remaining == 0)
+        {
+            return nullptr;
+        }
+
+        --remaining;
+        auto* data = ::operator new(bytes, std::nothrow);
+        live += data != nullptr;
+        return data;
+    } ///< Use real scratch storage for every accepted request.
+
+    void release(void* data) noexcept override
+    {
+        --live;
+        ::operator delete(data);
+    } ///< Every accepted allocation must be returned.
+};
+
+/// @brief Every scratch refusal releases CPU preparation without allocating GPU geometry.
+TEST_F(pixel_test, ScratchFailuresReleaseStorageAndPermitRetry)
+{
+    ui::paint_quad quad;
+    quad.bounds = quad.clip = {0, 0, 16, 16};
+    const paint_list packet{quad.clip, std::span{&quad, 1}};
+    const auto target_result =
+        resources.try_create_texture({16, 16, renderer::texture_role::color_target});
+    ASSERT_TRUE(target_result.has_value());
+    const auto target = *target_result.value_if();
+    const auto image_result = resources.try_create_texture({1, 1});
+    ASSERT_TRUE(image_result.has_value());
+    const auto image = *image_result.value_if();
+    const auto view_result = resources.try_create_view(image);
+    ASSERT_TRUE(view_result.has_value());
+    const auto view = *view_result.value_if();
+    const std::array bindings{texture_binding{7, view}};
+    auto memory = std::make_shared<scratch_probe>();
+    auto checked = paint_renderer::create(resources, passes, {}, {},
+                                          renderer::texture_format::rgba8_unorm, memory);
+    ASSERT_NE(checked.value_if(), nullptr);
+    const auto& adapter = **checked.value_if();
+    const auto baseline_result = resources.try_statistics();
+    ASSERT_TRUE(baseline_result.has_value());
+    const auto baseline = baseline_result.value_if()->live_resources;
+    for (std::size_t i = 0; i < 2; ++i)
     {
         memory->remaining = i;
-        EXPECT_THROW(checked.submit(packet, target, {16, 16}), std::bad_alloc);
-        memory->remaining = std::numeric_limits<std::size_t>::max();
-        EXPECT_EQ(memory->live_bytes, retained_bytes);
-        EXPECT_EQ(resources.statistics().live_resources, baseline);
+        const auto refused =
+            (*checked.value_if())->submit_quads(packet, target, {16, 16}, bindings);
+        ASSERT_NE(refused.error_if(), nullptr);
+        EXPECT_EQ(*refused.error_if(), paint_errc::scratch);
+        EXPECT_EQ(memory->live, 0U);
+        const auto occupancy_6 = resources.try_statistics();
+        ASSERT_TRUE(occupancy_6.has_value());
+        EXPECT_EQ(occupancy_6.value_if()->live_resources, baseline);
+        EXPECT_EQ(count_of(adapter.last_draws()), 0U);
     }
 
-    resources.wait(checked.submit(packet, target, {16, 16}));
+    memory->remaining = 2;
+    EXPECT_TRUE(wait((*checked.value_if())->submit_quads(packet, target, {16, 16}, bindings)));
+    EXPECT_EQ(memory->live, 0U);
 }
 
 /// @brief Failed pass validation retires an uploaded temporary buffer without leaking its slot.
@@ -333,24 +480,38 @@ TEST_F(pixel_test, InvalidTargetReleasesUploadedGeometryAfterItsFence)
     tree.set_viewport({0, 0, 16, 16});
     const auto source = tree.snapshot();
     const auto packet = paint.calculate(source, layout.calculate(source));
-    const auto before = resources.statistics().live_resources;
-    EXPECT_THROW(renderer.submit(packet, {}, {16, 16}), std::invalid_argument);
-    graphics.wait_idle();
-    resources.collect();
-    EXPECT_EQ(resources.statistics().live_resources, before);
-    EXPECT_EQ(resources.statistics().retired_resources, 0);
-    EXPECT_EQ(resources.statistics().pending_transfers, 0);
-    EXPECT_EQ(renderer.last_draws(), 0);
+    const auto before_result = resources.try_statistics();
+    ASSERT_TRUE(before_result.has_value());
+    const auto before = before_result.value_if()->live_resources;
+    const auto invalid = renderer->submit(packet, {}, {16, 16});
+    ASSERT_NE(invalid.error_if(), nullptr);
+    EXPECT_EQ(*invalid.error_if(), paint_errc::submission);
+    ASSERT_TRUE(graphics.try_wait_idle().has_value());
+    ASSERT_TRUE(resources.try_collect().has_value());
+    const auto occupancy_7 = resources.try_statistics();
+    ASSERT_TRUE(occupancy_7.has_value());
+    EXPECT_EQ(occupancy_7.value_if()->live_resources, before);
+    const auto occupancy_8 = resources.try_statistics();
+    ASSERT_TRUE(occupancy_8.has_value());
+    EXPECT_EQ(occupancy_8.value_if()->retired_resources, 0);
+    const auto occupancy_9 = resources.try_statistics();
+    ASSERT_TRUE(occupancy_9.has_value());
+    EXPECT_EQ(occupancy_9.value_if()->pending_transfers, 0);
+    EXPECT_EQ(count_of(renderer->last_draws()), 0);
 }
 
 /// @brief Constructor rollback frees the first pipeline when the second cannot be admitted.
 TEST_F(pixel_test, PipelineAdmissionFailureRollsBackTheFirstPipeline)
 {
     renderer::pass_renderer limited{resources, {1}};
-    EXPECT_THROW((paint_renderer{resources, limited}), std::overflow_error);
-    limited.collect();
-    const auto replacement = limited.create_pipeline({});
+    const auto exhausted = paint_renderer::create(resources, limited);
+    ASSERT_NE(exhausted.error_if(), nullptr);
+    EXPECT_EQ(*exhausted.error_if(), paint_errc::pipeline);
+    ASSERT_TRUE(limited.try_collect().has_value());
+    const auto compiled_pipeline = limited.try_create_pipeline({});
+    ASSERT_NE(compiled_pipeline.value_if(), nullptr);
+    const auto replacement = *compiled_pipeline.value_if();
     EXPECT_NE(replacement.owner, 0);
-    limited.release(replacement);
+    ASSERT_TRUE(limited.try_release(replacement).has_value());
 }
 } // namespace atlas::ui_renderer::tests

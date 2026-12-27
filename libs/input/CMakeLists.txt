@@ -1,3 +1,4 @@
+atlas_exception_free_directory()
 add_library(atlas_input STATIC src/input_system.cpp src/event_queue.cpp src/processors.cpp
     src/action_mapping.cpp src/device_state.cpp src/action_aggregation.cpp src/action_transitions.cpp src/input_dispatch.cpp)
 add_library(atlas::input ALIAS atlas_input)

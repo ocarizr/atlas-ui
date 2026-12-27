@@ -38,16 +38,13 @@ job_system_options runtime_options(const benchmark_options& options, bool tracin
 
 /// @brief Validate one candidate access against currently live declarations or the sequential
 /// reference.
-void check(const workload_state& state, std::uint64_t reference)
+bool check(const workload_state& state, std::uint64_t reference)
 {
-    if (state.checksum != reference || state.phase.load() != 3)
-    {
-        throw std::runtime_error{"Parallel phases did not match the sequential reference"};
-    }
+    return state.checksum == reference && state.phase.load() == 3;
 }
 
 /// @brief Run sequential and parallel samples in alternating order and verify equivalent results.
-void measure_pair(job_system& runtime, const benchmark_options& options, benchmark_result& result,
+bool measure_pair(job_system& runtime, const benchmark_options& options, benchmark_result& result,
                   std::size_t iteration)
 {
     auto state = prepare_workload(options.workload);
@@ -56,81 +53,90 @@ void measure_pair(job_system& runtime, const benchmark_options& options, benchma
         const auto start = clock_type::now();
         const auto reference = sequential_reference(*state);
         result.sequential_ns.push_back(elapsed(start));
-        if (reference != result.checksum)
-        {
-            throw std::runtime_error{"Reference checksum changed"};
-        }
+        return reference == result.checksum;
     };
     const auto parallel = [&]
     {
         const auto start = clock_type::now();
-        submit_workload(runtime.dispatcher(), state).merge.wait();
+        const auto status = submit_workload(runtime.dispatcher(), state).merge.wait_result();
         result.parallel_ns.push_back(elapsed(start));
-        check(*state, result.checksum);
+        return status.has_value() && check(*state, result.checksum);
     };
-    if (iteration % 2 == 0)
-    {
-        sequential();
-        parallel();
-    }
-    else
-    {
-        parallel();
-        sequential();
-    }
+    return iteration % 2 == 0 ? sequential() && parallel() : parallel() && sequential();
 }
 
 /// @brief Measure successful C++ allocation requests for one verified workload outside timing
 /// samples.
-allocation_counts allocation_census(job_system& runtime, const benchmark_options& options,
-                                    std::uint64_t reference)
+std::optional<allocation_counts>
+allocation_census(job_system& runtime, const benchmark_options& options, std::uint64_t reference)
 {
     auto state = prepare_workload(options.workload);
-    runtime.wait_idle();
-    begin_allocation_counting();
-    try
+    if (!runtime.try_wait_idle().has_value())
     {
-        submit_workload(runtime.dispatcher(), state).merge.wait();
-    }
-    catch (...)
-    {
-        (void)end_allocation_counting();
-        throw;
+        return std::nullopt;
     }
 
+    begin_allocation_counting();
+    const auto status = submit_workload(runtime.dispatcher(), state).merge.wait_result();
     const auto result = end_allocation_counting();
-    check(*state, reference);
+    if (!status.has_value() || !check(*state, reference))
+    {
+        return std::nullopt;
+    }
+
     return result;
 }
 } // namespace
 
 /// @brief Warm up, validate and measure the configured deterministic workload and allocation
 /// census.
-benchmark_result measure(const benchmark_options& options)
+std::optional<benchmark_result> measure(const benchmark_options& options)
 {
-    verify_allocation_counter();
+    if (!verify_allocation_counter() || !options.workload.grain || !options.workload.rounds ||
+        !options.workers)
+    {
+        return std::nullopt;
+    }
+
     benchmark_result result{};
     result.sequential_ns.reserve(options.repetitions);
     result.parallel_ns.reserve(options.repetitions);
     job_system runtime{runtime_options(options, false)};
     auto warmup = prepare_workload(options.workload);
     result.checksum = sequential_reference(*warmup);
-    submit_workload(runtime.dispatcher(), warmup).merge.wait();
-    check(*warmup, result.checksum);
-    for (std::size_t iteration = 0; iteration < options.repetitions; ++iteration)
+    if (!submit_workload(runtime.dispatcher(), warmup).merge.wait_result().has_value() ||
+        !check(*warmup, result.checksum))
     {
-        measure_pair(runtime, options, result, iteration);
+        return std::nullopt;
     }
 
-    result.allocations = allocation_census(runtime, options, result.checksum);
+    for (std::size_t iteration = 0; iteration < options.repetitions; ++iteration)
+    {
+        if (!measure_pair(runtime, options, result, iteration))
+        {
+            return std::nullopt;
+        }
+    }
+
+    const auto census = allocation_census(runtime, options, result.checksum);
+    if (!census)
+    {
+        return std::nullopt;
+    }
+
+    result.allocations = *census;
     job_system traced{runtime_options(options, true)};
     auto trace_state = prepare_workload(options.workload);
-    submit_workload(traced.dispatcher(), trace_state).merge.wait();
-    check(*trace_state, result.checksum);
+    if (!submit_workload(traced.dispatcher(), trace_state).merge.wait_result().has_value() ||
+        !check(*trace_state, result.checksum))
+    {
+        return std::nullopt;
+    }
+
     result.trace = traced.trace_report();
     if (result.trace.dropped || result.trace.pending)
     {
-        throw std::runtime_error{"Incomplete benchmark trace"};
+        return std::nullopt;
     }
 
     return result;

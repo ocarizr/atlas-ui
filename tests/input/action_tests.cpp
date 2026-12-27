@@ -7,9 +7,10 @@ namespace atlas::input::tests
 TEST(input_actions, WheelNotchesDoNotBecomeHeldControlState)
 {
     input_system system;
-    system.define_action({1, "scroll", value_type::axis2d});
+    ASSERT_EQ(system.define_action({1, "scroll", value_type::axis2d}), input_status::ok);
     const std::array bindings{binding{1, {device_kind::pointer, pointer_control::wheel}}};
-    system.define_context({1, "ui", 0, true, activation_policy::allow_held, bindings});
+    ASSERT_EQ(system.define_context({1, "ui", 0, true, activation_policy::allow_held, bindings}),
+              input_status::ok);
     recorder listener;
     const std::array packet{event{event_kind::pointer_scroll,
                                   {2, device_kind::pointer},
@@ -17,11 +18,11 @@ TEST(input_actions, WheelNotchesDoNotBecomeHeldControlState)
                                   {0, 0.5f},
                                   0,
                                   {13, 17}}};
-    system.dispatch(1, 0, packet, listener);
+    ASSERT_EQ(system.dispatch(1, 0, packet, listener), input_status::ok);
     ASSERT_EQ(listener.raw.size(), 1U);
     EXPECT_EQ(listener.raw[0].position, (input_value{13, 17}));
     EXPECT_TRUE(listener.actions.empty());
-    system.dispatch(2, 0, {}, listener);
+    ASSERT_EQ(system.dispatch(2, 0, {}, listener), input_status::ok);
     EXPECT_TRUE(listener.actions.empty());
 }
 
@@ -29,17 +30,19 @@ TEST(input_actions, WheelNotchesDoNotBecomeHeldControlState)
 TEST(input_actions, ButtonTransitionsAndMultipleDevicesUseOneSemanticAction)
 {
     input_system system;
-    system.define_action({1, "confirm", value_type::button});
+    ASSERT_EQ(system.define_action({1, "confirm", value_type::button}), input_status::ok);
     const std::array bindings{
         binding{1, {device_kind::keyboard, static_cast<std::uint32_t>(key::enter)}},
         binding{1, {device_kind::gamepad, 1}}};
-    system.define_context({1, "ui", 0, true, activation_policy::require_neutral, bindings});
+    ASSERT_EQ(
+        system.define_context({1, "ui", 0, true, activation_policy::require_neutral, bindings}),
+        input_status::ok);
     recorder listener;
     const std::array down{event{event_kind::control_changed,
                                 {1, device_kind::keyboard},
                                 static_cast<std::uint32_t>(key::enter),
                                 {1, 0}}};
-    system.dispatch(1, 0, down, listener);
+    ASSERT_EQ(system.dispatch(1, 0, down, listener), input_status::ok);
     ASSERT_EQ(listener.actions.size(), 2);
     EXPECT_EQ(listener.actions[0].phase, action_phase::started);
     EXPECT_EQ(listener.actions[1].phase, action_phase::performed);
@@ -47,10 +50,10 @@ TEST(input_actions, ButtonTransitionsAndMultipleDevicesUseOneSemanticAction)
                               {1, device_kind::keyboard},
                               static_cast<std::uint32_t>(key::enter),
                               {0, 0}}};
-    system.dispatch(2, 0.1, up, listener);
+    ASSERT_EQ(system.dispatch(2, 0.1, up, listener), input_status::ok);
     EXPECT_EQ(listener.actions.back().phase, action_phase::completed);
     const std::array pad{event{event_kind::control_changed, {7, device_kind::gamepad}, 1, {1, 0}}};
-    system.dispatch(3, 0.2, pad, listener);
+    ASSERT_EQ(system.dispatch(3, 0.2, pad, listener), input_status::ok);
     EXPECT_EQ(listener.actions.back().action, 1);
     EXPECT_EQ(listener.actions.back().phase, action_phase::performed);
 }

@@ -114,45 +114,41 @@ bool animation_panel::input(std::span<const input::event> events,
             shift_ = event.value.x > 0;
         }
 
-        try
+        if (route_pointer(event, point, session, !owner.clip.empty()))
         {
-            if (route_pointer(event, point, session, !owner.clip.empty()))
-            {
-                changed = true;
-                continue;
-            }
-
-            if (!field_.empty() && event.kind == input::event_kind::text_input)
-            {
-                changed |= draft_.append(static_cast<char32_t>(event.control));
-                continue;
-            }
-
-            if (!field_.empty() && keyboard)
-            {
-                if (event.value.x > 0 && key == input::key::enter)
-                {
-                    commit_field(session);
-                    field_.clear();
-                    error_.clear();
-                }
-                else if (event.value.x > 0 && key == input::key::escape)
-                {
-                    field_.clear();
-                    error_.clear();
-                }
-                else if (event.value.x > 0)
-                {
-                    (void)edit_field_key(draft_, key, control_, shift_, clipboard, error_);
-                }
-
-                changed = true;
-                continue;
-            }
+            changed = true;
+            continue;
         }
-        catch (const std::logic_error& e)
+
+        if (!field_.empty() && event.kind == input::event_kind::text_input)
         {
-            error_ = e.what();
+            changed |= draft_.append(static_cast<char32_t>(event.control));
+            continue;
+        }
+
+        if (!field_.empty() && keyboard)
+        {
+            if (event.value.x > 0 && key == input::key::enter)
+            {
+                if (!commit_field(session))
+                {
+                    changed = true;
+                    continue;
+                }
+
+                field_.clear();
+                error_.clear();
+            }
+            else if (event.value.x > 0 && key == input::key::escape)
+            {
+                field_.clear();
+                error_.clear();
+            }
+            else if (event.value.x > 0)
+            {
+                (void)edit_field_key(draft_, key, control_, shift_, clipboard, error_);
+            }
+
             changed = true;
             continue;
         }

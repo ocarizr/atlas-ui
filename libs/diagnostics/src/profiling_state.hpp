@@ -7,10 +7,7 @@
 
 #include <atlas/diagnostics/profiling.hpp>
 
-#include <map>
 #include <mutex>
-#include <string>
-#include <vector>
 
 namespace atlas::diagnostics::detail
 {
@@ -47,8 +44,11 @@ struct capture_request
 /// @brief Owned event payload and stable numeric attribution retained by a bounded capture.
 struct captured_event
 {
-    /// @brief Owned event name, category and result text, respectively.
-    std::string name, category, result, origin;
+    /// @brief Label views refer to the containing capture or export snapshot.
+    std::string_view name, category, result, origin;
+    std::thread::id producer{}; ///< Resolved to a capture-local thread number during export.
+    /// @brief Copy the labels to owned capture or snapshot storage and rebind all views.
+    void copy_labels(char*& next) noexcept;
     /// @brief Chrome event phase or current synthetic-workload stage.
     char phase{'X'};
     /// @brief Relative timestamp and duration in nanoseconds from the capture's steady-clock
@@ -73,7 +73,7 @@ bool valid_utf8(std::string_view text) noexcept;
 /// @brief Escape a validated UTF-8 string for JSON without changing caller stream formatting.
 void write_json_string(std::ostream& output, std::string_view value);
 /// @brief Serialize one captured event with phase-specific fields and timing metadata.
-void write_event(std::ostream& output, std::uint32_t process, const captured_event& event,
+bool write_event(std::ostream& output, std::uint32_t process, const captured_event& event,
                  std::uint64_t flow);
 } // namespace atlas::diagnostics::detail
 
@@ -96,12 +96,9 @@ struct profiler::impl
     const clock::time_point epoch{clock::now()};
     /// @brief Synchronization for the enclosing shared registry/capture/execution state.
     mutable std::mutex mutex;
-    /// @brief Bounded owned profiling event payloads.
-    std::vector<detail::captured_event> events;
-    /// @brief Map from observed OS threads to stable capture-local numeric tracks.
-    std::map<std::thread::id, std::uint64_t> threads;
-    /// @brief Device identities share capture-local numeric tracks without aliasing CPU threads.
-    std::map<std::uint64_t, std::uint64_t> devices;
+    /// @brief Fixed event and label arenas. Only the recorded prefix is visible to export.
+    std::unique_ptr<detail::captured_event[]> events;
+    std::unique_ptr<char[]> labels; ///< Backing bytes of the label views in the event array.
     /// @brief Retained profiling event, loss, error and string-byte accounting.
     profile_statistics counts;
 };

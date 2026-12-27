@@ -24,12 +24,15 @@ class generation_compiler
     std::map<assets::asset_ref, streaming::read_stamp> dependencies; ///< Typed exact input stamps.
     material_sources materials; ///< Shared material/shader resolution within this build.
   private:
+    bool valid_{}; ///< All source descriptors and revisions admitted.
     std::shared_ptr<compiled_entry>
     compile_source(const element& host,
                    assets::asset_ref source); ///< Resolve common entry admission.
-    const mvvm::schema&
+    const mvvm::schema*
     model_schema(assets::asset_ref source); ///< Resolve/cache immutable schema only.
-    void prepare(compiled_entry& output,
+    /// @brief Resolve and verify factories for all model contexts.
+    bool prepare_models(compiled_entry& output, const document& source);
+    bool prepare(compiled_entry& output,
                  const document& source); ///< Resolve models, textures and scripts.
     const document& source_;              ///< Parent authoring retained only during compilation.
     const construction& options_;         ///< Bootstrap-only storage and prepared tables.

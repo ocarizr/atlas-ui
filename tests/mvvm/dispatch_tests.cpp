@@ -21,13 +21,62 @@ class callback_observer final : public observer
 
     ///< Retain isolated behavior for one subscription.
     /// @brief Invoke on the owner without worker scheduling.
-    void on_notify(const notification& event, view_model& model) override
+    bool on_notify(const notification& event, view_model& model) override
     {
+        if (!callback)
+        {
+            return false;
+        }
+
         callback(event, model);
+        return true;
     }
 
     ///< Delegation remains synchronous on the model owner.
 };
+
+/// @brief Invalid checked frame and read operations leave queued work and timing untouched.
+TEST(mvvm_dispatch, CheckedFrameRejectsPendingWorkWithoutDiscardingIt)
+{
+    const auto schema = compile({"model", {{"x", std::int64_t{0}}}});
+    view_model model{schema};
+    const auto x = schema.field("x");
+    EXPECT_FALSE(model.try_flush().has_value());
+    EXPECT_FALSE(model.try_begin_frame(0).has_value());
+    ASSERT_TRUE(model.try_begin_frame(1).has_value());
+    model.set(x, std::int64_t{5});
+    EXPECT_FALSE(model.try_begin_frame(2).has_value());
+    EXPECT_EQ(model.inspect().frame, 1);
+    EXPECT_EQ(model.inspect().commands, 1);
+    EXPECT_FALSE(model.try_read("unknown").has_value());
+    EXPECT_EQ(model.try_read("x"), value{std::int64_t{0}});
+    ASSERT_TRUE(model.try_flush().has_value());
+    EXPECT_EQ(model.try_read("x"), value{std::int64_t{5}});
+    EXPECT_FALSE(model.try_begin_frame(1).has_value());
+    EXPECT_TRUE(model.try_begin_frame(2).has_value());
+}
+
+/// @brief A checked dispatch latches arithmetic failure without committing a broken update.
+TEST(mvvm_dispatch, CheckedOverflowPreservesCommittedPrefixAndDropsSuffix)
+{
+    const auto schema = compile({"model", {{"x", std::int64_t{0}}}});
+    view_model model{schema};
+    const auto x = schema.field("x");
+    ASSERT_TRUE(model.try_begin_frame(1).has_value());
+    model.set(x, std::int64_t{5});
+    model.add_integer(x, std::numeric_limits<std::int64_t>::max());
+    model.set(x, std::int64_t{8});
+    const auto failed = model.try_flush();
+    ASSERT_NE(failed.error_if(), nullptr);
+    EXPECT_EQ(*failed.error_if(), dispatch_error::overflow);
+    EXPECT_TRUE(model.inspect().failed);
+    EXPECT_EQ(model.integer(x), 5);
+    EXPECT_FALSE(model.try_begin_frame(2).has_value());
+    model.reset();
+    ASSERT_TRUE(model.try_begin_frame(2).has_value());
+    ASSERT_TRUE(model.try_flush().has_value());
+    EXPECT_EQ(model.integer(x), 5);
+}
 
 /// @brief Reusing vacant metadata cannot move a newly registered observer ahead of older ones.
 TEST(mvvm_dispatch, ReusedSubscriptionsPreserveRegistrationOrder)
@@ -65,11 +114,7 @@ TEST(mvvm_dispatch, AttemptsRemainingObserversThenPreservesTheOriginalFailure)
     view_model model{schema};
     const auto field = schema.field("x");
     bool notified = false;
-    const auto faulty = model.subscribe(field, std::make_shared<callback_observer>(
-                                                   [](const auto&, auto&)
-                                                   {
-                                                       throw std::runtime_error("observer failed");
-                                                   }));
+    const auto faulty = model.subscribe(field, std::make_shared<callback_observer>(nullptr));
     model.subscribe(field, std::make_shared<callback_observer>(
                                [&](const auto&, auto&)
                                {
@@ -77,15 +122,15 @@ TEST(mvvm_dispatch, AttemptsRemainingObserversThenPreservesTheOriginalFailure)
                                }));
     model.begin_frame(1);
     model.set(field, std::int64_t{5});
-    EXPECT_THROW(model.flush(), std::runtime_error);
+    EXPECT_FALSE(model.flush());
     EXPECT_TRUE(notified);
     EXPECT_EQ(model.integer(field), 5);
     EXPECT_TRUE(model.inspect().failed);
-    EXPECT_THROW(model.begin_frame(2), std::logic_error);
+    EXPECT_FALSE(model.begin_frame(2));
     model.unsubscribe(faulty);
     model.reset();
     model.begin_frame(2);
-    EXPECT_NO_THROW(model.flush());
+    EXPECT_TRUE(model.flush());
 }
 
 /// @brief Removing another listener inside a callback suppresses that listener immediately.
@@ -119,20 +164,29 @@ TEST(mvvm_dispatch, FeedbackCyclesExhaustTheFrameBudgetAndCanBeRecovered)
     const auto schema = compile({"model", {{"x", false}}});
     view_model model{schema, {.max_commands = 4}};
     const auto field = schema.field("x");
-    const auto token = model.subscribe(field, std::make_shared<callback_observer>(
-                                                  [&](const auto&, auto& source)
-                                                  {
-                                                      source.set(field, !source.boolean(field));
-                                                  }));
+
+    /// @brief Propagate a feedback write refusal to the publisher.
+    struct feedback final : observer
+    {
+        /// @brief Produce one additional field change per notification.
+        bool on_notify(const notification& event, view_model& source) override
+        {
+            auto target = source.description().field("x");
+            const auto current = source.boolean(target);
+            return event.index == target.index && current && source.set(target, !*current);
+        }
+    };
+
+    const auto token = model.subscribe(field, std::make_shared<feedback>());
     model.begin_frame(1);
     model.set(field, true);
-    EXPECT_THROW(model.flush(), std::overflow_error);
+    EXPECT_FALSE(model.flush());
     EXPECT_TRUE(model.inspect().failed);
     EXPECT_EQ(model.inspect().commands, 4);
     model.unsubscribe(token);
     model.reset();
     model.begin_frame(2);
-    EXPECT_NO_THROW(model.flush());
+    EXPECT_TRUE(model.flush());
 }
 
 /// @brief A callback may forward its borrowed arguments into another owned queued event.
@@ -187,7 +241,7 @@ TEST(mvvm_dispatch, SubscriptionCapacityAndCrossFieldReuseRemainSafe)
             calls.push_back(3);
         });
     model.subscribe(schema.field("a"), listener);
-    EXPECT_THROW(model.subscribe(schema.field("b"), listener), std::overflow_error);
+    EXPECT_EQ(model.subscribe(schema.field("b"), listener).sequence, 0U);
     model.unsubscribe(middle);
     model.subscribe(schema.field("b"), listener);
     model.unsubscribe(middle);
@@ -197,6 +251,6 @@ TEST(mvvm_dispatch, SubscriptionCapacityAndCrossFieldReuseRemainSafe)
     model.flush();
     EXPECT_EQ(calls, (std::vector{1, 3, 3}));
     view_model other{schema};
-    EXPECT_THROW(other.unsubscribe(first), std::invalid_argument);
+    EXPECT_FALSE(other.unsubscribe(first));
 }
 } // namespace atlas::mvvm::tests

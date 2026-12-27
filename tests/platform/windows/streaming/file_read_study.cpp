@@ -1,5 +1,5 @@
 /** @file @brief Compare exact and grouped reads on the production Windows IOCP backend. */
-#include "../../../streaming/temporary_assets.hpp"
+#include "../../../streaming/temporary_directory.hpp"
 #include "profiled_iocp.hpp"
 #include "streamer_state.hpp"
 #include <algorithm>
@@ -39,7 +39,8 @@ std::vector<std::uint8_t> make_fixture(const std::filesystem::path& path)
     file.close();
     if (!file)
     {
-        throw std::runtime_error{"Cannot write the read study fixture"};
+        std::fputs("Cannot write the read study fixture\n", stderr);
+        return {};
     }
 
     return expected;
@@ -64,8 +65,9 @@ batch make_batch(const std::shared_ptr<detail::buffer_memory>& memory, std::size
 }
 
 /// @brief Time native ownership through terminal completion, then verify the exact bytes.
-study_clock::duration run_batch(detail::file_io& backend, const asset_source& source, batch pending,
-                                std::span<const std::uint8_t> expected)
+std::optional<study_clock::duration> run_batch(detail::file_io& backend, const asset_source& source,
+                                               batch pending,
+                                               std::span<const std::uint8_t> expected)
 {
     std::vector<detail::file_completion> completed;
     completed.reserve(pending.size());
@@ -75,7 +77,8 @@ study_clock::duration run_batch(detail::file_io& backend, const asset_source& so
     {
         if (backend.start(work, source))
         {
-            throw std::runtime_error{"Expected a queued completion for a nonempty read"};
+            std::fputs("Expected a queued completion for a nonempty read\n", stderr);
+            return {};
         }
     }
 
@@ -87,7 +90,8 @@ study_clock::duration run_batch(detail::file_io& backend, const asset_source& so
         }
         else if (study_clock::now() >= deadline)
         {
-            throw std::runtime_error{"Timed out draining the read study batch"};
+            std::fputs("Timed out draining the read study batch\n", stderr);
+            return {};
         }
     }
 
@@ -97,20 +101,18 @@ study_clock::duration run_batch(detail::file_io& backend, const asset_source& so
         const auto found = std::ranges::find(pending, completion.operation);
         if (found == pending.end())
         {
-            throw std::runtime_error{"Unexpected or duplicate read study completion"};
+            std::fputs("Unexpected or duplicate read study completion\n", stderr);
+            return {};
         }
 
         const auto& request = completion.operation->request;
         found->reset();
-        if (const auto* error = std::get_if<std::exception_ptr>(&completion.result))
+        const auto* bytes = std::get_if<std::shared_ptr<const asset_bytes>>(&completion.result);
+        if (!bytes || !*bytes ||
+            !std::ranges::equal(**bytes, expected.subspan(request.offset, request.size)))
         {
-            std::rethrow_exception(*error);
-        }
-
-        const auto& bytes = std::get<std::shared_ptr<const asset_bytes>>(completion.result);
-        if (!bytes || !std::ranges::equal(*bytes, expected.subspan(request.offset, request.size)))
-        {
-            throw std::runtime_error{"Read study bytes differ from the fixture range"};
+            std::fputs("Read study bytes differ from the fixture range\n", stderr);
+            return {};
         }
     }
 
@@ -124,7 +126,7 @@ double microseconds(study_clock::duration elapsed)
 }
 
 /// @brief Check call counts and allocator cleanup independently of timing.
-void run_sample(const asset_source& source, std::span<const std::uint8_t> expected,
+bool run_sample(const asset_source& source, std::span<const std::uint8_t> expected,
                 std::size_t stride, bool grouped, std::size_t batches, std::size_t sample)
 {
     const auto api = std::make_shared<profiled_iocp>();
@@ -135,7 +137,13 @@ void run_sample(const asset_source& source, std::span<const std::uint8_t> expect
     {
         const auto first_page = ((index * 13) % window_count) * pages_per_window;
         auto work = make_batch(memory, first_page * page_bytes, stride, grouped);
-        wall += run_batch(*backend, source, std::move(work), expected);
+        const auto elapsed = run_batch(*backend, source, std::move(work), expected);
+        if (!elapsed)
+        {
+            return false;
+        }
+
+        wall += *elapsed;
     }
 
     const auto physical_reads = grouped ? batches : batches * requests_per_batch;
@@ -146,7 +154,8 @@ void run_sample(const asset_source& source, std::span<const std::uint8_t> expect
         api->release.calls != physical_reads || api->submitted_bytes != batches * bytes_per_batch ||
         memory->resident.load() != 0)
     {
-        throw std::runtime_error{"Read study native call counts or buffer cleanup differed"};
+        std::fputs("Read study native call counts or buffer cleanup differed\n", stderr);
+        return {};
     }
 
     std::cout << (std::holds_alternative<file_snapshot>(source) ? "versioned" : "loose") << ','
@@ -157,14 +166,25 @@ void run_sample(const asset_source& source, std::span<const std::uint8_t> expect
               << microseconds(api->association.elapsed) << ',' << microseconds(api->submit.elapsed)
               << ',' << microseconds(api->dequeue.elapsed) << ','
               << microseconds(api->release.elapsed) << '\n';
+    return std::cout.good();
 }
 
 /// @brief Pair the same warm workloads and alternate which policy runs first.
-void run_study(bool smoke)
+bool run_study(bool smoke)
 {
-    const temporary_assets assets;
+    const temporary_directory assets;
     const auto path = assets.path();
+    if (path.empty())
+    {
+        return false;
+    }
+
     const auto expected = make_fixture(path);
+    if (expected.size() != fixture_bytes)
+    {
+        return false;
+    }
+
     std::cout
         << "source,stride_bytes,policy,sample,logical_reads,physical_bytes,physical_reads,"
            "dequeue_calls,wall_us,open_us,size_us,associate_us,submit_us,dequeue_us,close_us\n";
@@ -177,11 +197,16 @@ void run_study(bool smoke)
             {
                 const bool grouped_first = sample % 2 != 0;
                 const auto batches = smoke ? 2U : (sample == 0 ? 32U : 256U);
-                run_sample(source, expected, stride, grouped_first, batches, sample);
-                run_sample(source, expected, stride, !grouped_first, batches, sample);
+                if (!run_sample(source, expected, stride, grouped_first, batches, sample) ||
+                    !run_sample(source, expected, stride, !grouped_first, batches, sample))
+                {
+                    return false;
+                }
             }
         }
     }
+
+    return std::cout.good();
 }
 } // namespace
 } // namespace atlas::streaming::tests
@@ -189,24 +214,12 @@ void run_study(bool smoke)
 /// @brief Run the complete measurement or a short correctness check for CTest.
 int main(int argc, char** argv)
 {
-    try
+    const bool smoke = argc == 2 && std::string_view{argv[1]} == "--smoke";
+    if (argc != 1 && !smoke)
     {
-        const bool smoke = argc == 2 && std::string_view{argv[1]} == "--smoke";
-        if (argc != 1 && !smoke)
-        {
-            throw std::invalid_argument{"Usage: atlas_streaming_file_read_study [--smoke]"};
-        }
+        std::fputs("Usage: atlas_streaming_file_read_study [--smoke]\n", stderr);
+        return 1;
+    }
 
-        atlas::streaming::tests::run_study(smoke);
-    }
-    catch (const std::exception& error)
-    {
-        std::fprintf(stderr, "%s\n", error.what());
-        return 1;
-    }
-    catch (...)
-    {
-        std::fputs("Unexpected read study failure\n", stderr);
-        return 1;
-    }
+    return atlas::streaming::tests::run_study(smoke) ? 0 : 1;
 }

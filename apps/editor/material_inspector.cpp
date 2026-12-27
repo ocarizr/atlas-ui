@@ -36,31 +36,37 @@ std::optional<assets::asset_ref> material_inspector::edit_state::texture() const
 }
 
 /// @brief Resolve the current effective values through the shared material validator.
-ui::material_style material_inspector::edit_state::resolved() const
+std::optional<ui::material_style> material_inspector::edit_state::resolved() const
 {
-    return ui::resolve_material(parent ? inherited : ui::material_style{.kind = value.kind},
-                                value.parameters);
+    return ui::try_resolve_material(parent ? inherited : ui::material_style{.kind = value.kind},
+                                    value.parameters);
 }
 
 /// @brief Find the live typed record without borrowing a stale path.
-const assets::asset_record& material_inspector::record(assets::asset_ref asset) const
+const assets::asset_record* material_inspector::record(assets::asset_ref asset) const
 {
     const auto& records = repository_.snapshot().document().records;
     const auto found = std::ranges::find(records, asset, &assets::asset_record::reference);
     if (found == records.end())
     {
-        throw std::invalid_argument("The material input is no longer registered");
+        return nullptr;
     }
 
-    return *found;
+    return &*found;
 }
 
 /// @brief Compile accepted HLSL and describe its supported fixed binding family.
-material_inspector::shader_state
+std::optional<material_inspector::shader_state>
 material_inspector::compile(assets::asset_ref shader, jobs::job_system& jobs,
                             const diagnostics::services& sinks) const
 {
-    auto source = read_registered_source(repository_, record(shader), jobs, sinks);
+    const auto* entry = record(shader);
+    if (!entry)
+    {
+        return {};
+    }
+
+    auto source = read_registered_source(repository_, *entry, jobs, sinks);
     if (source.starts_with("\xef\xbb\xbf"))
     {
         source.erase(0, 3);
@@ -69,48 +75,56 @@ material_inspector::compile(assets::asset_ref shader, jobs::job_system& jobs,
     shader_state result;
     result.key = preview_shader_key.fetch_sub(1, std::memory_order_relaxed);
     result.source = std::make_shared<const std::string>(std::move(source));
-    try
+    for (const auto kind : {ui::material_kind::shape, ui::material_kind::texture})
     {
-        result.fields =
-            ui_renderer::reflect_material_parameters({result.key, result.kind, *result.source});
-    }
-    catch (const std::invalid_argument&)
-    {
-        result.kind = ui::material_kind::texture;
-        result.fields =
-            ui_renderer::reflect_material_parameters({result.key, result.kind, *result.source});
+        auto reflected =
+            ui_renderer::reflect_material_parameters({result.key, kind, *result.source});
+        if (auto* fields = reflected.value_if())
+        {
+            result.kind = kind;
+            result.fields = std::move(*fields);
+            return result;
+        }
     }
 
-    return result;
+    return std::nullopt;
 }
 
 /// @brief Resolve an editable asset and any inherited template without flattening assignments.
-material_inspector::edit_state material_inspector::read(const assets::asset_record& asset,
-                                                        jobs::job_system& jobs,
-                                                        const diagnostics::services& sinks) const
+std::optional<material_inspector::edit_state>
+material_inspector::read(const assets::asset_record& asset, jobs::job_system& jobs,
+                         const diagnostics::services& sinks) const
 {
     edit_state state;
     const auto bytes = read_registered_source(repository_, asset, jobs, sinks);
-    try
+    if (auto edit = ui_content::parse_material_edit_xml({bytes, asset.source.path}))
     {
-        state.value = ui_content::parse_material_edit_xml({bytes, asset.source.path});
+        state.value = std::move(*edit);
     }
-    catch (const std::invalid_argument&)
+    else
     {
         const auto runtime = ui_content::parse_material_xml({bytes, asset.source.path});
-        const auto* instance = std::get_if<ui_content::material_instance>(&runtime);
+        const auto* instance =
+            std::get_if<ui_content::material_instance>(runtime ? &*runtime : nullptr);
         if (!instance)
         {
-            throw;
+            return {};
         }
 
-        const auto& base = record(instance->source);
+        const auto* parent = record(instance->source);
+        if (!parent)
+        {
+            return {};
+        }
+
+        const auto& base = *parent;
         const auto template_bytes = read_registered_source(repository_, base, jobs, sinks);
         const auto decoded = ui_content::parse_material_xml({template_bytes, base.source.path});
-        const auto* source = std::get_if<ui_content::material_template>(&decoded);
+        const auto* source =
+            std::get_if<ui_content::material_template>(decoded ? &*decoded : nullptr);
         if (!source)
         {
-            throw std::invalid_argument("A material override requires a complete template");
+            return {};
         }
 
         state.parent = instance->source;
@@ -118,17 +132,22 @@ material_inspector::edit_state material_inspector::read(const assets::asset_reco
         state.inherited_texture = source->texture;
         state.value = {source->defaults.kind, source->shader, instance->texture,
                        instance->parameters};
-        (void)state.resolved();
+        if (!state.resolved())
+        {
+            return {};
+        }
     }
 
     state.shader.kind = state.value.kind;
     if (state.value.shader)
     {
-        state.shader = compile(*state.value.shader, jobs, sinks);
-        if (state.shader.kind != state.value.kind)
+        auto compiled = compile(*state.value.shader, jobs, sinks);
+        if (!compiled || compiled->kind != state.value.kind)
         {
-            throw std::invalid_argument("Shader bindings do not match this material family");
+            return std::nullopt;
         }
+
+        state.shader = std::move(*compiled);
     }
 
     return state;
@@ -139,7 +158,7 @@ void material_inspector::begin(std::string destination)
 {
     close();
     creation_.emplace(creation_state{.folder = std::move(destination)});
-    query_.begin({});
+    query_.clear();
 }
 
 /// @brief Reopen the selected asset revision and retain any matching local edits.
@@ -157,33 +176,44 @@ void material_inspector::select(assets::asset_ref asset, jobs::job_system& jobs,
         return;
     }
 
-    const auto& source = record(asset);
+    const auto* found = record(asset);
+    if (!found)
+    {
+        status_ = "Material unavailable";
+        return;
+    }
+
+    const auto& source = *found;
     selected_ = asset;
     title_ = source.source.path;
-    try
+    auto existing = edits_.find(asset);
+    if (existing == edits_.end() || existing->second.revision != source.revision)
     {
-        auto existing = edits_.find(asset);
-        if (existing == edits_.end() || existing->second.revision != source.revision)
+        auto loaded = read(source, jobs, sinks);
+        if (!loaded)
         {
-            auto loaded = read(source, jobs, sinks);
-            auto saved = loaded.xml();
-            edits_.insert_or_assign(
-                asset,
-                asset_state{
-                    source.source, source.revision, std::move(loaded), std::move(saved), {}});
+            status_ = "Shader bindings do not match this material family";
+            return;
         }
 
-        if (const auto shader = edits_.at(asset).current.value.shader)
+        auto saved = loaded->xml();
+        if (saved.empty())
         {
-            if (const auto failure = stale_shaders_.find(*shader); failure != stale_shaders_.end())
-            {
-                status_ = failure->second;
-            }
+            status_ = "Invalid material";
+            return;
         }
+
+        edits_.insert_or_assign(
+            asset,
+            asset_state{source.source, source.revision, std::move(*loaded), std::move(saved), {}});
     }
-    catch (const std::exception& error)
+
+    if (const auto shader = edits_.at(asset).current.value.shader)
     {
-        status_ = error.what();
+        if (const auto failure = stale_shaders_.find(*shader); failure != stale_shaders_.end())
+        {
+            status_ = failure->second;
+        }
     }
 }
 
@@ -231,20 +261,27 @@ const material_inspector::asset_state* material_inspector::current() const noexc
 }
 
 /// @brief Require a live editing state before staging a mutation.
-material_inspector::asset_state& material_inspector::writable()
+material_inspector::asset_state* material_inspector::writable()
 {
     if (!selected_ || !edits_.contains(*selected_))
     {
-        throw std::invalid_argument("Select an editable material template");
+        status_ = "Select an editable material template";
+        return nullptr;
     }
 
-    return edits_.at(*selected_);
+    return &edits_.at(*selected_);
 }
 
 /// @brief Append a bounded asset edit to undo history.
 void material_inspector::apply(edit_state next)
 {
-    auto& asset = writable();
+    auto* selected = writable();
+    if (!selected)
+    {
+        return;
+    }
+
+    auto& asset = *selected;
     if (asset.undo.size() == 16)
     {
         asset.undo.erase(asset.undo.begin());
@@ -256,21 +293,43 @@ void material_inspector::apply(edit_state next)
 }
 
 /// @brief Check the catalog revision and preflight consumers before persistence.
-assets::asset_ref material_inspector::save(const asset_repository::authored_publication& publish)
+std::optional<assets::asset_ref>
+material_inspector::save(const asset_repository::authored_publication& publish)
 {
     if (!selected_)
     {
-        throw std::invalid_argument("Select a shared material to save");
+        status_ = "Select a shared material to save";
+        return {};
     }
 
-    auto& state = writable();
-    const auto& published = record(*selected_);
+    auto* selected = writable();
+    if (!selected)
+    {
+        return {};
+    }
+
+    auto& state = *selected;
+    const auto* entry = record(*selected_);
+    if (!entry)
+    {
+        status_ = "Material unavailable";
+        return {};
+    }
+
+    const auto& published = *entry;
     if (published.revision != state.revision)
     {
-        throw std::invalid_argument("Material changed in the catalog. Reopen it before saving.");
+        status_ = "Material changed in the catalog. Reopen it before saving.";
+        return {};
     }
 
     auto xml = state.current.xml();
+    if (xml.empty())
+    {
+        status_ = "Invalid material";
+        return {};
+    }
+
     if (state.saved == xml)
     {
         return published.reference;
@@ -279,7 +338,8 @@ assets::asset_ref material_inspector::save(const asset_repository::authored_publ
     if (state.current.value.kind == ui::material_kind::texture && !state.current.texture() &&
         !repository_.dependents(published.reference).empty())
     {
-        throw std::invalid_argument("A referenced sampled material must retain its texture");
+        status_ = "A referenced sampled material must retain its texture";
+        return {};
     }
 
     const auto& edit = state.current;
@@ -290,19 +350,27 @@ assets::asset_ref material_inspector::save(const asset_repository::authored_publ
                                      published.reference, publish)
             : save_material_asset(repository_, state.locator, edit.value, published.reference,
                                   publish);
-    state.revision = record(ref).revision;
+    const auto* changed = ref ? record(*ref) : nullptr;
+    if (!changed)
+    {
+        status_ = "Could not save material";
+        return {};
+    }
+
+    state.revision = changed->revision;
     state.saved = std::move(xml);
     status_ = "Material saved";
     return ref;
 }
 
 /// @brief Create a named asset with its chosen shader and no explicit parameter values.
-assets::asset_ref material_inspector::create(jobs::job_system& jobs,
-                                             const diagnostics::services& sinks)
+std::optional<assets::asset_ref> material_inspector::create(jobs::job_system& jobs,
+                                                            const diagnostics::services& sinks)
 {
     if (!creation_ || !creation_->shader)
     {
-        throw std::invalid_argument("Choose a compatible shader");
+        status_ = "Choose a compatible shader";
+        return {};
     }
 
     auto name = std::string{creation_->name.value()};
@@ -311,7 +379,8 @@ assets::asset_ref material_inspector::create(jobs::job_system& jobs,
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") !=
             std::string::npos)
     {
-        throw std::invalid_argument("Enter a portable material filename");
+        status_ = "Enter a portable material filename";
+        return {};
     }
 
     if (!fold_content_name(name).ends_with(".xml"))
@@ -320,19 +389,32 @@ assets::asset_ref material_inspector::create(jobs::job_system& jobs,
     }
 
     auto shader = compile(*creation_->shader, jobs, sinks);
-    auto authored = ui_content::material_edit{.kind = shader.kind, .shader = creation_->shader};
+    if (!shader)
+    {
+        status_ = "Choose a compatible shader";
+        return std::nullopt;
+    }
+
+    auto authored = ui_content::material_edit{.kind = shader->kind, .shader = creation_->shader};
     const auto path = creation_->folder.empty() ? name : creation_->folder + "/" + name;
     const assets::source_locator target{"material", path};
     const auto ref = save_material_asset(repository_, target, authored, {});
+    const auto* entry = ref ? record(*ref) : nullptr;
+    if (!entry)
+    {
+        status_ = "Could not create material";
+        return {};
+    }
+
     close();
     selected_ = ref;
     title_ = path;
     auto saved = ui_content::write_material_edit_xml(authored);
-    edits_.insert_or_assign(ref, asset_state{target,
-                                             record(ref).revision,
-                                             {std::move(authored), std::move(shader)},
-                                             std::move(saved),
-                                             {}});
+    edits_.insert_or_assign(*ref, asset_state{target,
+                                              entry->revision,
+                                              {std::move(authored), std::move(*shader)},
+                                              std::move(saved),
+                                              {}});
     return ref;
 }
 
@@ -346,13 +428,27 @@ std::vector<asset_row> material_inspector::choices(assets::asset_type type) cons
 void material_inspector::stage_shader(assets::asset_ref shader, jobs::job_system& jobs,
                                       const diagnostics::services& sinks)
 {
-    auto next = writable().current;
-    if (next.parent)
+    const auto* selected = writable();
+    if (!selected)
     {
-        throw std::invalid_argument("Change the shader on the shared template");
+        return;
     }
 
-    next.shader = compile(shader, jobs, sinks);
+    auto next = selected->current;
+    if (next.parent)
+    {
+        status_ = "Change the shader on the shared template";
+        return;
+    }
+
+    auto compiled = compile(shader, jobs, sinks);
+    if (!compiled)
+    {
+        status_ = "Choose a compatible shader";
+        return;
+    }
+
+    next.shader = std::move(*compiled);
     next.value.shader = shader;
     next.value.kind = next.shader.kind;
     if (next.value.kind != ui::material_kind::texture)
@@ -384,21 +480,15 @@ void material_inspector::catalog_changed(assets::asset_ref changed, jobs::job_sy
         return;
     }
 
-    try
+    auto shader = compile(*state->current.value.shader, jobs, sinks);
+    if (!shader || shader->kind != state->current.value.kind)
     {
-        auto shader = compile(*state->current.value.shader, jobs, sinks);
-        if (shader.kind != state->current.value.kind)
-        {
-            throw std::invalid_argument("Replacement source uses a different material family");
-        }
+        stale(changed, "Replacement source uses a different material family");
+        return;
+    }
 
-        writable().current.shader = std::move(shader);
-        status_.clear();
-    }
-    catch (const std::exception& error)
-    {
-        stale(changed, error.what());
-    }
+    writable()->current.shader = std::move(*shader);
+    status_.clear();
 }
 
 /// @brief Mark the retained preview stale after a failed source edit.

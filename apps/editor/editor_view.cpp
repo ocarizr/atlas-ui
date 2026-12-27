@@ -2,7 +2,7 @@
 #include "asset_files.hpp"
 #include "editor_view_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::editor
 {
@@ -24,21 +24,20 @@ void editor_view::impl::cycle_tool()
     const auto entries = tools->tools();
     for (auto next = tool_index + 1; next <= entries.size(); ++next)
     {
-        try
-        {
-            auto candidate =
-                std::make_unique<tool_panel>(entries[next - 1], false, sinks, theme.context());
-            (void)candidate->paint(tool_bounds, layout, paint);
-            active_tool = std::move(candidate);
-            tool_index = next;
-            return;
-        }
-        catch (const std::exception& error)
+        auto candidate =
+            std::make_unique<tool_panel>(entries[next - 1], false, sinks, theme.context());
+        if (!candidate->valid())
         {
             diagnostics::write(sinks, diagnostics::log_level::warning, "editor.tools",
-                               error.what());
+                               "Invalid tool skipped");
             status = "Invalid tool skipped";
+            continue;
         }
+
+        (void)candidate->paint(tool_bounds, layout, paint);
+        active_tool = std::move(candidate);
+        tool_index = next;
+        return;
     }
 
     active_tool.reset();
@@ -97,7 +96,7 @@ void editor_view::impl::compose_workspace(panel_plan& plan, ui::layout_rect boun
 /// @brief Build the render packet only when document, viewport or control state changes.
 void editor_view::impl::rebuild(ui::layout_rect bounds, float scale)
 {
-    const diagnostics::operation_scope scope{sinks, {"editor.panels", "editor"}};
+    diagnostics::operation_measurement scope{sinks, {"editor.panels", "editor"}};
     if (workspace_shell)
     {
         auto plan = compose_workspace_shell(bounds);
@@ -110,25 +109,18 @@ void editor_view::impl::rebuild(ui::layout_rect bounds, float scale)
     ui::paint_snapshot shell_paint;
     if (shell && bounds.width >= 520 && bounds.height >= 240)
     {
-        try
-        {
-            shell->region_visible("inspector_controls",
-                                  !generation_fields.visible && !accessibility_fields.visible &&
+        const bool region = shell->region_visible(
+            "inspector_controls", !generation_fields.visible && !accessibility_fields.visible &&
                                       !theme_fields.visible &&
                                       !(project_palettes && project_palettes->visible));
-            shell_paint = shell->paint(bounds, layout, paint);
-            areas = shell_areas{shell->area("hierarchy"), shell->area("inspector"),
-                                shell->area("preview")};
-            if (areas->hierarchy.width < 100 || areas->inspector.width < 100 ||
-                areas->preview.width < 32)
-            {
-                throw std::invalid_argument("Editor shell panel slots are too small");
-            }
-        }
-        catch (const std::exception& error)
+        shell_paint = shell->paint(bounds, layout, paint);
+        areas =
+            shell_areas{shell->area("hierarchy"), shell->area("inspector"), shell->area("preview")};
+        if (areas->hierarchy.width < 100 || areas->inspector.width < 100 ||
+            areas->preview.width < 32 || !region)
         {
             diagnostics::write(sinks, diagnostics::log_level::warning, "editor.shell",
-                               error.what());
+                               "Missing or undersized shell panels");
             shell.reset();
             areas.reset();
             shell_paint = {};
@@ -214,8 +206,15 @@ void editor_view::impl::publish(panel_plan& plan, ui::layout_rect bounds, float 
     }
 
     const auto old_owner = chrome ? chrome->input().session_id() : 0;
-    chrome = std::make_unique<panel_scene>(plan, session().preview(), bounds, scale, layout, paint,
-                                           sinks, focus);
+    auto candidate = std::make_unique<panel_scene>(plan, session().preview(), bounds, scale, layout,
+                                                   paint, sinks, focus);
+    if (chrome && !candidate->labels_ready())
+    {
+        restored_focus = std::move(focus);
+        return;
+    }
+
+    chrome = std::move(candidate);
     if (old_owner && focus_owner == old_owner)
     {
         focus_owner = chrome->input().session_id();
@@ -276,22 +275,33 @@ void editor_view::bind_assets(asset_repository& repository, std::filesystem::pat
             {
                 if (state->flow)
                 {
-                    state->flow->require_preview_palette(*value);
+                    if (!state->flow->require_preview_palette(*value))
+                    {
+                        return false;
+                    }
                 }
 
                 if (state->workspace)
                 {
-                    state->workspace->select_palette(std::move(value), persist);
+                    if (!state->workspace->select_palette(std::move(value), persist))
+                    {
+                        return false;
+                    }
                 }
                 else
                 {
-                    state->session().select_palette(std::move(value), persist);
+                    if (!state->session().select_palette(std::move(value), persist))
+                    {
+                        return false;
+                    }
                 }
 
                 if (state->flow)
                 {
                     state->flow->bind_preview_palette(state->session().palette_context());
                 }
+
+                return true;
             }),
         impl_->sinks);
     impl_->view_models = std::make_unique<view_model_panel>(repository, impl_->jobs, impl_->sinks,
@@ -313,28 +323,37 @@ void editor_view::bind_flow(editor_flow::persistence& document, asset_repository
 }
 
 /// @brief Bounded discovery never invokes an action or condition implementation.
-void editor_view::bind_flow_module(std::span<const scripting::source_asset> sources,
+bool editor_view::bind_flow_module(std::span<const scripting::source_asset> sources,
                                    scripting::callable_module entry)
 {
     if (!impl_->flow)
     {
-        throw std::logic_error("Bind a Flow document before callable discovery");
+        return false;
     }
 
-    impl_->flow->register_module(sources, std::move(entry));
+    if (!impl_->flow->register_module(sources, std::move(entry)))
+    {
+        return false;
+    }
+
     impl_->chrome.reset();
+    return true;
 }
 
 /// @brief Preview runtime borrows the same job pool and retains its own mount lifetime.
-void editor_view::bind_flow_preview(std::shared_ptr<streaming::catalog_streamer> storage,
+bool editor_view::bind_flow_preview(std::shared_ptr<streaming::catalog_streamer> storage,
                                     std::shared_ptr<std::pmr::memory_resource> memory)
 {
     if (!impl_->flow)
     {
-        throw std::logic_error("Bind a Flow document before its preview");
+        return false;
     }
 
-    impl_->flow->bind_preview(impl_->jobs.dispatcher(), std::move(storage), std::move(memory));
+    if (!impl_->flow->bind_preview(impl_->jobs.dispatcher(), std::move(storage), std::move(memory)))
+    {
+        return false;
+    }
+
     if (!impl_->session().palette_context())
     {
         impl_->session().select_palette(default_project_palette());
@@ -342,6 +361,7 @@ void editor_view::bind_flow_preview(std::shared_ptr<streaming::catalog_streamer>
 
     impl_->flow->bind_preview_palette(impl_->session().palette_context());
     impl_->flow->preview_mount_factory(impl_->flow_draft_mount);
+    return true;
 }
 
 /// @brief The workspace remains the sole owner of documents as selection changes.

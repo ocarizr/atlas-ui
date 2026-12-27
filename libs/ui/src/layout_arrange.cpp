@@ -25,7 +25,7 @@ struct axis_input
 };
 
 /// @brief Return position and size, preserving minimum-overflow semantics.
-std::pair<float, float> axis(axis_input input)
+std::pair<float, float> axis(geometry_check& check, axis_input input)
 {
     const auto available = std::max(0., input.extent - input.before - input.after);
     const auto natural = input.alignment == layout_alignment::stretch && !input.fixed
@@ -44,31 +44,31 @@ std::pair<float, float> axis(axis_input input)
         position += available - size;
     }
 
-    (void)layout_float(position + size);
-    return {layout_float(position), layout_float(size)};
+    (void)check.narrow(position + size);
+    return {check.narrow(position), check.narrow(size)};
 }
 
 /// @brief Margins and own constraints apply uniformly to roots, overlays and stack slots.
-layout_rect place(const layout_node& node, layout_extent desired, slot_rect slot,
-                  flow_policy flow = {})
+layout_rect place(geometry_check& check, const layout_node& node, layout_extent desired,
+                  slot_rect slot, flow_policy flow = {})
 {
     const auto& style = node.style;
     const auto [x, width] =
-        axis({slot.x, slot.width, style.margin.left, style.margin.right, desired.width,
-              style.constraints.minimum.width, style.constraints.maximum.width,
-              flow.horizontal ? false : node.width_fixed,
-              flow.horizontal ? layout_alignment::stretch : style.horizontal});
+        axis(check, {slot.x, slot.width, style.margin.left, style.margin.right, desired.width,
+                     style.constraints.minimum.width, style.constraints.maximum.width,
+                     flow.horizontal ? false : node.width_fixed,
+                     flow.horizontal ? layout_alignment::stretch : style.horizontal});
     const auto [y, height] =
-        axis({slot.y, slot.height, style.margin.top, style.margin.bottom, desired.height,
-              style.constraints.minimum.height, style.constraints.maximum.height,
-              flow.vertical ? false : node.height_fixed,
-              flow.vertical ? layout_alignment::stretch : style.vertical});
+        axis(check, {slot.y, slot.height, style.margin.top, style.margin.bottom, desired.height,
+                     style.constraints.minimum.height, style.constraints.maximum.height,
+                     flow.vertical ? false : node.height_fixed,
+                     flow.vertical ? layout_alignment::stretch : style.vertical});
     return {x, y, width, height};
 }
 
 /// @brief Enabled axes preserve natural extent and leading alignment without infinite slots.
-layout_rect place_scroll(layout_node node, layout_extent desired, slot_rect slot,
-                         const scroll_layout& scroll)
+layout_rect place_scroll(geometry_check& check, layout_node node, layout_extent desired,
+                         slot_rect slot, const scroll_layout& scroll)
 {
     const auto margin = node.style.margin;
     if (scroll.horizontal)
@@ -85,7 +85,7 @@ layout_rect place_scroll(layout_node node, layout_extent desired, slot_rect slot
         node.style.vertical = layout_alignment::start;
     }
 
-    return place(node, desired, slot);
+    return place(check, node, desired, slot);
 }
 
 /// @brief Resolve all main-axis sizes before assigning disjoint child slots.
@@ -116,7 +116,7 @@ void arrange_children(const arrange_input& input, arranged_branch& result, std::
     {
         if (stop.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return;
         }
 
         auto slot = content;
@@ -151,8 +151,8 @@ void arrange_children(const arrange_input& input, arranged_branch& result, std::
         else
         {
             result.items[child].geometry.bounds =
-                scroll ? place_scroll(nodes[child], desired, slot, *scroll)
-                       : place(nodes[child], desired, slot, flow);
+                scroll ? place_scroll(result.geometry, nodes[child], desired, slot, *scroll)
+                       : place(result.geometry, nodes[child], desired, slot, flow);
         }
     }
 }
@@ -167,7 +167,7 @@ arrange_output arrange_layout(const arrange_input& input, const std::stop_token&
     {
         if (stop.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return result;
         }
 
         const auto desired = input.measured->desired[index];
@@ -181,14 +181,14 @@ arrange_output arrange_layout(const arrange_input& input, const std::stop_token&
     }
 
     result->items[0].geometry.bounds =
-        place(nodes[0], input.measured->desired[0],
+        place(result->geometry, nodes[0], input.measured->desired[0],
               {input.viewport.x, input.viewport.y, input.viewport.width, input.viewport.height});
     stack_workspace scratch{input.measured->source->memory.get()};
     for (std::size_t index = 0; index < nodes.size(); ++index)
     {
         if (stop.stop_requested())
         {
-            throw jobs::job_cancelled{};
+            return result;
         }
 
         arrange_children(input, *result, static_cast<std::uint32_t>(index), scratch, stop);
@@ -202,7 +202,11 @@ void arrange_roots(const phase_range<arrange_input, arrange_output>& range)
 {
     for (std::size_t index = 0; index < range.inputs.size(); ++index)
     {
-        range.throw_if_cancelled();
+        if (range.cancelled())
+        {
+            return;
+        }
+
         range.outputs[index] = arrange_layout(range.inputs[index], range.cancellation);
     }
 }

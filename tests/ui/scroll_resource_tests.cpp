@@ -14,9 +14,11 @@ TEST_F(scroll_fixture, AllocationFailurePreservesCacheAndAllowsRetry)
         layout_engine engine{workers.dispatcher(), {}, probe};
         (void)engine.calculate(tree.snapshot());
         offset({0, 40});
-        const auto before = probe->calls;
-        (void)engine.calculate(tree.snapshot());
-        allocations = probe->calls - before;
+        const auto changed = tree.snapshot();
+        detail::preparation_limit observed;
+        (void)engine.calculate(changed);
+        allocations = observed.count();
+        ASSERT_GT(allocations, 0U);
     }
 
     EXPECT_GT(allocations, 0U);
@@ -30,11 +32,12 @@ TEST_F(scroll_fixture, AllocationFailurePreservesCacheAndAllowsRetry)
         const auto retained = engine.calculate(baseline);
         const auto live = memory->live_bytes;
         offset({0, 40});
-        memory->remaining = failure;
-        EXPECT_THROW(engine.calculate(tree.snapshot()), std::bad_alloc);
+        const auto changed = tree.snapshot();
+        detail::preparation_limit limited{failure};
+        EXPECT_EQ(engine.calculate(changed).status().code, frame_errc::storage_exhausted);
         EXPECT_EQ(memory->live_bytes, live);
         EXPECT_EQ(scrolling(retained).offset.y, 0);
-        memory->remaining = std::numeric_limits<std::size_t>::max();
+        limited.reset();
         EXPECT_EQ(engine.calculate(baseline).revision(), retained.revision());
         EXPECT_EQ(scrolling(engine.calculate(tree.snapshot())).offset.y, 40);
         EXPECT_EQ(engine.statistics().measured_nodes, 0U);
@@ -50,8 +53,8 @@ TEST_F(scroll_fixture, CancellationAndStalePublicationDoNotPublishPartialState)
     stop.request_stop();
     jobs::job_options options;
     options.cancellation = stop.get_token();
-    EXPECT_THROW(layout.calculate(tree.snapshot(), options), jobs::job_cancelled);
-    EXPECT_THROW(tree.publish_layout(retained), std::invalid_argument);
+    EXPECT_EQ(layout.calculate(tree.snapshot(), options).status().code, frame_errc::cancelled);
+    EXPECT_EQ(tree.publish_layout(retained).code, frame_errc::invalid_request);
     EXPECT_FALSE(tree.computed(viewport));
     EXPECT_EQ(scrolling(retained).offset.y, 0);
     EXPECT_EQ(scrolling(layout.update(tree, {0, 0, 100, 80})).offset.y, 40);

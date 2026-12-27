@@ -31,20 +31,44 @@ enum class catalog_errc : std::uint8_t
     invalid_message = 16,      ///< Literal or plural invariant violated.
     decoded_limit = 17,        ///< Aggregate byte budget exceeded.
     duplicate_key = 18,        ///< Repeated key in one language.
-    unknown_key = 19           ///< Translation outside the fallback schema.
+    unknown_key = 19,          ///< Name absent from the fallback schema.
+    xml_syntax,                ///< XML is malformed.
+    xml_structure,             ///< Unexpected markup, attributes, declarations or category.
+    xml_character,             ///< Character forbidden in XML.
+    serialization,             ///< Output construction failed.
+    output_limit,              ///< XML serialization exceeds the wire budget.
+    invalid_selector,          ///< Selector is empty or returned an unknown cardinal category.
+    nonfinite_count,           ///< Floating-point count must be finite.
+    missing_count,             ///< Plural selection requires a number.
+    plural_unavailable,        ///< Backend is absent or cannot create rules.
+    plural_failure,            ///< Backend rejected selection or supplied an unknown category.
+    wrong_owner,               ///< Context access is thread-affine.
+    notifying,                 ///< Recursive mutation during notification.
+    invalid_handle,            ///< Foreign or malformed key handle.
+    cancelled,                 ///< Reload cancelled before publication.
+    schema_changed,            ///< Reload would invalidate stable key handles.
+    observer_limit,            ///< Too many live subscriptions.
+    invalid_observer,          ///< Empty observer callback.
+    exhausted                  ///< Context identity or revision would wrap.
 };
 
 /// @brief Validation step that rejected the input.
 enum class catalog_operation : std::uint8_t
 {
-    catalog,  ///< Table admission.
-    fallback, ///< Fallback tag or selection.
-    language, ///< Table metadata.
-    schema,   ///< Fallback index or key membership.
-    message,  ///< Message invariants.
-    key,      ///< Key bytes.
-    literal,  ///< Literal bytes.
-    form      ///< Plural form bytes.
+    catalog,   ///< Table admission.
+    fallback,  ///< Fallback tag or selection.
+    language,  ///< Table metadata.
+    schema,    ///< Fallback index or key membership.
+    message,   ///< Message invariants.
+    key,       ///< Key bytes.
+    literal,   ///< Literal bytes.
+    form,      ///< Plural form bytes.
+    parse,     ///< XML input.
+    serialize, ///< XML output.
+    select,    ///< Cardinal rule selection.
+    context,   ///< Context admission or access.
+    publish,   ///< Language or catalog publication.
+    observe    ///< Revision subscription.
 };
 
 /// @brief Zero-based coordinates refer to the original input, never the sorted index.

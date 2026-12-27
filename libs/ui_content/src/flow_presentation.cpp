@@ -1,7 +1,7 @@
 /** @file @brief Resolve popup defaults and validate typed region-host contracts before commit. */
 #include "flow_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui_content
 {
@@ -44,27 +44,37 @@ std::optional<popup_policy> flow_manager::impl::popup(const detail::flow_entry& 
 }
 
 /// @brief Parent hosts are validated from the exact composed candidate, never from source paths.
-void flow_manager::impl::validate_view(const detail::flow_pending& pending, instance& view) const
+bool flow_manager::impl::validate_view(const detail::flow_pending& pending, instance& view) const
 {
-    const diagnostics::operation_scope scope{diagnostics, {"ui.flow.presentation", "ui.content"}};
+    diagnostics::operation_measurement scope{diagnostics, {"ui.flow.presentation", "ui.content"}};
     if (!candidate)
     {
-        throw std::logic_error("Missing Flow presentation candidate");
+        scope.fail();
+        return false;
     }
 
     const auto& entry = candidate->stacks.at(pending.position.region).at(pending.position.index);
     const auto& source = graph.screens.at(entry.screen);
-    validate_presentation(view.presentation(), source.asset.type);
+    if (!validate_presentation(view.presentation(), source.asset.type))
+    {
+        scope.fail();
+        return false;
+    }
+
     for (const auto& region : graph.regions)
     {
         if (region.owner == source.id && !region.host.empty())
         {
             const auto host = view.find(region.host);
-            if (std::holds_alternative<ui::leaf_layout>(view.tree().panel(host)))
+            if (!view.tree().contains(host) ||
+                std::holds_alternative<ui::leaf_layout>(view.tree().panel(host)))
             {
-                throw std::invalid_argument("Flow submenu host must be a panel: " + region.host);
+                scope.fail();
+                return false;
             }
         }
     }
+
+    return true;
 }
 } // namespace atlas::ui_content

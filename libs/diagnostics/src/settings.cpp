@@ -1,209 +1,247 @@
-/**
- * @file
- * @brief Strict already-loaded YAML options without constructing collectors or opening files.
- */
-
+/** @file @brief Checked YAML settings over already-loaded bytes. */
 #include <atlas/diagnostics/settings.hpp>
-#include <yaml-cpp/yaml.h>
+#include <yaml.h>
 
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <stdexcept>
 
 namespace atlas::diagnostics
 {
 namespace
 {
-/// @brief Reject non-mapping settings and unknown or duplicate configuration keys.
-void keys(const YAML::Node& node, std::initializer_list<std::string_view> allowed)
+/// @brief A document-scoped node view. YAML aliases share nodes within this document.
+struct node
 {
-    if (!node.IsMap())
-    {
-        throw std::invalid_argument{"Diagnostics settings must be mappings"};
-    }
+    yaml_document_t& document; ///< Owned by parse_settings.
+    const yaml_node_t* value;  ///< Borrowed node, null only for an empty document.
 
-    std::vector<std::string> seen;
-    for (const auto& entry : node)
+    /// @brief Use the decoded length so embedded nulls cannot hide invalid suffixes.
+    std::optional<std::string_view> scalar() const
     {
-        const auto key = entry.first.as<std::string>();
-        if (std::find(allowed.begin(), allowed.end(), key) == allowed.end() ||
-            std::find(seen.begin(), seen.end(), key) != seen.end())
+        if (!value || value->type != YAML_SCALAR_NODE)
         {
-            throw std::invalid_argument{"Unknown or duplicate diagnostics key: " + key};
+            return std::nullopt;
         }
 
-        seen.push_back(key);
-    }
-}
-
-/// @brief Map a configured severity name to its supported logging enum value.
-log_level level(const YAML::Node& node)
-{
-    static constexpr std::array names{"trace", "debug",    "info", "warning",
-                                      "error", "critical", "off"};
-    const auto value = node.as<std::string>();
-    const auto found = std::find(names.begin(), names.end(), value);
-    if (found == names.end())
-    {
-        throw std::invalid_argument{"Unknown diagnostics level"};
+        const auto& text = value->data.scalar;
+        return std::string_view{reinterpret_cast<const char*>(text.value), text.length};
     }
 
-    return static_cast<log_level>(found - names.begin());
-}
-
-/// @brief Parse a representable unsigned capacity without accepting negative or malformed text.
-std::size_t size(const YAML::Node& node)
-{
-    const auto text = node.as<std::string>();
-    std::size_t result = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+    /// @brief Validate shape, reject duplicate keys, and visit each field exactly once.
+    template <typename Visitor> bool mapping(Visitor visit) const
     {
-        throw std::invalid_argument{"Diagnostics capacities must be unsigned integers"};
-    }
-
-    return result;
-}
-
-/// @brief Convert the logging YAML mapping into validated level, capacity and rotation options.
-logging_options parse_logging(const YAML::Node& log)
-{
-    logging_options result;
-    if (!log)
-    {
-        return result;
-    }
-
-    keys(log, {"level", "asynchronous", "queue_capacity", "max_categories", "max_message_bytes",
-               "rotation_bytes", "retained_files", "categories"});
-    if (log["level"])
-    {
-        result.level = level(log["level"]);
-    }
-
-    if (log["asynchronous"])
-    {
-        result.asynchronous = log["asynchronous"].as<bool>();
-    }
-
-    for (const auto& [key, destination] :
-         std::initializer_list<std::pair<const char*, std::size_t*>>{
-             {"queue_capacity", &result.queue_capacity},
-             {"max_categories", &result.max_categories},
-             {"max_message_bytes", &result.max_message_bytes},
-             {"rotation_bytes", &result.rotation_bytes},
-             {"retained_files", &result.retained_files}})
-    {
-        if (log[key])
+        if (!value || value->type != YAML_MAPPING_NODE)
         {
-            *destination = size(log[key]);
-        }
-    }
-
-    if (const auto categories = log["categories"])
-    {
-        if (!categories.IsMap())
-        {
-            throw std::invalid_argument{"Categories must be a mapping"};
+            return false;
         }
 
-        for (const auto& entry : categories)
+        const auto& pairs = value->data.mapping.pairs;
+        for (auto* pair = pairs.start; pair != pairs.top; ++pair)
         {
-            result.category_levels.emplace_back(entry.first.as<std::string>(), level(entry.second));
+            const auto key = child(pair->key).scalar();
+            if (!key)
+            {
+                return false;
+            }
+
+            for (auto* previous = pairs.start; previous != pair; ++previous)
+            {
+                if (child(previous->key).scalar() == key)
+                {
+                    return false;
+                }
+            }
+
+            if (!visit(*key, child(pair->value)))
+            {
+                return false;
+            }
         }
+
+        return true;
     }
 
-    return result;
+    /// @brief Follow a mapping key or value within its owning document.
+    node child(int index) const
+    {
+        return {document, yaml_document_get_node(&document, index)};
+    }
+};
+
+/// @brief Preserve yaml-cpp's lower, upper and title case YAML boolean forms.
+bool read(node source, bool& result)
+{
+    const auto value = source.scalar();
+    static constexpr std::array yes{"y",    "Y",    "yes", "Yes", "YES", "true",
+                                    "True", "TRUE", "on",  "On",  "ON"};
+    static constexpr std::array no{"n",     "N",     "no",  "No",  "NO", "false",
+                                   "False", "FALSE", "off", "Off", "OFF"};
+    if (!value)
+    {
+        return false;
+    }
+
+    result = std::find(yes.begin(), yes.end(), *value) != yes.end();
+    return result || std::find(no.begin(), no.end(), *value) != no.end();
 }
 
-/// @brief Convert the profiling YAML mapping into bounded capture options.
-profiling_options parse_profiling(const YAML::Node& profile)
+/// @brief Require an exact unsigned decimal within the target size type.
+bool read(node source, std::size_t& result)
 {
-    profiling_options result;
-    if (!profile)
+    const auto value = source.scalar();
+    if (!value || value->empty())
     {
-        return result;
+        return false;
     }
 
-    keys(profile, {"enabled", "max_events", "max_string_bytes"});
-    if (profile["enabled"])
-    {
-        result.enabled = profile["enabled"].as<bool>();
-    }
-
-    if (profile["max_events"])
-    {
-        result.max_events = size(profile["max_events"]);
-    }
-
-    if (profile["max_string_bytes"])
-    {
-        result.max_string_bytes = size(profile["max_string_bytes"]);
-    }
-
-    return result;
+    const auto* begin = value->data();
+    const auto* end = begin + value->size();
+    const auto parsed = std::from_chars(begin, end, result);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
 }
 
-/// @brief Convert the metrics YAML mapping into explicit bounded registry options.
-metrics_options parse_metrics(const YAML::Node& node)
+/// @brief Map only supported, case-sensitive logging levels.
+bool read(node source, log_level& result)
 {
-    metrics_options result;
-    if (!node)
+    static constexpr std::array levels{"trace", "debug",    "info", "warning",
+                                       "error", "critical", "off"};
+    const auto value = source.scalar();
+    const auto found = std::find(levels.begin(), levels.end(), value);
+    if (found == levels.end())
     {
-        return result;
+        return false;
     }
 
-    keys(node, {"enabled", "max_series", "max_attributes", "max_text_bytes"});
-    if (node["enabled"])
+    result = static_cast<log_level>(found - levels.begin());
+    return true;
+}
+
+/// @brief Parse filtering, rotation and bounded backend settings without opening a sink.
+bool read(node source, logging_options& result)
+{
+    return source.mapping(
+               [&](std::string_view key, node field)
+               {
+                   if (key == "categories")
+                   {
+                       return field.mapping(
+                           [&](std::string_view category, node level)
+                           {
+                               log_level threshold{};
+                               if (category.empty() || category.size() > 256 ||
+                                   !read(level, threshold))
+                               {
+                                   return false;
+                               }
+
+                               result.category_levels.emplace_back(category, threshold);
+                               return true;
+                           });
+                   }
+
+                   return (key == "level" && read(field, result.level)) ||
+                          (key == "asynchronous" && read(field, result.asynchronous)) ||
+                          (key == "queue_capacity" && read(field, result.queue_capacity)) ||
+                          (key == "max_categories" && read(field, result.max_categories)) ||
+                          (key == "max_message_bytes" && read(field, result.max_message_bytes)) ||
+                          (key == "rotation_bytes" && read(field, result.rotation_bytes)) ||
+                          (key == "retained_files" && read(field, result.retained_files));
+               }) &&
+           validate(result);
+}
+
+/// @brief Read profiling budgets without creating a capture.
+bool read(node source, profiling_options& result)
+{
+    return source.mapping(
+               [&](std::string_view key, node field)
+               {
+                   return (key == "enabled" && read(field, result.enabled)) ||
+                          (key == "max_events" && read(field, result.max_events)) ||
+                          (key == "max_string_bytes" && read(field, result.max_string_bytes));
+               }) &&
+           validate(result);
+}
+
+/// @brief Read metrics limits without creating a registry.
+bool read(node source, metrics_options& result)
+{
+    return source.mapping(
+               [&](std::string_view key, node field)
+               {
+                   return (key == "enabled" && read(field, result.enabled)) ||
+                          (key == "max_series" && read(field, result.max_series)) ||
+                          (key == "max_attributes" && read(field, result.max_attributes)) ||
+                          (key == "max_text_bytes" && read(field, result.max_text_bytes));
+               }) &&
+           validate(result);
+}
+
+/// @brief Empty and plain null documents select defaults, as in the earlier configuration API.
+bool defaults(node root)
+{
+    if (!root.value)
     {
-        result.enabled = node["enabled"].as<bool>();
+        return true;
     }
 
-    if (node["max_series"])
-    {
-        result.max_series = size(node["max_series"]);
-    }
-
-    if (node["max_attributes"])
-    {
-        result.max_attributes = size(node["max_attributes"]);
-    }
-
-    if (node["max_text_bytes"])
-    {
-        result.max_text_bytes = size(node["max_text_bytes"]);
-    }
-
-    return result;
+    const auto value = root.scalar();
+    return value && root.value->data.scalar.style == YAML_PLAIN_SCALAR_STYLE &&
+           (value->empty() || *value == "~" || *value == "null" || *value == "Null" ||
+            *value == "NULL");
 }
 } // namespace
 
-/// @brief Parse already-loaded YAML, rejecting unknown/duplicate keys and invalid options; never
-/// open files.
-diagnostics_settings parse_settings(std::string_view yaml)
+/// @brief Load the first document and publish options only after complete schema validation.
+std::optional<diagnostics_settings> parse_settings(std::string_view yaml, settings_error& error)
 {
-    diagnostics_settings result;
-    try
+    error = settings_error::out_of_memory;
+    yaml_parser_t parser{};
+    if (!yaml_parser_initialize(&parser))
     {
-        const auto root = YAML::Load(std::string{yaml});
-        if (!root || root.IsNull())
+        return std::nullopt;
+    }
+
+    const std::unique_ptr<yaml_parser_t, decltype(&yaml_parser_delete)> parser_guard{
+        &parser, yaml_parser_delete};
+    const auto* bytes = reinterpret_cast<const unsigned char*>(yaml.empty() ? "" : yaml.data());
+    yaml_parser_set_input_string(&parser, bytes, yaml.size());
+    yaml_document_t document{};
+    if (!yaml_parser_load(&parser, &document))
+    {
+        if (parser.error != YAML_MEMORY_ERROR)
         {
-            return result;
+            error = settings_error::malformed_yaml;
         }
 
-        keys(root, {"logging", "profiling", "metrics"});
-        result.logging = parse_logging(root["logging"]);
-        result.profiling = parse_profiling(root["profiling"]);
-        result.metrics = parse_metrics(root["metrics"]);
-        validate(result.logging);
-        validate(result.profiling);
-        validate(result.metrics);
-        return result;
+        return std::nullopt;
     }
-    catch (const YAML::Exception& error)
+
+    const std::unique_ptr<yaml_document_t, decltype(&yaml_document_delete)> document_guard{
+        &document, yaml_document_delete};
+    const node root{document, yaml_document_get_root_node(&document)};
+    diagnostics_settings result;
+    if (!defaults(root) && !root.mapping(
+                               [&](std::string_view key, node field)
+                               {
+                                   return (key == "logging" && read(field, result.logging)) ||
+                                          (key == "profiling" && read(field, result.profiling)) ||
+                                          (key == "metrics" && read(field, result.metrics));
+                               }))
     {
-        throw std::invalid_argument{error.what()};
+        error = settings_error::invalid_options;
+        return std::nullopt;
     }
+
+    error = settings_error::none;
+    return result;
+}
+
+/// @brief Convenience overload for callers that need only the presence of valid settings.
+std::optional<diagnostics_settings> parse_settings(std::string_view yaml)
+{
+    settings_error error{};
+    return parse_settings(yaml, error);
 }
 } // namespace atlas::diagnostics

@@ -55,9 +55,9 @@ struct storage_mount
 };
 
 /// @brief Validate canonical containment and logical lengths before registering loose files.
-[[nodiscard]] storage_mount prepare_loose_mount(const assets::catalog& catalog,
-                                                std::span<const source_root> roots,
-                                                const diagnostics::services& sinks = {});
+[[nodiscard]] std::optional<storage_mount>
+prepare_loose_mount(const assets::catalog& catalog, std::span<const source_root> roots,
+                    const diagnostics::services& sinks = {});
 
 /// @brief Exact range relative to a typed asset, independent of physical backing and offset.
 struct typed_read_request
@@ -100,26 +100,47 @@ class catalog_streamer
   public:
     /// @brief Validate the entire prepared mount before starting the storage worker.
     catalog_streamer(jobs::job_system& jobs, const assets::catalog& catalog, storage_mount storage,
-                     streamer_limits limits = {},
-                     std::shared_ptr<std::pmr::memory_resource> buffers = {},
+                     streamer_limits limits = {}, buffer_provider buffers = {},
                      const diagnostics::services& sinks = {});
     /// @brief On the coordinator, acquire and validate a read-only package before publication.
     catalog_streamer(jobs::job_system& jobs, const bundle_mount& package,
-                     streamer_limits limits = {},
-                     std::shared_ptr<std::pmr::memory_resource> buffers = {},
+                     streamer_limits limits = {}, buffer_provider buffers = {},
                      const diagnostics::services& sinks = {});
     ~catalog_streamer(); ///< Drain on the creating coordinator before releasing the job pool.
     catalog_streamer(const catalog_streamer&) = delete;            ///< One storage owner.
     catalog_streamer& operator=(const catalog_streamer&) = delete; ///< Replace mounts explicitly.
 
+    /// @brief Whether the mount was validated and its coordinator started.
+    [[nodiscard]] bool valid() const noexcept;
+
+    /// @brief First failed mount validation, empty after a successful startup.
+    [[nodiscard]] std::string_view mount_error() const noexcept
+    {
+        return error_;
+    }
+
+    /// @brief Look up immutable catalog metadata before scheduling reads.
+    [[nodiscard]] assets::catalog_result<assets::asset_info>
+    try_describe(assets::asset_ref reference) const;
     /// @brief Resolve typed metadata without exposing a path or a backing key.
     [[nodiscard]] assets::asset_info describe(assets::asset_ref reference) const;
+    /// @brief Resolve metadata without submitting I/O or throwing on missing identities.
+    [[nodiscard]] assets::catalog_result<asset_metadata>
+    try_metadata(assets::asset_ref reference) const;
     /// @brief Resolve the mounted logical length and stamp without I/O or read admission.
     [[nodiscard]] asset_metadata metadata(assets::asset_ref reference) const;
     /// @brief Return whether the mounted payload uses the type's prepared representation.
     [[nodiscard]] bool is_prepared(assets::asset_ref reference) const;
     /// @brief Capture typed revision and mount identity without acquiring payload bytes.
     [[nodiscard]] read_stamp stamp(assets::asset_ref reference) const;
+    /// @brief Validate identity, revision, range and budgets before callback publication.
+    [[nodiscard]] read_admission try_read(typed_read_request request,
+                                          typed_read_completion completion,
+                                          read_options options = {});
+    /// @brief Bound the whole logical extent before narrowing or reserving bytes.
+    [[nodiscard]] read_admission try_read_full(full_read_request request,
+                                               typed_read_completion completion,
+                                               read_options options = {});
     /// @brief Validate logical range and revision before admitting the underlying read.
     read_ticket read(typed_read_request request, typed_read_completion completion,
                      read_options options = {});
@@ -131,14 +152,14 @@ class catalog_streamer
     /// @brief Read admission, I/O and buffer accounting for this mount.
     [[nodiscard]] streamer_statistics statistics() const;
     /// @brief Stop admission and drain accepted callbacks on the coordinator.
-    void shutdown();
+    bool shutdown();
 
   private:
-    /// @brief Admit an already resolved logical range through its mounted storage route.
-    read_ticket read_resolved(typed_read_request request, asset_metadata asset,
-                              typed_read_completion completion, read_options options);
-
-    struct impl;                 ///< Validated immutable routes and native storage owner.
+    /// @brief Submit one verified logical request to its raw or chunked backing route.
+    read_admission admit(typed_read_request request, asset_metadata asset,
+                         typed_read_completion completion, read_options options);
+    struct impl;             ///< Validated immutable routes and native storage owner.
+    std::string_view error_; ///< Static mount diagnostic retained even for a rejected candidate.
     std::unique_ptr<impl> impl_; ///< Private mount implementation.
 };
 } // namespace atlas::streaming

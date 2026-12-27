@@ -8,7 +8,7 @@
 namespace atlas::ui::tests
 {
 /// @brief UI PMR allocations happen on the coordinator; no counter races with worker kernels.
-TEST(subtree_resources, all_observed_pmr_failures_preserve_cache_and_allow_retry)
+TEST(subtree_resources, all_admitted_storage_failures_preserve_cache_and_allow_retry)
 {
     jobs::job_system pool{2};
     element_tree tree;
@@ -24,9 +24,10 @@ TEST(subtree_resources, all_observed_pmr_failures_preserve_cache_and_allow_retry
     {
         layout_engine engine{pool.dispatcher(), {4096, 1, 4, 1}, counter};
         engine.calculate(original);
-        const auto before = counter->calls;
+        detail::preparation_limit observed;
         engine.calculate(changed);
-        allocations = counter->calls - before;
+        allocations = observed.count();
+        ASSERT_GT(allocations, 0U);
     }
 
     ASSERT_GT(allocations, 0U);
@@ -37,16 +38,16 @@ TEST(subtree_resources, all_observed_pmr_failures_preserve_cache_and_allow_retry
         layout_engine engine{pool.dispatcher(), {4096, 1, 4, 1}, memory};
         const auto first = engine.calculate(original);
         const auto retained = memory->live_bytes;
-        memory->remaining = failure;
-        EXPECT_THROW(engine.calculate(changed), std::bad_alloc);
+        detail::preparation_limit limited{failure};
+        EXPECT_EQ(engine.calculate(changed).status().code, frame_errc::storage_exhausted);
         EXPECT_EQ(memory->live_bytes, retained);
         EXPECT_EQ(engine.calculate(original).find(root), first.find(root));
-        memory->remaining = std::numeric_limits<std::size_t>::max();
+        limited.reset();
         EXPECT_EQ(engine.calculate(changed).items().size(), changed.elements().size());
     }
 }
 
-/// @brief Failure inside a real worker joins attached siblings and preserves original exceptions.
+/// @brief Failure inside a real worker joins attached siblings and preserves original failures.
 TEST(subtree_resources, worker_overflow_rejects_publication_and_can_retry)
 {
     jobs::job_system pool{2};
@@ -64,7 +65,7 @@ TEST(subtree_resources, worker_overflow_rejects_publication_and_can_retry)
         tree.set_layout(child, style);
     }
 
-    EXPECT_THROW(engine.update(tree, {0, 0, 100, 100}), std::overflow_error);
+    EXPECT_EQ(engine.update(tree, {0, 0, 100, 100}).status().code, frame_errc::arithmetic_overflow);
     EXPECT_TRUE(engine.statistics().failed);
     EXPECT_GT(engine.statistics().admitted_jobs, 0U);
     EXPECT_FALSE(tree.computed(root));
@@ -87,15 +88,16 @@ TEST(subtree_resources, stopped_or_expired_dispatcher_never_publishes_partial_ge
         std::stop_source stop;
         stop.request_stop();
         layout_engine engine{client, {4096, 1, 4, 1}};
-        EXPECT_THROW(
-            engine.calculate(tree.snapshot(), {jobs::job_priority::normal, stop.get_token()}),
-            jobs::job_cancelled);
+        EXPECT_EQ(engine.calculate(tree.snapshot(), {jobs::job_priority::normal, stop.get_token()})
+                      .status()
+                      .code,
+                  frame_errc::cancelled);
         EXPECT_EQ(engine.statistics().admitted_jobs, 0U);
         return client;
     }();
 
     layout_engine engine{dispatcher, {4096, 1, 4, 1}};
-    EXPECT_THROW(engine.calculate(tree.snapshot()), std::logic_error);
+    EXPECT_EQ(engine.calculate(tree.snapshot()).status().code, frame_errc::stopped);
     EXPECT_EQ(engine.statistics().admitted_jobs, 0U);
 }
 } // namespace atlas::ui::tests

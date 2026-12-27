@@ -1,7 +1,7 @@
 /** @file @brief Aggregate all-host generation planning and allocation-free owner publication. */
 #include "generation_plan.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <limits>
 
 namespace atlas::ui_content
@@ -48,7 +48,7 @@ void commit_generation(detail::generation_candidate& candidate)
 }
 
 /// @brief Admit complete logical metadata and aggregate physical windows before any factory runs.
-void plan_generation(std::span<const std::unique_ptr<detail::generation_host>> hosts,
+bool plan_generation(std::span<const std::unique_ptr<detail::generation_host>> hosts,
                      std::pmr::vector<detail::generation_candidate>& candidates,
                      const ui::element_tree& tree, const generation_limits& limits,
                      const std::shared_ptr<std::pmr::memory_resource>& memory)
@@ -68,7 +68,7 @@ void plan_generation(std::span<const std::unique_ptr<detail::generation_host>> h
                                  : host->stats.logical;
         if (logical > limits.max_logical_cells - logical_total)
         {
-            throw std::overflow_error("generated logical cell admission exhausted");
+            return false;
         }
 
         logical_total += logical;
@@ -77,7 +77,10 @@ void plan_generation(std::span<const std::unique_ptr<detail::generation_host>> h
     std::size_t total = 0;
     for (auto& candidate : candidates)
     {
-        detail::prepare_generation_window(candidate, tree, limits, memory);
+        if (!detail::prepare_generation_window(candidate, tree, limits, memory))
+        {
+            return false;
+        }
     }
 
     for (const auto& host : hosts)
@@ -91,22 +94,19 @@ void plan_generation(std::span<const std::unique_ptr<detail::generation_host>> h
             candidate == candidates.end() ? host->entries.size() : candidate->range.size();
         if (count > limits.max_cells - total)
         {
-            throw std::overflow_error("generated cell admission exhausted");
+            return false;
         }
 
         total += count;
     }
+
+    return true;
 }
-} // namespace
 
-/// @brief Stage every dirty host before publishing any of them.
-void generation_session::impl::publish(const std::stop_token& cancellation)
+/// @brief Recompute viewport dirtiness before deciding whether a transaction is required.
+bool needs_publication(std::span<const std::unique_ptr<detail::generation_host>> hosts,
+                       const ui::element_tree& tree)
 {
-    if (cancellation.stop_requested())
-    {
-        throw jobs::job_cancelled{};
-    }
-
     for (const auto& host : hosts)
     {
         if (host->virtualized)
@@ -122,33 +122,47 @@ void generation_session::impl::publish(const std::stop_token& cancellation)
         }
     }
 
-    if (std::none_of(hosts.begin(), hosts.end(),
-                     [](const auto& host)
-                     {
-                         return host->dirty->value;
-                     }))
+    return std::ranges::any_of(hosts,
+                               [](const auto& host)
+                               {
+                                   return host->dirty->value;
+                               });
+}
+} // namespace
+
+/// @brief Stage every dirty host before publishing any of them.
+bool generation_session::impl::publish(const std::stop_token& cancellation)
+{
+    if (cancellation.stop_requested())
     {
-        return;
+        return false;
     }
 
-    // The initializer-list overload lets debug iterator proxy allocation failures unwind.
+    if (!needs_publication(hosts, tree))
+    {
+        return true;
+    }
+
     std::pmr::vector<detail::generation_candidate> candidates(
         std::initializer_list<detail::generation_candidate>{}, memory.get());
     if (publication == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("generated publication identities exhausted");
+        return false;
     }
 
-    plan_generation(hosts, candidates, tree, limits, memory);
+    if (!plan_generation(hosts, candidates, tree, limits, memory))
+    {
+        return false;
+    }
 
     if (cancellation.stop_requested())
     {
-        throw jobs::job_cancelled{};
+        return false;
     }
 
     if (candidates.empty())
     {
-        return;
+        return true;
     }
 
     const auto focused = input.focused();
@@ -161,7 +175,16 @@ void generation_session::impl::publish(const std::stop_token& cancellation)
     auto next_focus = pending_focus;
     auto restore_focus = restore;
     ui::subtree_transaction edit{tree, input};
-    edit.tree().commands().begin_frame(1);
+    if (!edit.valid())
+    {
+        return false;
+    }
+
+    if (!edit.tree().commands().begin_frame(1))
+    {
+        return false;
+    }
+
     for (auto& candidate : candidates)
     {
         if (const auto fallback = detail::stage_generation(candidate, edit, limits, session, serial,
@@ -170,15 +193,29 @@ void generation_session::impl::publish(const std::stop_token& cancellation)
             next_focus = *fallback;
             restore_focus = true;
         }
+
+        if (candidate.rejected)
+        {
+            return false;
+        }
     }
 
-    edit.tree().apply(edit.tree().commands().seal());
+    const auto batch = edit.tree().commands().seal();
+    if (!batch.status() || !edit.tree().apply(batch))
+    {
+        return false;
+    }
+
     if (cancellation.stop_requested())
     {
-        throw jobs::job_cancelled{};
+        return false;
     }
 
-    edit.commit();
+    if (!edit.commit())
+    {
+        return false;
+    }
+
     for (auto& candidate : candidates)
     {
         commit_generation(candidate);
@@ -187,15 +224,26 @@ void generation_session::impl::publish(const std::stop_token& cancellation)
     pending_focus = next_focus;
     restore = restore_focus;
     ++publication;
+    return true;
 }
 
 /// @brief Synchronization is explicit and occurs between normal scalar/input frame boundaries.
-void generation_session::synchronize(const std::stop_token& cancellation)
+bool generation_session::synchronize(const std::stop_token& cancellation)
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return false;
+    }
+
     const generation_guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations,
+    diagnostics::operation_measurement scope{impl_->destinations,
                                              {"ui.content.generate", "ui.content"}};
-    impl_->publish(cancellation);
+    const bool published = impl_->publish(cancellation);
+    if (!published)
+    {
+        scope.fail();
+    }
+
+    return published;
 }
 } // namespace atlas::ui_content

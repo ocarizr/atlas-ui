@@ -45,7 +45,8 @@ class generation_content_fixture : public testing::Test
         std::ifstream input{std::string{ATLAS_GENERATION_DATA} + "/" + name, std::ios::binary};
         if (!input)
         {
-            throw std::runtime_error("missing generation fixture");
+            ADD_FAILURE() << "Missing generation fixture " << name;
+            return {};
         }
 
         return {std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};

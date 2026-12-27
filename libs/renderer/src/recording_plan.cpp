@@ -2,18 +2,21 @@
 #include "recording_plan.hpp"
 #include <algorithm>
 #include <limits>
-#include <stdexcept>
+#include <utility>
 
 namespace atlas::renderer::detail
 {
 /// @brief Partition frame order while charging clear-only passes one scheduling unit.
-std::vector<recording_group> plan_recording(std::span<const std::size_t> draw_counts,
-                                            recording_options options)
+recording_plan plan_recording(std::span<const std::size_t> draw_counts, recording_options options)
 {
-    options.validate();
+    if (!options.valid())
+    {
+        return recording_plan::failure(recording_errc::invalid_policy);
+    }
+
     if (draw_counts.empty())
     {
-        throw std::invalid_argument("recording requires a nonempty frame");
+        return recording_plan::failure(recording_errc::rejected_frame);
     }
 
     std::size_t draws = 0;
@@ -23,7 +26,7 @@ std::vector<recording_group> plan_recording(std::span<const std::size_t> draw_co
         const auto charge = std::max(std::size_t{1}, count);
         if (charge > std::numeric_limits<std::size_t>::max() - units)
         {
-            throw std::length_error("recording workload overflow");
+            return recording_plan::failure(recording_errc::capacity_exceeded);
         }
 
         units += charge;
@@ -53,6 +56,6 @@ std::vector<recording_group> plan_recording(std::span<const std::size_t> draw_co
         }
     }
 
-    return result;
+    return recording_plan::success(std::move(result));
 }
 } // namespace atlas::renderer::detail

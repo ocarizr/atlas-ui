@@ -25,7 +25,7 @@ struct boundary_axis_input
 };
 
 /// @brief All arithmetic remains double until checked finite rectangle publication.
-std::pair<float, float> resolve_axis(const boundary_axis_input& input)
+std::pair<float, float> resolve_axis(geometry_check& check, const boundary_axis_input& input)
 {
     const bool after = input.policy.side == boundary_side::after;
     const double edge =
@@ -43,11 +43,12 @@ std::pair<float, float> resolve_axis(const boundary_axis_input& input)
         (position - input.before < input.origin ||
          position + size + input.after > input.origin + input.extent))
     {
-        throw std::invalid_argument("UI boundary outer bounds exceed parent content");
+        check.failure.store(frame_errc::invalid_request, std::memory_order_relaxed);
+        return {};
     }
 
-    (void)layout_float(position + size);
-    return {layout_float(position), layout_float(size)};
+    (void)check.narrow(position + size);
+    return {check.narrow(position), check.narrow(size)};
 }
 } // namespace
 
@@ -69,8 +70,8 @@ void place_boundaries(arranged_branch& result, std::uint32_t child, slot_rect co
         (entry->horizontal ? axes.horizontal : axes.vertical) = false;
     }
 
-    bounds =
-        place_canvas(node, result.measured->desired[child], content, placement(source, node), axes);
+    bounds = place_canvas(result.geometry, node, result.measured->desired[child], content,
+                          placement(source, node), axes);
     for (auto entry = begin; entry != source.boundaries.end() && entry->target == child; ++entry)
     {
         const auto& dependency = source.nodes[entry->source];
@@ -80,6 +81,7 @@ void place_boundaries(arranged_branch& result, std::uint32_t child, slot_rect co
         if (entry->horizontal)
         {
             const auto [position, size] = resolve_axis(
+                result.geometry,
                 {content.x, content.width, static_cast<double>(rect.x) - margin.left,
                  static_cast<double>(rect.x) + rect.width + margin.right, style.margin.left,
                  style.margin.right, desired.width, style.constraints.minimum.width,
@@ -90,6 +92,7 @@ void place_boundaries(arranged_branch& result, std::uint32_t child, slot_rect co
         else
         {
             const auto [position, size] = resolve_axis(
+                result.geometry,
                 {content.y, content.height, static_cast<double>(rect.y) - margin.top,
                  static_cast<double>(rect.y) + rect.height + margin.bottom, style.margin.top,
                  style.margin.bottom, desired.height, style.constraints.minimum.height,

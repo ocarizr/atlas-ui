@@ -1,9 +1,10 @@
 include_guard(GLOBAL)
 
+
 # The UI content suite can also run with an installed MVVM content kit.
 add_executable(atlas_mvvm_fixture_generator "${CMAKE_CURRENT_LIST_DIR}/generate_fixture.cpp")
 target_link_libraries(atlas_mvvm_fixture_generator PRIVATE atlas::mvvm_content)
-atlas_configure_target(atlas_mvvm_fixture_generator)
+atlas_configure_target(atlas_mvvm_fixture_generator NO_EXCEPTIONS)
 
 function(atlas_generate_model_fixture output input factory)
     add_custom_command(OUTPUT "${output}"

@@ -73,15 +73,30 @@ class benchmark
         const auto flow_source = add(data, "flow.xml", assets::asset_type::flow, flow_xml_);
         mount_ = std::make_unique<streaming::catalog_streamer>(
             jobs_, assets::catalog::compile(std::move(data)), std::move(storage_));
-        prepared_ = encode_prepared(prepare_view(source, {*mount_}));
-        flow_prepared_ = encode_prepared(prepare_flow(flow_source, {*mount_}));
+        auto view = prepare_view(source, {*mount_});
+        auto flow = prepare_flow(flow_source, {*mount_});
+        auto menu = view ? try_encode_prepared(*view) : std::nullopt;
+        auto graph_bytes = flow ? try_encode_prepared(*flow) : std::nullopt;
+        if (!menu || !graph_bytes)
+        {
+            return benchmark_status::failure(std::string{"Could not prepare benchmark inputs"});
+        }
+
+        prepared_ = std::move(*menu);
+        flow_prepared_ = std::move(*graph_bytes);
         return benchmark_status::success();
     }
 
     /// @brief Reject changed content before emitting any timing or constructing a Flow manager.
     benchmark_status check_parity(const construction& options) const
     {
-        const auto menu = decode_prepared(prepared_);
+        const auto decoded_menu = try_decode_prepared(prepared_);
+        if (!decoded_menu)
+        {
+            return benchmark_status::failure(std::string{"Invalid prepared benchmark view"});
+        }
+
+        const auto& menu = *decoded_menu;
         if (auto valid = fixture_links("prepared menu", check_document_links(menu.view));
             !valid.has_value())
         {
@@ -89,28 +104,36 @@ class benchmark
         }
 
         const auto authored = parse_xml({xml_});
-        if (write_xml(menu.view) != write_xml(authored))
+        if (!authored || write_xml(menu.view) != write_xml(*authored))
         {
             return benchmark_status::failure(std::string{"Prepared menu differs from menu.xml"});
         }
 
-        const auto original = instance::build(authored, options);
+        const auto original = instance::build(*authored, options);
         const auto cooked = build_prepared(menu, options);
-        if (original->tree().material(original->find("panel_1")) !=
-            cooked->tree().material(cooked->find("panel_1")))
+        if (!original || !cooked ||
+            original->tree().material(original->find("panel_1")) !=
+                cooked->tree().material(cooked->find("panel_1")))
         {
             return benchmark_status::failure(
                 std::string{"Prepared menu material differs at panel_1"});
         }
 
-        const auto flow = decode_prepared_flow(flow_prepared_);
+        const auto decoded_flow = try_decode_prepared_flow(flow_prepared_);
+        if (!decoded_flow)
+        {
+            return benchmark_status::failure(std::string{"Invalid prepared benchmark flow"});
+        }
+
+        const auto& flow = *decoded_flow;
         if (auto valid = fixture_links("prepared Flow", check_flow_links(flow.graph));
             !valid.has_value())
         {
             return valid;
         }
 
-        if (write_flow_xml(flow.graph) != write_flow_xml(parse_flow_xml({flow_xml_})))
+        const auto parsed_flow = parse_flow_xml({flow_xml_});
+        if (!parsed_flow || write_flow_xml(flow.graph) != write_flow_xml(*parsed_flow))
         {
             return benchmark_status::failure(std::string{"Prepared graph differs from flow.xml"});
         }
@@ -141,28 +164,34 @@ class benchmark
         };
         const auto read_prepared = [&]
         {
-            return decode_prepared(prepared_);
+            return try_decode_prepared(prepared_);
         };
         const auto from_xml = [&]
         {
-            return instance::build(read_xml(), options);
+            const auto decoded = read_xml();
+            return decoded ? instance::build(*decoded, options) : nullptr;
         };
         const auto from_prepared = [&]
         {
-            return build_prepared(read_prepared(), options);
+            auto decoded = read_prepared();
+            return decoded ? build_prepared(*decoded, options) : nullptr;
         };
         std::cout << "xml_bytes=" << xml_.size() << " prepared_bytes=" << prepared_.size() << '\n';
-        measure("xml_decode", read_xml, samples);
-        measure("prepared_decode", read_prepared, samples);
-        measure("xml_decode_and_build", from_xml, samples);
-        measure("prepared_decode_and_build", from_prepared, samples);
-        run_flow(options, samples);
+        if (!measure("xml_decode", read_xml, samples) ||
+            !measure("prepared_decode", read_prepared, samples) ||
+            !measure("xml_decode_and_build", from_xml, samples) ||
+            !measure("prepared_decode_and_build", from_prepared, samples) ||
+            !run_flow(options, samples))
+        {
+            return benchmark_status::failure(std::string{"Benchmark sample failed"});
+        }
+
         return benchmark_status::success();
     }
 
   private:
     /// @brief Compare equally validated graph decodes and manager construction before screen I/O.
-    void run_flow(const construction& options, std::size_t samples) const
+    bool run_flow(const construction& options, std::size_t samples) const
     {
         const auto authored = [&]
         {
@@ -170,22 +199,26 @@ class benchmark
         };
         const auto prepared = [&]
         {
-            return decode_prepared_flow(flow_prepared_);
+            return try_decode_prepared_flow(flow_prepared_);
         };
         const auto authored_manager = [&]
         {
-            return std::make_unique<flow_manager>(authored(), make_flow_loader(options));
+            auto decoded = authored();
+            return decoded ? std::make_unique<flow_manager>(std::move(*decoded),
+                                                            make_flow_loader(options))
+                           : nullptr;
         };
         const auto prepared_manager = [&]
         {
-            return build_prepared_flow(prepared(), options);
+            auto decoded = prepared();
+            return decoded ? build_prepared_flow(*decoded, options) : nullptr;
         };
         std::cout << "flow_xml_bytes=" << flow_xml_.size()
                   << " flow_prepared_bytes=" << flow_prepared_.size() << '\n';
-        measure("flow_xml_decode", authored, samples);
-        measure("flow_prepared_decode", prepared, samples);
-        measure("flow_xml_decode_and_build", authored_manager, samples);
-        measure("flow_prepared_decode_and_build", prepared_manager, samples);
+        return measure("flow_xml_decode", authored, samples) &&
+               measure("flow_prepared_decode", prepared, samples) &&
+               measure("flow_xml_decode_and_build", authored_manager, samples) &&
+               measure("flow_prepared_decode_and_build", prepared_manager, samples);
     }
 
     /// @brief Compare identical material/view IDs across the two construction paths.
@@ -201,13 +234,22 @@ class benchmark
         return source;
     }
 
-    /// @brief Record warmed P50 and P95 without treating them as correctness thresholds.
+    /// @brief Decode and construction can refuse a sample before statistics are published.
+    template <class Sample> static bool valid_sample(const Sample& value)
+    {
+        return static_cast<bool>(value);
+    }
+
+    /// @brief Measure only admitted iterations and stop immediately on rejection.
     template <class Run>
-    static void measure(std::string_view name, const Run& run, std::size_t count)
+    static bool measure(std::string_view name, const Run& run, std::size_t count)
     {
         for (int warmup = 0; warmup < 3; ++warmup)
         {
-            (void)run();
+            if (!valid_sample(run()))
+            {
+                return false;
+            }
         }
 
         using clock = std::chrono::steady_clock; ///< Monotonic interval measurement.
@@ -219,12 +261,16 @@ class benchmark
             const auto result = run();
             samples.push_back(
                 std::chrono::duration<double, std::micro>(clock::now() - start).count());
-            (void)result;
+            if (!valid_sample(result))
+            {
+                return false;
+            }
         }
 
         std::ranges::sort(samples);
         std::cout << name << " p50_us=" << samples.at(count / 2)
                   << " p95_us=" << samples.at((count - 1) * 95 / 100) << '\n';
+        return std::cout.good();
     }
 
     jobs::job_system jobs_{2};         ///< Shared workers for authorized in-memory material access.
@@ -241,28 +287,14 @@ class benchmark
 /// @brief Run the smoke-sized or measured deterministic scenario.
 int main(int argc, char** argv)
 {
-    try
+    const bool smoke = argc == 2 && std::string_view{argv[1]} == "--smoke";
+    atlas::ui_content::benchmark probe;
+    const auto status = probe.run(smoke);
+    if (const auto* error = status.error_if())
     {
-        const bool smoke = argc == 2 && std::string_view{argv[1]} == "--smoke";
-        atlas::ui_content::benchmark probe;
-        const auto status = probe.run(smoke);
-        if (const auto* error = status.error_if())
-        {
-            std::cerr << *error << '\n';
-            return 1;
-        }
+        std::cerr << *error << '\n';
+        return 1;
+    }
 
-        return 0;
-    }
-    catch (const std::exception& error)
-    {
-        (void)std::fputs(error.what(), stderr);
-        (void)std::fputc('\n', stderr);
-        return 1;
-    }
-    catch (...)
-    {
-        (void)std::fputs("Unclassified prepared UI benchmark failure\n", stderr);
-        return 1;
-    }
+    return 0;
 }

@@ -1,5 +1,6 @@
 /** @file @brief Root-layout transitions and reset batches preserve ordered pixels. */
 #include "pass_test_support.hpp"
+#include "submission_checks.hpp"
 
 namespace atlas::renderer::tests
 {
@@ -13,7 +14,9 @@ TEST_F(pass_test, restores_arguments_after_root_layout_changes_and_completed_con
     custom.pixel_parameters = true;
     custom.source = "cbuffer parameters:register(b1){float4 color;}; "
                     "float4 pixel_main():SV_Target{return color;}";
-    const auto parameter_pipeline = renderer.create_pipeline(custom);
+    const auto compiled_pipeline = renderer.try_create_pipeline(custom);
+    ASSERT_NE(compiled_pipeline.value_if(), nullptr);
+    const auto parameter_pipeline = *compiled_pipeline.value_if();
     for (unsigned iteration = 0; iteration < 4; ++iteration)
     {
         auto description = pass();
@@ -27,10 +30,11 @@ TEST_F(pass_test, restores_arguments_after_root_layout_changes_and_completed_con
         restored.scissor = pixel_rectangle{0, 0, 8, 16};
         description.draws = {colored, parameterized, restored};
         const std::array passes{description};
-        resources.wait(renderer.submit(frame_plan{passes}));
+        ASSERT_TRUE(
+            atlas::renderer::tests::completed(resources, renderer.try_submit(frame_plan{passes})));
         EXPECT_EQ(pixel(4, 8), (std::array<unsigned, 4>{255, 0, 0, 255}));
         EXPECT_EQ(pixel(12, 8), (std::array<unsigned, 4>{0, 0, 255, 255}));
-        renderer.collect();
+        ASSERT_TRUE(renderer.try_collect().has_value());
     }
 }
 } // namespace atlas::renderer::tests

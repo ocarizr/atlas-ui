@@ -66,7 +66,7 @@ TEST_F(input_fixture, AccessibilityLocalizesNamesAndFlattensDecorativeParents)
     input.configure_accessibility(child,
                                   {.role = accessibility::role::text, .name_key = "audio.title"});
     begin(1);
-    EXPECT_THROW((void)input.accessibility_nodes(), std::invalid_argument);
+    EXPECT_FALSE(input.try_accessibility_nodes());
     const auto nodes = input.accessibility_nodes({},
                                                  [](std::string_view key)
                                                  {
@@ -101,11 +101,11 @@ TEST_F(input_fixture, AccessibilityModalExposureAlsoRestrictsQueuedActions)
 TEST_F(input_fixture, AccessibilityRejectsAmbiguousNamesAndInvalidScreenScale)
 {
     const auto target = tree.create();
-    EXPECT_THROW(input.configure_accessibility(target, {.name = "Name", .name_key = "name"}),
-                 std::invalid_argument);
+    EXPECT_FALSE(validate_accessibility({.name = "Name", .name_key = "name"}));
+    EXPECT_FALSE(input.configure_accessibility(target, {.name = "Name", .name_key = "name"}));
     input.configure_accessibility(target, {.name = "Name"});
     begin(1);
-    EXPECT_THROW((void)input.accessibility_nodes({.scale = 0}), std::invalid_argument);
+    EXPECT_FALSE(input.try_accessibility_nodes({.scale = 0}));
 }
 
 /// @brief Semantic buttons can activate without an artificial physical input action identifier.

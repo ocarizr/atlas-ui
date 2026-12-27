@@ -67,7 +67,7 @@ std::string scalar(const mvvm::value& value)
 
     if (formatted.ec != std::errc{})
     {
-        throw std::invalid_argument("Cannot encode callable default");
+        return {};
     }
 
     std::string result{buffer.data(), formatted.ptr};
@@ -94,14 +94,18 @@ std::string_view type_name(mvvm::value_type type, bool annotation)
             return "string";
     }
 
-    throw std::invalid_argument("Unknown callable scalar type");
+    return {};
 }
 
 /// @brief Generate a complete typed registration while leaving implementation behavior to the
 /// project.
 std::string definition(const callable_descriptor& source)
 {
-    detail::validate_callable_descriptor(source);
+    if (!detail::validate_callable_descriptor(source))
+    {
+        return {};
+    }
+
     const bool condition = source.kind == callable_kind::condition;
     std::string result = condition ? "navigation_conditions.register({\n" : "actions.register({\n";
     result += "    id = " + literal(source.id) + ",\n    label = " + literal(source.label) +
@@ -163,7 +167,7 @@ std::string generate_callable_category(std::span<const callable_descriptor> defi
 {
     if (definitions.empty() || definitions.size() > 128)
     {
-        throw std::invalid_argument("Callable category requires 1 to 128 definitions");
+        return {};
     }
 
     std::string result = "-- Project-owned callable category.\n";
@@ -172,13 +176,19 @@ std::string generate_callable_category(std::span<const callable_descriptor> defi
     {
         if (!ids.insert(item.id).second)
         {
-            throw std::invalid_argument("Duplicate generated callable ID");
+            return {};
         }
 
-        result += definition(item) + "\n";
+        auto generated = definition(item);
+        if (generated.empty())
+        {
+            return {};
+        }
+
+        result += generated + "\n";
         if (result.size() > 262144)
         {
-            throw std::length_error("Generated callable category exceeds source budget");
+            return {};
         }
     }
 
@@ -190,17 +200,21 @@ std::string generate_callable_entrypoint(std::span<const std::string> sources)
 {
     if (sources.empty() || sources.size() > 256)
     {
-        throw std::invalid_argument("Callable entrypoint requires 1 to 256 categories");
+        return {};
     }
 
     std::string result = "-- Project-owned callable imports.\n";
     std::set<std::string> ids;
     for (const auto& source : sources)
     {
-        mvvm::validate_text(source, 128);
+        if (!mvvm::validate_text(source, 128))
+        {
+            return {};
+        }
+
         if (source.empty() || !ids.insert(source).second)
         {
-            throw std::invalid_argument("Duplicate or empty callable source identity");
+            return {};
         }
 
         result += "require(" + literal(source) + ")\n";

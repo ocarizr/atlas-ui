@@ -1,4 +1,5 @@
 /** @file @brief Custom shader ABI, in-memory compilation and pipeline lifetime contracts. */
+#include "checked_error.hpp"
 #include "pass_test_support.hpp"
 
 namespace atlas::renderer::tests
@@ -14,7 +15,8 @@ TEST_P(shader_binding_test, rejects_unsupported_binding)
     pipeline_description description;
     description.program = shader_program::custom;
     description.source = GetParam();
-    EXPECT_THROW(renderer.create_pipeline(description), std::invalid_argument);
+    EXPECT_EQ(error_of(renderer.try_create_pipeline(description)),
+              resource_errc::invalid_shader_interface);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -41,7 +43,8 @@ TEST_F(pass_test, rejects_file_include_without_include_handler)
     pipeline_description description;
     description.program = shader_program::custom;
     description.source = "#include \"unavailable_shader.hlsl\"\n";
-    EXPECT_THROW(renderer.create_pipeline(description), std::runtime_error);
+    EXPECT_EQ(error_of(renderer.try_create_pipeline(description)),
+              resource_errc::shader_compilation);
 }
 
 /// @brief Valid custom source uses the same vertex inputs and ordered pass API.
@@ -55,9 +58,11 @@ float4 vertex_main(float3 p:POSITION):SV_Position { return float4(p,1); }
 float4 pixel_main():SV_Target { return float4(0,0,1,1); }
 )";
     auto command = pass();
-    command.draws[0].pipeline = renderer.create_pipeline(description);
+    const auto compiled_pipeline = renderer.try_create_pipeline(description);
+    ASSERT_NE(compiled_pipeline.value_if(), nullptr);
+    command.draws[0].pipeline = *compiled_pipeline.value_if();
     const std::array passes{command};
-    renderer.submit(frame_plan{passes});
+    ASSERT_TRUE(renderer.try_submit(frame_plan{passes}).has_value());
     EXPECT_EQ(pixel(8, 8), (std::array<unsigned, 4>{0, 0, 255, 255}));
 }
 
@@ -68,13 +73,19 @@ TEST(pass_lifetime, retains_store_facade_and_device)
     auto resources = std::make_unique<resource_store>(*graphics);
     auto renderer = std::make_unique<pass_renderer>(*resources);
     pass_description pass;
-    pass.color.target = resources->create_texture({16, 16, texture_role::color_target});
+    const auto created_texture =
+        resources->try_create_texture({16, 16, texture_role::color_target});
+    ASSERT_TRUE(created_texture.has_value());
+    pass.color.target = *created_texture.value_if();
     const std::array passes{pass};
     resources.reset();
-    const auto retained = detail::device_access::retain(*graphics);
+    const auto retained = detail::device_access::try_retain(*graphics);
     graphics.reset();
-    renderer->submit(frame_plan{passes});
+    ASSERT_TRUE(renderer->try_submit(frame_plan{passes}).has_value());
     renderer.reset();
-    EXPECT_EQ(retained->errors(), 0U);
+    ASSERT_NE(retained, nullptr);
+    const auto validation = retained->errors();
+    ASSERT_TRUE(validation.has_value());
+    EXPECT_EQ(*validation.value_if(), 0U);
 }
 } // namespace atlas::renderer::tests

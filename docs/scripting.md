@@ -13,8 +13,8 @@ links `unofficial::lua::lua-cpp` privately and includes its C++ headers, not
 `lua_pcall`. Calls and library initialization run under this protection. The
 adapter restores the stack, instruction hook and selected environment on exit.
 Checked session and domain calls return a [typed failure](../libs/scripting/README.md#checked-execution).
-The service adapter catches unexpected project exceptions before returning to
-the interpreter. Legacy throwing calls still require exception support.
+Project services report failures using `service_result`. Native bindings record
+faults before returning to the Lua trampoline.
 The public API exposes no Lua pointer or vendor header.
 
 The creating thread owns load, calls, observers, frame admission, result acceptance
@@ -55,7 +55,7 @@ both preserve signed 64-bit integers and double values.
 ## Model dispatch and rollback
 
 The composition root calls `model.begin_frame(id)` then `behavior.begin_frame(id)`.
-The identities must match and remain healthy. `behavior.call(name, arguments)`
+The identities must match and remain healthy. `behavior.try_call(name, arguments)`
 enters an optional handler and returns at most 32 scalar values. Missing handlers
 are no-ops; a present nonfunction is an error. Input values cannot be nil/tables,
 nonfinite numbers or invalid XML text. An optional result-type contract validates
@@ -88,6 +88,12 @@ explicitly reset that model before admitting another frame.
 ## UI phases
 
 Register a retained `ui_scripting::event_handler` through `ui::input_session`.
+Dispatch checks the behavior and generation on each call. A missing session,
+retired instance, failed execution or invalid protocol returns an event response
+with `rejected` and `stop` set. Input dispatch records a failed frame and discards
+unsealed UI commands. Check `input_session::statistics().failed` before advancing.
+The result validator returns false to reject staged model and native work before
+admission.
 Admit the behavior/model frame before `input_session.begin_frame`, because that
 operation delivers `start`/`enable` immediately. Functions use the existing event
 names: `start`, `enable`, `disable`, `end`, `process_input`, `tick`, `late_tick`,
@@ -145,9 +151,11 @@ model.flush();
 
 The caller retains job handles when it needs a joined boundary. Each request
 contains a generation cancellation token and weak value-only mailbox access.
-`complete(values, success)` accepts once and returns false for duplicate, retired
-or cancelled tickets. Invalid/oversized result payloads throw without consuming
-the ticket. There are at most 30 result values, reserving two handler arguments.
+`try_complete(values, success)` accepts once. A successful false result indicates
+a duplicate, retired or cancelled ticket. A rejected payload reports
+`completion_error::payload` or `completion_error::capacity` and leaves the ticket
+available for a fallback status. The convenience method `complete` reports true
+only on acceptance. At most 30 result values fit alongside the two handler arguments.
 
 `deliver_results()` drains the ready prefix in submission order into optional
 `on_result(id, success, ...)`. Worker arrival cannot reorder callbacks; an earlier

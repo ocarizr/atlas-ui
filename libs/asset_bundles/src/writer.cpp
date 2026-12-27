@@ -176,8 +176,9 @@ struct index
     }
 
     /// @brief Frame the tables and compute the manifest check.
-    buffer manifest(const plan& layout, bytes space, std::uint64_t identity,
-                    const package_protection& protection, std::uint64_t features) const
+    bundle_result<buffer> manifest(const plan& layout, bytes space, std::uint64_t identity,
+                                   const package_protection& protection,
+                                   std::uint64_t features) const
     {
         const std::array tables{&members, &assets, &links, &chunks};
         const std::array counts{layout.lengths.size(), layout.assets.size(), link_count,
@@ -189,7 +190,12 @@ struct index
         }
 
         const auto length = size + (protection.enabled() ? asset_crypto::trailer_bytes : 0);
-        require(length <= std::size_t{8} * 1024 * 1024, "Bundle manifest size limit exceeded");
+        if (!(length <= std::size_t{8} * 1024 * 1024))
+        {
+            return bundle_result<buffer>::failure(
+                bundle_error{bundle_errc::placement, "Bundle manifest size limit exceeded"});
+        }
+
         auto output = header("ATBM", length, space, identity, 0x1000100000010ULL, features);
         std::size_t offset = 168;
         for (std::size_t i = 0; i < tables.size(); ++i)
@@ -219,13 +225,32 @@ struct index
             output.append(protection.salt);
         }
 
-        return std::move(output.data);
+        return bundle_result<buffer>::success(std::move(output.data));
     }
 };
 
+/// @brief Encode the exact planned bytes only after optional authenticated sealing succeeds.
+bundle_result<buffer> encode_chunk(bytes source, package_protection& protection,
+                                   chunk_identity identity)
+{
+    if (!protection.enabled())
+    {
+        return bundle_result<buffer>::success(encode(source));
+    }
+
+    auto sealed = protection.seal(source, identity);
+    if (const auto* error = sealed.error_if())
+    {
+        return bundle_result<buffer>::failure(*error);
+    }
+
+    return bundle_result<buffer>::success(encode(*sealed.value_if()));
+}
+
 /// @brief Compute the expected routes from trusted inputs. Only access preflighted extents.
 template <class File>
-buffer serialize(const plan& layout, std::span<File> files, package_protection& protection)
+bundle_result<buffer> serialize(const plan& layout, std::span<File> files,
+                                package_protection& protection)
 {
     index records;
     const auto features = (protection.enabled() ? 2U : 0U) | (layout.compressed ? 1U : 0U);
@@ -237,34 +262,55 @@ buffer serialize(const plan& layout, std::span<File> files, package_protection& 
         for (const auto& part : item.chunks)
         {
             const auto source = part.frame.empty() ? part.bytes : bytes(part.frame);
-            const auto counter = records.chunk_count + 1;
+            const chunk_identity identity{.key = part.key, .counter = records.chunk_count + 1};
             auto& file = files[part.member_index];
             const auto stored = std::span(file.bytes).subspan(part.offset, part.stored);
             if constexpr (!std::is_const_v<File>)
             {
-                const auto encoded = protection.enabled()
-                                         ? encode(protection.seal(source, part.key, counter))
-                                         : encode(source);
-                require(encoded.size() == part.stored, "Wrong encoding length");
+                auto encoded_chunk = encode_chunk(source, protection, identity);
+                if (const auto* error = encoded_chunk.error_if())
+                {
+                    return bundle_result<buffer>::failure(*error);
+                }
+
+                const auto& encoded = *encoded_chunk.value_if();
+                if (!(encoded.size() == part.stored))
+                {
+                    return bundle_result<buffer>::failure(
+                        bundle_error{bundle_errc::verification, "Wrong encoding length"});
+                }
+
                 std::ranges::copy(encoded, stored.begin());
             }
             else
             {
                 const auto gap =
                     bytes(file.bytes).subspan(part.offset - part.padding, part.padding);
-                require(std::ranges::all_of(gap,
-                                            [](std::byte b)
-                                            {
-                                                return b == std::byte{};
-                                            }),
-                        "Nonzero bundle padding");
+                if (!(std::ranges::all_of(gap,
+                                          [](std::byte b)
+                                          {
+                                              return b == std::byte{};
+                                          })))
+                {
+                    return bundle_result<buffer>::failure(
+                        bundle_error{bundle_errc::verification, "Nonzero bundle padding"});
+                }
+
                 if (protection.enabled())
                 {
-                    protection.verify(stored, source, part.key, counter);
+                    const auto verified = protection.verify(stored, source, identity);
+                    if (const auto* error = verified.error_if())
+                    {
+                        return bundle_result<buffer>::failure(*error);
+                    }
                 }
                 else
                 {
-                    require(std::ranges::equal(stored, encode(source)), "Damaged stored payload");
+                    if (!(std::ranges::equal(stored, encode(source))))
+                    {
+                        return bundle_result<buffer>::failure(
+                            bundle_error{bundle_errc::verification, "Damaged stored payload"});
+                    }
                 }
             }
 
@@ -291,9 +337,12 @@ buffer serialize(const plan& layout, std::span<File> files, package_protection& 
         }
         else
         {
-            require(files[i].name == name &&
-                        std::ranges::equal(bytes(files[i].bytes).first(header_size), prefix.data),
-                    "Wrong bundle member");
+            if (!(files[i].name == name &&
+                  std::ranges::equal(bytes(files[i].bytes).first(header_size), prefix.data)))
+            {
+                return bundle_result<buffer>::failure(
+                    bundle_error{bundle_errc::verification, "Wrong bundle member"});
+            }
         }
     }
 
@@ -301,34 +350,71 @@ buffer serialize(const plan& layout, std::span<File> files, package_protection& 
 }
 
 /// @brief Compare all bytes, including alignment gaps, before transferring ownership.
-void verify(const package& candidate, const plan& layout, package_protection& protection)
+bundle_status verify(const package& candidate, const plan& layout, package_protection& protection)
 {
-    require(candidate.members.size() == layout.lengths.size(), "Wrong member count");
-    for (std::size_t i = 0; i < layout.lengths.size(); ++i)
+    if (!(candidate.members.size() == layout.lengths.size()))
     {
-        require(candidate.members[i].bytes.size() == layout.lengths[i], "Wrong member extent");
+        return bundle_status::failure(
+            bundle_error{bundle_errc::verification, "Wrong member count"});
     }
 
-    const auto manifest = protection.authenticate(candidate.manifest);
-    require(
-        std::ranges::equal(serialize(layout, std::span(candidate.members), protection), manifest),
-        "Wrong manifest");
+    for (std::size_t i = 0; i < layout.lengths.size(); ++i)
+    {
+        if (!(candidate.members[i].bytes.size() == layout.lengths[i]))
+        {
+            return bundle_status::failure(
+                bundle_error{bundle_errc::verification, "Wrong member extent"});
+        }
+    }
+
+    auto authenticated = protection.authenticate(candidate.manifest);
+    if (!authenticated.has_value())
+    {
+        return authenticated;
+    }
+
+    auto manifest = std::span(candidate.manifest);
+    if (protection.enabled())
+    {
+        manifest = manifest.first(manifest.size() - asset_crypto::tag_bytes);
+    }
+
+    const auto expected = serialize(layout, std::span(candidate.members), protection);
+    if (const auto* error = expected.error_if())
+    {
+        return bundle_status::failure(*error);
+    }
+
+    if (!(std::ranges::equal(*expected.value_if(), manifest)))
+    {
+        return bundle_status::failure(bundle_error{bundle_errc::verification, "Wrong manifest"});
+    }
+
+    return bundle_status::success();
 }
 } // namespace
 
 /// @brief Run the same checks as the writer before publishing an intermediate generation.
-void validate_inputs(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
-                     std::span<const payload> inputs, const options& profile)
+bundle_status validate_inputs(const assets::catalog& snapshot,
+                              std::span<const assets::asset_ref> roots,
+                              std::span<const payload> inputs, const options& profile)
 {
-    (void)plan(snapshot, roots, inputs, profile);
+    return plan{profile}.prepare(snapshot, roots, inputs, profile);
 }
 
 /// @brief Build and verify a candidate before transferring ownership.
-package write(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
-              std::span<const payload> inputs, const options& profile)
+bundle_result<package> write(const assets::catalog& snapshot,
+                             std::span<const assets::asset_ref> roots,
+                             std::span<const payload> inputs, const options& profile)
 {
     /// @brief Validate the input closure and preflight extents.
-    const plan layout(snapshot, roots, inputs, profile);
+    plan layout{profile};
+    auto ready = layout.prepare(snapshot, roots, inputs, profile);
+    if (const auto* error = ready.error_if())
+    {
+        return bundle_result<package>::failure(*error);
+    }
+
     package result;
     for (auto length : layout.lengths)
     {
@@ -336,20 +422,54 @@ package write(const assets::catalog& snapshot, std::span<const assets::asset_ref
     }
 
     package_protection protection(layout.protection);
-    result.manifest = serialize(layout, std::span(result.members), protection);
-    protection.sign(result.manifest);
-    verify(result, layout, protection);
-    return result;
+    auto initialized = protection.initialize();
+    if (const auto* error = initialized.error_if())
+    {
+        return bundle_result<package>::failure(*error);
+    }
+
+    auto manifest = serialize(layout, std::span(result.members), protection);
+    if (const auto* error = manifest.error_if())
+    {
+        return bundle_result<package>::failure(*error);
+    }
+
+    result.manifest = std::move(*manifest.value_if());
+    auto signed_manifest = protection.sign(result.manifest);
+    if (const auto* error = signed_manifest.error_if())
+    {
+        return bundle_result<package>::failure(*error);
+    }
+
+    auto verified = verify(result, layout, protection);
+    if (const auto* error = verified.error_if())
+    {
+        return bundle_result<package>::failure(*error);
+    }
+
+    return bundle_result<package>::success(std::move(result));
 }
 
 /// @brief Check the caller-owned candidate against the expected build.
-void validate(const package& candidate, const assets::catalog& snapshot,
-              std::span<const assets::asset_ref> roots, std::span<const payload> inputs,
-              const options& profile)
+bundle_status validate(const package& candidate, const assets::catalog& snapshot,
+                       std::span<const assets::asset_ref> roots, std::span<const payload> inputs,
+                       const options& profile)
 {
     /// @brief Reconstruct expected routes and transforms from trusted build inputs.
-    const plan layout(snapshot, roots, inputs, profile);
-    package_protection protection(layout.protection, candidate.manifest);
-    verify(candidate, layout, protection);
+    plan layout{profile};
+    auto ready = layout.prepare(snapshot, roots, inputs, profile);
+    if (!ready.has_value())
+    {
+        return ready;
+    }
+
+    package_protection protection(layout.protection);
+    auto initialized = protection.initialize(candidate.manifest);
+    if (!initialized.has_value())
+    {
+        return initialized;
+    }
+
+    return verify(candidate, layout, protection);
 }
 } // namespace atlas::asset_bundles

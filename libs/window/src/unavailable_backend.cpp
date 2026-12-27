@@ -10,8 +10,8 @@ bool backend_available() noexcept
 }
 
 /// @brief Construct the compiled platform adapter or report an unavailable backend.
-std::shared_ptr<detail::window_backend> detail::make_window_backend(const window_options&)
+detail::backend_result detail::make_window_backend(const window_options&)
 {
-    throw std::runtime_error("native window backend is unavailable in this build");
+    return backend_result::failure(window_error{window_errc::backend_unavailable});
 }
 } // namespace atlas::window

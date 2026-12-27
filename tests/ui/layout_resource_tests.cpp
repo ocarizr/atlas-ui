@@ -25,9 +25,10 @@ TEST(layout_resources, allocation_failures_preserve_cache_and_allow_retry)
     std::size_t allocations = 0;
     {
         layout_engine engine{pool.dispatcher(), {}, baseline};
-        const auto before = baseline->calls;
+        detail::preparation_limit observed;
         engine.calculate(input);
-        allocations = baseline->calls - before;
+        allocations = observed.count();
+        ASSERT_GT(allocations, 0U);
     }
     EXPECT_EQ(baseline->live_bytes, 0U);
     for (std::size_t failure = 0; failure < allocations; ++failure)
@@ -36,10 +37,10 @@ TEST(layout_resources, allocation_failures_preserve_cache_and_allow_retry)
         auto memory = std::make_shared<failing_resource>();
         layout_engine engine{pool.dispatcher(), {}, memory};
         const auto retained = memory->live_bytes;
-        memory->remaining = failure;
-        EXPECT_THROW(engine.calculate(input), std::bad_alloc);
+        detail::preparation_limit limited{failure};
+        EXPECT_EQ(engine.calculate(input).status().code, frame_errc::storage_exhausted);
         EXPECT_EQ(memory->live_bytes, retained);
-        memory->remaining = std::numeric_limits<std::size_t>::max();
+        limited.reset();
         EXPECT_EQ(engine.calculate(input).items().size(), 2U);
     }
 }
@@ -84,7 +85,7 @@ class gated_layout_resource final : public std::pmr::memory_resource
             entered.release();
             if (!release.try_acquire_for(std::chrono::seconds{5}))
             {
-                throw std::runtime_error("controlled worker allocation timed out");
+                ADD_FAILURE() << "controlled worker allocation timed out";
             }
         }
 
@@ -126,8 +127,8 @@ TEST(layout_resources, cancellation_joins_before_releasing_worker_buffers)
             memory->release.release();
         }};
     memory->armed = true;
-    EXPECT_THROW(engine.calculate(input, {jobs::job_priority::normal, stop.get_token()}),
-                 jobs::job_cancelled);
+    EXPECT_EQ(engine.calculate(input, {jobs::job_priority::normal, stop.get_token()}).status().code,
+              frame_errc::cancelled);
     controller.join();
     EXPECT_EQ(memory->live.load(), retained);
     EXPECT_TRUE(engine.statistics().failed);

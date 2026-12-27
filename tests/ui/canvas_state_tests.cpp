@@ -32,7 +32,7 @@ TEST_F(canvas_state_test, slots_follow_parent_kind_and_reparenting_resets_overri
     tree.reparent(child, flow);
     EXPECT_FALSE(tree.canvas_slot_for(child));
     EXPECT_TRUE(tree.snapshot().canvas_slots().empty());
-    EXPECT_THROW(tree.set_canvas_slot(child, slot), std::invalid_argument);
+    EXPECT_EQ(tree.set_canvas_slot(child, slot).code, frame_errc::invalid_request);
     tree.reparent(child, canvas);
     EXPECT_EQ(tree.canvas_slot_for(child), std::optional{canvas_slot{}});
 }
@@ -90,7 +90,7 @@ TEST_F(canvas_state_test, slot_change_invalidates_cache_and_old_publication)
     slot.horizontal.offset_min = 20;
     tree.set_canvas_slot(child, slot);
     EXPECT_FALSE(tree.computed(child));
-    EXPECT_THROW(tree.publish_layout(first), std::invalid_argument);
+    EXPECT_EQ(tree.publish_layout(first).code, frame_errc::invalid_request);
     const auto next = engine.update(tree, {0, 0, 100, 50});
     EXPECT_EQ(engine.statistics().cached_roots, 1U);
     EXPECT_EQ(require_geometry(next.find(child)).bounds.x, 20.f);

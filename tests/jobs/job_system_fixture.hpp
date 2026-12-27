@@ -8,6 +8,7 @@
 #include <atlas/jobs/job_system.hpp>
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <future>
 #include <mutex>
 
@@ -18,31 +19,20 @@ class signal_gate
 {
   public:
     /// @brief Release the controlled gate without relying on timing sleeps.
-    void open()
+    void open() noexcept
     {
-        std::call_once(opened_,
-                       [this]
-                       {
-                           promise_.set_value();
-                       });
+        opened_.store(true, std::memory_order_release);
+        opened_.notify_all();
     }
 
-    /// @brief Wait for explicit release; owning tests must arrange teardown to open the gate.
-    void wait() const
+    /// @brief Observe writes preceding the release, including when opening precedes waiting.
+    void wait() const noexcept
     {
-        future_.wait();
+        opened_.wait(false, std::memory_order_acquire);
     }
 
   private:
-    /// @brief Scenario-owned promise used to observe behavior and cleanup without sharing mutable
-    /// state between tests.
-    std::promise<void> promise_;
-    /// @brief Scenario-owned future used to observe behavior and cleanup without sharing mutable
-    /// state between tests.
-    std::shared_future<void> future_{promise_.get_future().share()};
-    /// @brief Scenario-owned opened used to observe behavior and cleanup without sharing mutable
-    /// state between tests.
-    std::once_flag opened_;
+    std::atomic<bool> opened_{false}; ///< The gate remains open throughout fixture teardown.
 };
 
 /// @brief Scenario state for job system fixture, isolated per test and released through RAII.

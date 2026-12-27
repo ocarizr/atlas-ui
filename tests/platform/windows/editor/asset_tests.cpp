@@ -14,27 +14,56 @@ namespace atlas::editor::tests
 /// @brief A fresh project is portable, opens offline and never replaces an existing folder.
 TEST_F(native_assets_test, CreatesRelocatableConsumerProject)
 {
-    const auto descriptor = create_editor_project(root, workers, {});
-    const auto project = application::load_project_descriptor(descriptor);
-    EXPECT_TRUE(std::filesystem::is_directory(project.area("add_ons")));
-    EXPECT_TRUE(std::filesystem::is_directory(project.area("tests") / "lua"));
-    EXPECT_TRUE(std::filesystem::is_directory(project.source_root("script")));
+    const auto descriptor_result = create_editor_project(root, workers, {});
+    if (!descriptor_result)
+    {
+        FAIL() << "Expected descriptor result";
+    }
+
+    const auto& descriptor = *descriptor_result;
+    const auto project_result = application::load_project_descriptor(descriptor);
+    if (!project_result)
+    {
+        FAIL() << "Expected project result";
+    }
+
+    const auto& project = *project_result;
+    ASSERT_TRUE(project.area("add_ons"));
+    EXPECT_TRUE(std::filesystem::is_directory(*project.area("add_ons")));
+    ASSERT_TRUE(project.area("tests"));
+    EXPECT_TRUE(std::filesystem::is_directory(*project.area("tests") / "lua"));
+    ASSERT_TRUE(project.source_root("script"));
+    EXPECT_TRUE(std::filesystem::is_directory(*project.source_root("script")));
     EXPECT_TRUE(std::filesystem::is_regular_file(root / "project.code-workspace"));
     EXPECT_TRUE(std::filesystem::is_regular_file(root / "CMakeLists.txt"));
     EXPECT_TRUE(std::filesystem::is_regular_file(root / "CMakePresets.json"));
     EXPECT_TRUE(std::filesystem::is_regular_file(root / ".git" / "index"));
-    EXPECT_THROW((void)create_editor_project(root, workers, {}), std::runtime_error);
+    EXPECT_FALSE(create_editor_project(root, workers, {}));
     const auto relocated = root.parent_path() / "Moved Project";
     std::filesystem::rename(root, relocated);
-    const auto reopened = application::load_project_descriptor(relocated / descriptor.filename());
+    const auto reopened_result =
+        application::load_project_descriptor(relocated / descriptor.filename());
+    if (!reopened_result)
+    {
+        FAIL() << "Expected reopened result";
+    }
+
+    const auto& reopened = *reopened_result;
     const auto catalog = open_asset_repository(reopened, workers, {})->snapshot();
     const auto& records = catalog.document().records;
     ASSERT_EQ(records.size(), 1U);
     EXPECT_EQ(records.front().reference.type, assets::asset_type::ui);
     EXPECT_EQ(records.front().source, (assets::source_locator{"ui", "startup.xml"}));
-    const auto bytes = read_editor_source(reopened.source_root("ui") / "startup.xml", workers, {});
+    ASSERT_TRUE(reopened.source_root("ui"));
+    const auto bytes = read_editor_source(*reopened.source_root("ui") / "startup.xml", workers, {});
     EXPECT_EQ(records.front().byte_size, bytes.size());
-    const auto startup = ui_content::parse_xml({bytes, "startup.xml"});
+    auto parsed_startup = ui_content::parse_xml({bytes, "startup.xml"});
+    if (!parsed_startup)
+    {
+        FAIL() << "Expected parsed startup";
+    }
+
+    const auto& startup = *parsed_startup;
     ASSERT_FALSE(startup.elements.empty());
     EXPECT_TRUE(startup.elements.front().paint.fill);
     EXPECT_TRUE(std::filesystem::is_regular_file(relocated / "src" / "main.cpp"));
@@ -150,13 +179,18 @@ TEST_F(native_assets_test, ContentImportUsesTypedFolderAndPreservesBytesOnReject
     write_editor_source(source, "new");
     auto repository = open_asset_repository(root, workers, {});
     std::filesystem::create_directories(root / "texture/buttons");
-    const auto import = plan_content_import(*repository, "texture/buttons", source);
+    const auto import_result = plan_content_import(*repository, "texture/buttons", source);
+    if (!import_result)
+    {
+        FAIL() << "Expected import result";
+    }
+
+    const auto& import = *import_result;
     EXPECT_EQ(import.target, (assets::source_locator{"texture", "buttons/icon.png"}));
-    EXPECT_THROW((void)plan_content_import(*repository, "", source), std::invalid_argument);
-    EXPECT_THROW((void)plan_content_import(*repository, "material", source), std::invalid_argument);
-    EXPECT_THROW((void)plan_content_import(*repository, "texture/../../outside", source),
-                 std::invalid_argument);
-    EXPECT_THROW((void)list_editor_content(root, "texture/.. /.. /outside"), std::invalid_argument);
+    EXPECT_FALSE(plan_content_import(*repository, "", source));
+    EXPECT_FALSE(plan_content_import(*repository, "material", source));
+    EXPECT_FALSE(plan_content_import(*repository, "texture/../../outside", source));
+    EXPECT_FALSE(list_editor_content(root, "texture/.. /.. /outside"));
     const auto outside = root.parent_path() / "outside/icon.png";
     EXPECT_FALSE(std::filesystem::exists(outside));
     const auto destination = root / "texture/buttons/icon.png";
@@ -166,8 +200,7 @@ TEST_F(native_assets_test, ContentImportUsesTypedFolderAndPreservesBytesOnReject
     EXPECT_FALSE(finish(*repository));
     EXPECT_FALSE(std::filesystem::exists(destination));
     write_editor_source(destination, "existing");
-    EXPECT_THROW((void)plan_content_import(*repository, "texture/buttons", source),
-                 std::invalid_argument);
+    EXPECT_FALSE(plan_content_import(*repository, "texture/buttons", source));
     EXPECT_EQ(read_editor_source(destination, workers, {}), "existing");
     EXPECT_TRUE(repository->snapshot().document().records.empty());
 }
@@ -192,10 +225,15 @@ TEST_F(native_assets_test, ContentBrowserCannotTraverseDirectoryLinks)
         GTEST_SKIP() << "This Windows process cannot create symbolic links";
     }
 
-    EXPECT_THROW((void)list_editor_content(root, "texture/elsewhere"), std::invalid_argument);
-    EXPECT_THROW((void)plan_content_import(*repository, "texture/elsewhere", source),
-                 std::invalid_argument);
-    const auto listing = list_editor_content(root, "texture");
+    EXPECT_FALSE(list_editor_content(root, "texture/elsewhere"));
+    EXPECT_FALSE(plan_content_import(*repository, "texture/elsewhere", source));
+    const auto listing_result = list_editor_content(root, "texture");
+    if (!listing_result)
+    {
+        FAIL() << "Expected listing result";
+    }
+
+    const auto& listing = *listing_result;
     EXPECT_TRUE(listing.entries.empty());
     EXPECT_FALSE(std::filesystem::exists(outside / "incoming.png"));
     EXPECT_EQ(read_editor_source(outside / "private.png", workers, {}), "outside");
@@ -206,14 +244,22 @@ TEST_F(native_assets_test, ContentBrowserCannotTraverseDirectoryLinks)
 TEST_F(native_assets_test, ContentDockUsesConfiguredTextureAndApplicationScriptFolders)
 {
     std::filesystem::create_directory(root);
-    const auto project = application::parse_project_descriptor(
+    const auto project_result = application::parse_project_descriptor(
         "version: 1\ncontent: {textures: sources/images, application_scripts: sources/game}\n",
         root / "atlas.project.yaml");
+    if (!project_result)
+    {
+        FAIL() << "Expected project result";
+    }
+
+    const auto& project = *project_result;
     auto repository = open_asset_repository(project, workers, {});
-    const auto folder = project.source_root("texture") / "icons";
+    ASSERT_TRUE(project.source_root("texture"));
+    const auto folder = *project.source_root("texture") / "icons";
     std::filesystem::create_directory(folder);
     write_editor_source(folder / "loose.png", "unregistered texture");
-    const auto script = project.source_root("application_script") / "boot.lua";
+    ASSERT_TRUE(project.source_root("application_script"));
+    const auto script = *project.source_root("application_script") / "boot.lua";
     write_editor_source(script, "return {}");
 
     asset_panel panel{*repository, project.root()};
@@ -242,7 +288,13 @@ TEST_F(native_assets_test, ContentDockUsesConfiguredTextureAndApplicationScriptF
 
     const auto incoming = root.parent_path() / "new.png";
     write_editor_source(incoming, "new texture");
-    const auto import = plan_content_import(*repository, "texture/icons", incoming);
+    const auto import_result = plan_content_import(*repository, "texture/icons", incoming);
+    if (!import_result)
+    {
+        FAIL() << "Expected import result";
+    }
+
+    const auto& import = *import_result;
     EXPECT_EQ(repository->locate(import.target), folder / "new.png");
     repository->begin(import);
     ASSERT_TRUE(finish(*repository));
@@ -256,7 +308,13 @@ TEST_F(native_assets_test, ContentDockUsesConfiguredTextureAndApplicationScriptF
     EXPECT_NE(std::ranges::find(scripts.controls, "Unregistered: application_script/boot.lua",
                                 &control::label),
               scripts.controls.end());
-    const auto registration = plan_content_import(*repository, "application_script", script);
+    const auto registration_result = plan_content_import(*repository, "application_script", script);
+    if (!registration_result)
+    {
+        FAIL() << "Expected registration result";
+    }
+
+    const auto& registration = *registration_result;
     EXPECT_EQ(registration.type, assets::asset_type::script);
     EXPECT_FALSE(registration.copy);
     EXPECT_EQ(repository->locate(registration.target), script);
@@ -274,7 +332,13 @@ TEST_F(native_assets_test, ProjectCatalogUsesConfiguredRootsAndPreservesIdsAfter
     assets::asset_ref reference;
     assets::asset_ref application_script;
     {
-        const auto project = application::load_project_descriptor(descriptor);
+        const auto project_result = application::load_project_descriptor(descriptor);
+        if (!project_result)
+        {
+            FAIL() << "Expected project result";
+        }
+
+        const auto& project = *project_result;
         auto repository = open_asset_repository(project, workers, {});
         repository->begin(
             {files.path(), {"texture", "icons/icon.bin"}, assets::asset_type::texture});
@@ -284,19 +348,30 @@ TEST_F(native_assets_test, ProjectCatalogUsesConfiguredRootsAndPreservesIdsAfter
             {script, {"application_script", "entry.lua"}, assets::asset_type::script});
         ASSERT_TRUE(finish(*repository));
         application_script = repository->snapshot().document().records.back().reference;
+        ASSERT_TRUE(project.source_root("texture"));
         EXPECT_EQ(
-            read_editor_source(project.source_root("texture") / "icons/icon.bin", workers, {}),
+            read_editor_source(*project.source_root("texture") / "icons/icon.bin", workers, {}),
             "abc");
         EXPECT_FALSE(std::filesystem::exists(root / "texture"));
     }
 
     const auto moved = root.parent_path() / "relocated";
     std::filesystem::rename(root, moved);
-    const auto project = application::load_project_descriptor(moved / descriptor.filename());
+    const auto project_result = application::load_project_descriptor(moved / descriptor.filename());
+    if (!project_result)
+    {
+        FAIL() << "Expected project result";
+    }
+
+    const auto& project = *project_result;
     auto repository = open_asset_repository(project, workers, {});
     const auto mount = mount_editor_assets(*repository, project.root(), workers, {});
-    EXPECT_EQ(mount->describe(reference).byte_size, 3U);
-    EXPECT_EQ(mount->describe(application_script).byte_size, 9U);
+    const auto reference_info = mount->try_describe(reference);
+    ASSERT_TRUE(reference_info.has_value());
+    EXPECT_EQ(reference_info.value_if()->byte_size, 3U);
+    const auto application_script_info = mount->try_describe(application_script);
+    ASSERT_TRUE(application_script_info.has_value());
+    EXPECT_EQ(application_script_info.value_if()->byte_size, 9U);
     std::string read;
     mount
         ->read({reference, 0, 3},
@@ -314,20 +389,28 @@ TEST_F(native_assets_test, ProjectCatalogUsesConfiguredRootsAndPreservesIdsAfter
 TEST_F(native_assets_test, InvalidCatalogRootDoesNotProvisionProjectOrAllowDocumentWrites)
 {
     std::filesystem::create_directory(root);
-    const auto project =
+    const auto project_result =
         application::parse_project_descriptor("version: 1", root / "atlas.project.yaml");
+    if (!project_result)
+    {
+        FAIL() << "Expected project result";
+    }
+
+    const auto& project = *project_result;
     assets::catalog_document draft{assets::parse_namespace("018d0b95cf2673c6a0d7dd8ce5d29b23")};
     draft.records.push_back(
         {{assets::allocate_id(draft), assets::asset_type::texture}, {"shader", "pixel.hlsl"}});
     const auto metadata = assets::write_xml(assets::catalog::compile(draft));
-    write_editor_source(project.catalog(), metadata);
-    EXPECT_THROW((void)open_asset_repository(project, workers, {}), std::invalid_argument);
+    ASSERT_TRUE(project.catalog());
+    write_editor_source(*project.catalog(), metadata);
+    EXPECT_FALSE(open_asset_repository(project, workers, {}));
     EXPECT_FALSE(std::filesystem::exists(root / "content"));
-    EXPECT_EQ(read_editor_source(project.catalog(), workers, {}), metadata);
+    ASSERT_TRUE(project.catalog());
+    EXPECT_EQ(read_editor_source(*project.catalog(), workers, {}), metadata);
 
     const auto outside = root / "vendor/atlas/external.xml";
     const auto storage = make_project_document_storage(project, workers, {});
-    EXPECT_THROW(storage.write(outside, new_document()), std::invalid_argument);
+    EXPECT_FALSE(storage.write(outside, new_document()));
     EXPECT_FALSE(std::filesystem::exists(root / "vendor"));
 }
 
@@ -391,7 +474,7 @@ TEST_F(native_assets_test, SourceReplacementAfterReadyInvalidatesPreparedImport)
     const auto replacement = files.path().parent_path() / "incoming.bin";
     write_editor_source(replacement, "xyz");
     std::filesystem::rename(replacement, files.path());
-    EXPECT_THROW((void)read->take(), streaming::source_changed);
+    EXPECT_EQ(read->take().issue, inspection_issue::source_changed);
 }
 
 /// @brief Equal-length source changes are fingerprinted and reopening preserves typed identity.
@@ -433,9 +516,8 @@ TEST_F(native_assets_test, CancellationAndCollisionsPreserveSources)
     EXPECT_FALSE(finish(*repository));
     EXPECT_FALSE(document_exists(root / "texture/cancelled.bin"));
     write_editor_source(root / "texture/occupied.bin", "original");
-    EXPECT_THROW(
-        repository->begin({files.path(), {"texture", "occupied.bin"}, assets::asset_type::texture}),
-        std::invalid_argument);
+    EXPECT_FALSE(repository->begin(
+        {files.path(), {"texture", "occupied.bin"}, assets::asset_type::texture}));
     EXPECT_EQ(read_editor_source(root / "texture/occupied.bin", workers, {}), "original");
     EXPECT_TRUE(repository->snapshot().document().records.empty());
 }
@@ -463,16 +545,14 @@ TEST_F(native_assets_test, PanelAssignsReferencesAndProtectsDocumentHistory)
                               workers, {}));
     ASSERT_TRUE(panel.execute({control_kind::assets_assign, {}}, &documents, workers, {}));
     EXPECT_TRUE(documents.references_asset(ref));
-    EXPECT_THROW(panel.execute({control_kind::assets_undo, {}}, &documents, workers, {}),
-                 std::invalid_argument);
+    EXPECT_FALSE(panel.execute({control_kind::assets_undo, {}}, &documents, workers, {}));
     documents.save();
     EXPECT_NE(read_editor_source(documents.path(), workers, {}).find(assets::format_id(ref.id)),
               std::string::npos);
-    EXPECT_THROW(panel.execute({control_kind::assets_remove, {}}, &documents, workers, {}),
-                 std::invalid_argument);
+    EXPECT_FALSE(panel.execute({control_kind::assets_remove, {}}, &documents, workers, {}));
     ASSERT_TRUE(documents.active().undo());
     EXPECT_TRUE(documents.references_asset(ref));
-    EXPECT_NO_THROW(documents.refresh_assets(mount));
+    EXPECT_TRUE(documents.refresh_assets(mount));
 }
 
 /// @brief Failed durable publication cannot expose or retain a half-imported source.
@@ -490,7 +570,7 @@ TEST_F(native_assets_test, LockedCatalogRollsBackSourceAndReopensPreviousSnapsho
     };
     const std::unique_ptr<void, decltype(release)> lock{handle, release};
     repository->begin({files.path(), {"texture", "candidate.bin"}, assets::asset_type::texture});
-    EXPECT_THROW(finish(*repository), std::system_error);
+    EXPECT_FALSE(finish(*repository));
     EXPECT_FALSE(document_exists(root / "texture/candidate.bin"));
     EXPECT_EQ(assets::write_xml(repository->snapshot()), before);
     auto reopened = open_asset_repository(root, workers, {});
@@ -507,7 +587,11 @@ TEST_F(native_assets_test, AtlasToolbarOpensTheAssetBrowser)
     editor_view view{documents, workers, {}};
     view.bind_assets(*repository, root);
     const auto before = view.snapshot({960, 540, 1}, {});
-    ASSERT_TRUE(before);
+    if (!before)
+    {
+        FAIL() << "Expected before";
+    }
+
     const auto retained_count = before->quads.size();
     const std::array events{input::event{.device = {1, input::device_kind::pointer},
                                          .control = input::pointer_control::primary,
@@ -517,7 +601,11 @@ TEST_F(native_assets_test, AtlasToolbarOpensTheAssetBrowser)
                                          .control = input::pointer_control::primary,
                                          .position = {920, 520}}};
     const auto browser = view.snapshot({960, 540, 1}, events);
-    ASSERT_TRUE(browser);
+    if (!browser)
+    {
+        FAIL() << "Expected browser";
+    }
+
     EXPECT_GT(browser->quads.size(), retained_count);
     EXPECT_EQ(before->quads.size(), retained_count);
     EXPECT_TRUE(browser->atlas);
@@ -540,6 +628,20 @@ TEST_F(native_assets_test, MissingTypeFolderCanBeRelinkedWithoutChangingIdentity
     EXPECT_FALSE(repository->browse(record.reference.type).front().missing);
 }
 
+/// @brief A malformed ViewModel cannot publish a file, identity or localization diagnostic.
+TEST_F(native_assets_test, RejectsMalformedViewModelBeforePublication)
+{
+    write_editor_source(files.path(), "<bad/>");
+    auto repository = open_asset_repository(root, workers, {});
+    repository->begin({files.path(), {"view_model", "bad.xml"}, assets::asset_type::view_model});
+    inspection_issue issue{};
+    EXPECT_FALSE(finish(*repository, &issue));
+    EXPECT_EQ(issue, inspection_issue::invalid_view_model);
+    EXPECT_FALSE(repository->busy());
+    EXPECT_FALSE(document_exists(root / "view_model/bad.xml"));
+    EXPECT_TRUE(repository->snapshot().document().records.empty());
+}
+
 /// @brief Import interprets explicit UI types and rejects a catalog/source role disagreement.
 TEST_F(native_assets_test, ImportsTypedMenuAndRejectsWrongPresentationKind)
 {
@@ -552,7 +654,10 @@ TEST_F(native_assets_test, ImportsTypedMenuAndRejectsWrongPresentationKind)
     auto reopened = open_asset_repository(root, workers, {});
     EXPECT_EQ(reopened->snapshot().document().records.front().reference, record.reference);
     repository->begin({files.path(), {"popup", "incorrect.xml"}, assets::asset_type::popup});
-    EXPECT_THROW(finish(*repository), std::invalid_argument);
+    inspection_issue issue{};
+    EXPECT_FALSE(finish(*repository, &issue));
+    EXPECT_EQ(issue, inspection_issue::presentation_mismatch);
+    EXPECT_FALSE(repository->busy());
     EXPECT_FALSE(document_exists(root / "popup/incorrect.xml"));
     EXPECT_EQ(repository->snapshot().document().records.size(), 1U);
 }
@@ -570,8 +675,7 @@ TEST_F(native_assets_test, DragAssignmentIsOneUndoAndPreservesSourceFiles)
     document.mark_saved();
     asset_panel panel{*repository, root};
     const auto before = ui_content::write_xml(document.document());
-    EXPECT_THROW(panel.drop(assets::asset_id{}, "element_0", document, workers, {}),
-                 std::invalid_argument);
+    EXPECT_FALSE(panel.drop(assets::asset_id{}, "element_0", document, workers, {}));
     EXPECT_EQ(ui_content::write_xml(document.document()), before);
     EXPECT_FALSE(document.can_undo());
     panel.drop(reference.id, "element_0", document, workers, {});

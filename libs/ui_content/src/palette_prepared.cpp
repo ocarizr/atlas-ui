@@ -1,6 +1,6 @@
 /** @file @brief Lossless native palette records under a strict integrity envelope. */
 #include <atlas/mvvm_content/detail/prepared_binary.hpp>
-#include <atlas/mvvm_content/detail/prepared_envelope.hpp>
+#include <atlas/mvvm_content/detail/prepared_wire.hpp>
 #include <atlas/ui_content/palette.hpp>
 
 namespace atlas::ui_content
@@ -27,20 +27,26 @@ template <class Archive> void fields(Archive& archive, ui::palette_definition& s
 } // namespace
 
 /// @brief Preserve exact compiled floating-point channels rather than round-tripping hex text.
-std::vector<std::byte> encode_palette(const ui::palette& source)
+std::optional<std::vector<std::byte>> try_encode_palette(const ui::palette& source)
 {
     auto data = source.definition();
     mvvm_content::detail::binary<false> archive;
     fields(archive, data);
-    return mvvm_content::detail::seal_prepared(archive, magic, 1);
+    auto bytes = mvvm_content::detail::try_seal_prepared(archive, magic, 1);
+    if (!bytes.has_value() || bytes.value_if()->size() > max_palette_bytes)
+    {
+        return std::nullopt;
+    }
+
+    return std::move(*bytes.value_if());
 }
 
 /// @brief Verify extent, version, checksum and all identifiers/channels before publication.
-std::shared_ptr<const ui::palette> decode_palette(std::span<const std::byte> bytes)
+std::shared_ptr<const ui::palette> try_decode_palette(std::span<const std::byte> bytes)
 {
     if (bytes.size() > max_palette_bytes)
     {
-        throw std::invalid_argument("Prepared palette too large");
+        return {};
     }
 
     mvvm_content::detail::binary<true> archive{
@@ -49,9 +55,9 @@ std::shared_ptr<const ui::palette> decode_palette(std::span<const std::byte> byt
     fields(archive, result);
     if (!archive.exhausted())
     {
-        throw std::invalid_argument("Trailing prepared palette payload");
+        return {};
     }
 
-    return ui::palette::compile(std::move(result));
+    return ui::palette::try_compile(std::move(result));
 }
 } // namespace atlas::ui_content

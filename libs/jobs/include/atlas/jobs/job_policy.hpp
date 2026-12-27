@@ -7,7 +7,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <stop_token>
 
 namespace atlas::jobs
@@ -30,20 +29,6 @@ struct range_policy
     range_execution execution{range_execution::chunks};
 };
 
-/// @brief Immediate overload result; no work from the rejected submission was published.
-/// Earlier accepted children remain joined. If this exception escapes an admitted task body,
-/// coordinator waits expose the selected failure through job_error rather than throwing it
-/// directly.
-class job_capacity_exceeded : public std::exception
-{
-  public:
-    /// @brief Return the stable admission failure description.
-    [[nodiscard]] const char* what() const noexcept override
-    {
-        return "Job admission capacity exceeded";
-    }
-};
-
 /// @brief Weighted high/normal/background dispatch classes, not preemption or real-time deadlines.
 enum class job_priority : std::uint8_t
 {
@@ -64,14 +49,4 @@ struct job_options
     std::stop_token cancellation{};
 };
 
-/// @brief Exception used as the original cause of a cooperatively cancelled task.
-class job_cancelled : public std::exception
-{
-  public:
-    /// @brief Return the stable textual description of cooperative job cancellation.
-    [[nodiscard]] const char* what() const noexcept override
-    {
-        return "Job cancelled";
-    }
-};
 } // namespace atlas::jobs

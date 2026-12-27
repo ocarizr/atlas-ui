@@ -18,13 +18,20 @@ TEST(editor_theme, NativePreferencesPersistAndReopenWithoutTemporaryOutputs)
     first.persist(
         [destination = path](std::string_view bytes)
         {
-            write_editor_source(destination, bytes, true);
+            return write_editor_source(destination, bytes, true);
         });
     first.configure({"light", {{"accent", "#123456FF"}}});
     editor_theme reopened;
-    reopened.configure(parse_theme_preferences(read_editor_source(path, workers, {})));
-    const auto slot = reopened.context()->snapshot()->find("accent");
-    EXPECT_EQ(reopened.context()->snapshot()->color(slot), ui_content::parse_color("#123456FF"));
+    auto preferences = parse_theme_preferences(read_editor_source(path, workers, {}));
+    if (!preferences)
+    {
+        FAIL() << "Expected preferences";
+    }
+
+    ASSERT_TRUE(reopened.configure(*preferences));
+    const auto slot = reopened.context()->snapshot()->try_find("accent");
+    EXPECT_EQ(*reopened.context()->snapshot()->try_color(*slot),
+              ui_content::parse_color("#123456FF"));
     EXPECT_EQ(reopened.preferences().preset, "light");
     EXPECT_EQ(std::distance(std::filesystem::directory_iterator{files.path().parent_path()},
                             std::filesystem::directory_iterator{}),
@@ -109,8 +116,9 @@ TEST(editor_theme, InspectorEditsUseValidatedPreferenceTransactions)
     EXPECT_EQ(theme.context()->snapshot(), before);
     panel.execute("apply", theme);
     EXPECT_EQ(theme.preferences().overrides.size(), 2);
-    const auto accent = theme.context()->snapshot()->find("accent");
-    EXPECT_EQ(theme.context()->snapshot()->color(accent), ui_content::parse_color("#123456FF"));
+    const auto accent = theme.context()->snapshot()->try_find("accent");
+    EXPECT_EQ(*theme.context()->snapshot()->try_color(*accent),
+              ui_content::parse_color("#123456FF"));
     panel.execute("reset", theme);
     ASSERT_EQ(theme.preferences().overrides.size(), 1);
     EXPECT_EQ(theme.preferences().overrides.front().key, "background");

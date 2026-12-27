@@ -1,7 +1,7 @@
 /** @file @brief Concurrent allocation and cross-thread release contracts for shared resources. */
 #include <algorithm>
 #include <array>
-#include <atlas/memory/memory_resource.hpp>
+#include <atlas/memory/checked_resource.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <gtest/gtest.h>
@@ -15,7 +15,7 @@ namespace atlas::memory::tests
 /// @brief Each caller can allocate concurrently without requiring user-managed thread heaps.
 TEST(memory_concurrency_tests, shares_resource_across_concurrent_owners)
 {
-    memory_resource resource{{true}};
+    checked_resource resource{{true}};
     std::mutex mutex;
     std::condition_variable_any start;
     constexpr std::size_t worker_count = 4;
@@ -71,7 +71,7 @@ TEST(memory_concurrency_tests, shares_resource_across_concurrent_owners)
 /// @brief Joining publishes ownership to the coordinator, which releases through the same resource.
 TEST(memory_concurrency_tests, releases_worker_allocation_on_coordinator)
 {
-    memory_resource resource{{true}};
+    checked_resource resource{{true}};
     std::optional<allocation> storage;
     std::jthread worker{[&]
                         {

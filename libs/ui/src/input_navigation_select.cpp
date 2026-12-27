@@ -1,7 +1,7 @@
 /** @file @brief Bounded focus search and guarded owner publication using existing focus/reveal. */
 #include "input_navigation_search.hpp"
 #include "input_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui
 {
@@ -50,10 +50,12 @@ element_handle input_session::impl::scan_focus(focus_direction direction, elemen
     {
         if (stats.navigation_candidates == limits.max_navigation_candidates)
         {
-            throw std::overflow_error("focus navigation candidate budget exhausted");
+            reject(frame_errc::capacity_exceeded);
+            return false;
         }
 
         ++stats.navigation_candidates;
+        return true;
     };
     const auto options = focus_options(origin);
     detail::focus_candidate start{origin,
@@ -64,7 +66,11 @@ element_handle input_session::impl::scan_focus(focus_direction direction, elemen
     {
         for (const auto& item : bindings)
         {
-            visit();
+            if (!visit())
+            {
+                return {};
+            }
+
             if (item.target == origin)
             {
                 break;
@@ -78,7 +84,11 @@ element_handle input_session::impl::scan_focus(focus_direction direction, elemen
     std::size_t ordinal = 0;
     for (const auto& item : bindings)
     {
-        visit();
+        if (!visit())
+        {
+            return {};
+        }
+
         const auto order = ordinal++;
         if (item.target == origin || !focus_eligible(item.target) ||
             (domain.generation && focus_domain(item.target) != domain))
@@ -97,10 +107,12 @@ element_handle input_session::impl::scan_focus(focus_direction direction, elemen
 /// @brief Group-targeted actions can navigate their remembered member while focus is in content.
 bool input_session::impl::move_focus(focus_direction direction, element_handle requested_scope)
 {
-    const diagnostics::operation_scope trace{destinations, {"ui.input.navigate", "ui.dispatch"}};
+    const diagnostics::operation_measurement trace{destinations,
+                                                   {"ui.input.navigate", "ui.dispatch"}};
     if (direction > focus_direction::previous)
     {
-        throw std::invalid_argument("invalid focus direction");
+        reject(frame_errc::invalid_request);
+        return false;
     }
 
     auto origin = focus_target;
@@ -154,20 +166,18 @@ bool input_session::impl::move_focus(focus_direction direction, element_handle r
 /// @brief Programmatic requests share packet handling's owner, failure and reveal contracts.
 bool input_session::navigate(focus_direction direction, element_handle scope)
 {
-    impl_->open();
-    const diagnostics::operation_scope trace{impl_->destinations,
-                                             {"ui.input.navigate.request", "ui.dispatch"}};
+    if (!impl_ || !impl_->open())
+    {
+        return {};
+    }
+
+    const diagnostics::operation_measurement trace{impl_->destinations,
+                                                   {"ui.input.navigate.request", "ui.dispatch"}};
     const impl::guard guard{impl_->busy};
-    try
     {
         const bool changed = impl_->move_focus(direction, scope);
         impl_->reconcile();
-        return changed && impl_->focus_target.generation != 0;
-    }
-    catch (...)
-    {
-        impl_->fail();
-        throw;
+        return impl_->complete() && changed && impl_->focus_target.generation != 0;
     }
 }
 } // namespace atlas::ui

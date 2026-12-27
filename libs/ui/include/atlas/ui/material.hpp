@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/ui/commands.hpp>
+#include <optional>
 
 namespace atlas::ui
 {
@@ -53,11 +54,13 @@ struct material_override
 [[nodiscard]] bool valid_material_slot(material_kind kind, property field, float value) noexcept;
 /// @brief Return the stable XML and diagnostic name of a slot.
 [[nodiscard]] const char* material_slot_name(property field);
+/// @brief Check a material before admitting it for rendering.
+[[nodiscard]] bool valid_material(const material_style& value);
 /// @brief Reject malformed instance data before storing or uploading it.
-void validate_material(const material_style& value);
+bool validate_material(const material_style& value);
 /// @brief Copy a template and apply a unique set of sparse overrides.
-[[nodiscard]] material_style resolve_material(const material_style& defaults,
-                                              std::span<const material_override> overrides);
+[[nodiscard]] std::optional<material_style>
+try_resolve_material(const material_style& defaults, std::span<const material_override> overrides);
 /// @brief Select a validated typed slot for owner mutation.
-[[nodiscard]] float& material_value(material_style& value, property field);
+[[nodiscard]] float* try_material_value(material_style& value, property field);
 } // namespace atlas::ui

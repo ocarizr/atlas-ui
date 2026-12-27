@@ -7,10 +7,13 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <locale>
+#include <map>
+#include <new>
 #include <ostream>
 #include <sstream>
-#include <stdexcept>
+#include <vector>
 
 namespace atlas::diagnostics::detail
 {
@@ -124,6 +127,33 @@ int phase_order(char phase)
     }
 }
 
+/// @brief Complete slices precede their flow endpoints at equal timestamps.
+void order_events(std::vector<captured_event>& events)
+{
+    std::stable_sort(events.begin(), events.end(),
+                     [](const auto& left, const auto& right)
+                     {
+                         if (left.timestamp != right.timestamp)
+                         {
+                             return left.timestamp < right.timestamp;
+                         }
+
+                         const auto left_order = phase_order(left.phase);
+                         const auto right_order = phase_order(right.phase);
+                         if (left_order != right_order)
+                         {
+                             return left_order < right_order;
+                         }
+
+                         if (left.phase == 'X' && left.duration != right.duration)
+                         {
+                             return left.duration > right.duration;
+                         }
+
+                         return false;
+                     });
+}
+
 /// @brief Serialize nanosecond timestamps as microseconds without losing fractional precision.
 void write_microseconds(std::ostream& output, std::int64_t nanoseconds)
 {
@@ -133,7 +163,7 @@ void write_microseconds(std::ostream& output, std::int64_t nanoseconds)
 } // namespace
 
 /// @brief Serialize one captured event with phase-specific fields and timing metadata.
-void write_event(std::ostream& output, std::uint32_t process, const captured_event& event,
+bool write_event(std::ostream& output, std::uint32_t process, const captured_event& event,
                  std::uint64_t flow)
 {
     output << "{\"name\":";
@@ -170,7 +200,7 @@ void write_event(std::ostream& output, std::uint32_t process, const captured_eve
         const auto result = std::to_chars(buffer, buffer + sizeof(buffer), event.value);
         if (result.ec != std::errc{})
         {
-            throw std::runtime_error{"Counter serialization failed"};
+            return false;
         }
 
         output << "\"value\":";
@@ -198,6 +228,7 @@ void write_event(std::ostream& output, std::uint32_t process, const captured_eve
     }
 
     output << "}}";
+    return output.good();
 }
 } // namespace atlas::diagnostics::detail
 
@@ -205,40 +236,47 @@ namespace atlas::diagnostics
 {
 /// @brief Copy bounded capture state and serialize Chrome Trace Event JSON to a caller-owned
 /// stream.
-void profiler::write_chrome_trace(std::ostream& output) const
+bool profiler::write_chrome_trace(std::ostream& output) const
 {
+    if (!valid() || !output.good() || output.exceptions() != std::ios::goodbit)
+    {
+        return false;
+    }
+
+    std::unique_ptr<char[]> labels;
     std::vector<detail::captured_event> events;
-    std::map<std::uint64_t, std::uint64_t> devices;
     profile_statistics counts;
     {
         const std::lock_guard lock{impl_->mutex};
-        events = impl_->events;
-        devices = impl_->devices;
         counts = impl_->counts;
+        if (counts.recorded)
+        {
+            labels.reset(new (std::nothrow) char[counts.string_bytes]);
+            if (!labels)
+            {
+                return false;
+            }
+
+            auto* next = labels.get();
+            events.assign(impl_->events.get(), impl_->events.get() + counts.recorded);
+            for (auto& event : events)
+            {
+                event.copy_labels(next);
+            }
+        }
     }
-    // Durations must precede same-time endpoints so importers can bind flows to their slices.
-    std::stable_sort(events.begin(), events.end(),
-                     [](const auto& left, const auto& right)
-                     {
-                         if (left.timestamp != right.timestamp)
-                         {
-                             return left.timestamp < right.timestamp;
-                         }
+    // Assign tracks in capture order before sorting. The producer path needs no registry.
+    std::map<std::thread::id, std::uint64_t> threads;
+    std::map<std::uint64_t, std::uint64_t> devices;
+    for (auto& event : events)
+    {
+        const auto next = threads.size() + devices.size() + 1;
+        event.thread = event.device_track
+                           ? devices.try_emplace(event.device_track, next).first->second
+                           : threads.try_emplace(event.producer, next).first->second;
+    }
 
-                         const auto left_order = detail::phase_order(left.phase);
-                         const auto right_order = detail::phase_order(right.phase);
-                         if (left_order != right_order)
-                         {
-                             return left_order < right_order;
-                         }
-
-                         if (left.phase == 'X' && left.duration != right.duration)
-                         {
-                             return left.duration > right.duration;
-                         }
-
-                         return false;
-                     });
+    detail::order_events(events);
     // Numeric flow IDs are document-local; provenance remains in the bounded event arguments.
     std::map<std::pair<std::string_view, std::uint64_t>, std::uint64_t> flows;
     // A local classic-locale stream avoids mutating caller formatting or emitting grouped numbers.
@@ -276,15 +314,22 @@ void profiler::write_chrome_trace(std::ostream& output) const
                        .first->second;
         }
 
-        detail::write_event(document, impl_->options.process_id, event, flow);
+        if (!detail::write_event(document, impl_->options.process_id, event, flow))
+        {
+            return false;
+        }
     }
 
     document << "],\"displayTimeUnit\":\"ms\",\"metadata\":{\"dropped\":" << counts.dropped
              << ",\"errors\":" << counts.errors << "}}";
-    output << document.str();
-    if (!output)
+    const auto bytes = document.view();
+    if (!document ||
+        bytes.size() > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max()))
     {
-        throw std::runtime_error{"Trace output failed"};
+        return false;
     }
+
+    output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return output.good();
 }
 } // namespace atlas::diagnostics

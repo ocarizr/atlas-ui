@@ -26,16 +26,9 @@ struct callback_owner
     /// @brief Release callback owner resources and complete its scoped cleanup.
     ~callback_owner()
     {
-        try
+        if (auto pool = runtime.lock())
         {
-            if (auto pool = runtime.lock())
-            {
-                pool->close_mailbox(target);
-            }
-        }
-        catch (...)
-        {
-            std::terminate();
+            pool->close_mailbox(target);
         }
     }
 
@@ -58,7 +51,7 @@ std::uint64_t current_thread_identity()
 {
     static std::atomic<std::uint64_t> next{1};
     thread_local const auto identity = reserve_thread_identity(next);
-    return identity;
+    return identity.value_or(0);
 }
 
 /// @brief Look up or create the calling thread's notification mailbox for this runtime.
@@ -68,7 +61,7 @@ std::shared_ptr<callback_mailbox> scheduler::current_mailbox(bool create)
     {
         if (current_scheduler != this || !current_task)
         {
-            throw std::logic_error{"Register callbacks inside a job of this runtime"};
+            return {};
         }
 
         return worker_mailboxes[current_worker_index];
@@ -151,9 +144,8 @@ void scheduler::close_mailbox(const std::shared_ptr<callback_mailbox>& mailbox)
     mailbox->closed = true;
     auto& entries = mailbox->transfer;
     const auto ready_before = queue.size();
-    while (!mailbox->ready.empty())
+    while (mailbox->ready.try_take(entries))
     {
-        mailbox->ready.take(entries);
         const auto& task = entries.front().task;
         --affine_queued[static_cast<std::size_t>(task->options.priority)];
         task->notification->abandoned = true;

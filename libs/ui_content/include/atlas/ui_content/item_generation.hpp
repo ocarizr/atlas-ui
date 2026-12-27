@@ -94,6 +94,7 @@ class entry_context
     const mvvm::collection_view& source() const;   ///< Immutable candidate capture.
     std::optional<mvvm::item_handle> item() const; ///< Complete present identity or absent state.
     entry_ticket ticket() const; ///< Future publication ticket, invalid until commit.
+    void reject() noexcept; ///< Refuse the entire candidate before publishing speculative work.
     void name(std::string id, ui::element_handle target); ///< Create-only scoped descendant name.
     ui::element_handle find(std::string_view id) const;   ///< Resolve a scoped name into the draft.
     void set(ui::element_handle target, ui::property property,
@@ -124,6 +125,8 @@ class generation_session
     ~generation_session(); ///< Unsubscribe and invalidate tickets without user callbacks.
     generation_session(const generation_session&) = delete; ///< One mutable realization owner.
     generation_session& operator=(const generation_session&) = delete; ///< Never alias ownership.
+    static constexpr std::size_t invalid_host =
+        static_cast<std::size_t>(-1); ///< Host admission failed.
     std::size_t add(ui::element_handle host, std::shared_ptr<mvvm::view_model> model,
                     mvvm::collection_handle collection, entry_factory factory = {},
                     const generation_policy& policy = {}); ///< Compile an observable source route.
@@ -134,17 +137,17 @@ class generation_session
     std::size_t
     mount_widget(ui::element_handle host,
                  entry_factory factory); ///< Mount one isolated widget under an Overlay.
-    void replace(std::size_t host,
+    bool replace(std::size_t host,
                  const mvvm::collection_view& source); ///< Immutable source replacement.
-    void synchronize(
+    bool synchronize(
         const std::stop_token& cancellation = {}); ///< Between frames, atomic all-host update.
-    void invalidate(std::size_t host); ///< Mark externally changed entry-local values dirty.
-    void set_viewport(std::size_t host,
+    bool invalidate(std::size_t host); ///< Mark externally changed entry-local values dirty.
+    bool set_viewport(std::size_t host,
                       ui::layout_extent viewport); ///< Inside-padding height before publication.
     generation_statistics statistics(std::size_t host) const;     ///< Last successful admission.
-    void request_focus(std::size_t host, mvvm::item_handle item); ///< Queue logical reveal/focus.
+    bool request_focus(std::size_t host, mvvm::item_handle item); ///< Queue logical reveal/focus.
     std::optional<mvvm::item_handle> focused(std::size_t host) const; ///< Logical virtual focus.
-    void configure_navigation(std::size_t host,
+    bool configure_navigation(std::size_t host,
                               ui::scroll_navigation_actions actions); ///< Optional semantic IDs.
     std::uint64_t
     revision() const; ///< Successful publication count, unchanged by no-ops or failures.
@@ -152,7 +155,7 @@ class generation_session
     bool accepts(const entry_ticket& ticket) const; ///< Owner-only full completion validation.
     ui::element_handle find(const entry_ticket& ticket,
                             std::string_view id) const; ///< Scoped lookup.
-    void select(std::size_t host, mvvm::item_handle item,
+    bool select(std::size_t host, mvvm::item_handle item,
                 bool selected);                                    ///< Bounded logical state.
     bool selected(std::size_t host, mvvm::item_handle item) const; ///< Includes source-only items.
     void restore_focus(); ///< After input begin_frame and before event routing.

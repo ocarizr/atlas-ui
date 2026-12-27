@@ -35,18 +35,22 @@ TEST(virtual_range, ZeroHeightAndEmptySourcesAreEmpty)
 TEST(virtual_range, RejectsVisibleAndOverscanOverflow)
 {
     const fixed_item_source source{{100, 10}};
-    EXPECT_THROW(visible_vertical_range(source, 0, 90, 0, 8), std::overflow_error);
-    EXPECT_THROW(visible_vertical_range(source, 20, 70, 1, 8), std::overflow_error);
+    EXPECT_EQ(visible_vertical_range(source, 0, 90, 0, 8).status.code,
+              frame_errc::capacity_exceeded);
+    EXPECT_EQ(visible_vertical_range(source, 20, 70, 1, 8).status.code,
+              frame_errc::capacity_exceeded);
 }
 
 /// @brief Invalid numeric input and admission policy fail before any source traversal.
 TEST(virtual_range, RejectsInvalidWindowAndLimits)
 {
     const fixed_item_source source{{100, 10}};
-    EXPECT_THROW(visible_vertical_range(source, -1, 20, 0, 8), std::invalid_argument);
-    EXPECT_THROW(visible_vertical_range(source, 0, -1, 0, 8), std::invalid_argument);
-    EXPECT_THROW(visible_vertical_range(source, 0, std::numeric_limits<float>::infinity(), 0, 8),
-                 std::invalid_argument);
-    EXPECT_THROW(visible_vertical_range(source, 0, 20, 0, 0), std::invalid_argument);
+    EXPECT_EQ(visible_vertical_range(source, -1, 20, 0, 8).status.code,
+              frame_errc::invalid_request);
+    EXPECT_EQ(visible_vertical_range(source, 0, -1, 0, 8).status.code, frame_errc::invalid_request);
+    EXPECT_EQ(
+        visible_vertical_range(source, 0, std::numeric_limits<float>::infinity(), 0, 8).status.code,
+        frame_errc::invalid_request);
+    EXPECT_EQ(visible_vertical_range(source, 0, 20, 0, 0).status.code, frame_errc::invalid_request);
 }
 } // namespace atlas::ui::tests

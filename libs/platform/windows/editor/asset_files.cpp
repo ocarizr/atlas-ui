@@ -5,15 +5,15 @@
 #include "project_assets.hpp"
 #include <Windows.h>
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <random>
 
 namespace atlas::editor
 {
 /// @brief Create an Atlas widget Lua handler table within the catalog transaction.
-assets::asset_ref save_widget_script(asset_repository& repository,
-                                     const assets::source_locator& target,
-                                     const asset_repository::authored_publication& publish)
+std::optional<assets::asset_ref>
+save_widget_script(asset_repository& repository, const assets::source_locator& target,
+                   const asset_repository::authored_publication& publish)
 {
     constexpr std::string_view script = "-- Add widget Event handlers to this table.\nreturn {}\n";
     const auto bytes = std::make_shared<const streaming::asset_bytes>(script.begin(), script.end());
@@ -31,15 +31,15 @@ std::string read_registered_source(const asset_repository& repository,
         asset.source_hash !=
             asset_source_hash({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()}))
     {
-        throw std::invalid_argument("Source changed on disk. Refresh the registered asset first.");
+        return {};
     }
 
     return bytes;
 }
 
 /// @brief Keep the generated b1 layout in the procedural material family.
-assets::asset_ref create_material_shader(asset_repository& repository,
-                                         const assets::source_locator& target)
+std::optional<assets::asset_ref> create_material_shader(asset_repository& repository,
+                                                        const assets::source_locator& target)
 {
     // Atlas supplies the vertex shader and calls atlas_material for each pixel of the UI quad.
     constexpr std::string_view source = R"(// Atlas UI procedural (shape) material
@@ -82,9 +82,9 @@ bool reparse_point(const std::filesystem::path& path)
 /// @brief Check existing components before following any filesystem aliases.
 std::filesystem::path contained(path_boundary boundary)
 {
-    if (reparse_point(boundary.root))
+    if (boundary.root.empty() || boundary.candidate.empty() || reparse_point(boundary.root))
     {
-        throw std::invalid_argument("Editor asset origins cannot traverse links or junctions");
+        return {};
     }
 
     if (boundary.candidate == boundary.root)
@@ -95,7 +95,7 @@ std::filesystem::path contained(path_boundary boundary)
     const auto relative = boundary.candidate.lexically_relative(boundary.root);
     if (relative.empty() || relative.is_absolute())
     {
-        throw std::invalid_argument("Editor asset path escapes its authorized root");
+        return {};
     }
 
     auto path = boundary.root;
@@ -105,13 +105,13 @@ std::filesystem::path contained(path_boundary boundary)
         if (name.empty() || name.ends_with(L'.') || name.ends_with(L' ') ||
             name.find(L':') != std::wstring::npos)
         {
-            throw std::invalid_argument("Invalid path inside the editor asset root");
+            return {};
         }
 
         path /= part;
         if (reparse_point(path))
         {
-            throw std::invalid_argument("Editor asset paths cannot traverse links or junctions");
+            return {};
         }
     }
 
@@ -154,11 +154,22 @@ class native_asset_store final : public asset_store
     {
         if (project_)
         {
-            return application::authorize_project_source(
-                *project_, source.root, project_->source_root(source.root) / source.path);
+            const auto* origin = project_->source_root(source.root);
+            if (!origin)
+            {
+                return {};
+            }
+
+            return application::authorize_project_source(*project_, source.root,
+                                                         *origin / source.path)
+                .value_or(std::filesystem::path{});
         }
 
-        (void)assets::parse_type(source.root);
+        if (!assets::try_parse_type(source.root).has_value())
+        {
+            return {};
+        }
+
         const auto typed_root = contained({root_, root_ / source.root});
         return contained({typed_root, typed_root / std::filesystem::path{source.path}});
     } ///< Directory links are resolved before source access.
@@ -171,32 +182,46 @@ class native_asset_store final : public asset_store
 
     bool exists(const assets::source_locator& source) const override
     {
-        return std::filesystem::is_regular_file(locate(source));
+        std::error_code error;
+        return std::filesystem::is_regular_file(locate(source), error);
     } ///< No content acquisition is performed for list rows.
 
-    void create(const assets::source_locator& target, std::span<const std::uint8_t> bytes) override
+    bool create(const assets::source_locator& target, std::span<const std::uint8_t> bytes) override
     {
         const auto path = locate(target);
-        std::filesystem::create_directories(path.parent_path());
-        write_editor_source(locate(target),
-                            {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, false);
-    } ///< A transaction owns only a newly created source.
-
-    void rollback(const assets::source_locator& target) override
-    {
-        remove_document(locate(target));
-    } ///< Called only after a successful private create.
-
-    void publish(const assets::catalog& snapshot) override
-    {
-        const auto bytes = assets::write_xml(snapshot, sinks_);
-        if (bytes.size() > std::size_t{4} * 1024 * 1024)
+        std::error_code error;
+        if (path.empty())
         {
-            throw std::length_error("Editor catalog exceeds its 4 MiB metadata budget");
+            return false;
         }
 
-        write_editor_source(
-            project_ ? project_->catalog() : contained({root_, root_ / "catalog.xml"}), bytes);
+        std::filesystem::create_directories(path.parent_path(), error);
+        if (error || locate(target) != path)
+        {
+            return false;
+        }
+
+        return write_editor_source(
+            path, {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, false);
+    } ///< A transaction owns only a newly created source.
+
+    bool rollback(const assets::source_locator& target) override
+    {
+        const auto path = locate(target);
+        return !path.empty() && remove_document(path);
+    } ///< Called only after a successful private create.
+
+    bool publish(const assets::catalog& snapshot) override
+    {
+        const auto bytes = assets::try_write_xml(snapshot, sinks_);
+        if (!bytes.has_value() || bytes.value_if()->size() > std::size_t{4} * 1024 * 1024)
+        {
+            return false;
+        }
+
+        const auto path = project_ ? project_->catalog().value_or(std::filesystem::path{})
+                                   : contained({root_, root_ / "catalog.xml"});
+        return !path.empty() && write_editor_source(path, *bytes.value_if());
     } ///< Single-file atomic publication is the durable transaction commit.
   private:
     std::filesystem::path root_;  ///< Canonical origin independent of the current directory.
@@ -237,10 +262,11 @@ std::filesystem::path content_origin(const std::filesystem::path& directory)
 {
     if (reparse_point(directory))
     {
-        throw std::invalid_argument("Editor asset origins cannot be links or junctions");
+        return {};
     }
 
-    return std::filesystem::canonical(directory);
+    std::error_code error;
+    return std::filesystem::canonical(directory, error);
 }
 
 /// @brief Resolve a logical browser scope within a single authorized type root.
@@ -252,11 +278,19 @@ std::filesystem::path resolve_content_folder(const std::filesystem::path& origin
     const auto key = folder.substr(0, slash);
     if (!project)
     {
-        (void)assets::parse_type(key);
+        if (!assets::try_parse_type(key).has_value())
+        {
+            return {};
+        }
     }
 
-    auto typed =
-        contained({origin, project ? project->source_root(key) : origin / content_file_path(key)});
+    const auto* base = project ? project->source_root(key) : nullptr;
+    if (project && !base)
+    {
+        return {};
+    }
+
+    auto typed = contained({origin, base ? *base : origin / content_file_path(key)});
     if (slash == std::string_view::npos)
     {
         return typed;
@@ -276,23 +310,36 @@ std::filesystem::path locate_content_folder(const std::filesystem::path& directo
 }
 
 /// @brief Scan authorized physical directories and emit logical catalog paths.
-content_listing list_editor_content(const std::filesystem::path& directory, std::string_view folder,
-                                    const application::project_descriptor* project)
+std::optional<content_listing> list_editor_content(const std::filesystem::path& directory,
+                                                   std::string_view folder,
+                                                   const application::project_descriptor* project)
 {
     const auto root = content_origin(project ? project->root() : directory);
+    if (root.empty())
+    {
+        return {};
+    }
+
+    std::error_code error;
     content_listing result;
     constexpr std::size_t entry_limit = 4096;
     std::size_t inspected = 0;
     const auto append_tree = [&](const auto& start, std::string_view key)
     {
-        if (!std::filesystem::is_directory(start))
+        if (start.empty())
+        {
+            error = std::make_error_code(std::errc::invalid_argument);
+            return;
+        }
+
+        if (!std::filesystem::is_directory(start, error))
         {
             return;
         }
 
-        auto current = std::filesystem::recursive_directory_iterator{start};
+        auto current = std::filesystem::recursive_directory_iterator{start, error};
         const auto end = std::filesystem::recursive_directory_iterator{};
-        for (; current != end; ++current)
+        for (; !error && current != end; current.increment(error))
         {
             if (inspected == entry_limit)
             {
@@ -310,7 +357,11 @@ content_listing list_editor_content(const std::filesystem::path& directory, std:
             const auto relative = current->path().lexically_relative(start).generic_u8string();
             result.entries.push_back(
                 {std::string{key} + "/" + std::string{relative.begin(), relative.end()},
-                 current->is_directory()});
+                 current->is_directory(error)});
+            if (error)
+            {
+                return;
+            }
         }
     };
 
@@ -323,18 +374,27 @@ content_listing list_editor_content(const std::filesystem::path& directory, std:
         const auto roots = source_roots(root, project);
         for (const auto& type : roots)
         {
-            (void)contained({root, type.directory});
+            if (contained({root, type.directory}).empty())
+            {
+                return {};
+            }
+
             result.entries.push_back({type.key, true});
         }
 
         for (const auto& type : roots)
         {
             append_tree(contained({root, type.directory}), type.key);
-            if (result.truncated)
+            if (error || result.truncated)
             {
                 break;
             }
         }
+    }
+
+    if (error)
+    {
+        return {};
     }
 
     return result;
@@ -345,35 +405,81 @@ std::unique_ptr<asset_repository> open_asset_repository(const std::filesystem::p
                                                         jobs::job_system& jobs,
                                                         const diagnostics::services& sinks)
 {
-    const diagnostics::operation_scope scope{sinks, {"editor.assets.open", "editor.assets"}};
+    diagnostics::operation_measurement scope{sinks, {"editor.assets.open", "editor.assets"}};
     if (reparse_point(directory))
     {
-        throw std::invalid_argument("Editor asset origins cannot be links or junctions");
+        scope.fail();
+        return {};
     }
 
-    std::filesystem::create_directories(directory);
-    const auto root = std::filesystem::canonical(directory);
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    if (error)
+    {
+        scope.fail();
+        return {};
+    }
+
+    const auto root = std::filesystem::canonical(directory, error);
+    if (error)
+    {
+        scope.fail();
+        return {};
+    }
+
     const auto metadata = contained({root, root / "catalog.xml"});
-    for (const auto& type : source_roots(root))
+    if (metadata.empty())
     {
-        (void)contained({root, type.directory});
+        scope.fail();
+        return {};
     }
 
     for (const auto& type : source_roots(root))
     {
-        std::filesystem::create_directories(type.directory);
+        if (contained({root, type.directory}).empty())
+        {
+            scope.fail();
+            return {};
+        }
+    }
+
+    for (const auto& type : source_roots(root))
+    {
+        std::filesystem::create_directories(type.directory, error);
+        if (error)
+        {
+            scope.fail();
+            return {};
+        }
     }
 
     auto storage = std::make_shared<native_asset_store>(root, jobs, sinks);
     const bool exists = document_exists(metadata);
-    auto initial = exists ? assets::read_xml({read_editor_source(metadata, jobs, sinks)}, sinks)
-                          : empty_catalog();
-    if (!exists)
+    std::optional<assets::catalog> initial;
+    if (exists)
     {
-        storage->publish(initial);
+        auto result = assets::try_read_xml({read_editor_source(metadata, jobs, sinks)}, sinks);
+        if (!result.has_value())
+        {
+            scope.fail();
+            return {};
+        }
+
+        initial = std::move(*result.value_if());
+    }
+    else
+    {
+        initial = empty_catalog();
     }
 
-    return std::make_unique<asset_repository>(std::move(initial), std::move(storage), sinks);
+    auto repository = std::make_unique<asset_repository>(*initial, storage, sinks);
+    if (!repository->valid() || (!exists && !storage->publish(*initial)))
+    {
+        scope.fail();
+        return {};
+    }
+
+    return repository;
 }
 
 /// @brief Validate existing project storage before provisioning any authoring directories.
@@ -381,21 +487,46 @@ std::unique_ptr<asset_repository>
 open_asset_repository(const application::project_descriptor& project, jobs::job_system& jobs,
                       const diagnostics::services& sinks)
 {
-    const bool exists = document_exists(project.catalog());
-    auto initial =
-        exists ? application::read_project_catalog(project, jobs, sinks) : empty_catalog();
-    (void)application::prepare_project_mount(project, initial, sinks);
-    auto storage = std::make_shared<native_asset_store>(project.root(), jobs, sinks, project);
-    auto repository = std::make_unique<asset_repository>(initial, storage, sinks);
-    for (const auto& [key, path] : project.source_roots())
+    const auto path = project.catalog();
+    if (!path)
     {
-        std::filesystem::create_directories(
-            application::authorize_project_path(project.root(), path));
+        return {};
     }
 
-    if (!exists)
+    const bool exists = document_exists(*path);
+    const auto initial = exists ? application::read_project_catalog(project, jobs, sinks)
+                                : std::optional{empty_catalog()};
+    if (!initial || !application::prepare_project_mount(project, *initial, sinks))
     {
-        storage->publish(initial);
+        return {};
+    }
+
+    auto storage = std::make_shared<native_asset_store>(project.root(), jobs, sinks, project);
+    auto repository = std::make_unique<asset_repository>(*initial, storage, sinks);
+    if (!repository->valid())
+    {
+        return {};
+    }
+
+    for (const auto& [key, origin] : project.source_roots())
+    {
+        const auto authorized = application::authorize_project_path(project.root(), origin);
+        if (!authorized)
+        {
+            return {};
+        }
+
+        std::error_code error;
+        std::filesystem::create_directories(*authorized, error);
+        if (error)
+        {
+            return {};
+        }
+    }
+
+    if (!exists && !storage->publish(*initial))
+    {
+        return {};
     }
 
     return repository;
@@ -404,23 +535,34 @@ open_asset_repository(const application::project_descriptor& project, jobs::job_
 namespace
 {
 /// @brief Resolve a standalone asset root through the loose-source boundary.
-streaming::storage_mount prepare_editor_mount(const assets::catalog& catalog,
-                                              const std::filesystem::path& root,
-                                              const diagnostics::services& sinks)
+std::optional<streaming::storage_mount> prepare_editor_mount(const assets::catalog& catalog,
+                                                             const std::filesystem::path& root,
+                                                             const diagnostics::services& sinks)
 {
-    const auto origin = std::filesystem::canonical(root);
+    const auto origin = content_origin(root);
+    if (origin.empty())
+    {
+        return {};
+    }
+
     auto roots = source_roots(origin);
     for (auto& type : roots)
     {
         type.directory = contained({origin, type.directory});
+        if (type.directory.empty())
+        {
+            return {};
+        }
     }
 
     return streaming::prepare_loose_mount(catalog, roots, sinks);
 }
 
 /// @brief Rebind only open unsaved UI sources to an immutable, in-memory streamer backing.
-assets::catalog snapshot_drafts(const asset_repository& repository, const assets::catalog& saved,
-                                streaming::storage_mount& mount, const ui_draft_lookup& drafts)
+std::optional<assets::catalog> snapshot_drafts(const asset_repository& repository,
+                                               const assets::catalog& saved,
+                                               streaming::storage_mount& mount,
+                                               const ui_draft_lookup& drafts)
 {
     auto catalog = saved.document();
     bool changed = false;
@@ -440,9 +582,9 @@ assets::catalog snapshot_drafts(const asset_repository& repository, const assets
         const auto bytes = ui_content::write_xml(*draft);
         const auto route =
             std::ranges::find(mount.routes, record.reference, &streaming::asset_route::reference);
-        if (route == mount.routes.end())
+        if (bytes.empty() || route == mount.routes.end() || !mount.sources.contains(route->backing))
         {
-            throw std::logic_error("Missing source for Flow UI draft snapshot");
+            return {};
         }
 
         mount.sources.at(route->backing) = streaming::memory_asset{
@@ -452,7 +594,18 @@ assets::catalog snapshot_drafts(const asset_repository& repository, const assets
         changed = true;
     }
 
-    return changed ? assets::catalog::compile(std::move(catalog)) : saved;
+    if (!changed)
+    {
+        return saved;
+    }
+
+    auto compiled = assets::try_compile(std::move(catalog));
+    if (!compiled.has_value())
+    {
+        return {};
+    }
+
+    return std::move(*compiled.value_if());
 }
 } // namespace
 
@@ -462,9 +615,15 @@ std::shared_ptr<streaming::catalog_streamer> mount_editor_assets(const assets::c
                                                                  jobs::job_system& jobs,
                                                                  const diagnostics::services& sinks)
 {
-    return std::make_shared<streaming::catalog_streamer>(
-        jobs, catalog, prepare_editor_mount(catalog, root, sinks), streaming::streamer_limits{},
-        nullptr, sinks);
+    auto mount = prepare_editor_mount(catalog, root, sinks);
+    if (!mount)
+    {
+        return {};
+    }
+
+    auto storage = std::make_shared<streaming::catalog_streamer>(
+        jobs, catalog, std::move(*mount), streaming::streamer_limits{}, nullptr, sinks);
+    return storage->valid() ? storage : nullptr;
 }
 
 /// @brief Mount the snapshot against its external layout or the standalone root.
@@ -477,8 +636,20 @@ mount_editor_assets(const asset_repository& repository, const std::filesystem::p
     const auto* project = repository.project_layout();
     auto mount = project ? application::prepare_project_mount(*project, snapshot, sinks)
                          : prepare_editor_mount(snapshot, legacy_root, sinks);
-    const auto catalog = drafts ? snapshot_drafts(repository, snapshot, mount, drafts) : snapshot;
-    return std::make_shared<streaming::catalog_streamer>(
-        jobs, catalog, std::move(mount), streaming::streamer_limits{}, nullptr, sinks);
+    if (!mount)
+    {
+        return {};
+    }
+
+    const auto catalog =
+        drafts ? snapshot_drafts(repository, snapshot, *mount, drafts) : std::optional{snapshot};
+    if (!catalog)
+    {
+        return {};
+    }
+
+    auto storage = std::make_shared<streaming::catalog_streamer>(
+        jobs, *catalog, std::move(*mount), streaming::streamer_limits{}, nullptr, sinks);
+    return storage->valid() ? storage : nullptr;
 }
 } // namespace atlas::editor

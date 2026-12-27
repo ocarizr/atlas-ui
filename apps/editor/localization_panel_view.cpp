@@ -94,7 +94,7 @@ float localization_panel::collection_outline(panel_plan& plan, ui::layout_rect a
                 begin_field("Collection filename", "strings.xml", 160,
                             [this](std::string_view text)
                             {
-                                create(text);
+                                return create(text);
                             });
             });
     constexpr std::size_t collection_count = 3;
@@ -192,8 +192,7 @@ void localization_panel::language_outline(panel_plan& plan, ui::layout_rect area
                 begin_field("Locale tag", {}, 63,
                             [this](std::string_view text)
                             {
-                                current()->document.add_locale(text, new_direction_);
-                                ensure_visible_ = true;
+                                return accept(current()->document.add_locale(text, new_direction_));
                             });
                 field_->locale_tag = true;
             });
@@ -277,7 +276,14 @@ void localization_panel::refresh_matrix(std::size_t capacity, std::size_t target
     }
 
     keys_.clear();
-    for (const auto& message : document.language(source.fallback).messages)
+    const auto* fallback = document.language(source.fallback);
+    if (!fallback)
+    {
+        status_ = "Invalid localization collection";
+        return;
+    }
+
+    for (const auto& message : fallback->messages)
     {
         if (matches(message, search_.value()) &&
             (!missing_only_ || std::ranges::any_of(columns_ | std::views::drop(1),
@@ -351,7 +357,7 @@ void localization_panel::matrix(panel_plan& plan, ui::layout_rect area)
                 "search-clear",
                 [this]
                 {
-                    search_.begin({});
+                    search_.clear();
                     ensure_visible_ = true;
                     focus_ = control_action{control_kind::localization, "search"};
                 });
@@ -456,9 +462,9 @@ void localization_panel::matrix_rows(panel_plan& plan, ui::layout_rect area, mat
                 true, selection_.key == key && selection_.locale == locale);
             auto& item = plan.controls.back();
             item.authored_caption = std::move(caption);
-            item.right_to_left =
-                raw && raw->text && !raw->text->empty() &&
-                document.language(locale).direction == localization::text_direction::right_to_left;
+            const auto* language = document.language(locale);
+            item.right_to_left = raw && raw->text && !raw->text->empty() && language &&
+                                 language->direction == localization::text_direction::right_to_left;
             item.locale = locale;
             item.ellipsis = true;
         }

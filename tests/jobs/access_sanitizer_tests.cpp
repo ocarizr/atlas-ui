@@ -71,30 +71,37 @@ TEST_P(access_sanitizer_tests, reports_live_conflicts_and_cache_line_risks_befor
         "first", input{{values.data(), sizeof(int), scenario.first}, &gate, started},
         [](job_context& context, input& data)
         {
-            auto guard = context.access(data.region);
+            auto guard = context.try_access(data.region);
+            ASSERT_TRUE(guard.has_value());
             data.started->set_value();
             data.gate->wait();
         });
     EXPECT_EQ(ready.wait_for(std::chrono::seconds{3}), std::future_status::ready);
     auto second = system.dispatcher().run(
         "second", memory_access{values.data() + scenario.offset, sizeof(int), scenario.second},
-        [](job_context& context, memory_access& region)
+        [](job_context& context, memory_access& region) noexcept
         {
-            auto guard = context.access(region);
+            const auto guard = context.try_access(region);
+            return guard.has_value() ? job_result::success()
+                                     : job_result::failure(*guard.error_if());
         });
     const auto enabled = system.sanitizer_report().enabled;
     if (enabled && scenario.conflict)
     {
-        EXPECT_THROW(second.wait(), job_error);
-        EXPECT_THROW(std::rethrow_exception(second.exception()), job_sanitizer_error);
+        const auto second_result = second.wait_result();
+        EXPECT_NE(second_result.error_if(), nullptr);
+        if (const auto* error = second_result.error_if())
+        {
+            EXPECT_EQ(error->code, job_errc::conflicting_access);
+        }
     }
     else
     {
-        EXPECT_NO_THROW(second.wait());
+        EXPECT_TRUE(second.wait_result().has_value());
     }
 
     gate.open();
-    first.wait();
+    EXPECT_TRUE(first.wait_result().has_value());
     const auto report = system.sanitizer_report();
     const auto expected = enabled && (scenario.conflict || scenario.warning);
     ASSERT_EQ(report.diagnostics.size(), expected ? 1U : 0U);
@@ -118,24 +125,33 @@ INSTANTIATE_TEST_SUITE_P(
                     access_case{access_mode::read, access_mode::read, 1, false, false},
                     access_case{access_mode::write, access_mode::write, 32, false, false}));
 
-/// @brief Verify access guards release on exceptions and allow sequenced writes.
-TEST_F(job_system_fixture, access_guards_release_on_exceptions_and_allow_sequenced_writes)
+/// @brief Verify access guards release on failure and allow sequenced writes.
+TEST_F(job_system_fixture, access_guards_release_on_failure_and_allow_sequenced_writes)
 {
     std::array<int, 1> value{};
     auto region = write_access(std::span{value});
-    auto first = system.dispatcher().run("throw", region,
-                                         [](job_context& context, memory_access& data)
-                                         {
-                                             auto guard = context.access(data);
-                                             throw 1;
-                                         });
-    EXPECT_THROW(first.wait(), job_error);
+    auto first = system.dispatcher().try_run("failure", region,
+                                             [](job_context& context, memory_access& data) noexcept
+                                             {
+                                                 const auto guard = context.try_access(data);
+                                                 if (!guard.has_value())
+                                                 {
+                                                     return job_result::failure(*guard.error_if());
+                                                 }
+
+                                                 return job_result::failure(
+                                                     job_failure{job_errc::callback_failed});
+                                             });
+    const auto failure = first.wait_result();
+    ASSERT_NE(failure.error_if(), nullptr);
+    EXPECT_EQ(failure.error_if()->code, job_errc::callback_failed);
     auto next = system.dispatcher().run("reuse", region,
                                         [](job_context& context, memory_access& data)
                                         {
-                                            auto guard = context.access({data});
+                                            auto guard = context.try_access({data});
+                                            ASSERT_TRUE(guard.has_value());
                                         });
-    next.wait();
+    EXPECT_TRUE(next.wait_result().has_value());
     EXPECT_TRUE(system.sanitizer_report().diagnostics.empty());
 }
 
@@ -155,29 +171,33 @@ TEST_F(job_system_fixture, escaped_guards_fail_the_task_and_are_retired_before_s
 
     std::array<int, 1> value{};
     auto saved = std::make_shared<std::optional<access_guard>>();
-    auto root =
-        system.dispatcher().run("escape", input{value, saved},
-                                [](job_context& context, input& data)
-                                {
-                                    data.saved->emplace(context.access(write_access(data.values)));
-                                });
+    auto root = system.dispatcher().run("escape", input{value, saved},
+                                        [](job_context& context, input& data)
+                                        {
+                                            auto guard =
+                                                context.try_access(write_access(data.values));
+                                            ASSERT_NE(guard.value_if(), nullptr);
+                                            data.saved->emplace(std::move(*guard.value_if()));
+                                        });
     if (system.sanitizer_report().enabled)
     {
-        EXPECT_THROW(root.wait(), job_error);
+        EXPECT_FALSE(root.wait_result().has_value());
     }
     else
     {
-        root.wait();
+        EXPECT_TRUE(root.wait_result().has_value());
     }
 
     saved->reset();
-    system.dispatcher()
-        .run("reuse", std::span{value},
-             [](job_context& context, auto& data)
-             {
-                 auto guard = context.access(write_access(data));
-             })
-        .wait();
+    EXPECT_TRUE(system.dispatcher()
+                    .run("reuse", std::span{value},
+                         [](job_context& context, auto& data)
+                         {
+                             auto guard = context.try_access(write_access(data));
+                             ASSERT_TRUE(guard.has_value());
+                         })
+                    .wait_result()
+                    .has_value());
     const auto report = system.sanitizer_report();
     ASSERT_EQ(report.diagnostics.size(), report.enabled ? 1U : 0U);
     if (report.enabled)
@@ -193,11 +213,12 @@ TEST_F(job_system_fixture, empty_accesses_are_valid_and_invalid_regions_do_not_p
         "invalid",
         [](job_context& context)
         {
-            auto empty = context.access(read_access(std::span<const int>{}));
-            EXPECT_THROW((void)context.access(memory_access{nullptr, 1, access_mode::write}),
-                         std::invalid_argument);
-            auto again = context.access({});
+            EXPECT_TRUE(context.try_access(read_access(std::span<const int>{})).has_value());
+            const auto invalid = context.try_access(memory_access{nullptr, 1, access_mode::write});
+            ASSERT_NE(invalid.error_if(), nullptr);
+            EXPECT_EQ(invalid.error_if()->code, job_errc::invalid_access);
+            EXPECT_TRUE(context.try_access({}).has_value());
         });
-    root.wait();
+    EXPECT_TRUE(root.wait_result().has_value());
 }
 } // namespace atlas::jobs::tests

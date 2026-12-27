@@ -24,9 +24,11 @@ class project_palette_test : public testing::Test
                            },
                            [](const auto&, const auto&)
                            {
+                               return true;
                            },
                            [](const auto&)
                            {
+                               return true;
                            }}; ///< No filesystem dependency.
     document_workspace documents{{.storage = storage, .palette = colors},
                                  files}; ///< Same project context for every document.
@@ -46,14 +48,15 @@ TEST_F(project_palette_test, CompatibleSelectionRepaintsAllDocumentsWithoutRecon
                              [&]
                              {
                                  ++persisted;
+                                 return true;
                              });
     EXPECT_EQ(persisted, 1U);
     EXPECT_EQ(documents.active().palette_context(), colors);
     documents.activate(first);
     EXPECT_EQ(documents.active().preview().snapshot().session(), identity);
     EXPECT_EQ(documents.active().revision_id(), revision);
-    const auto slot = colors->snapshot()->find("accent");
-    EXPECT_EQ(colors->snapshot()->color(slot), editor_preset("light")->color(slot));
+    const auto slot = colors->snapshot()->try_find("accent");
+    EXPECT_EQ(*colors->snapshot()->try_color(*slot), *editor_preset("light")->try_color(*slot));
 }
 
 /// @brief Missing keys in any document reject a new contract before configuration is persisted.
@@ -65,14 +68,14 @@ TEST_F(project_palette_test, IncompatibleContractIsPreflightedAcrossTheWholeWork
     ASSERT_TRUE(documents.active().set_color_key("accent"));
     const auto identity = documents.active().preview().snapshot().session();
     const auto previous = colors->snapshot();
-    const auto candidate = ui::palette::compile({"custom", {{"primary", {1, 0, 0, 1}}}});
+    const auto candidate = ui::palette::try_compile({"custom", {{"primary", {1, 0, 0, 1}}}});
     bool persisted = false;
-    EXPECT_THROW(documents.select_palette(candidate,
+    EXPECT_FALSE(documents.select_palette(candidate,
                                           [&]
                                           {
                                               persisted = true;
-                                          }),
-                 std::out_of_range);
+                                              return true;
+                                          }));
     EXPECT_FALSE(persisted);
     EXPECT_EQ(documents.active_id(), second);
     EXPECT_EQ(documents.active().preview().snapshot().session(), identity);
@@ -84,12 +87,11 @@ TEST_F(project_palette_test, FailedPreferenceSaveDoesNotPublishColors)
 {
     (void)documents.create("first.xml");
     const auto previous = colors->snapshot();
-    EXPECT_THROW(documents.select_palette(editor_preset("light"),
+    EXPECT_FALSE(documents.select_palette(editor_preset("light"),
                                           []
                                           {
-                                              throw std::runtime_error("write failed");
-                                          }),
-                 std::runtime_error);
+                                              return false;
+                                          }));
     EXPECT_EQ(colors->snapshot(), previous);
     EXPECT_EQ(documents.active().palette_context(), colors);
 }
@@ -105,7 +107,7 @@ TEST_F(project_palette_test, NewContractPreservesAuthoringHistoryAndBecomesWorks
     const auto source = ui_content::write_xml(documents.active().document());
     auto definition = colors->snapshot()->definition();
     definition.contract = "project.custom";
-    documents.select_palette(ui::palette::compile(definition));
+    documents.select_palette(ui::palette::try_compile(definition));
     const auto context = documents.active().palette_context();
     EXPECT_NE(context, colors);
     EXPECT_NE(documents.active().preview().snapshot().session(), old_session);

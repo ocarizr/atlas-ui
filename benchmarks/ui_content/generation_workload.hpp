@@ -8,13 +8,13 @@
 
 namespace atlas::ui_content::benchmarks
 {
-void run_virtual_generation(const jobs::job_dispatcher& workers,
+bool run_virtual_generation(const jobs::job_dispatcher& workers,
                             bool smoke);                     ///< Exact virtual cases.
 inline constexpr ui::layout_rect viewport{0, 0, 1920, 1080}; ///< Common logical render bounds.
 inline constexpr std::size_t admitted_maximum =
     256; ///< Record limit represented by the largest measured case.
 /// @brief Deterministic source mutations shared by both construction policies.
-enum class change
+enum class change : std::uint8_t
 {
     fields,     ///< Change every item width.
     reorder,    ///< Move the first retained identity to the last position.
@@ -75,10 +75,9 @@ class workload
           collection{schema.collection("records")}, field{schema.item_field(collection, "width")},
           model{std::make_shared<mvvm::view_model>(
               schema, mvvm::runtime_limits{.max_commands = 2048, .max_arguments = 4096}, memory)},
-          tree{{.max_elements = 1 + 2 * 3 * admitted_maximum}, memory},
+          tree{{.max_elements = 1 + admitted_maximum * 6}, memory},
           input{tree,
-                {.max_nodes = 1 + 2 * 3 * admitted_maximum,
-                 .max_bindings = 1 + 2 * 3 * admitted_maximum},
+                {.max_nodes = 1 + admitted_maximum * 6, .max_bindings = 1 + admitted_maximum * 6},
                 memory},
           layout{workers, {}, memory}, paint{workers, {}, memory}, generated_{generated}
     {
@@ -102,23 +101,34 @@ class workload
                                  .refresh =
                                      [this](entry_context& context)
                                  {
-                                     style_cell(context.tree(), context.root(),
-                                                context.source().number(*context.item(), field));
+                                     const auto width =
+                                         context.source().number(*context.item(), field);
+                                     if (!width)
+                                     {
+                                         context.reject();
+                                         return;
+                                     }
+
+                                     style_cell(context.tree(), context.root(), *width);
                                  }});
-            session->synchronize();
+            ready = host != generation_session::invalid_host && session->synchronize();
         }
         else
         {
-            update_explicit();
+            ready = update_explicit();
         }
 
-        prepare(1);
+        ready = ready && prepare(1);
     }
 
     /// @brief Include source edit construction and flush before UI publication.
-    void update_source(std::uint64_t frame, change kind)
+    bool update_source(std::uint64_t frame, change kind)
     {
-        model->begin_frame(frame);
+        if (!model->begin_frame(frame))
+        {
+            return false;
+        }
+
         const auto source = model->capture(collection);
         std::vector<mvvm::collection_edit> edits;
         if (kind == change::fields)
@@ -149,25 +159,35 @@ class workload
 
         if (!edits.empty())
         {
-            model->submit(collection, edits);
+            if (!model->submit(collection, edits))
+            {
+                return false;
+            }
         }
 
-        model->flush();
+        if (!model->flush())
+        {
+            return false;
+        }
+
         if (session)
         {
-            session->synchronize();
+            return session->synchronize();
         }
-        else if (!edits.empty())
-        {
-            update_explicit();
-        }
+
+        return edits.empty() || update_explicit();
     }
 
     /// @brief Retain explicit keyed nodes and publish the same bounded subtree transaction.
-    void update_explicit()
+    bool update_explicit()
     {
         const auto source = model->capture(collection);
         ui::subtree_transaction transaction{tree, input};
+        if (!transaction.valid())
+        {
+            return false;
+        }
+
         std::vector<std::pair<mvvm::item_handle, ui::element_handle>> next;
         std::vector<ui::element_handle> ordered;
         for (const auto& old : explicit_)
@@ -198,27 +218,61 @@ class workload
                 transaction.bind(target, std::make_shared<cell_handler>(), {true, true, true});
             }
 
-            style_cell(transaction.tree(), target, source.number(source.item(i), field));
+            const auto width = source.number(source.item(i), field);
+            if (!width)
+            {
+                return false;
+            }
+
+            style_cell(transaction.tree(), target, *width);
             ordered.push_back(target);
             next.emplace_back(source.item(i), transaction.published(target));
         }
 
         transaction.order_children(transaction.staged(root), ordered);
-        transaction.commit();
+        if (!transaction.commit())
+        {
+            return false;
+        }
+
         explicit_ = std::move(next);
+        return true;
     }
 
+    bool ready{}; ///< Refuse frames after a rejected setup.
+
     /// @brief Complete layout, paint, capture, input preparation and lifecycle cleanup.
-    void prepare(std::uint64_t frame)
+    bool prepare(std::uint64_t frame)
     {
         geometry = layout.update(tree, viewport);
         packet = paint.calculate(tree.snapshot(), geometry);
-        input.begin_frame(frame, tree.snapshot(), geometry);
-        input.process({});
-        input.tick();
-        input.late_tick();
-        input.end_frame();
-        tree.apply(tree.commands().seal());
+        if (!geometry.status() || !packet.status() ||
+            !input.begin_frame(frame, tree.snapshot(), geometry))
+        {
+            return false;
+        }
+
+        if (!input.process({}))
+        {
+            return false;
+        }
+
+        if (!input.tick())
+        {
+            return false;
+        }
+
+        if (!input.late_tick())
+        {
+            return false;
+        }
+
+        if (!input.end_frame())
+        {
+            return false;
+        }
+
+        return static_cast<bool>(tree.apply(tree.commands().seal()));
     }
 
     /// @brief Return logical sibling order independently from physical slot allocation.

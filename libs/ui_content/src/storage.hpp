@@ -5,6 +5,6 @@
 namespace atlas::ui_content::detail
 {
 /// @brief Read exact bounded UTF-8 bytes and verify the current catalog mount before use.
-[[nodiscard]] std::string acquire(assets::asset_info asset, std::size_t maximum,
-                                  const construction& options);
+[[nodiscard]] std::optional<std::string> acquire(assets::asset_info asset, std::size_t maximum,
+                                                 const construction& options);
 } // namespace atlas::ui_content::detail

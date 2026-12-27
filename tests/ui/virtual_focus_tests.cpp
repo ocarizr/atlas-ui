@@ -132,7 +132,7 @@ TEST_F(virtual_list_fixture, removed_pending_target_does_not_prevent_source_publ
     list->request_focus(3);
     const std::array<item_description, 4> changed{{{1, 20}, {2, 20}, {4, 20}, {5, 20}}};
     data = std::make_shared<variable_item_source>(changed);
-    EXPECT_NO_THROW(list->update(data, 80));
+    EXPECT_TRUE(list->update(data, 80));
     EXPECT_EQ(list->focused_item(), 4);
 }
 

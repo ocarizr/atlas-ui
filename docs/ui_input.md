@@ -104,7 +104,7 @@ routing; cancellation releases capture without clearing keyboard focus. Hover
 remains a separate geometric target with direct enter/leave notifications.
 Activation loss clears capture, hover and focus. Removed/hidden/disabled targets
 lose ownership before further eligible dispatch. Ownership is reset before a
-possibly throwing lost/leave notification.
+lost or leave notification can reject delivery.
 
 Focus is explicit through a focusable handler response or `focus(target)` during
 an open frame. Empty clears focus; an invalid request preserves the previous
@@ -129,8 +129,9 @@ overflow before process/raw callbacks. Preparation/identity/allocation failure
 before admission preserves the previous frame and allows retry with the same ID.
 After admission, callback errors, invalid responses, local-coordinate overflow or
 callback-budget exhaustion latch failure, discard unsealed writes and clear input
-ownership. The original exception propagates; only a newer begin or shutdown can
-continue. Attempted lifecycle notifications are not automatically retried.
+ownership. Handlers use `event_response::rejected` to report failure.
+The first `frame_status` is retained through cleanup. Only a newer begin or
+shutdown can continue. Attempted lifecycle notifications are not automatically retried.
 
 `process` borrows the packet span synchronously. Keep its storage and values stable
 through all callbacks; copy `routed_event` values when retaining observations.
@@ -141,7 +142,7 @@ validation; stale command targets are not silently retargeted or filtered. The
 application owns publication failure handling.
 
 Explicit `shutdown(new_frame)` attempts all retained lifecycle cleanup even when a
-handler fails, then rethrows the first failure. It is terminal and idempotent.
+handler fails, then returns the first failure. It is terminal and idempotent.
 Seal/apply or deliberately discard final commands before releasing the tree.
 Destruction runs no callbacks and must occur on the owner outside dispatch.
 Handler-owned external resources still require RAII.

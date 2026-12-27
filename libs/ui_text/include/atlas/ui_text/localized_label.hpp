@@ -20,21 +20,28 @@ struct localized_layout
 class localized_label
 {
   public:
-    explicit localized_label(localization::context& source, localization::message_key key,
-                             text_request font = {}, std::optional<double> count = {},
-                             diagnostics::services sinks = {}); ///< Capture font family ownership.
+    using created =
+        result<std::unique_ptr<localized_label>, text_error>; ///< Complete subscribed label.
+    using update_result =
+        result<void, text_error>; ///< Checked refresh preserving the previous snapshot.
+    static created
+    create(localization::context& source, localization::message_key key, text_request font = {},
+           std::optional<double> count = {},
+           diagnostics::services sinks = {}) noexcept; ///< Capture font family ownership.
     ~localized_label(); ///< Disconnect before releasing private label state.
     localized_label(const localized_label&) = delete; ///< One label owns its change subscription.
     localized_label& operator=(const localized_label&) = delete; ///< No aliased mutable output.
     /// @brief Retain the last valid shape independently of source and label lifetimes.
-    [[nodiscard]] std::shared_ptr<const localized_layout> snapshot() const;
+    [[nodiscard]] std::shared_ptr<const localized_layout> snapshot() const noexcept;
     /// @brief Shape a candidate count using an explicitly live source context.
-    void set_count(localization::context& source, std::optional<double> count);
-    void refresh(localization::context& source); ///< Retry a failed automatic shape refresh.
+    update_result set_count(localization::context& source, std::optional<double> count) noexcept;
+    update_result
+    refresh(localization::context& source) noexcept; ///< Retry a failed automatic shape refresh.
     /// @brief Publish natural dimensions through normal owner-side layout invalidation.
-    void apply_metrics(ui::element_tree& tree, ui::element_handle target) const;
+    update_result apply_metrics(ui::element_tree& tree, ui::element_handle target) const;
 
   private:
+    localized_label() = default;         ///< Publish only after resolving, shaping and subscribing.
     struct impl;                         ///< Owned font family, current shape and owner guard.
     std::shared_ptr<impl> state_;        ///< Callback temporarily retains state during refresh.
     localization::subscription changes_; ///< Destroyed before state; never retains source context.

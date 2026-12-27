@@ -22,7 +22,7 @@ struct project_action_context
 project_actions make_project_actions(const project_action_context& context);
 #ifdef ATLAS_NATIVE_PROJECT_PACKAGING
 /// @brief Capture the current Flow and palette before handing immutable values to a worker.
-project_package_sources capture_project_build(const project_action_context& context,
-                                              assets::asset_id flow);
+std::optional<project_package_sources> capture_project_build(const project_action_context& context,
+                                                             assets::asset_id flow);
 #endif
 } // namespace atlas::editor

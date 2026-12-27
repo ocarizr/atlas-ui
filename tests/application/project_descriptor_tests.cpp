@@ -11,14 +11,29 @@ TEST(project_descriptor_test, ResolvesTypedDefaultsBesideTheDescriptor)
     streaming::tests::temporary_assets files;
     const auto root = files.path().parent_path();
     const auto descriptor = parse_project_descriptor("version: 1", root / "atlas.project.yaml");
+    if (!descriptor)
+    {
+        FAIL() << "Missing descriptor";
+        return;
+    }
+
     const auto canonical = std::filesystem::canonical(root);
-    EXPECT_EQ(descriptor.source_root("ui"), canonical / "content/ui");
-    EXPECT_EQ(descriptor.source_root("view_model"), canonical / "content/view_models");
-    EXPECT_EQ(descriptor.source_root("script"), canonical / "content/scripts/ui");
-    EXPECT_EQ(descriptor.source_root("application_script"),
+    ASSERT_NE(descriptor->source_root("ui"), nullptr);
+    EXPECT_EQ(*descriptor->source_root("ui"), canonical / "content/ui");
+    ASSERT_NE(descriptor->source_root("view_model"), nullptr);
+    EXPECT_EQ(*descriptor->source_root("view_model"), canonical / "content/view_models");
+    ASSERT_NE(descriptor->source_root("script"), nullptr);
+    EXPECT_EQ(*descriptor->source_root("script"), canonical / "content/scripts/ui");
+    ASSERT_NE(descriptor->source_root("application_script"), nullptr);
+    EXPECT_EQ(*descriptor->source_root("application_script"),
               canonical / "content/scripts/application");
-    EXPECT_EQ(descriptor.source_root("shader"), canonical / "content/shaders");
-    EXPECT_EQ(descriptor.catalog(), canonical / "atlas.catalog.xml");
+    ASSERT_NE(descriptor->source_root("shader"), nullptr);
+    EXPECT_EQ(*descriptor->source_root("shader"), canonical / "content/shaders");
+    EXPECT_EQ(descriptor->source_root("unknown"), nullptr);
+    EXPECT_EQ(descriptor->area("unknown"), nullptr);
+    EXPECT_FALSE(
+        authorize_project_source(*descriptor, "unknown", canonical / "content/ui/Button.xml"));
+    EXPECT_EQ(descriptor->catalog(), canonical / "atlas.catalog.xml");
     EXPECT_FALSE(std::filesystem::exists(canonical / "content"));
 }
 
@@ -33,15 +48,37 @@ TEST(project_descriptor_test, IndependentProjectsAndRelocationUseTheirOwnDescrip
     std::filesystem::create_directory(second);
     const auto relative = "version: 1\ncontent:\n  textures: sources/images\n";
     const auto a = parse_project_descriptor(relative, first / "atlas.project.yaml");
+    if (!a)
+    {
+        FAIL() << "Missing a";
+        return;
+    }
+
     const auto b = parse_project_descriptor("version: 1", second / "atlas.project.yaml");
-    EXPECT_EQ(a.source_root("texture"), a.root() / "sources/images");
-    EXPECT_EQ(b.source_root("texture"), b.root() / "content/textures");
+    if (!b)
+    {
+        FAIL() << "Missing b";
+        return;
+    }
+
+    ASSERT_NE(a->source_root("texture"), nullptr);
+    EXPECT_EQ(*a->source_root("texture"), a->root() / "sources/images");
+    ASSERT_NE(b->source_root("texture"), nullptr);
+    EXPECT_EQ(*b->source_root("texture"), b->root() / "content/textures");
     const auto relocated = root / "relocated";
     std::filesystem::rename(first, relocated);
     const auto reopened = parse_project_descriptor(relative, relocated / "atlas.project.yaml");
-    EXPECT_EQ(reopened.source_root("texture"), reopened.root() / "sources/images");
-    EXPECT_EQ(reopened.source_root("texture").lexically_relative(reopened.root()),
-              a.source_root("texture").lexically_relative(a.root()));
+    if (!reopened)
+    {
+        FAIL() << "Missing reopened";
+        return;
+    }
+
+    ASSERT_NE(reopened->source_root("texture"), nullptr);
+    EXPECT_EQ(*reopened->source_root("texture"), reopened->root() / "sources/images");
+    ASSERT_NE(reopened->source_root("texture"), nullptr);
+    EXPECT_EQ(reopened->source_root("texture")->lexically_relative(reopened->root()),
+              a->source_root("texture")->lexically_relative(a->root()));
 }
 
 /// @brief Reject conflicting ownership and malformed descriptors before provisioning paths.
@@ -60,7 +97,7 @@ TEST(project_descriptor_test, RejectsInvalidSchemaAndConflictingOwnership)
           "version: 1\npaths: {cache: content}", "version: 1\nengine: .git"})
     {
         SCOPED_TRACE(source);
-        EXPECT_THROW((void)parse_project_descriptor(source, path), std::invalid_argument);
+        EXPECT_FALSE(parse_project_descriptor(source, path));
     }
 
     EXPECT_FALSE(std::filesystem::exists(path.parent_path() / "content"));
@@ -75,7 +112,7 @@ TEST(project_descriptor_test, RejectsPathsWithAlternateWindowsSyntax)
          {"../outside", "cache/.. /escape", "cache/config:stream", "cache/NUL.txt", "//host/share"})
     {
         SCOPED_TRACE(path);
-        EXPECT_THROW((void)authorize_project_path(root, root / path), std::invalid_argument);
+        EXPECT_FALSE(authorize_project_path(root, root / path));
     }
 }
 } // namespace atlas::application::tests

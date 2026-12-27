@@ -2,19 +2,9 @@
 #pragma once
 #include <atlas/asset_bundles/writer.hpp>
 #include <map>
-#include <stdexcept>
 
 namespace atlas::asset_bundles::detail
 {
-/// @brief Reject a violated wire or build invariant.
-inline void require(bool condition, const char* message)
-{
-    if (!condition)
-    {
-        throw std::invalid_argument(message);
-    }
-}
-
 /// @brief One logical partition and its absolute destination.
 struct chunk
 {
@@ -58,9 +48,16 @@ struct plan
     /// @brief Whether any chunk requires the 1.1 feature flag.
     bool compressed = false;
     const encryption& protection; ///< Borrowed policy and provisioning callback for this call.
+
     /// @brief Validate the complete selection and preflight every physical allocation.
-    plan(const assets::catalog& snapshot, std::span<const assets::asset_ref> roots,
-         std::span<const payload> inputs, const options& profile);
+    explicit plan(const options& profile) : protection{profile.protection}
+    {
+    }
+
+    /// @brief Only a successfully prepared plan may be serialized.
+    [[nodiscard]] bundle_status prepare(const assets::catalog& snapshot,
+                                        std::span<const assets::asset_ref> roots,
+                                        std::span<const payload> inputs, const options& profile);
 };
 
 /// @brief Common header size in bytes.

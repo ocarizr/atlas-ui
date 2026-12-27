@@ -27,7 +27,7 @@ TEST(profile_tests, instrumentation_preserves_callback_and_failure_lifecycle)
                               ++*count;
                           });
         });
-    delivered.wait();
+    EXPECT_TRUE(delivered.wait_result().has_value());
     std::stop_source stop;
     stop.request_stop();
     const auto cancelled = pool.dispatcher()
@@ -37,17 +37,26 @@ TEST(profile_tests, instrumentation_preserves_callback_and_failure_lifecycle)
                                     {
                                         FAIL();
                                     });
-    EXPECT_THROW(cancelled.wait(), job_error);
+    EXPECT_FALSE(cancelled.wait_result().has_value());
     const auto failed = pool.dispatcher().run("failed",
-                                              [](job_context&)
+                                              [](job_context&) noexcept
                                               {
-                                                  throw std::runtime_error{"original failure"};
+                                                  return job_result::failure(
+                                                      job_failure{job_errc::callback_failed, 1});
                                               });
-    EXPECT_THROW(failed.wait(), job_error);
+    EXPECT_FALSE(failed.wait_result().has_value());
     pool.shutdown();
     EXPECT_EQ(child_calls.load(), 1U);
     EXPECT_EQ(cancelled.status(), job_status::cancelled);
-    EXPECT_EQ(cancelled.timing().execution.count(), 0);
+    if (const auto observed = cancelled.timing())
+    {
+        EXPECT_EQ(observed->execution.count(), 0);
+    }
+    else
+    {
+        ADD_FAILURE() << "Completed task has no timing";
+    }
+
     EXPECT_EQ(failed.status(), job_status::failed);
     const auto report = pool.profile_report();
     EXPECT_GT(report.storage_bytes, 0U);
@@ -62,7 +71,7 @@ TEST(profile_tests, disabled_profile_preserves_terminal_timing)
                                             [](job_context&)
                                             {
                                             });
-    task.wait();
+    EXPECT_TRUE(task.wait_result().has_value());
     pool.wait_idle();
     const auto report = pool.profile_report();
     EXPECT_FALSE(report.enabled);
@@ -71,7 +80,14 @@ TEST(profile_tests, disabled_profile_preserves_terminal_timing)
         EXPECT_EQ(metric.count, 0U);
     }
 
-    EXPECT_GE(task.timing().total, task.timing().execution);
+    if (const auto observed = task.timing())
+    {
+        EXPECT_GE(observed->total, observed->execution);
+    }
+    else
+    {
+        ADD_FAILURE() << "Completed task has no timing";
+    }
 }
 
 /// @brief Native captures distinguish runtimes even when their task IDs restart at one.
@@ -82,12 +98,13 @@ TEST(profile_tests, trace_identity_survives_runtime_teardown)
     const auto capture = [&]
     {
         job_system pool{options};
-        pool.dispatcher()
-            .run("root",
-                 [](job_context&)
-                 {
-                 })
-            .wait();
+        EXPECT_TRUE(pool.dispatcher()
+                        .run("root",
+                             [](job_context&)
+                             {
+                             })
+                        .wait_result()
+                        .has_value());
         return pool.trace_report();
     };
     const auto first = capture();
@@ -115,12 +132,13 @@ TEST(profile_tests, enabled_profile_attributes_submission_dispatch_and_completio
                                                                {
                                                                });
                                              });
-    pool.dispatcher()
-        .after(first, "dependent",
-               [](job_context&)
-               {
-               })
-        .wait();
+    EXPECT_TRUE(pool.dispatcher()
+                    .after(first, "dependent",
+                           [](job_context&)
+                           {
+                           })
+                    .wait_result()
+                    .has_value());
     pool.shutdown();
     const auto report = pool.profile_report();
     ASSERT_TRUE(report.enabled);

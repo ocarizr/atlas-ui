@@ -1,61 +1,90 @@
 /** @file @brief Fenced texture ownership and exact-description pipeline reuse. */
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atlas/renderer_content/gpu_content.hpp>
 
 namespace atlas::renderer_content
 {
-/// @brief Validate before allocation; roll back all partial native admission on failure.
+namespace
+{
+/// @brief Report checked GPU failures in the same diagnostic measurement as successful work.
+template <class T>
+renderer::resource_result<T> reject(diagnostics::operation_measurement& scope,
+                                    renderer::resource_errc error)
+{
+    scope.fail();
+    return renderer::resource_result<T>::failure(error);
+}
+} // namespace
+
+/// @brief Keep the owner alive throughout admission so all partial resources are retired.
 texture_upload::texture_upload(renderer::resource_store& resources,
                                std::shared_ptr<const image_data> image,
-                               diagnostics::services destinations, renderer::texture_format format)
+                               diagnostics::services destinations)
     : resources_(resources), image_(std::move(image)), destinations_(std::move(destinations))
 {
-    const diagnostics::operation_scope scope{destinations_,
-                                             {"content.texture.upload", "content.cpu"}};
-    if (!image_)
-    {
-        throw std::invalid_argument("texture upload needs decoded pixels");
-    }
-
-    if (format != renderer::texture_format::rgba8_unorm &&
-        format != renderer::texture_format::rgba8_srgb)
-    {
-        throw std::invalid_argument("decoded RGBA upload requires a linear or sRGB RGBA8 format");
-    }
-
-    image_->validate();
-    try
-    {
-        binding_.texture = resources_.create_texture(
-            {image_->width, image_->height, renderer::texture_role::sampled, format});
-        completion_ = resources_.upload(binding_.texture, image_->pixels);
-        binding_.view = resources_.create_view(binding_.texture);
-    }
-    catch (...)
-    {
-        cancel();
-        throw;
-    }
 }
 
-/// @brief Destruction must obey the borrowed registry's coordinator/lifetime contract.
+/// @brief Validate before allocation and publish only a complete texture and view pair.
+renderer::resource_result<std::unique_ptr<texture_upload>>
+texture_upload::create(renderer::resource_store& resources,
+                       const std::shared_ptr<const image_data>& image,
+                       const diagnostics::services& destinations, renderer::texture_format format)
+{
+    using owner = std::unique_ptr<texture_upload>; ///< One owner for each admitted pair.
+    diagnostics::operation_measurement scope{destinations,
+                                             {"content.texture.upload", "content.cpu"}};
+    if (!image || !image->try_validate().has_value() ||
+        (format != renderer::texture_format::rgba8_unorm &&
+         format != renderer::texture_format::rgba8_srgb))
+    {
+        return reject<owner>(scope, renderer::resource_errc::invalid_description);
+    }
+
+    owner pending{new (std::nothrow) texture_upload{resources, image, destinations}};
+    if (!pending)
+    {
+        return reject<owner>(scope, renderer::resource_errc::allocation_budget);
+    }
+
+    const auto texture = resources.try_create_texture(
+        {image->width, image->height, renderer::texture_role::sampled, format});
+    if (const auto* error = texture.error_if())
+    {
+        return reject<owner>(scope, *error);
+    }
+
+    pending->binding_.texture = *texture.value_if();
+    const auto upload = resources.try_upload(pending->binding_.texture, image->pixels);
+    if (const auto* error = upload.error_if())
+    {
+        return reject<owner>(scope, *error);
+    }
+
+    pending->completion_ = *upload.value_if();
+    const auto view = resources.try_create_view(pending->binding_.texture);
+    if (const auto* error = view.error_if())
+    {
+        return reject<owner>(scope, *error);
+    }
+
+    pending->binding_.view = *view.value_if();
+    return renderer::resource_result<owner>::success(std::move(pending));
+}
+
+/// @brief Release handles on rollback and on normal retirement.
 texture_upload::~texture_upload()
 {
-    try
+    if (binding_.texture.owner != 0 && !cancel().has_value())
     {
-        cancel();
-    }
-    catch (...)
-    {
-        std::terminate();
+        diagnostics::write(destinations_, diagnostics::log_level::warning, "renderer.content",
+                           "Texture retirement failed");
     }
 }
 
 /// @brief Poll actual GPU initialization before releasing retained decoded CPU pixels.
 bool texture_upload::ready()
 {
-    (void)resources_.statistics();
     if (binding_.texture.owner == 0)
     {
         return false;
@@ -71,35 +100,49 @@ bool texture_upload::ready()
 }
 
 /// @brief A completed CPU request alone never exposes a usable native texture.
-texture_binding texture_upload::binding()
+renderer::resource_result<texture_binding> texture_upload::binding()
 {
     if (!ready())
     {
-        throw std::logic_error("texture upload is not ready or was cancelled");
+        return renderer::resource_result<texture_binding>::failure(
+            binding_.texture.owner == 0 ? renderer::resource_errc::cancelled
+                                        : renderer::resource_errc::uninitialized);
     }
 
-    return binding_;
+    return renderer::resource_result<texture_binding>::success(binding_);
 }
 
 /// @brief Staging is independently retained by resource_store through the transfer fence.
-void texture_upload::cancel()
+renderer::resource_result<void> texture_upload::cancel()
 {
-    (void)resources_.statistics();
-    const diagnostics::operation_scope scope{destinations_,
+    diagnostics::operation_measurement scope{destinations_,
                                              {"content.texture.retire", "content.cpu"}};
     if (binding_.view.owner != 0)
     {
-        resources_.release(binding_.view);
+        auto retired = resources_.try_release(binding_.view);
+        if (!retired.has_value())
+        {
+            scope.fail();
+            return retired;
+        }
+
         binding_.view = {};
     }
 
     if (binding_.texture.owner != 0)
     {
-        resources_.release(binding_.texture);
+        auto retired = resources_.try_release(binding_.texture);
+        if (!retired.has_value())
+        {
+            scope.fail();
+            return retired;
+        }
+
         binding_.texture = {};
     }
 
     image_.reset();
+    return renderer::resource_result<void>::success();
 }
 
 /// @brief Reserve cache entries before publishing pipelines so insertion cannot lose a handle.
@@ -107,35 +150,42 @@ pipeline_cache::pipeline_cache(renderer::pass_renderer& renderer, std::size_t ca
                                diagnostics::services destinations)
     : renderer_(renderer), capacity_(capacity), destinations_(std::move(destinations))
 {
-    (void)renderer_.last_recording();
-    if (capacity == 0 || capacity > 4096)
+    if (capacity > 0 && capacity <= 4096)
     {
-        throw std::invalid_argument("invalid pipeline cache capacity");
+        entries_.reserve(capacity);
     }
-
-    entries_.reserve(capacity);
 }
 
 /// @brief Release native pipeline ownership through the registry's last-use fences.
 pipeline_cache::~pipeline_cache()
 {
-    try
+    if (!entries_.empty() && !clear().has_value())
     {
-        clear();
-    }
-    catch (...)
-    {
-        std::terminate();
+        diagnostics::write(destinations_, diagnostics::log_level::warning, "renderer.content",
+                           "Pipeline retirement failed");
     }
 }
 
 /// @brief Exact comparisons avoid source-hash collisions and cache no failed compilation.
-renderer::pipeline_handle pipeline_cache::get(const renderer::pipeline_description& description)
+renderer::resource_result<renderer::pipeline_handle>
+pipeline_cache::get(const renderer::pipeline_description& description)
 {
-    (void)renderer_.last_recording();
-    const diagnostics::operation_scope scope{destinations_,
+    using response =
+        renderer::resource_result<renderer::pipeline_handle>; ///< Cached or newly compiled handle.
+    diagnostics::operation_measurement scope{destinations_,
                                              {"content.pipeline.get", "content.cpu"}};
-    description.validate();
+    const auto access = renderer_.try_access();
+    if (const auto* error = access.error_if())
+    {
+        return reject<renderer::pipeline_handle>(scope, *error);
+    }
+
+    if (capacity_ == 0 || capacity_ > 4096)
+    {
+        return reject<renderer::pipeline_handle>(scope,
+                                                 renderer::resource_errc::invalid_description);
+    }
+
     const auto found = std::find_if(entries_.begin(), entries_.end(),
                                     [&](const auto& value)
                                     {
@@ -143,38 +193,62 @@ renderer::pipeline_handle pipeline_cache::get(const renderer::pipeline_descripti
                                     });
     if (found != entries_.end())
     {
-        return found->pipeline;
+        return response::success(found->pipeline);
     }
 
     if (entries_.size() == capacity_)
     {
-        throw std::overflow_error("pipeline cache is full");
+        return reject<renderer::pipeline_handle>(scope, renderer::resource_errc::capacity_exceeded);
     }
 
     entry pending{description, {}};
-    pending.pipeline = renderer_.create_pipeline(description);
+    auto compiled = renderer_.try_create_pipeline(description);
+    if (!compiled.has_value())
+    {
+        scope.fail();
+        return compiled;
+    }
+
+    pending.pipeline = *compiled.value_if();
     entries_.push_back(std::move(pending));
-    return entries_.back().pipeline;
+    return compiled;
 }
 
 /// @brief Clearing invalidates borrowed handles; existing native submissions remain protected.
-void pipeline_cache::clear()
+renderer::resource_result<void> pipeline_cache::clear()
 {
-    (void)renderer_.last_recording();
-    const diagnostics::operation_scope scope{destinations_,
+    diagnostics::operation_measurement scope{destinations_,
                                              {"content.pipeline.clear", "content.cpu"}};
-    for (const auto& entry : entries_)
+    auto access = renderer_.try_access();
+    if (!access.has_value())
     {
-        renderer_.release(entry.pipeline);
+        scope.fail();
+        return access;
     }
 
-    entries_.clear();
+    while (!entries_.empty())
+    {
+        auto retired = renderer_.try_release(entries_.back().pipeline);
+        if (!retired.has_value())
+        {
+            scope.fail();
+            return retired;
+        }
+
+        entries_.pop_back();
+    }
+
+    return renderer::resource_result<void>::success();
 }
 
 /// @brief Observe the number of cached exact descriptions on the owning coordinator.
-std::size_t pipeline_cache::size() const
+std::optional<std::size_t> pipeline_cache::size() const
 {
-    (void)renderer_.last_recording();
+    if (!renderer_.try_access().has_value())
+    {
+        return {};
+    }
+
     return entries_.size();
 }
 } // namespace atlas::renderer_content

@@ -22,10 +22,20 @@ void retain(auto& stack, auto&& value)
 } // namespace
 
 /// @brief Validate the starting source before opening its history.
+std::optional<view_model_document> view_model_document::open(mvvm::definition source, bool saved)
+{
+    if (!mvvm_content::try_write_xml(source).has_value())
+    {
+        return std::nullopt;
+    }
+
+    return view_model_document{std::move(source), saved};
+}
+
+/// @brief Initialize a validated document with bounded edit history.
 view_model_document::view_model_document(mvvm::definition source, bool saved)
     : current_{std::move(source), 1}, saved_{saved ? 1U : 0U}
 {
-    (void)mvvm_content::write_xml(current_.source);
     undo_.reserve(limit);
     redo_.reserve(limit);
 }
@@ -55,21 +65,29 @@ bool view_model_document::can_redo() const noexcept
 }
 
 /// @brief Validate the complete candidate before updating either history stack.
-void view_model_document::replace(mvvm::definition source)
+bool view_model_document::replace(mvvm::definition source)
 {
-    if (mvvm_content::write_xml(source) == mvvm_content::write_xml(current_.source))
+    const auto candidate = mvvm_content::try_write_xml(source);
+    const auto prior = mvvm_content::try_write_xml(current_.source);
+    if (!candidate.has_value() || !prior.has_value())
     {
-        return;
+        return false;
+    }
+
+    if (*candidate.value_if() == *prior.value_if())
+    {
+        return true;
     }
 
     if (next_ == std::numeric_limits<std::uint64_t>::max())
     {
-        throw std::overflow_error("ViewModel history identities exhausted");
+        return false;
     }
 
     retain(undo_, std::move(current_));
     current_ = {std::move(source), next_++};
     redo_.clear();
+    return true;
 }
 
 /// @brief Move a complete revision between preallocated history stacks.

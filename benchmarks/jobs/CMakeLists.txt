@@ -2,7 +2,8 @@ add_executable(atlas_jobs_benchmark main.cpp options.cpp benchmark.cpp report.cp
     phased_workload.cpp allocation_counter.cpp allocation_counter_check.cpp allocation_study.cpp
     admission_study.cpp range_study.cpp task_storage_study.cpp)
 target_link_libraries(atlas_jobs_benchmark PRIVATE atlas::jobs)
-atlas_configure_target(atlas_jobs_benchmark)
+atlas_configure_target(atlas_jobs_benchmark NO_EXCEPTIONS)
+atlas_link_allocation_runtime(atlas_jobs_benchmark)
 target_compile_definitions(atlas_jobs_benchmark PRIVATE
     ATLAS_BENCHMARK_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
     ATLAS_BENCHMARK_SYSTEM="${CMAKE_SYSTEM_NAME}"

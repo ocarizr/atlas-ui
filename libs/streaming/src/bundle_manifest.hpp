@@ -25,9 +25,10 @@ struct bundle_index
 };
 
 /// @brief Reject incompatible, damaged or noncanonical bundle metadata.
-bundle_index parse_manifest(std::span<const std::uint8_t> bytes, std::size_t temporary_limit,
-                            const bundle_mount& mount);
+std::optional<bundle_index> parse_manifest(std::string_view& error,
+                                           std::span<const std::uint8_t> bytes,
+                                           std::size_t temporary_limit, const bundle_mount& mount);
 /// @brief Require exact framing and package/member identity for a pinned member generation.
-void validate_member(std::span<const std::uint8_t> header, const bundle_index& index,
-                     std::size_t member_slot);
+bool validate_member(std::string_view& error, std::span<const std::uint8_t> header,
+                     const bundle_index& index, std::size_t member_slot);
 } // namespace atlas::streaming::detail

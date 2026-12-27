@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/ui_content/flow.hpp>
+#include <optional>
 
 namespace atlas::editor_flow
 {
@@ -61,11 +62,11 @@ struct document
 };
 
 /// @brief Check draft shape, identities and budgets without requiring a runnable graph.
-void validate(const document& source);
+bool validate(const document& source);
 /// @brief Read version 1 or 2 authoring XML, preserving incomplete graph references.
-[[nodiscard]] document read_xml(ui_content::xml_source source);
+[[nodiscard]] std::optional<document> read_xml(ui_content::xml_source source);
 /// @brief Emit version 2 for decorated routes and version 1 otherwise.
 [[nodiscard]] std::string write_xml(const document& source);
 /// @brief Explicitly import strict runtime Flow XML while preserving every persistent identity.
-[[nodiscard]] document import_runtime(std::string id, ui_content::xml_source source);
+[[nodiscard]] std::optional<document> import_runtime(std::string id, ui_content::xml_source source);
 } // namespace atlas::editor_flow

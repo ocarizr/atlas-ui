@@ -12,11 +12,11 @@ TEST(tool_palette, RejectsLiteralChromeButAcceptsSemanticFallbacks)
 {
     auto source = new_document();
     const auto palette = editor_preset("dark");
-    EXPECT_THROW(validate_tool_palette(source, *palette), std::invalid_argument);
+    EXPECT_FALSE(validate_tool_palette(source, *palette));
     source.elements.back().color_key = "control";
-    EXPECT_NO_THROW(validate_tool_palette(source, *palette));
+    EXPECT_TRUE(validate_tool_palette(source, *palette));
     source.elements.back().color_key = "project-only";
-    EXPECT_THROW(validate_tool_palette(source, *palette), std::out_of_range);
+    EXPECT_FALSE(validate_tool_palette(source, *palette));
 }
 
 /// @brief Owner validation rejects an entire material-color batch before any writes are applied.
@@ -27,11 +27,11 @@ TEST(tool_palette, RejectsMaterialColorCommandsAndPreservesNonColorEffects)
     auto& commands = tree.commands();
     commands.begin_frame(1);
     commands.set(target, ui::property::material_red, .5f, 1);
-    EXPECT_THROW(validate_tool_palette_commands(commands.seal()), std::invalid_argument);
+    EXPECT_FALSE(validate_tool_palette_commands(commands.seal()));
     commands.begin_frame(2);
     commands.set(target, ui::property::opacity, .5f, 1);
     commands.set(target, ui::property::translate_x, 25.f, 1);
-    EXPECT_NO_THROW(validate_tool_palette_commands(commands.seal()));
+    EXPECT_TRUE(validate_tool_palette_commands(commands.seal()));
     EXPECT_FLOAT_EQ(tree.requested(target).opacity, 1.f);
 }
 } // namespace atlas::editor::tests

@@ -25,15 +25,16 @@ class image_renderer::impl
          residency_limits limits, std::shared_ptr<std::pmr::memory_resource> memory,
          diagnostics::services destinations);
     ///< Reserve metadata and initialize the bounded fallback before accepting submissions.
-    void check() const; ///< Thread check precedes mutable-state access.
-    void collect();     ///< Retire only after both upload and last-use fences complete.
-    void prepare(const frame_payload& frame); ///< Resolve desired keys and admit bounded uploads.
+    bool check() const noexcept; ///< Thread check precedes mutable-state access.
+    bool collect();              ///< Retire only after both upload and last-use fences complete.
+    bool prepare(const frame_payload& frame); ///< Resolve desired keys and admit bounded uploads.
     resident_image* find(std::uint64_t key);  ///< Null if no active/retiring upload exists.
     renderer::resource_store& resources;      ///< Borrowed GPU-coordinator service.
     residency_limits limits;                  ///< Explicit logical budgets.
     std::shared_ptr<std::pmr::memory_resource> memory; ///< CPU preparation allocation policy.
     diagnostics::services destinations;                ///< Optional shared diagnostics.
-    ui_renderer::paint_renderer painter; ///< Generic adjacent batching and safe GPU upload.
+    std::unique_ptr<ui_renderer::paint_renderer>
+        painter; ///< Generic adjacent batching and safe GPU upload.
     std::unique_ptr<renderer_content::texture_upload> fallback; ///< Constant four-byte gray pixel.
     std::pmr::vector<resident_image> entries; ///< Includes retiring and failed entries.
     std::pmr::vector<std::uint64_t> wanted; ///< Unique nonzero keys from the current paint packet.

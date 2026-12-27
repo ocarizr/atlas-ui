@@ -9,26 +9,21 @@ namespace atlas::editor_flow
 namespace
 {
 /// @brief Resolve a declaration by persistent ID, never by vector offset.
-template <class T> auto& require(T& values, std::string_view id)
+template <class T> auto* find_item(T& values, std::string_view id)
 {
     using record = typename std::remove_cv_t<T>::value_type; ///< Stored declaration.
     const auto found = std::ranges::find(values, id, &record::id);
-    if (found == values.end())
-    {
-        throw std::invalid_argument("Unknown Flow item: " + std::string{id});
-    }
-
-    return *found;
+    return found == values.end() ? nullptr : &*found;
 }
 
 /// @brief Menu roots and submenu regions offer only compatible destination asset families.
-void compatible(const document& source, const ui_content::flow_screen& node)
+bool compatible(const document& source, const ui_content::flow_screen& node)
 {
     const auto found =
         std::ranges::find(source.graph.regions, node.region, &ui_content::flow_region::id);
     if (found == source.graph.regions.end())
     {
-        throw std::invalid_argument("Unknown Flow destination region");
+        return false;
     }
 
     const auto& region = *found;
@@ -37,31 +32,47 @@ void compatible(const document& source, const ui_content::flow_screen& node)
         (region.owner.empty() && node.asset.type != assets::asset_type::menu &&
          node.asset.type != assets::asset_type::popup && node.asset.type != assets::asset_type::ui))
     {
-        throw std::invalid_argument("Incompatible Flow presentation asset");
+        return false;
     }
 
     if (node.asset.id != assets::asset_id{})
     {
-        (void)assets::format_id(node.asset.id);
+        return !assets::format_id(node.asset.id).empty();
     }
+
+    return true;
 }
 
 /// @brief Only forward history operations carry a destination, in the same region.
-void route_shape(document& source, const ui_content::flow_transition& route)
+bool route_shape(document& source, const ui_content::flow_transition& route)
 {
-    const auto& from = require(source.graph.screens, route.from);
+    auto* from_found = find_item(source.graph.screens, route.from);
+    if (!from_found)
+    {
+        return {};
+    }
+
+    auto& from = *from_found;
     if (targets_screen(route.operation) && !route.to.empty())
     {
-        const auto& to = require(source.graph.screens, route.to);
+        auto* to_found = find_item(source.graph.screens, route.to);
+        if (!to_found)
+        {
+            return {};
+        }
+
+        auto& to = *to_found;
         if (from.region != to.region)
         {
-            throw std::invalid_argument("Flow routes cannot cross region ownership");
+            return false;
         }
     }
     else if (!route.to.empty())
     {
-        throw std::invalid_argument("Flow history return has no authored destination");
+        return false;
     }
+
+    return true;
 }
 } // namespace
 
@@ -92,7 +103,13 @@ std::string workspace::caption(const item_ref& item) const
 
     if (item.kind == item_kind::transition)
     {
-        const auto& route = require(source.graph.transitions, item.id);
+        auto* route_found = find_item(source.graph.transitions, item.id);
+        if (!route_found)
+        {
+            return {};
+        }
+
+        auto& route = *route_found;
         if (targets_screen(route.operation) && !route.to.empty())
         {
             return caption({item_kind::screen, route.to});
@@ -105,47 +122,82 @@ std::string workspace::caption(const item_ref& item) const
 }
 
 /// @brief Unresolved initial/host values remain editable, but declaration identities stay unique.
-void workspace::add_region(ui_content::flow_region region)
+bool workspace::add_region(ui_content::flow_region region)
 {
+    if (!owner_.valid() || gesture_)
+    {
+        return false;
+    }
+
     auto source = owner_.current();
     source.graph.regions.push_back(std::move(region));
-    owner_.apply(std::move(source));
+    return owner_.apply(std::move(source));
 }
 
 /// @brief Typed asset selection prevents reusable widgets from becoming navigation destinations.
-void workspace::add_screen(ui_content::flow_screen screen, point at, std::string label)
+bool workspace::add_screen(ui_content::flow_screen screen, point at, std::string label)
 {
+    if (!owner_.valid() || gesture_)
+    {
+        return false;
+    }
+
     auto source = owner_.current();
-    compatible(source, screen);
+    if (!compatible(source, screen))
+    {
+        return false;
+    }
+
     source.layout.push_back(
         {{item_kind::screen, screen.id}, label.empty() ? screen.id : std::move(label), at.x, at.y});
     source.selection = {item_kind::screen, screen.id};
     source.graph.screens.push_back(std::move(screen));
-    owner_.apply(std::move(source));
+    return owner_.apply(std::move(source));
 }
 
 /// @brief Connections use explicit stable route IDs; repeated endpoints remain distinguishable.
-void workspace::connect(ui_content::flow_transition route)
+bool workspace::connect(ui_content::flow_transition route)
 {
+    if (!owner_.valid() || gesture_)
+    {
+        return false;
+    }
+
     auto source = owner_.current();
     if (targets_screen(route.operation) && route.to.empty())
     {
-        throw std::invalid_argument("The Flow route needs a destination");
+        return false;
     }
 
-    route_shape(source, route);
+    if (!route_shape(source, route))
+    {
+        return false;
+    }
+
     source.graph.transitions.push_back(std::move(route));
-    owner_.apply(std::move(source));
+    return owner_.apply(std::move(source));
 }
 
 /// @brief Create a stable route using the target's presentation contract.
-void workspace::connect_screens(std::string_view from, std::string_view to)
+bool workspace::connect_screens(std::string_view from, std::string_view to)
 {
-    const auto& screens = owner_.current().graph.screens;
-    const auto& target = require(screens, to);
-    if (from == to || require(screens, from).region != target.region)
+    if (!owner_.valid() || gesture_)
     {
-        throw std::invalid_argument("Connect to a different screen in the same region");
+        return false;
+    }
+
+    const auto& screens = owner_.current().graph.screens;
+    auto* target_found = find_item(screens, to);
+    if (!target_found)
+    {
+        return {};
+    }
+
+    auto& target = *target_found;
+    const auto* start = find_item(screens, from);
+    if (!start || from == to || start->region != target.region)
+    {
+        return false;
     }
 
     auto operation = ui_content::flow_operation::push;
@@ -159,18 +211,38 @@ void workspace::connect_screens(std::string_view from, std::string_view to)
     }
 
     const auto id = allocate_id("route_");
-    connect({id, std::string{from}, std::string{to}, operation});
-    select({item_kind::transition, id});
+    if (!connect({id, std::string{from}, std::string{to}, operation}))
+    {
+        return false;
+    }
+
+    if (!select({item_kind::transition, id}))
+    {
+        return false;
+    }
+
+    return true;
 }
 
 /// @brief Update internal references before assigning a UI asset.
-void workspace::rekey_screen(std::string_view id, std::string key)
+bool workspace::rekey_screen(std::string_view id, std::string key)
 {
+    if (!owner_.valid() || gesture_)
+    {
+        return false;
+    }
+
     auto source = owner_.current();
-    auto& screen = require(source.graph.screens, id);
+    auto* screen_found = find_item(source.graph.screens, id);
+    if (!screen_found)
+    {
+        return {};
+    }
+
+    auto& screen = *screen_found;
     if (screen.asset.id != assets::asset_id{})
     {
-        throw std::invalid_argument("Set the screen key before associating a UI asset");
+        return false;
     }
 
     screen.id = key;
@@ -209,43 +281,98 @@ void workspace::rekey_screen(std::string_view id, std::string key)
     }
 
     source.selection = {item_kind::screen, key};
-    owner_.apply(std::move(source));
-    select({item_kind::screen, std::move(key)});
+    if (!owner_.apply(std::move(source)))
+    {
+        return false;
+    }
+
+    if (!select({item_kind::screen, std::move(key)}))
+    {
+        return false;
+    }
+
+    return true;
 }
 
 /// @brief Region ownership and host-element names are independent editable fields.
-void workspace::update_region(ui_content::flow_region region)
+bool workspace::update_region(ui_content::flow_region region)
 {
+    if (!owner_.valid() || gesture_)
+    {
+        return false;
+    }
+
     auto source = owner_.current();
-    require(source.graph.regions, region.id) = std::move(region);
-    owner_.apply(std::move(source));
+    auto* record = find_item(source.graph.regions, region.id);
+    if (!record)
+    {
+        return false;
+    }
+
+    *record = std::move(region);
+    return owner_.apply(std::move(source));
 }
 
 /// @brief A replacement asset preserves the graph screen identity and every referring route.
-void workspace::update_screen(ui_content::flow_screen screen)
+bool workspace::update_screen(ui_content::flow_screen screen)
 {
+    if (!owner_.valid() || gesture_)
+    {
+        return false;
+    }
+
     auto source = owner_.current();
-    compatible(source, screen);
-    require(source.graph.screens, screen.id) = std::move(screen);
-    owner_.apply(std::move(source));
+    if (!compatible(source, screen))
+    {
+        return false;
+    }
+
+    auto* record = find_item(source.graph.screens, screen.id);
+    if (!record)
+    {
+        return false;
+    }
+
+    *record = std::move(screen);
+    return owner_.apply(std::move(source));
 }
 
 /// @brief Inspector edits obey the same region permissions as pointer-created connections.
-void workspace::update_transition(ui_content::flow_transition route)
+bool workspace::update_transition(ui_content::flow_transition route)
 {
+    if (!owner_.valid() || gesture_)
+    {
+        return false;
+    }
+
     auto source = owner_.current();
-    route_shape(source, route);
-    require(source.graph.transitions, route.id) = std::move(route);
-    owner_.apply(std::move(source));
+    if (!route_shape(source, route))
+    {
+        return false;
+    }
+
+    auto* record = find_item(source.graph.transitions, route.id);
+    if (!record)
+    {
+        return false;
+    }
+
+    *record = std::move(route);
+    return owner_.apply(std::move(source));
 }
 
 /// @brief Display-name edits never rewrite graph identities, asset handles or binding targets.
-void workspace::rename(item_ref item, std::string label)
+bool workspace::rename(item_ref item, std::string label)
 {
+    if (!owner_.valid() || gesture_)
+    {
+        return false;
+    }
+
     auto source = owner_.current();
     if (!detail::contains(source, item) || item.kind == item_kind::none)
     {
-        throw std::invalid_argument("Unknown Flow caption target");
+        return false;
     }
 
     auto found = std::ranges::find(source.layout, item, &item_layout::item);
@@ -259,12 +386,17 @@ void workspace::rename(item_ref item, std::string label)
         found->label = std::move(label);
     }
 
-    owner_.apply(std::move(source));
+    return owner_.apply(std::move(source));
 }
 
 /// @brief Delete owned regions/screens recursively and remove only their dangling graph links.
-void workspace::erase_selection()
+bool workspace::erase_selection()
 {
+    if (!owner_.valid() || gesture_)
+    {
+        return false;
+    }
+
     auto source = owner_.current();
     std::set<std::string> screens, regions, routes;
     for (const auto& item : selection())
@@ -350,8 +482,13 @@ void workspace::erase_selection()
                       return !detail::contains(source, v.item);
                   });
     source.selection = {};
-    owner_.apply(std::move(source));
+    if (!owner_.apply(std::move(source)))
+    {
+        return false;
+    }
+
     selected_.clear();
+    return true;
 }
 
 /// @brief Runtime-disabled routes remain inspector-visible without permitting other sources.

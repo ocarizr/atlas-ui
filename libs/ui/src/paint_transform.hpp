@@ -1,5 +1,6 @@
 /** @file @brief Shared presentation coordinates for painting, masks and input. */
 #pragma once
+#include "layout_numeric.hpp"
 #include <atlas/ui/element_state.hpp>
 
 namespace atlas::ui::detail
@@ -18,10 +19,17 @@ struct paint_transform
     [[nodiscard]] bool
     axes_preserved() const noexcept; ///< Can an exact rectangular scissor represent the result?
     [[nodiscard]] bool translation_only() const noexcept; ///< Unit linear map.
+    /// @brief Project a validated local point into the captured coordinate system.
+    [[nodiscard]] layout_point project(layout_point point) const;
     [[nodiscard]] layout_point
-    project(layout_point point) const; ///< Map a point with finite output checks.
+    project(layout_point point,
+            geometry_check& check) const; ///< Map a point with finite output checks.
     [[nodiscard]] layout_rect
-    bounds(layout_rect border) const; ///< Axis-aligned hull of the transformed border.
+    bounds(layout_rect border,
+           geometry_check& check) const; ///< Axis-aligned hull of the transformed border.
+    [[nodiscard]] std::optional<layout_point>
+    try_local(layout_rect border,
+              layout_point point) const; ///< Reject inverse mapping overflow before callbacks.
     [[nodiscard]] layout_point local(layout_rect border,
                                      layout_point point) const; ///< Inverse viewport mapping.
     [[nodiscard]] bool hit(layout_rect border,
@@ -31,5 +39,5 @@ struct paint_transform
 
 /// @brief Apply local scale, rotation and translation before the inherited map.
 [[nodiscard]] paint_transform compose(const paint_transform& parent, layout_rect border,
-                                      const element_record& node);
+                                      const element_record& node, geometry_check& check);
 } // namespace atlas::ui::detail

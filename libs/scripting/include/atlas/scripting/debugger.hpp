@@ -17,6 +17,7 @@ struct debug_message
     enum class status : std::uint8_t
     {
         ready,   ///< A complete protocol line is available.
+        failed,  ///< The adapter rejected input before producing a complete message.
         timeout, ///< No complete line arrived within the selected wait.
         closed   ///< The peer disconnected or the adapter was closed.
     }; ///< Transport outcome.
@@ -29,10 +30,12 @@ class debug_transport
 {
   public:
     virtual ~debug_transport() = default; ///< Release native resources outside VM callbacks.
-    virtual bool connect(std::uint16_t port) = 0;  ///< Connect only to loopback.
-    virtual void send(std::string_view bytes) = 0; ///< Send bounded debugger protocol bytes.
-    virtual debug_message receive(double timeout_seconds) = 0; ///< Bounded wait, including pauses.
-    virtual void close() noexcept = 0; ///< Idempotent disconnect; never call Lua.
+    virtual bool connect(std::uint16_t port) noexcept = 0; ///< Connect only to loopback.
+    virtual bool
+    send(std::string_view bytes) noexcept = 0; ///< Send bounded debugger protocol bytes.
+    virtual debug_message
+    receive(double timeout_seconds) noexcept = 0; ///< Bounded wait, including pauses.
+    virtual void close() noexcept = 0;            ///< Idempotent disconnect; never call Lua.
 };
 
 /// @brief Verified LuaPanda source is supplied by tools/caller, never opened by the runtime.

@@ -6,66 +6,84 @@
 namespace atlas::editor
 {
 /// @brief Stage a private authored candidate before updating the preview and history.
-void document_session::edit_animations(
+bool document_session::edit_animations(
     const std::function<void(std::vector<ui_content::authored_animation>&)>& edit)
 {
     auto candidate = document();
     edit(candidate.animations);
-    publish_edit(std::move(candidate), std::string{selected()});
+    return publish_edit(std::move(candidate), std::string{selected()});
 }
 
 /// @brief Apply the shared player's sample to a new frame in the isolated tree.
-void document_session::publish_animation_preview()
+bool document_session::publish_animation_preview()
 {
     auto& tree = preview_->tree();
-    tree.commands().begin_frame(++animation_frame_);
-    preview_->publish_animation();
-    tree.apply(tree.commands().seal());
+    if (!tree.commands().begin_frame(++animation_frame_))
+    {
+        return false;
+    }
+
+    if (!preview_->publish_animation())
+    {
+        (void)tree.commands().discard_pending();
+        return false;
+    }
+
+    return static_cast<bool>(tree.apply(tree.commands().seal()));
 }
 
 /// @brief Keep one restore-capable player for the selected clip and preview generation.
-void document_session::seek_animation_preview(std::string_view clip,
+bool document_session::seek_animation_preview(std::string_view clip,
                                               ui_content::animation_time time)
 {
     if (animation_clip_ != clip || !preview_->animation_position(animation_preview_))
     {
-        clear_animation_preview();
+        if (!clear_animation_preview())
+        {
+            return false;
+        }
+
         animation_preview_ = preview_->start_named_animation(
             clip, {.repeat = ui_content::animation_repeat::ping_pong, .restore = true});
         animation_clip_ = clip;
     }
 
-    preview_->seek_animation(animation_preview_, time);
-    publish_animation_preview();
+    return preview_->seek_animation(animation_preview_, time) && publish_animation_preview();
 }
 
 /// @brief Release the active preview layer and restore its captured channels.
-void document_session::clear_animation_preview()
+bool document_session::clear_animation_preview()
 {
     if (preview_->animation_position(animation_preview_))
     {
-        preview_->cancel_animation(animation_preview_);
-        publish_animation_preview();
+        if (!preview_->cancel_animation(animation_preview_) || !publish_animation_preview())
+        {
+            return false;
+        }
     }
 
     (void)preview_->take_animation_events();
     animation_preview_ = {};
     animation_clip_.clear();
+    return true;
 }
 
 /// @brief Advance the same owner clock as runtime playback.
-std::vector<ui_content::animation_event>
+std::optional<std::vector<ui_content::animation_event>>
 document_session::advance_animation_preview(ui_content::animation_time delta)
 {
-    preview_->advance_animation(delta);
-    publish_animation_preview();
+    if (!preview_->advance_animation(delta) || !publish_animation_preview())
+    {
+        return {};
+    }
+
     return preview_->take_animation_events();
 }
 
 /// @brief Change playback direction without recomputing the current pose.
-void document_session::reverse_animation_preview()
+bool document_session::reverse_animation_preview()
 {
-    preview_->reverse_animation(animation_preview_);
+    return preview_->reverse_animation(animation_preview_);
 }
 
 /// @brief Offer only live scalar channels that the selected element can animate.
@@ -86,13 +104,8 @@ std::vector<ui::property> document_session::animation_channels(std::string_view 
             continue;
         }
 
-        try
+        if (!preview_->try_animation_value(id, field))
         {
-            (void)preview_->animation_value(id, field);
-        }
-        catch (const std::logic_error&)
-        {
-            // A missing preview dependency or binding ownership makes the channel unavailable.
             continue;
         }
 
@@ -105,8 +118,13 @@ std::vector<ui::property> document_session::animation_channels(std::string_view 
 /// @brief Read the sampled scalar or seed a new automatic dimension at zero.
 float document_session::animation_value(std::string_view id, ui::property field) const
 {
-    const auto value = preview_->animation_value(id, field);
-    if (const auto* scalar = std::get_if<float>(&value))
+    const auto value = preview_->try_animation_value(id, field);
+    if (!value)
+    {
+        return 0.F;
+    }
+
+    if (const auto* scalar = std::get_if<float>(&*value))
     {
         return *scalar;
     }

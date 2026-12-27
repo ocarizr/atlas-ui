@@ -72,12 +72,16 @@ void gpu_frame_timer::prepare(native_device& device, const diagnostics::services
     frame_ = next_identity();
     scopes_ = 1 + static_cast<std::uint32_t>(std::min<std::size_t>(passes, max_passes));
     statistics.dropped_intervals += passes - (scopes_ - 1);
-    try
+    const auto allocate = [&]
     {
-        check(device.queue->GetTimestampFrequency(&frequency_), "query GPU timestamp frequency");
+        if (FAILED(device.queue->GetTimestampFrequency(&frequency_)))
+        {
+            return false;
+        }
+
         if (!frequency_)
         {
-            throw std::runtime_error("zero GPU timestamp frequency");
+            return false;
         }
 
         if (!queries_)
@@ -85,8 +89,11 @@ void gpu_frame_timer::prepare(native_device& device, const diagnostics::services
             D3D12_QUERY_HEAP_DESC queries{};
             queries.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
             queries.Count = query_count;
-            check(device.gpu->CreateQueryHeap(&queries, IID_PPV_ARGS(&queries_)),
-                  "create GPU timestamp queries");
+            if (FAILED(device.gpu->CreateQueryHeap(&queries, IID_PPV_ARGS(&queries_))))
+            {
+                return false;
+            }
+
             D3D12_HEAP_PROPERTIES heap{};
             heap.Type = D3D12_HEAP_TYPE_READBACK;
             D3D12_RESOURCE_DESC buffer{};
@@ -97,15 +104,17 @@ void gpu_frame_timer::prepare(native_device& device, const diagnostics::services
             buffer.MipLevels = 1;
             buffer.SampleDesc.Count = 1;
             buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            check(device.gpu->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
-                                                      D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                                      IID_PPV_ARGS(&readback_)),
-                  "create GPU timestamp readback");
+            if (FAILED(device.gpu->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
+                                                           D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                           IID_PPV_ARGS(&readback_))))
+            {
+                return false;
+            }
         }
 
-        calibration_ = calibrate(device);
-    }
-    catch (...)
+        return true;
+    };
+    if (!allocate())
     {
         queries_.Reset();
         readback_.Reset();
@@ -113,7 +122,9 @@ void gpu_frame_timer::prepare(native_device& device, const diagnostics::services
                            "GPU timing allocation unavailable");
         statistics.dropped_intervals += scopes_;
         scopes_ = 0;
+        return;
     }
+    calibration_ = calibrate(device);
 #else
     (void)device;
     (void)destinations;

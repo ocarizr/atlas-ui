@@ -1,19 +1,10 @@
 /** @file @brief Bounded joined tessellation over resolved independent painter ranges. */
 #include "paint_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 #include <atomic>
 
 namespace atlas::ui::detail
 {
-/// @brief Cooperative checks preserve frame-local all-or-nothing publication.
-void check_paint_cancel(const std::stop_token& stop)
-{
-    if (stop.stop_requested())
-    {
-        throw jobs::job_cancelled{};
-    }
-}
-
 /// @brief No worker performs ordering, registry access, resource loading or GPU submission.
 void tessellate(std::span<const paint_input> inputs, std::span<paint_quad> output,
                 const std::stop_token& stop)
@@ -21,7 +12,11 @@ void tessellate(std::span<const paint_input> inputs, std::span<paint_quad> outpu
     constexpr std::array<layout_point, 6> corners{{{0, 0}, {1, 0}, {0, 1}, {0, 1}, {1, 0}, {1, 1}}};
     for (std::size_t i = 0; i < inputs.size(); ++i)
     {
-        check_paint_cancel(stop);
+        if (stop.stop_requested())
+        {
+            return;
+        }
+
         const auto& source = inputs[i];
         auto& quad = output[i];
         quad.target = source.target;
@@ -78,44 +73,66 @@ struct chunk
 }; ///< Capture-free lightweight job payload.
 
 /// @brief Access guards document actual borrowed input and exclusive output regions.
-void run_chunk(jobs::job_context& context, chunk& value)
+jobs::job_result run_chunk(jobs::job_context& context, chunk& value) noexcept
 {
     auto& owner = *value.owner;
-    const diagnostics::operation_scope scope{*owner.destinations, {"ui.paint.chunk", "ui.cpu"}};
+    diagnostics::operation_measurement scope{*owner.destinations, {"ui.paint.chunk", "ui.cpu"}};
     const auto input = owner.input.subspan(value.range.first, value.range.last - value.range.first);
     const auto output =
         owner.output.subspan(value.range.first, value.range.last - value.range.first);
-    auto access = context.access({{input.data(), input.size_bytes(), jobs::access_mode::read},
-                                  {output.data(), output.size_bytes(), jobs::access_mode::write}});
-    context.throw_if_cancelled();
+    auto access =
+        context.try_access({{input.data(), input.size_bytes(), jobs::access_mode::read},
+                            {output.data(), output.size_bytes(), jobs::access_mode::write}});
+    if (const auto* error = access.error_if())
+    {
+        return jobs::job_result::failure(*error);
+    }
+
     tessellate(input, output, owner.stop);
+    return context.cancellation();
 }
 
 /// @brief Attached children finish and release payloads even after a later admission fails.
-void run_root(jobs::job_context& context, work*& value)
+jobs::job_result run_root(jobs::job_context& context, work*& value) noexcept
 {
     for (const auto range : value->ranges)
     {
-        context.throw_if_cancelled();
+        if (context.stop_requested())
+        {
+            return context.cancellation();
+        }
+
         if (value->assignment == jobs::range_execution::single_task)
         {
             chunk part{value, range};
-            run_chunk(context, part);
+            auto result = run_chunk(context, part);
+            if (!result.has_value())
+            {
+                return result;
+            }
         }
         else
         {
-            (void)context.spawn({"ui.paint.chunk", "ui.cpu"}, chunk{value, range}, run_chunk);
+            const auto child =
+                context.try_spawn({"ui.paint.chunk", "ui.cpu"}, chunk{value, range}, run_chunk);
+            if (!child.admission().has_value())
+            {
+                return child.admission();
+            }
+
             value->admitted.fetch_add(1, std::memory_order_relaxed);
         }
     }
+
+    return jobs::job_result::success();
 }
 } // namespace
 
 /// @brief Worker selection is explicit runtime policy, never automatic timing calibration.
-void execute_paint(const paint_preparation& prepared, paint_data& output,
-                   const jobs::job_dispatcher& dispatcher, paint_limits limits,
-                   const jobs::job_options& options, paint_statistics& stats,
-                   const diagnostics::services& destinations)
+frame_status execute_paint(const paint_preparation& prepared, paint_data& output,
+                           const jobs::job_dispatcher& dispatcher, paint_limits limits,
+                           const jobs::job_options& options, paint_statistics& stats,
+                           const diagnostics::services& destinations)
 {
     std::pmr::vector<interval> ranges(0, output.memory.get());
     if (limits.execution != paint_execution::sequential && limits.max_chunks > 1 &&
@@ -140,35 +157,27 @@ void execute_paint(const paint_preparation& prepared, paint_data& output,
     if (ranges.size() < 2)
     {
         tessellate(prepared.inputs, output.values, options.cancellation);
-        return;
+        return {};
     }
 
     work state{prepared.inputs,      output.values, ranges,
                options.cancellation, &destinations, limits.assignment};
-    try
+    const auto completion = dispatcher.with_options(options).try_run(
+        {"ui.paint.prepare", "ui.phase"}, &state, run_root);
+    if (completion.admission().has_value())
     {
-        const auto completion = dispatcher.with_options(options).run(
-            {"ui.paint.prepare", "ui.phase"}, &state, run_root);
         state.admitted.fetch_add(1, std::memory_order_relaxed);
-        const diagnostics::operation_scope scope{destinations, {"ui.paint.join", "ui.phase"}};
-        completion.wait();
-    }
-    catch (const jobs::job_error& error)
-    {
-        stats.admitted_jobs = state.admitted.load(std::memory_order_relaxed);
-        if (error.cause())
-        {
-            std::rethrow_exception(error.cause());
-        }
-
-        throw;
-    }
-    catch (...)
-    {
-        stats.admitted_jobs = state.admitted.load(std::memory_order_relaxed);
-        throw;
     }
 
+    diagnostics::operation_measurement scope{destinations, {"ui.paint.join", "ui.phase"}};
+    const auto result = completion.wait_result();
     stats.admitted_jobs = state.admitted.load(std::memory_order_relaxed);
+    if (const auto* error = result.error_if())
+    {
+        scope.fail();
+        return frame_status::from_job(*error);
+    }
+
+    return {};
 }
 } // namespace atlas::ui::detail

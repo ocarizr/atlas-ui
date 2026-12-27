@@ -1,8 +1,10 @@
-add_library(atlas_renderer STATIC src/renderer.cpp src/resource_store.cpp)
+atlas_exception_free_directory()
+add_library(atlas_renderer STATIC src/renderer.cpp src/resource_store.cpp src/checked_resources.cpp
+    src/resource_admission.cpp)
 target_sources(atlas_renderer PRIVATE src/upload_batch.cpp)
 target_sources(atlas_renderer PRIVATE src/device_status.cpp)
 target_sources(atlas_renderer PRIVATE src/recording.cpp src/recording_plan.cpp)
-target_sources(atlas_renderer PRIVATE src/pass_contract.cpp src/pass_renderer.cpp src/pass_validation.cpp src/pass_resolution.cpp)
+target_sources(atlas_renderer PRIVATE src/pass_contract.cpp src/pass_renderer.cpp src/pass_resolution.cpp)
 target_sources(atlas_renderer PRIVATE src/resource_presentation.cpp)
 add_library(atlas::renderer ALIAS atlas_renderer)
 target_include_directories(atlas_renderer PUBLIC

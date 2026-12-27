@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/ui/layout_types.hpp>
+#include <optional>
 
 namespace atlas::ui
 {
@@ -53,6 +54,10 @@ struct scrollbar_item
 };
 
 /// @brief Derive proportional thumb geometry without division by zero or live tree access.
+[[nodiscard]] std::optional<scrollbar_geometry> try_resolve_scrollbar(layout_rect track,
+                                                                      const scroll_geometry& scroll,
+                                                                      const scrollbar_style& style);
+/// @brief A rejected presentation link has no visible or actionable thumb.
 scrollbar_geometry resolve_scrollbar(layout_rect track, const scroll_geometry& scroll,
                                      const scrollbar_style& style);
 } // namespace atlas::ui

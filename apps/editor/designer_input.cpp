@@ -21,10 +21,16 @@ std::string drop_reason(const document_session& session, const control_action& a
 
     if (payload.type() == widget_payload)
     {
-        return action.delta == 0 ? session.widget_rejection({assets::parse_id(payload.text()),
-                                                             assets::asset_type::widget},
-                                                            action.target)
-                                 : "Choose a container row for a new widget";
+        const auto parsed = assets::try_parse_id(payload.text());
+        if (!parsed.has_value())
+        {
+            return "Invalid widget identity";
+        }
+
+        return action.delta == 0
+                   ? session.widget_rejection({*parsed.value_if(), assets::asset_type::widget},
+                                              action.target)
+                   : "Choose a container row for a new widget";
     }
 
     return session.move_rejection(payload.text(), action.target,
@@ -70,8 +76,15 @@ bool designer_authoring::drop(const control_action& target, const ui::drop_reque
 
     if (request.payload.type() == widget_payload)
     {
-        return place_widget({assets::parse_id(request.payload.text()), assets::asset_type::widget},
-                            target.target, session, status);
+        const auto parsed = assets::try_parse_id(request.payload.text());
+        if (!parsed.has_value())
+        {
+            status = "Invalid widget identity";
+            return false;
+        }
+
+        return place_widget({*parsed.value_if(), assets::asset_type::widget}, target.target,
+                            session, status);
     }
 
     return session.move_element(request.payload.text(), target.target,

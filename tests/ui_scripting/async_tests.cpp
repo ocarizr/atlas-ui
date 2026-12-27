@@ -18,7 +18,7 @@ TEST(ui_script_jobs, DeliversResultsInSubmissionOrder)
         "model.add_integer(count,value) end}");
     model->begin_frame(1);
     behavior.begin_frame(1);
-    behavior.call("tick");
+    ASSERT_TRUE(behavior.try_call("tick").has_value());
     auto work = behavior.take_requests();
     ASSERT_EQ(work.size(), 2);
     const std::array<mvvm::value, 1> value{std::int64_t{3}};
@@ -26,17 +26,16 @@ TEST(ui_script_jobs, DeliversResultsInSubmissionOrder)
     behavior.deliver_results();
     EXPECT_EQ(model->inspect().commands, 0);
     jobs::job_system workers{1};
+    bool accepted = false;
     auto done =
-        workers.dispatcher().run("script compute", work[0],
-                                 [](jobs::job_context&, auto& request)
+        workers.dispatcher().run("script compute", std::pair{work[0], &accepted},
+                                 [](jobs::job_context&, auto& request) noexcept
                                  {
                                      const std::array<mvvm::value, 1> result{std::int64_t{3}};
-                                     if (!request.complete(result))
-                                     {
-                                         throw std::runtime_error("unexpected stale work");
-                                     }
+                                     *request.second = request.first.complete(result);
                                  });
-    done.wait();
+    ASSERT_TRUE(done.wait_result().has_value());
+    ASSERT_TRUE(accepted);
     behavior.deliver_results();
     model->flush();
     EXPECT_EQ(model->integer(model->description().field("count")), 6);

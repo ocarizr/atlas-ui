@@ -3,10 +3,10 @@
  * @brief Behavioral coverage for graph validation with isolated scenario ownership and cleanup.
  */
 
+#include "../../libs/jobs/src/preparation_limit.hpp"
 #include "job_system_fixture.hpp"
 
 #include <atomic>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -41,18 +41,19 @@ TEST_P(cyclic_graph_tests, rejects_cycles_before_any_callback_is_published)
 
     for (std::size_t index = 0; index < cycle.size(); ++index)
     {
-        graph.precedes(cycle[index], cycle[(index + 1) % cycle.size()]);
+        EXPECT_TRUE(graph.precedes(cycle[index], cycle[(index + 1) % cycle.size()]).has_value());
     }
 
-    try
-    {
-        scheduler.submit_graph(graph);
-        FAIL() << "Expected cycle rejection";
-    }
-    catch (const std::invalid_argument& error)
-    {
-        EXPECT_NE(std::string{error.what()}.find("cycle"), std::string::npos);
-    }
+    const auto rejected = scheduler.submit_graph(graph);
+    const auto checked = rejected.admission();
+    ASSERT_NE(checked.error_if(), nullptr);
+    EXPECT_EQ(checked.error_if()->code, job_errc::dependency_cycle);
+    EXPECT_EQ(checked.error_if()->origin, cycle.front().id());
+    const auto replay = scheduler.wait_result(rejected);
+    ASSERT_NE(replay.error_if(), nullptr);
+    EXPECT_EQ(replay.error_if()->code, job_errc::dependency_cycle);
+    EXPECT_FALSE(rejected.status(cycle.front()).has_value());
+    EXPECT_TRUE(rejected.failure_name(cycle.front()).empty());
 
     scheduler.wait_idle();
     EXPECT_EQ(executed.load(), 0);
@@ -61,36 +62,9 @@ TEST_P(cyclic_graph_tests, rejects_cycles_before_any_callback_is_published)
 
 INSTANTIATE_TEST_SUITE_P(cycle_lengths, cyclic_graph_tests, testing::Values(1U, 2U, 7U));
 
-/// @brief Verify callback copy failure cannot publish a partial graph.
-TEST_F(job_system_fixture, callback_copy_failure_cannot_publish_a_partial_graph)
+/// @brief Reject a later callback's storage before publishing any graph nodes, then retry.
+TEST_F(job_system_fixture, callback_storage_failure_cannot_publish_a_partial_graph)
 {
-    /// @brief Scenario state for throwing callback, isolated per test and released through RAII.
-    struct throwing_callback
-    {
-        /// @brief Raise the scenario's expected callback failure without losing its worker.
-        explicit throwing_callback(std::shared_ptr<bool> control) : fail{std::move(control)}
-        {
-        }
-
-        /// @brief Raise the scenario's expected callback failure without losing its worker.
-        throwing_callback(const throwing_callback& other) : fail{other.fail}
-        {
-            if (*fail)
-            {
-                throw std::bad_alloc{};
-            }
-        }
-
-        /// @brief Execute this scenario/workload callable with its explicitly retained input.
-        void operator()() const
-        {
-        }
-
-        /// @brief Scenario-owned fail used to observe behavior and cleanup without sharing mutable
-        /// state between tests.
-        std::shared_ptr<bool> fail;
-    };
-
     job_graph graph;
     std::atomic<int> executed{0};
     graph.add("first",
@@ -98,14 +72,21 @@ TEST_F(job_system_fixture, callback_copy_failure_cannot_publish_a_partial_graph)
               {
                   ++executed;
               });
-    auto fail = std::make_shared<bool>(false);
-    graph.add("copy throws", throwing_callback{fail});
-    *fail = true;
-    EXPECT_THROW(system.submit_graph(graph), std::bad_alloc);
+    graph.add("second",
+              [&]
+              {
+                  ++executed;
+              });
+    {
+        const detail::preparation_limit limit{1};
+        const auto checked = system.submit_graph(graph).admission();
+        ASSERT_NE(checked.error_if(), nullptr);
+        EXPECT_EQ(checked.error_if()->code, job_errc::storage_exhausted);
+    }
     EXPECT_EQ(system.statistics().submitted, 0U);
+    EXPECT_EQ(system.statistics().admission_records, 0U);
     EXPECT_EQ(executed.load(), 0);
-    *fail = false;
-    system.wait(system.submit_graph(graph));
-    EXPECT_EQ(executed.load(), 1);
+    EXPECT_TRUE(system.wait_result(system.submit_graph(graph)).has_value());
+    EXPECT_EQ(executed.load(), 2);
 }
 } // namespace atlas::jobs::tests

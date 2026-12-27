@@ -27,8 +27,8 @@ class fields
             {
                 if (required)
                 {
-                    throw std::invalid_argument(std::string{"Missing Flow draft attribute: "} +
-                                                name);
+                    reject();
+                    return;
                 }
 
                 return;
@@ -43,7 +43,8 @@ class fields
             {
                 if (text != "true" && text != "false")
                 {
-                    throw std::invalid_argument("Invalid Flow draft Boolean");
+                    reject();
+                    return;
                 }
 
                 data = text == "true";
@@ -53,7 +54,8 @@ class fields
                 const auto parsed = std::from_chars(text.data(), text.data() + text.size(), data);
                 if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
                 {
-                    throw std::invalid_argument("Invalid Flow draft number");
+                    reject();
+                    return;
                 }
             }
         }
@@ -61,11 +63,17 @@ class fields
         {
             if constexpr (std::is_same_v<T, std::string>)
             {
-                node_.append_attribute(name).set_value(data.c_str());
+                if (!node_.append_attribute(name).set_value(data.c_str()))
+                {
+                    reject();
+                }
             }
             else if constexpr (std::is_same_v<T, bool>)
             {
-                node_.append_attribute(name).set_value(data ? "true" : "false");
+                if (!node_.append_attribute(name).set_value(data ? "true" : "false"))
+                {
+                    reject();
+                }
             }
             else
             {
@@ -73,18 +81,28 @@ class fields
                 const auto encoded = std::to_chars(text.data(), text.data() + text.size(), data);
                 if (encoded.ec != std::errc{})
                 {
-                    throw std::invalid_argument("Cannot encode Flow draft scalar");
+                    reject();
+                    return;
                 }
 
-                node_.append_attribute(name).set_value(
-                    text.data(), static_cast<std::size_t>(encoded.ptr - text.data()));
+                if (!node_.append_attribute(name).set_value(
+                        text.data(), static_cast<std::size_t>(encoded.ptr - text.data())))
+                {
+                    reject();
+                }
             }
         }
     }
 
     void optional_bool(const char* name,
                        std::optional<bool>& data); ///< Preserve absent versus false.
-    void finish() const; ///< Reject unknown or duplicate record attributes.
+
+    void reject()
+    {
+        valid_ = false;
+    } ///< Remember the first malformed field.
+
+    [[nodiscard]] bool finish() const; ///< Reject unknown or duplicate record attributes.
 
     [[nodiscard]] pugi::xml_node node() const
     {
@@ -96,17 +114,19 @@ class fields
         return reading_;
     } ///< Select the structural codec direction.
   private:
+    bool valid_ = true;                ///< No field conversion has failed.
     pugi::xml_node node_;              ///< DOM-owned node.
     bool reading_;                     ///< Parsing versus canonical generation.
     std::set<std::string_view> known_; ///< Accepted attribute spellings.
 };
 
 /// @brief Comments are allowed; text, entities and processing instructions are never draft content.
-void empty(pugi::xml_node node);
+bool empty(pugi::xml_node node);
 
 /// @brief Bound emitted XML before retaining its owned snapshot.
 struct writer final : pugi::xml_writer
 {
+    bool valid = true; ///< Complete serialization within the output limit.
     std::string bytes; ///< Bounded canonical XML.
     void write(const void* chunk,
                std::size_t size) override; ///< Append a checked serializer chunk.
@@ -121,7 +141,8 @@ void screen_fields(fields& codec, ui_content::flow_screen& value);         ///< 
 void transition_fields(fields& codec, ui_content::flow_transition& value); ///< Draft route codec.
 void parameter_fields(fields& codec, ui_content::flow_parameter& value);   ///< Exact scalar codec.
 void layout_fields(fields& codec, item_layout& value); ///< Editor-only canvas metadata.
-[[nodiscard]] transition_conditions read_conditions(pugi::xml_node node); ///< Bounded AND/NOT XML.
-void write_conditions(pugi::xml_node root,
+[[nodiscard]] std::optional<transition_conditions>
+read_conditions(pugi::xml_node node); ///< Bounded AND/NOT XML.
+bool write_conditions(pugi::xml_node root,
                       const transition_conditions& source); ///< Stable predicate IDs.
 } // namespace atlas::editor_flow::detail

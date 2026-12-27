@@ -59,6 +59,20 @@ function failures.test_runner_coroutine_cannot_keep_a_stale_fixture_scope()
     unit.assertTrue(success, message)
 end
 
+function failures.test_rejected_fixture_arguments_leave_the_case_usable()
+    unit.assertErrorMsgContains("outside with_fixture", atlas.read, "ui", "count")
+    atlas.with_fixture(function()
+        local item = counter()
+        unit.assertErrorMsgContains("unknown instance", atlas.call, item + 1, "tick", 7)
+        unit.assertErrorMsgContains("unknown request", atlas.complete, 1, false)
+        unit.assertErrorMsgContains("unknown field", atlas.read, "ui", "missing")
+        unit.assertErrorMsgContains("scalar", atlas.call, item, "tick", 1, {})
+        atlas.call(item, "tick", 2)
+        atlas.flush("ui")
+        unit.assertEquals(atlas.read("ui", "count"), 2)
+    end)
+end
+
 local native_work = {}
 
 function native_work.test_results_deliver_at_owner_boundary_in_submission_order()

@@ -37,7 +37,11 @@ void preview::impl::reject(const std::string& reason)
 /// @brief Inspector choices always refer to the applied graph, even while its draft changes.
 std::vector<std::string> preview::routes() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     std::vector<std::string> result;
     if (impl_->active)
     {
@@ -52,38 +56,62 @@ std::vector<std::string> preview::routes() const
 
 bool preview::running() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     return impl_->active != nullptr;
 } ///< Active snapshot.
 
 bool preview::applying() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     return impl_->pending != nullptr;
 } ///< Private apply.
 
 std::string_view preview::diagnostic() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     return impl_->diagnostic;
 } ///< Last result.
 
 ui_content::flow_status preview::status() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     return impl_->status;
 } ///< Last sync.
 
 std::string_view preview::active_route() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     return impl_->active ? std::string_view{impl_->active->route} : std::string_view{};
 } ///< Exact route.
 
 /// @brief Copy diagnostics before the next publication invalidates borrowed views.
 std::vector<preview_screen> preview::presentation() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     std::vector<preview_screen> result;
     if (impl_->active)
     {
@@ -101,7 +129,11 @@ std::vector<preview_screen> preview::presentation() const
 /// @brief Inactive history entries retain names rather than complete UI/Lua state.
 std::vector<std::pair<std::string, std::vector<std::string>>> preview::history() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     return impl_->active ? impl_->active->flow->history()
                          : std::vector<std::pair<std::string, std::vector<std::string>>>{};
 }
@@ -109,21 +141,35 @@ std::vector<std::pair<std::string, std::vector<std::string>>> preview::history()
 /// @brief Guard diagnostics reflect real invocations, never guessed structural reachability.
 std::vector<std::pair<std::string, bool>> preview::conditions() const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     return impl_->active ? impl_->active->evaluated : std::vector<std::pair<std::string, bool>>{};
 }
 
 /// @brief The runtime graph caps traversal; arbitrary Lua conditions still require fixtures/replay.
 traversal_plan preview::plan(std::string_view from, std::string_view to) const
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return {};
+    }
+
     if (!impl_->active)
     {
-        throw std::logic_error("Traversal requires an applied preview");
+        return {};
     }
 
     traversal_plan result;
-    result.routes = ui_content::plan_flow_path(impl_->active->candidate.graph(), from, to);
+    auto routes = ui_content::plan_flow_path(impl_->active->candidate.graph(), from, to);
+    if (!routes)
+    {
+        return {};
+    }
+
+    result.routes = std::move(*routes);
     for (const auto& route : result.routes)
     {
         if (std::ranges::any_of(impl_->active->candidate.conditions(),

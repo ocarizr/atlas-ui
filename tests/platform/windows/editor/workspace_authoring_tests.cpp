@@ -105,16 +105,23 @@ TEST_F(workspace_shell_test, DesignerTestsTextAndValidatesLuaRoutesWithoutRunnin
         return repository->write_authored({std::string{assets::format_type(type)}, std::move(path)},
                                           type, {bytes, {}, asset_source_hash(*bytes)});
     };
-    const auto model = write(
-        "hud.xml", assets::asset_type::view_model,
-        mvvm_content::write_xml({"hud", {{"label", std::string{"Initial"}}}, {}, {{"changed"}}}));
+    const auto xml = mvvm_content::try_write_xml(
+        {"hud", {{"label", std::string{"Initial"}}}, {}, {{"changed"}}});
+    ASSERT_NE(xml.value_if(), nullptr);
+    const auto model = write("hud.xml", assets::asset_type::view_model, *xml.value_if());
     const auto script = write("hud.lua", assets::asset_type::script,
                               "---@atlas-handler on_changed\n"
                               "error('Do not run this source while editing')\n"
                               "return {on_changed = function() end}\n");
+    if (!model)
+    {
+        FAIL() << "Expected model";
+    }
+
+    ASSERT_TRUE(script);
     auto& widget = documents.active();
     ASSERT_TRUE(
-        widget.attach_model({"hud", model}, mount_editor_assets(*repository, root, jobs, {})));
+        widget.attach_model({"hud", *model}, mount_editor_assets(*repository, root, jobs, {})));
     widget.select("element_0");
     ASSERT_TRUE(widget.edit_element("element_0",
                                     [](auto& node)
@@ -204,9 +211,11 @@ TEST_F(workspace_shell_test, SavesTheExplicitFlowOwner)
                              [&](const auto&, std::string_view xml)
                              {
                                  saved_graph = xml;
+                                 return true;
                              },
                              [](const auto&)
                              {
+                                 return true;
                              }});
     view->bind_flow(*flow);
     frame();

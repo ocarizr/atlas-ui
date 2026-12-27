@@ -4,7 +4,6 @@
  */
 #include <algorithm>
 #include <atlas/accessibility_host/adapter.hpp>
-#include <cstdio>
 #include <iostream>
 
 namespace
@@ -27,6 +26,12 @@ class walkthrough
         atlas::window::window window{{"Atlas Accessibility Walkthrough", 720, 540}};
         const auto source = std::make_shared<semantics::channel>(sinks);
         atlas::accessibility_host::adapter host{window, source, sinks};
+        if (!window.valid() || host.status() != atlas::accessibility_host::adapter_status::ready)
+        {
+            std::cerr << "Unable to attach the accessibility provider.\n";
+            return 1;
+        }
+
         int status = 0;
         while (!window.poll_events().close_requested && !closed_)
         {
@@ -47,7 +52,13 @@ class walkthrough
             }
 
             const auto input = window.take_input();
-            for (const auto& event : input.values())
+            if (!input.has_value())
+            {
+                status = 1;
+                break;
+            }
+
+            for (const auto& event : input.value_if()->values())
             {
                 if (event.kind == atlas::input::event_kind::control_changed)
                 {
@@ -61,7 +72,14 @@ class walkthrough
                 }
             }
 
-            auto nodes = snapshot(host.coordinates());
+            const auto coordinates = host.coordinates();
+            if (!coordinates.has_value())
+            {
+                status = 1;
+                break;
+            }
+
+            auto nodes = snapshot(*coordinates.value_if());
             const auto prior = source->read();
             if (!prior || !std::ranges::equal(prior->nodes(), nodes))
             {
@@ -74,10 +92,18 @@ class walkthrough
                     break;
                 }
 
-                host.notify();
+                if (host.notify() != atlas::accessibility_host::adapter_status::ready)
+                {
+                    status = 1;
+                    break;
+                }
             }
 
-            window.wait_for_events(16);
+            if (!window.wait_for_events(16).ok())
+            {
+                status = 1;
+                break;
+            }
         }
 
         if (!source->close().has_value())
@@ -86,8 +112,7 @@ class walkthrough
             return 1;
         }
 
-        host.notify();
-        return status;
+        return host.notify() == atlas::accessibility_host::adapter_status::ready ? status : 1;
     }
 
   private:
@@ -262,20 +287,7 @@ class walkthrough
 /// @brief Run manually with Narrator; never register this interactive loop as an unattended test.
 int main()
 {
-    try
-    {
-        atlas::diagnostics::services sinks;
-        sinks.log = std::make_shared<atlas::diagnostics::logger>();
-        return walkthrough{}.run(sinks);
-    }
-    catch (const std::exception& error)
-    {
-        std::fputs(error.what(), stderr);
-        std::fputc('\n', stderr);
-        return 1;
-    }
-    catch (...)
-    {
-        return 1;
-    }
+    atlas::diagnostics::services sinks;
+    sinks.log = std::make_shared<atlas::diagnostics::logger>();
+    return sinks.log->valid() ? walkthrough{}.run(sinks) : 1;
 }

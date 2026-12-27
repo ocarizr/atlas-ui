@@ -1,33 +1,42 @@
 /** @file @brief Apply script listener edits outside model notification traversal. */
 #include "domain_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::scripting
 {
 /// @brief Additions are pre-admitted before removals; a failed admission retires its new prefix.
-void session::impl::synchronize_listeners()
+bool session::impl::synchronize_listeners()
 {
-    check();
+    if (!available())
+    {
+        return false;
+    }
+
     if (listener_changes.empty())
     {
-        return;
+        return true;
     }
 
     std::vector<std::uint64_t> added;
     added.reserve(listener_changes.size());
-    try
+    bool accepted = true;
     {
         for (const auto& change : listener_changes)
         {
             if (!change.handler.empty())
             {
-                watch(change.slot, change.handler, change.token);
+                if (!watch(change.slot, change.handler, change.token))
+                {
+                    accepted = false;
+                    break;
+                }
+
                 added.push_back(change.token);
             }
         }
     }
-    catch (...)
+    if (!accepted)
     {
         for (auto identity : added)
         {
@@ -45,7 +54,7 @@ void session::impl::synchronize_listeners()
 
         listener_changes.clear();
         fail();
-        throw;
+        return false;
     }
 
     for (const auto& change : listener_changes)
@@ -68,27 +77,45 @@ void session::impl::synchronize_listeners()
     }
 
     listener_changes.clear();
+    return true;
 }
 
 /// @brief The host selects the safe boundary; Lua never flushes or changes traversal recursively.
-void session::synchronize()
+bool session::synchronize()
 {
-    impl_->synchronize_listeners();
+    return impl_->synchronize_listeners();
+}
+
+/// @brief Commit each batch in registration order and preserve the failure latch on refusal.
+script_result<void> domain::try_synchronize() noexcept
+{
+    if (!impl_->available())
+    {
+        return script_result<void>::failure();
+    }
+
+    return detail::checked_operation<void>(
+        [&](detail::failure_slot failure)
+        {
+            const detail::busy_guard guard{impl_->busy};
+            diagnostics::operation_measurement scope{
+                impl_->destinations, {"script.domain.listeners", "script.dispatch"}};
+            for (auto& entry : impl_->entries)
+            {
+                if (entry.enabled && (!entry.behavior->impl_->available() ||
+                                      !entry.behavior->impl_->synchronize_listeners()))
+                {
+                    scope.fail();
+                    failure->emplace();
+                    return;
+                }
+            }
+        });
 }
 
 /// @brief Apply enabled instances in deterministic registration order between model flushes.
-void domain::synchronize()
+bool domain::synchronize()
 {
-    impl_->check();
-    const detail::busy_guard guard{impl_->busy};
-    const diagnostics::operation_scope scope{impl_->destinations,
-                                             {"script.domain.listeners", "script.dispatch"}};
-    for (auto& entry : impl_->entries)
-    {
-        if (entry.enabled)
-        {
-            entry.behavior->synchronize();
-        }
-    }
+    return try_synchronize().has_value();
 }
 } // namespace atlas::scripting

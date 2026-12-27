@@ -75,7 +75,10 @@ void restore_virtual_focus(detail::generation_host& host, ui::element_tree& tree
     if (input.can_focus(target) && input.focused() != target)
     {
         const focus_guard guard{navigation.restoring};
-        input.focus(target);
+        if (!input.focus(target))
+        {
+            return;
+        }
     }
 
     navigation.restore_empty = false;
@@ -83,13 +86,18 @@ void restore_virtual_focus(detail::generation_host& host, ui::element_tree& tree
 } // namespace
 
 /// @brief A pending measurement changes no live geometry until the shared publication succeeds.
-void generation_session::set_viewport(std::size_t id, ui::layout_extent viewport)
+bool generation_session::set_viewport(std::size_t id, ui::layout_extent viewport)
 {
     const auto height = viewport.height;
-    auto& host = impl_->host(id);
+    if (!impl_->check() || id >= impl_->hosts.size())
+    {
+        return {};
+    }
+
+    auto& host = (*impl_->hosts[id]);
     if (!host.virtualized || !std::isfinite(height) || height < 0)
     {
-        throw std::invalid_argument("invalid virtual generation viewport height");
+        return false;
     }
 
     if (host.virtualized->requested_height != height)
@@ -97,21 +105,33 @@ void generation_session::set_viewport(std::size_t id, ui::layout_extent viewport
         host.virtualized->requested_height = height;
         host.dirty->value = true;
     }
+
+    return true;
 }
 
 /// @brief Logical count and extent describe only the last completely committed publication.
 generation_statistics generation_session::statistics(std::size_t id) const
 {
-    return impl_->host(id).stats;
+    if (!impl_->check() || id >= impl_->hosts.size())
+    {
+        return {};
+    }
+
+    return (*impl_->hosts[id]).stats;
 }
 
 /// @brief Validate the complete source insertion before queuing reveal at the next safe boundary.
-void generation_session::request_focus(std::size_t id, mvvm::item_handle item)
+bool generation_session::request_focus(std::size_t id, mvvm::item_handle item)
 {
-    auto& host = impl_->host(id);
+    if (!impl_->check() || id >= impl_->hosts.size())
+    {
+        return {};
+    }
+
+    auto& host = (*impl_->hosts[id]);
     if (!host.virtualized)
     {
-        throw std::invalid_argument("logical reveal requires virtual generation");
+        return false;
     }
 
     const auto source =
@@ -122,41 +142,62 @@ void generation_session::request_focus(std::size_t id, mvvm::item_handle item)
     const auto position = detail::generation_position(source, item, count);
     if (!position)
     {
-        throw std::invalid_argument("logical focus item is absent or excluded");
+        return false;
     }
 
     host.virtualized->navigation->pending = item;
     host.virtualized->navigation->pending_index = *position;
     host.dirty->value = true;
+    return true;
 }
 
 /// @brief Selection/focus identity is never derived from geometry-only ordinal keys.
 std::optional<mvvm::item_handle> generation_session::focused(std::size_t id) const
 {
-    const auto& host = impl_->host(id);
+    if (!impl_->check() || id >= impl_->hosts.size())
+    {
+        return {};
+    }
+
+    const auto& host = (*impl_->hosts[id]);
     return host.virtualized ? host.virtualized->navigation->focused : std::nullopt;
 }
 
 /// @brief Host applications can share the existing input action namespace with virtual navigation.
-void generation_session::configure_navigation(std::size_t id, ui::scroll_navigation_actions actions)
+bool generation_session::configure_navigation(std::size_t id, ui::scroll_navigation_actions actions)
 {
-    auto& host = impl_->host(id);
+    if (!impl_->check() || id >= impl_->hosts.size())
+    {
+        return {};
+    }
+
+    auto& host = (*impl_->hosts[id]);
     if (!host.virtualized)
     {
-        throw std::invalid_argument("virtual navigation requires a virtual host");
+        return false;
     }
 
     host.virtualized->navigation->actions = actions;
+    return true;
 }
 
 /// @brief Restore ordinary fallback first, then each independently bookmarked virtual host.
 void generation_session::restore_focus()
 {
-    impl_->check();
+    if (!impl_->check())
+    {
+        return;
+    }
+
     if (impl_->restore)
     {
-        impl_->input.focus(impl_->input.can_focus(impl_->pending_focus) ? impl_->pending_focus
-                                                                        : ui::element_handle{});
+        if (!impl_->input.focus(impl_->input.can_focus(impl_->pending_focus)
+                                    ? impl_->pending_focus
+                                    : ui::element_handle{}))
+        {
+            return;
+        }
+
         impl_->restore = false;
     }
 

@@ -35,7 +35,7 @@ TEST_F(drag_fixture, DomainMotionReusesBoundedStorageAndCapturesOptionalScopes)
         EXPECT_FALSE(observed.process({input_kind::pointer_down, {10, 10}}));
         ASSERT_TRUE(observed.process({input_kind::pointer_move, {150, 20}}));
         const auto calls = memory->calls;
-        memory->remaining = 0;
+        detail::preparation_limit quota{0};
         for (int i = 0; i < 100; ++i)
         {
             EXPECT_TRUE(observed.process({input_kind::pointer_move, {150, 20}}));
@@ -48,7 +48,7 @@ TEST_F(drag_fixture, DomainMotionReusesBoundedStorageAndCapturesOptionalScopes)
     }
     EXPECT_EQ(memory->live_bytes, 0);
     std::ostringstream trace;
-    profiler->write_chrome_trace(trace);
+    EXPECT_TRUE(profiler->write_chrome_trace(trace));
     for (const auto* name : {"ui.drag.dispatch", "ui.drag.callback"})
     {
         EXPECT_EQ(trace.str().find(name) != std::string::npos,
@@ -69,7 +69,8 @@ TEST_F(drag_fixture, QueryBudgetExhaustionReleasesCapture)
         drag_drop_session bounded{{.max_queries = 1}};
         const std::array views{&input, &destination};
         bounded.begin_frame(1, views);
-        EXPECT_THROW((void)bounded.lift(input, source), std::overflow_error);
+        EXPECT_FALSE(bounded.lift(input, source));
+        EXPECT_EQ(bounded.status().code, frame_errc::capacity_exceeded);
         EXPECT_EQ(input.captured(), element_handle{});
         EXPECT_EQ(bounded.feedback().phase, drag_phase::idle);
         bounded.end_frame();

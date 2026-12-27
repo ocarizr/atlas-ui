@@ -28,7 +28,7 @@ TEST_F(boundary_test, source_changes_and_dependency_replacement_invalidate_publi
     EXPECT_TRUE(tree.dirty(target).layout);
     EXPECT_TRUE(tree.dirty(descendant).layout);
     EXPECT_FALSE(tree.dirty(independent).layout);
-    EXPECT_THROW(tree.publish_layout(first), std::invalid_argument);
+    EXPECT_EQ(tree.publish_layout(first).code, frame_errc::invalid_request);
     EXPECT_EQ(require_geometry(engine.update(tree, {0, 0, 100, 100}).find(target)).bounds.y, 30.f);
     EXPECT_EQ(engine.statistics().cached_roots, 1U);
     tree.set_boundaries(target, after(next_source));
@@ -60,7 +60,7 @@ TEST_F(boundary_test, overflow_rejection_keeps_previous_cache_and_is_retryable)
     const auto first = engine.update(tree, {0, 0, 100, 100});
     const auto original = tree.snapshot();
     height(source, 90);
-    EXPECT_THROW(engine.update(tree, {0, 0, 100, 100}), std::invalid_argument);
+    EXPECT_EQ(engine.update(tree, {0, 0, 100, 100}).status().code, frame_errc::invalid_request);
     EXPECT_FALSE(tree.computed(root));
     EXPECT_FALSE(tree.computed(source));
     EXPECT_FALSE(tree.computed(target));

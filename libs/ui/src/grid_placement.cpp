@@ -42,9 +42,9 @@ class grid_occupancy
         {
             for (std::uint32_t column = 0; column < slot.column_span; ++column)
             {
-                if (++checks > std::size_t{max_grid_cells} * 64)
+                if (++checks > max_checks)
                 {
-                    throw std::overflow_error("grid placement work admission exhausted");
+                    return false;
                 }
 
                 if (occupied(position.row + row, position.column + column))
@@ -57,11 +57,16 @@ class grid_occupancy
         return true;
     } ///< No bit allocation occurs while probing a candidate.
 
-    void occupy(const grid_slot& slot)
+    bool exhausted() const noexcept
+    {
+        return checks > max_checks;
+    } ///< Bound failed probes as well as successful placements.
+
+    bool occupy(const grid_slot& slot)
     {
         if (!fits(slot))
         {
-            throw std::invalid_argument("overlapping or out-of-range grid cells");
+            return false;
         }
 
         const auto position = slot.position.value_or(grid_cell{});
@@ -85,6 +90,8 @@ class grid_occupancy
                 bits[index / 64] |= std::uint64_t{1} << (index % 64);
             }
         }
+
+        return true;
     } ///< Grow only the necessary part of a maximum 8 KiB occupancy map.
   private:
     /// @brief Convert coordinates after topology bounds have been checked.
@@ -105,18 +112,20 @@ class grid_occupancy
     bool column_major;                    ///< Exactly one axis may be implicit.
     std::size_t stride;                   ///< Positive fixed-axis count.
     std::pmr::vector<std::uint64_t> bits; ///< Discarded before worker admission.
+    static constexpr auto max_checks = std::size_t{max_grid_cells} * 64; ///< Work limit per panel.
     std::size_t checks = 0; ///< Bound pathological sparse spanning searches as well as storage.
 };
 
 } // namespace
 
 /// @brief Explicit reservations precede sparse automatic placement, with all-or-nothing output.
-void resolve_grid_slots(const grid_layout& parent, std::span<const grid_slot> authored,
-                        std::span<grid_slot> output, std::pmr::memory_resource* memory)
+frame_status resolve_grid_slots(const grid_layout& parent, std::span<const grid_slot> authored,
+                                std::span<grid_slot> output, std::pmr::memory_resource* memory)
 {
-    if (!memory || authored.size() != output.size() || authored.size() > max_grid_cells)
+    if (!parent.valid() || !memory || authored.size() != output.size() ||
+        authored.size() > max_grid_cells)
     {
-        throw std::invalid_argument("invalid grid placement output or admission");
+        return {frame_errc::invalid_request};
     }
 
     const auto& policy = parent.definition();
@@ -124,10 +133,10 @@ void resolve_grid_slots(const grid_layout& parent, std::span<const grid_slot> au
     std::pmr::vector<grid_slot> prepared(authored.begin(), authored.end(), memory);
     for (const auto& slot : prepared)
     {
-        validate_grid_slot(slot, parent);
-        if (slot.position)
+        if (!validate_grid_slot(slot, parent) || (slot.position && !occupancy.occupy(slot)))
         {
-            occupancy.occupy(slot);
+            return {occupancy.exhausted() ? frame_errc::capacity_exceeded
+                                          : frame_errc::invalid_request};
         }
     }
 
@@ -141,17 +150,21 @@ void resolve_grid_slots(const grid_layout& parent, std::span<const grid_slot> au
 
         do
         {
-            if (cursor >= max_grid_cells)
+            if (cursor >= max_grid_cells || occupancy.exhausted())
             {
-                throw std::overflow_error("grid cell admission exhausted");
+                return {frame_errc::capacity_exceeded};
             }
 
             slot.position = occupancy.cell(cursor++);
         } while (!occupancy.fits(slot));
 
-        occupancy.occupy(slot);
+        if (!occupancy.occupy(slot))
+        {
+            return {frame_errc::capacity_exceeded};
+        }
     }
 
     std::copy(prepared.begin(), prepared.end(), output.begin());
+    return {};
 }
 } // namespace atlas::ui

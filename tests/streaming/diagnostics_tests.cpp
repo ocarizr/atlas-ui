@@ -35,7 +35,7 @@ TEST_P(streaming_diagnostics_test, captures_outcome_and_drains_before_export)
     EXPECT_EQ(streamer.statistics().completed, 1U);
     EXPECT_EQ(streamer.statistics().resident_bytes, 0U);
     std::ostringstream trace;
-    capture->write_chrome_trace(trace);
+    EXPECT_TRUE(capture->write_chrome_trace(trace));
     EXPECT_EQ(trace.str().find("read.lifetime") != std::string::npos,
               diagnostics::instrumentation_enabled);
     EXPECT_EQ(trace.str().find("failed_or_cancelled") != std::string::npos,

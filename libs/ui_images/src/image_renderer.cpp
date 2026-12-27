@@ -1,7 +1,7 @@
 /** @file @brief Immutable frame image resolution with automatic last-use fence recording. */
 #include "residency_state.hpp"
 #include <algorithm>
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::ui_images
 {
@@ -11,11 +11,11 @@ image_renderer::image_renderer(renderer::resource_store& resources, renderer::pa
                                std::shared_ptr<std::pmr::memory_resource> memory,
                                diagnostics::services destinations)
 {
-    jobs::require_coordinator_thread();
-    if (limits.max_images == 0 || limits.max_images > 4096 || limits.max_resident_bytes < 4 ||
-        limits.max_uploads_per_frame == 0 || limits.max_uploads_per_frame > 4096)
+    if (!jobs::is_coordinator_thread() || limits.max_images == 0 || limits.max_images > 4096 ||
+        limits.max_resident_bytes < 4 || limits.max_uploads_per_frame == 0 ||
+        limits.max_uploads_per_frame > 4096)
     {
-        throw std::invalid_argument("invalid UI image residency limits");
+        return;
     }
 
     if (!memory)
@@ -32,6 +32,11 @@ image_renderer::image_renderer(renderer::resource_store& resources, renderer::pa
 /// @brief Handle retirement is nonblocking; native resources retain their last submitted fences.
 image_renderer::~image_renderer()
 {
+    if (!impl_)
+    {
+        return;
+    }
+
     if (impl_->owner != std::this_thread::get_id() || impl_->busy)
     {
         std::terminate();
@@ -40,68 +45,77 @@ image_renderer::~image_renderer()
     impl_->busy = true;
 }
 
-/// @brief Explicit collection never waits for pending uploads or frames.
-void image_renderer::collect()
+namespace
 {
-    impl_->check();
-    impl_->busy = true;
-    try
+/// @brief Guard against synchronous diagnostic reentry while touching residency state.
+struct owner_scope
+{
+    bool& busy; ///< Owner flag.
+
+    explicit owner_scope(bool& flag) : busy(flag)
     {
-        impl_->collect();
-        impl_->busy = false;
-    }
-    catch (...)
+        busy = true;
+    } ///< Begin operation.
+
+    ~owner_scope()
     {
-        impl_->busy = false;
-        throw;
-    }
+        busy = false;
+    } ///< Release on every exit.
+};
+} // namespace
+
+/// @brief An admitted fallback may still be waiting for its transfer fence.
+bool image_renderer::valid() const noexcept
+{
+    return impl_ && impl_->fallback;
 }
 
-/// @brief The fallback is a real resident GPU texture, not an unresolved descriptor.
+/// @brief Explicit collection never waits for pending uploads or frames.
+bool image_renderer::collect()
+{
+    if (!valid() || !impl_->check())
+    {
+        return false;
+    }
+
+    const owner_scope guard{impl_->busy};
+    return impl_->collect();
+}
+
+/// @brief The fallback is a real resident GPU texture.
 bool image_renderer::ready()
 {
-    impl_->check();
-    impl_->busy = true;
-    try
+    if (!valid() || !impl_->check())
     {
-        const auto result = impl_->fallback->ready();
-        impl_->busy = false;
-        return result;
+        return false;
     }
-    catch (...)
-    {
-        impl_->busy = false;
-        throw;
-    }
+
+    const owner_scope guard{impl_->busy};
+    return impl_->fallback->ready();
 }
 
 /// @brief Every successful submission records resource use before another frame can evict it.
-renderer::completion_token image_renderer::submit(const frame_payload& frame,
-                                                  renderer::texture_handle target,
-                                                  renderer::surface_extent extent,
-                                                  renderer::recording_executor* recorder)
+ui_renderer::paint_result<renderer::completion_token>
+image_renderer::submit(const frame_payload& frame, renderer::texture_handle target,
+                       renderer::surface_extent extent, renderer::recording_executor* recorder)
 {
-    impl_->check();
-    impl_->busy = true;
-
-    struct reset
+    using response =
+        ui_renderer::paint_result<renderer::completion_token>; ///< Accepted submission or cause.
+    if (!valid() || !impl_->check())
     {
-        bool& busy; ///< Owner flag retained through native failure cleanup.
-
-        ~reset()
-        {
-            busy = false;
-        } ///< Restore on every exit.
-    } guard{impl_->busy}; ///< No callbacks can mutate residency during resolution.
-
-    const diagnostics::operation_scope scope{impl_->destinations,
-                                             {"ui.images.gpu.submit", "ui.cpu"}};
-    if (!impl_->fallback->ready())
-    {
-        throw std::logic_error("UI image placeholder upload is pending");
+        return response::failure(ui_renderer::paint_errc::owner);
     }
 
-    impl_->prepare(frame);
+    const owner_scope guard{impl_->busy};
+    diagnostics::operation_measurement scope{impl_->destinations,
+                                             {"ui.images.gpu.submit", "ui.cpu"}};
+    const auto fallback = impl_->fallback->binding();
+    if (!fallback.has_value() || !impl_->prepare(frame))
+    {
+        scope.fail();
+        return response::failure(ui_renderer::paint_errc::upload);
+    }
+
     std::pmr::vector<ui_renderer::texture_binding> bindings(0, impl_->memory.get());
     bindings.reserve(impl_->wanted.size());
     std::size_t drawn = 0;
@@ -114,17 +128,23 @@ renderer::completion_token image_renderer::submit(const frame_payload& frame,
             ++drawn;
         }
 
-        const auto view = resident ? entry->view : impl_->fallback->binding().view;
+        const auto view = resident ? entry->view : fallback.value_if()->view;
         bindings.push_back({key, view});
     }
 
-    const auto completion =
-        impl_->painter.submit_quads(frame.geometry(), target, extent, bindings, recorder);
+    auto completion =
+        impl_->painter->submit_quads(frame.geometry(), target, extent, bindings, recorder);
+    if (!completion.has_value())
+    {
+        scope.fail();
+        return completion;
+    }
+
     for (auto& entry : impl_->entries)
     {
         if (entry.wanted && entry.view.owner != 0)
         {
-            entry.last_use = completion;
+            entry.last_use = *completion.value_if();
         }
     }
 
@@ -135,7 +155,11 @@ renderer::completion_token image_renderer::submit(const frame_payload& frame,
 /// @brief Accounting includes retiring owners until actual queue completion permits reclamation.
 residency_statistics image_renderer::statistics() const
 {
-    impl_->check();
+    if (!valid() || !impl_->check())
+    {
+        return {};
+    }
+
     auto result = impl_->stats;
     result.images = impl_->entries.size();
     result.failed =

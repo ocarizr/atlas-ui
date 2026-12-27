@@ -1,59 +1,78 @@
 /** @file @brief Validate complete upload batches before publishing any resource state. */
 #include "resource_store_state.hpp"
-#include <atlas/diagnostics/instrumentation.hpp>
+#include <atlas/diagnostics/services.hpp>
 
 namespace atlas::renderer
 {
-/// @brief Resolve and validate every target before one atomic native batch submission.
-completion_token resource_store::upload(std::span<const resource_upload> requests,
-                                        std::stop_token cancellation)
+/// @brief Preserve unsent resource state if any admission check fails.
+resource_result<completion_token>
+resource_store::impl::upload(std::span<const resource_upload> requests,
+                             std::stop_token cancellation)
 {
-    impl_->check_access();
-    const diagnostics::operation_scope scope{impl_->destinations,
-                                             {"resource.upload", "renderer.cpu"}};
-    if (requests.empty() || requests.size() > impl_->limits.max_resources)
+    using outcome = resource_result<completion_token>; ///< One shared upload fence.
+    diagnostics::operation_measurement scope{destinations, {"resource.upload", "renderer.cpu"}};
+    if (requests.empty() || requests.size() > limits.max_resources)
     {
-        throw std::invalid_argument("upload batch must contain one to max_resources targets");
+        scope.fail();
+        return outcome::failure(resource_errc::invalid_batch_size);
     }
 
     if (cancellation.stop_requested())
     {
-        throw std::runtime_error("GPU upload cancelled");
+        scope.fail();
+        return outcome::failure(resource_errc::cancelled);
     }
 
-    std::pmr::vector<detail::gpu_upload> resolved{impl_->backend->memory()};
-    std::pmr::vector<resource_entry*> entries{impl_->backend->memory()};
+    std::pmr::vector<detail::gpu_upload> resolved{backend->memory()};
+    std::pmr::vector<resource_entry*> targets{backend->memory()};
     resolved.reserve(requests.size());
-    entries.reserve(requests.size());
+    targets.reserve(requests.size());
     for (const auto& request : requests)
     {
-        auto& entry = std::visit(
-            [&](auto handle) -> resource_entry&
+        auto* slot = std::visit(
+            [&](auto handle)
             {
-                return impl_->get(handle);
+                return live_slot(entries, identity, handle);
             },
             request.destination);
+        if (!slot)
+        {
+            scope.fail();
+            return outcome::failure(resource_errc::invalid_handle);
+        }
+
+        const auto& entry = *slot;
         if (request.bytes.size() != entry.payload)
         {
-            throw std::invalid_argument("upload must initialize the exact full resource payload");
+            scope.fail();
+            return outcome::failure(resource_errc::invalid_payload);
         }
 
         if (entry.texture && entry.description.role == texture_role::depth_target)
         {
-            throw std::invalid_argument("depth targets are initialized by render passes");
+            scope.fail();
+            return outcome::failure(resource_errc::invalid_role);
         }
 
-        if (std::find(entries.begin(), entries.end(), &entry) != entries.end())
+        if (std::find(targets.begin(), targets.end(), &entry) != targets.end())
         {
-            throw std::invalid_argument("upload batch contains a duplicate target");
+            scope.fail();
+            return outcome::failure(resource_errc::duplicate_target);
         }
 
-        entries.push_back(&entry);
+        targets.push_back(slot);
         resolved.push_back({entry.allocation, entry.state, request.bytes});
     }
 
-    const auto fence = impl_->backend->upload(resolved, std::move(cancellation));
-    for (auto* entry : entries)
+    const auto uploaded = backend->upload(resolved, std::move(cancellation));
+    if (const auto* error = uploaded.error_if())
+    {
+        scope.fail();
+        return outcome::failure(*error);
+    }
+
+    const auto fence = *uploaded.value_if();
+    for (auto* entry : targets)
     {
         entry->last_use = fence;
         entry->initialized = true;
@@ -61,6 +80,7 @@ completion_token resource_store::upload(std::span<const resource_upload> request
         entry->state = resource_state::shader_read;
     }
 
-    return {impl_->device->identity, fence};
+    return outcome::success(completion_token{device->identity, fence});
 }
+
 } // namespace atlas::renderer

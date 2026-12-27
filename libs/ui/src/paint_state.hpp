@@ -19,7 +19,8 @@ struct paint_links
 }; ///< No recursive containers or live registry links.
 
 /// @brief Verify exact session, revision, viewport and captured slot identities.
-std::size_t validate_paint_geometry(const element_snapshot& input, const layout_snapshot& geometry);
+std::optional<std::size_t> validate_paint_geometry(const element_snapshot& input,
+                                                   const layout_snapshot& geometry);
 ///< Verify exact session, revision, viewport and captured slot identities.
 void order_paint(std::span<const element_record> nodes, std::size_t slots,
                  std::pmr::memory_resource* memory,
@@ -57,6 +58,7 @@ struct paint_preparation
     {
     } ///< Scratch never outlives the calculation's allocator lease.
 
+    geometry_check geometry;              ///< Checked transforms before worker admission.
     std::pmr::vector<paint_input> inputs; ///< Visible candidates in stable painter order.
     std::pmr::vector<std::size_t> roots;  ///< Exclusive candidate endpoints per nonempty root.
 }; ///< Dependency resolution remains on the coordinator.
@@ -73,16 +75,15 @@ struct presentation_region
 }; ///< Optional coordinator metadata; ordinary painting does not allocate this output.
 
 /// @brief Resolve matching geometry, stacking, translation, visibility and clips.
-void prepare_paint(const element_snapshot& input, const layout_snapshot& geometry,
-                   std::pmr::memory_resource* memory, const std::stop_token& stop,
-                   paint_preparation& result,
-                   std::pmr::vector<presentation_region>* regions = nullptr,
-                   bool emit_quads = true);
+frame_status prepare_paint(const element_snapshot& input, const layout_snapshot& geometry,
+                           std::pmr::memory_resource* memory, const std::stop_token& stop,
+                           paint_preparation& result,
+                           std::pmr::vector<presentation_region>* regions = nullptr,
+                           bool emit_quads = true);
 void tessellate(std::span<const paint_input> inputs, std::span<paint_quad> output,
                 const std::stop_token& stop); ///< Same numeric kernel for reference and workers.
-void execute_paint(const paint_preparation& prepared, paint_data& output,
-                   const jobs::job_dispatcher& dispatcher, paint_limits limits,
-                   const jobs::job_options& options, paint_statistics& stats,
-                   const diagnostics::services& destinations); ///< Join all borrowed work.
-void check_paint_cancel(const std::stop_token& stop); ///< Common cooperative failure boundary.
+frame_status execute_paint(const paint_preparation& prepared, paint_data& output,
+                           const jobs::job_dispatcher& dispatcher, paint_limits limits,
+                           const jobs::job_options& options, paint_statistics& stats,
+                           const diagnostics::services& destinations); ///< Join all borrowed work.
 } // namespace atlas::ui::detail

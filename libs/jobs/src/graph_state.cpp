@@ -58,15 +58,16 @@ std::size_t graph_state::publish(const std::shared_ptr<graph_state>& self, ready
 /// @brief Commit one node result, propagate blocked successors and complete the aggregate graph
 /// when terminal.
 graph_completion graph_state::finish(const std::shared_ptr<graph_state>& self, std::size_t index,
-                                     const job_cause& outcome, queue_transition queues)
+                                     const std::optional<job_failure>& outcome,
+                                     queue_transition queues)
 {
     const std::lock_guard lock{mutex};
     auto& node_result = nodes[index];
     node_result.error = outcome;
-    inherit(failure, outcome.failure);
-    node_result.status = !outcome.failure                               ? job_status::succeeded
-                         : outcome.failure->code == job_errc::cancelled ? job_status::cancelled
-                                                                        : job_status::failed;
+    inherit(failure, outcome);
+    node_result.status = !outcome                               ? job_status::succeeded
+                         : outcome->code == job_errc::cancelled ? job_status::cancelled
+                                                                : job_status::failed;
     ++terminal;
     graph_completion result;
     std::size_t tail = 1;
@@ -77,7 +78,7 @@ graph_completion graph_state::finish(const std::shared_ptr<graph_state>& self, s
         for (const auto successor : predecessor.successors)
         {
             auto& node = nodes[successor];
-            inherit(node.error.failure, predecessor.error.failure);
+            inherit(node.error, predecessor.error);
             if (--node.remaining != 0)
             {
                 continue;

@@ -20,7 +20,7 @@ or new application allocator requirement.
 
 Task bodies retain inline data at a stable address while executing and joining
 descendants. Attached children can borrow fields of that data through the scope
-join, including after the parent's body throws. Body retirement still occurs
+join, including after the parent's body returns a failure. Body retirement still occurs
 outside scheduler locks and before terminal publication. Borrowed pointees/spans
 remain the caller's responsibility; avoiding a payload allocation does not
 extend the underlying input lifetime. Callback filtering, source ownership,

@@ -16,17 +16,18 @@ int main()
     options.worker_count = 4;
     options.max_admission_records = 4096;
     atlas::jobs::job_system runtime{options};
-    try
+    if (!runtime.initialization().has_value())
     {
-        auto work = runtime.dispatcher().fence("ready", {});
-        work.wait();
-        // Dropping this result returns capacity once scheduler cleanup also ends.
+        return 4;
     }
-    catch (const atlas::jobs::job_capacity_exceeded&)
+    auto work = runtime.dispatcher().try_fence("ready", {});
+    const auto admission = work.admission();
+    if (const auto* error = admission.error_if())
     {
-        // Coordinator policy: defer, coalesce or report overload to the producer.
+        // The coordinator can choose to retry temporary overload later.
+        return error->code == atlas::jobs::job_errc::capacity_exceeded ? 1 : 2;
     }
-    runtime.wait_idle();
+    return work.wait_result().has_value() ? 0 : 3;
 }
 ```
 
@@ -91,8 +92,10 @@ they do not participate in `submitted = queued + running + waiting + completed`.
 ## Overload, rollback and progress
 
 Reservation uses one shared atomic record counter, outside the scheduler mutex.
-It either acquires the entire request or throws `job_capacity_exceeded` without
-waiting for another task to finish. Lease allocation failure returns its reserved
+Reservation either acquires the entire request or declines it immediately.
+The handles from `try_run`, `try_after`, `try_fence`, `try_spawn`,
+`try_parallel_for`, `submit` and `submit_graph`
+report `capacity_exceeded` through `admission()` when the request does not fit. Lease allocation failure returns its reserved
 records. Later validation, callback-copy, allocation or shutdown failures destroy
 prepared storage and return its reservation without changing accepted counts or
 parent joins. Cleanup stays outside scheduler locks.
@@ -105,17 +108,12 @@ is still reserved per child; a group is not an indivisible budget unit. A later
 preparation, capacity or identity failure publishes the earlier prepared children,
 releases the rejected remainder and preserves registration/error ordering. A
 failure while buffering labels/callables also flushes its earlier buffered prefix.
-No worker waits for capacity. If a later child is rejected and the body does not catch the
-exception, the parent records it, joins every previously accepted child,
-releases owned input/scratch and then
-publishes failure. Accepted children may have written their disjoint outputs;
-those effects are not rolled back. A caught overload lets application code choose
-its own fallback inside the originating body, but the scheduler never silently
-drops required work or executes rejected work inline. A rejected submission throws
-`job_capacity_exceeded` at the call site. An already admitted parent's failure is
-observed through `job_error` from its handle's `wait()`; inspect `cause()` or
-`exception()` for the selected original failure. Normal failure precedence still
-applies if other accepted descendants also fail.
+No worker waits for capacity. A range that exhausts admission returns
+`capacity_exceeded` from `wait_result()` after previously accepted children
+join and owned payloads retire. Their disjoint writes remain visible.
+Callers can inspect direct submissions through `admission()` and choose a fallback.
+The scheduler never executes rejected
+work inline. Inspect `outcome()` and `failure_name()` for the selected cause.
 
 One active range scope can additionally hold at most eight buffered callable/label
 requests before their task-record reservations. These are fixed stack slots;
@@ -146,7 +144,7 @@ recovery for all three consumers.
 This is a bound on scheduler record cardinality, not total process bytes. It
 includes retained results and dependency storage, with conservative overcharging
 for duplicate/terminal prerequisites. Arbitrarily large labels, captured legacy
-functions, client input/payload allocation, exception objects and graph builders
+functions, client input/payload allocation and graph builders
 remain client-controlled. Typed input wrappers can be constructed before the
 scheduler receives a request, including rejected requests. Applications must
 bound those sizes separately.
@@ -244,3 +242,13 @@ measurement. Rejection did not create additional scheduler allocations in this
 Release configuration. Every recovery wave released all record reservations;
 peak records never exceeded capacity. Debug/ASan results are correctness evidence
 and are deliberately excluded from this performance table.
+
+
+## Publication storage
+
+A request can return `job_errc::storage_exhausted` after reserving capacity when
+a ready node, dependency link, parent edge or notification record cannot be
+allocated. A rejected graph publishes no node. A range retains and joins its
+fully prepared prefix. Payloads retire outside scheduler locks before their
+reservation is released. This applies to the scheduler's checked publication
+storage. It does not make arbitrary standard library or user allocations fallible.

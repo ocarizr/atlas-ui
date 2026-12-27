@@ -40,57 +40,77 @@ int lua_vm::register_callable(bool condition)
     if (!loading || !bindings || !bindings->registry || lua_gettop(state) != 1 ||
         !lua_istable(state, 1))
     {
-        throw std::logic_error(
-            "Callable registration requires module initialization and one descriptor");
+        return reject("Callable registration requires module initialization and one descriptor");
     }
 
-    callable_fields(state, 1,
-                    {"id", "label", "category", "parameters", condition ? "evaluate" : "execute"});
+    if (!callable_fields(
+            state, 1,
+            {"id", "label", "category", "parameters", condition ? "evaluate" : "execute"}))
+    {
+        return reject("Unknown callable descriptor field");
+    }
+
     auto& registry = *bindings->registry;
-    callable_descriptor descriptor;
-    descriptor.id = callable_string(*this, 1, "id");
-    descriptor.label = callable_string(*this, 1, "label");
-    descriptor.category = callable_string(*this, 1, "category");
-    descriptor.kind = condition ? callable_kind::condition : callable_kind::action;
-    descriptor.parameters = read_callable_parameters(*this, 1);
-    validate_callable(registry.origin, descriptor);
-    if (registry.definitions.size() >= 512 || std::ranges::any_of(registry.definitions,
-                                                                  [&](const auto& item)
-                                                                  {
-                                                                      return item.id ==
-                                                                             descriptor.id;
-                                                                  }))
     {
-        throw std::invalid_argument("Duplicate callable ID or exhausted module capacity");
-    }
+        auto id = callable_string(*this, 1, "id");
+        auto label = callable_string(*this, 1, "label");
+        auto category = callable_string(*this, 1, "category");
+        auto parameters = read_callable_parameters(*this, 1);
+        if (!id || !label || !category || !parameters)
+        {
+            return reject("Invalid callable metadata");
+        }
 
-    const auto bytes = callable_metadata_bytes(descriptor);
-    if (bytes > std::size_t{8} * 1024 * 1024 - registry.bytes)
-    {
-        throw std::length_error("Callable module metadata budget exhausted");
-    }
+        callable_descriptor descriptor;
+        descriptor.id = std::move(*id);
+        descriptor.label = std::move(*label);
+        descriptor.category = std::move(*category);
+        descriptor.kind = condition ? callable_kind::condition : callable_kind::action;
+        descriptor.parameters = std::move(*parameters);
+        if (!validate_callable(registry.origin, descriptor))
+        {
+            return reject("Invalid callable descriptor");
+        }
 
-    registry.bytes += bytes;
+        if (registry.definitions.size() >= 512 || std::ranges::any_of(registry.definitions,
+                                                                      [&](const auto& item)
+                                                                      {
+                                                                          return item.id ==
+                                                                                 descriptor.id;
+                                                                      }))
+        {
+            return reject("Duplicate callable ID or exhausted module capacity");
+        }
+
+        const auto bytes = callable_metadata_bytes(descriptor);
+        if (bytes > std::size_t{8} * 1024 * 1024 - registry.bytes)
+        {
+            return reject("Callable module metadata budget exhausted");
+        }
+
+        registry.bytes += bytes;
+        registry.definitions.push_back(std::move(descriptor));
+    }
     lua_rawgeti(state, LUA_REGISTRYINDEX, handlers_);
-    lua_pushlstring(state, descriptor.id.data(), descriptor.id.size());
-    lua_getfield(state, 1, condition ? "evaluate" : "execute");
+    callable_field(state, 1, "id");
+    callable_field(state, 1, condition ? "evaluate" : "execute");
     if (!lua_isfunction(state, -1))
     {
-        throw std::invalid_argument("Callable descriptor requires a function");
+        return reject("Callable descriptor requires a function");
     }
 
     lua_rawset(state, -3);
     lua_pop(state, 1);
-    registry.definitions.push_back(std::move(descriptor));
+
     return 0;
 }
 
 /// @brief The caller cannot supply or retain an authored context parameter.
-void lua_vm::push_callable_context()
+bool lua_vm::push_callable_context()
 {
     if (!callable_scope)
     {
-        throw std::logic_error("Callable invocation requires a scoped context");
+        return false;
     }
 
     lua_newtable(state);
@@ -101,6 +121,8 @@ void lua_vm::push_callable_context()
         lua_pushcclosure(state, callable_native, 1);
         lua_setfield(state, -2, name);
     }
+
+    return true;
 }
 
 /// @brief Every producer call checks read-only permission before staging a command or request.
@@ -109,29 +131,43 @@ int lua_vm::invoke_callable_context(int operation)
     if (!callable_scope || loading || lua_gettop(state) < 1 || lua_gettop(state) > 33 ||
         lua_type(state, 1) != LUA_TSTRING)
     {
-        throw std::invalid_argument(
-            "Callable context needs a field/operation name and bounded arguments");
+        return reject("Callable context needs a field/operation name and bounded arguments");
     }
 
-    const auto name = std::get<std::string>(read(1));
+    auto encoded_name = read(1);
+    if (!encoded_name)
+    {
+        return reject("invalid text argument");
+    }
+
+    const auto& name = std::get<std::string>(*encoded_name);
     if (operation == 0)
     {
         if (lua_gettop(state) != 1)
         {
-            throw std::invalid_argument("Context get requires one field name");
+            return reject("Context get requires one field name");
         }
 
         const condition_context context{*callable_scope};
-        push(context.get(name));
+        const auto value = context.get(name);
+        if (!value)
+        {
+            return reject("Unknown callable field");
+        }
+
+        push(*value);
         return 1;
     }
 
-    callable_scope->demand();
-    std::vector<mvvm::value> arguments;
-    arguments.reserve(static_cast<std::size_t>(lua_gettop(state) - 1));
-    for (int i = 2; i <= lua_gettop(state); ++i)
+    if (!callable_scope->demand())
     {
-        arguments.push_back(read(i));
+        return reject("Callable operation refused");
+    }
+
+    std::vector<mvvm::value> arguments;
+    if (!read_arguments(arguments))
+    {
+        return reject("invalid scalar argument");
     }
 
     action_context context{*callable_scope};
@@ -139,26 +175,38 @@ int lua_vm::invoke_callable_context(int operation)
     {
         if (arguments.size() != 1)
         {
-            throw std::invalid_argument("Context set requires one scalar value");
+            return reject("Context set requires one scalar value");
         }
 
-        context.set(name, std::move(arguments.front()));
+        if (!context.set(name, std::move(arguments.front())))
+        {
+            return reject("Callable operation failed");
+        }
     }
     else if (operation == 2)
     {
-        context.invoke(name, arguments);
+        if (!context.invoke(name, arguments))
+        {
+            return reject("Callable operation failed");
+        }
     }
     else if (operation == 3)
     {
-        context.emit(name, arguments);
+        if (!context.emit(name, arguments))
+        {
+            return reject("Callable operation failed");
+        }
     }
     else if (operation == 4)
     {
-        context.request(name, arguments);
+        if (!context.request(name, arguments))
+        {
+            return reject("Callable operation failed");
+        }
     }
     else
     {
-        throw std::invalid_argument("Unknown callable context operation");
+        return reject("Unknown callable context operation");
     }
 
     return 0;

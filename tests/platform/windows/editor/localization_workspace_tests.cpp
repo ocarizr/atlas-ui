@@ -15,12 +15,18 @@ class native_localization_workspace : public workspace_shell_test
     {
         workspace_shell_test::SetUp();
         repository = open_asset_repository(files.path().parent_path() / "project", jobs, {});
-        reference =
+        const auto initial =
             save_localization_asset(*repository, "strings.xml", R"(<localization fallback="en">
           <language tag="en" direction="ltr"><string key="accept">Accept</string>
             <string key="settings">Settings</string></language><language tag="ar" direction="rtl"/>
           </localization>)",
                                     {});
+        if (!initial)
+        {
+            FAIL() << "Unable to load localization document";
+        }
+
+        reference = *initial;
         view->bind_assets(*repository, files.path().parent_path() / "project");
         frame();
         invoke("Workspace");
@@ -57,11 +63,16 @@ TEST_F(native_localization_workspace, MovesBetweenCellsAndSavesMultilineTranslat
     const auto& records = repository->snapshot().document().records;
     ASSERT_EQ(records.size(), 1U);
     EXPECT_EQ(records.front().reference, reference);
-    const localization_document reopened{
-        read_registered_source(*repository, records.front(), jobs, {})};
-    ASSERT_NE(reopened.authored({"ar", "settings"}), nullptr);
-    EXPECT_EQ(reopened.authored({"ar", "settings"})->text, "\u0646\n\u0635");
-    EXPECT_EQ(reopened.authored({"ar", "accept"}), nullptr);
+    const auto reopened =
+        localization_document::open(read_registered_source(*repository, records.front(), jobs, {}));
+    if (!reopened)
+    {
+        FAIL() << "Unable to load localization document";
+    }
+
+    ASSERT_NE(reopened->authored({"ar", "settings"}), nullptr);
+    EXPECT_EQ(reopened->authored({"ar", "settings"})->text, "\u0646\n\u0635");
+    EXPECT_EQ(reopened->authored({"ar", "accept"}), nullptr);
 }
 
 /// @brief Keep the referenced element reachable at the default native window size.
@@ -84,29 +95,62 @@ TEST_F(native_localization_workspace, ContextRemainsReachableInTheInitialWindow)
     EXPECT_EQ(node("Resolved · en fallback · LTR").name, "Resolved · en fallback · LTR");
 }
 
+/// @brief Invalid source text cannot replace the registered catalog revision.
+TEST_F(native_localization_workspace, RejectsMalformedSourceBeforePublication)
+{
+    const auto before = repository->snapshot();
+    const auto& accepted = before.document().records.front();
+    const auto original = read_registered_source(*repository, accepted, jobs, {});
+    bool published = false;
+    const auto refused =
+        save_localization_asset(*repository, "strings.xml", "<localization/>", reference,
+                                [&](assets::asset_ref, const assets::catalog&, const auto&)
+                                {
+                                    published = true;
+                                    return true;
+                                });
+    EXPECT_FALSE(refused);
+    EXPECT_FALSE(published);
+    EXPECT_EQ(repository->snapshot().document(), before.document());
+    EXPECT_EQ(read_registered_source(*repository, accepted, jobs, {}), original);
+}
+
 /// @brief Roll back a rejected source publication while retaining the draft.
 TEST_F(native_localization_workspace, FailedPublicationKeepsTheAcceptedSourceAndDraft)
 {
     const auto before = repository->snapshot();
     const auto accepted = before.document().records.front();
-    localization_document draft{read_registered_source(*repository, accepted, jobs, {})};
-    draft.edit({"ar", "accept"}, {}, "\u0646\u0639\u0645");
+    auto draft =
+        localization_document::open(read_registered_source(*repository, accepted, jobs, {}));
+    if (!draft)
+    {
+        FAIL() << "Unable to load localization document";
+    }
+
+    ASSERT_TRUE(draft->edit({"ar", "accept"}, {}, "\u0646\u0639\u0645").has_value());
+    const auto xml = draft->xml();
+    ASSERT_NE(xml.value_if(), nullptr);
     std::filesystem::path rejected_path;
-    EXPECT_THROW((void)save_localization_asset(
-                     *repository, "strings.xml", draft.xml(), reference,
-                     [&](assets::asset_ref, const assets::catalog& candidate, const auto&)
-                     {
-                         rejected_path =
-                             repository->locate(candidate.document().records.front().source);
-                         throw std::runtime_error("publication refused");
-                     }),
-                 std::runtime_error);
+    EXPECT_FALSE(save_localization_asset(
+        *repository, "strings.xml", *xml.value_if(), reference,
+        [&](assets::asset_ref, const assets::catalog& candidate, const auto&)
+        {
+            rejected_path = repository->locate(candidate.document().records.front().source);
+            return false;
+        }));
     EXPECT_EQ(repository->snapshot().document(), before.document());
     EXPECT_FALSE(std::filesystem::is_regular_file(rejected_path));
-    EXPECT_TRUE(draft.dirty());
-    EXPECT_EQ(draft.resolve({"ar", "accept"}, localization::plural_category::other).text,
-              "\u0646\u0639\u0645");
-    const localization_document reopened{read_registered_source(*repository, accepted, jobs, {})};
-    EXPECT_EQ(reopened.authored({"ar", "accept"}), nullptr);
+    EXPECT_TRUE(draft->dirty());
+    const auto resolved = draft->resolve({"ar", "accept"}, localization::plural_category::other);
+    ASSERT_NE(resolved.value_if(), nullptr);
+    EXPECT_EQ(resolved.value_if()->text, "\u0646\u0639\u0645");
+    const auto reopened =
+        localization_document::open(read_registered_source(*repository, accepted, jobs, {}));
+    if (!reopened)
+    {
+        FAIL() << "Unable to load localization document";
+    }
+
+    EXPECT_EQ(reopened->authored({"ar", "accept"}), nullptr);
 }
 } // namespace atlas::editor::tests
