@@ -5,7 +5,7 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from scripts.ci.benchmark_checks import PROBES
 from scripts.ci.config import read_yaml
@@ -113,6 +113,31 @@ def deployment_denied(diagnostics):
     )
 
 
+def portable_denied(diagnostics):
+    """Match a single Ninja executable link ending in deployment of that same output."""
+    if len(diagnostics) != 3 or diagnostics[-1] != "Access is denied.":
+        return False
+    failure, command, _ = diagnostics
+    if not failure.startswith("FAILED: "):
+        return False
+    steps = command.split(" && ")
+    if (
+        len(steps) != 4
+        or not steps[0].endswith('cmd.exe /C "cd .')
+        or " -E vs_link_exe " not in steps[1]
+        or 'cmd.exe /C "cd /D ' not in steps[2]
+        or any("&" in step or "|" in step for step in steps)
+    ):
+        return False
+    match = re.fullmatch(
+        r"(?i)(?:[^&|]*[\\/])?vcpkg\.exe z-applocal "
+        r'--target-binary=([^&|]+\.exe) --installed-bin-dir=[^&|]+""',
+        steps[-1],
+    )
+    output = PureWindowsPath(failure.removeprefix("FAILED: "))
+    return bool(match and output.suffix == ".exe" and PureWindowsPath(match[1]).match(str(output)))
+
+
 def coverage_locked(diagnostics):
     """Require exactly one Ninja failure and a sharing violation after the executable."""
     failures = [line for line in diagnostics if line.startswith("FAILED:")]
@@ -121,7 +146,7 @@ def coverage_locked(diagnostics):
     return SHARING_ERROR in diagnostics[diagnostics.index(failures[0]) + 1 :]
 
 
-def build_with_retry(command, environment, *, coverage):
+def build_with_retry(command, environment, *, retryable):
     """Stream the build and retry only one recognized Windows output failure."""
     for attempt in range(2):
         diagnostics = []
@@ -133,6 +158,11 @@ def build_with_retry(command, environment, *, coverage):
             if (
                 message in {SHARING_ERROR, "Access is denied."}
                 or line.startswith("FAILED:")
+                or (
+                    retryable is portable_denied
+                    and diagnostics
+                    and diagnostics[-1].startswith("FAILED:")
+                )
                 or re.search(r"\berror\b", line, re.I)
             ):
                 diagnostics.append(message)
@@ -140,13 +170,12 @@ def build_with_retry(command, environment, *, coverage):
         status = stream(command, consume, env=environment, timeout=100 * 60)
         if status == 0:
             return
-        retryable = coverage_locked if coverage else deployment_denied
         if attempt or not retryable(diagnostics):
             raise subprocess.CalledProcessError(status, command)
         cause = (
             "Windows locked a coverage build output"
-            if coverage
-            else "Windows denied vcpkg DLL deployment"
+            if retryable is coverage_locked
+            else "Windows denied access during a build with vcpkg DLL deployment"
         )
         print(f"{cause}. Retrying once serially.", flush=True)
         environment = dict(environment, CMAKE_BUILD_PARALLEL_LEVEL="1")
@@ -205,11 +234,12 @@ def run_build(args, build, configure, targets, environment):
         timeout=180,
     )
     command = ["cmake", "--build", str(build), "--config", args.configuration, "--target", *targets]
-    coverage = args.configure == "windows-coverage"
-    if coverage or (
-        args.pr and args.configure in {"windows-msvc", "windows-asan", "windows-analysis"}
-    ):
-        build_with_retry(command, environment, coverage=coverage)
+    if args.configure == "windows-coverage":
+        build_with_retry(command, environment, retryable=coverage_locked)
+    elif args.pr and args.configure == "windows-portable":
+        build_with_retry(command, environment, retryable=portable_denied)
+    elif args.pr and args.configure in {"windows-msvc", "windows-asan", "windows-analysis"}:
+        build_with_retry(command, environment, retryable=deployment_denied)
     else:
         subprocess.run(command, check=True, env=environment, timeout=100 * 60)
 
