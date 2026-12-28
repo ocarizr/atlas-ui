@@ -416,6 +416,7 @@ components:
     - accessibility-host
     - ui-renderer
     - ui-images
+    - ui-text
     - application
     - renderer
     - renderer-jobs
@@ -433,6 +434,7 @@ components:
     - accessibility-host
     - ui-renderer
     - ui-images
+    - ui-text
     - application
     - renderer
     - renderer-jobs

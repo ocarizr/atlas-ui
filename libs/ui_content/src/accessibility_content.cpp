@@ -25,8 +25,21 @@ void accessibility_fields(fields& xml, ui::accessible_element& data)
 
 /// @brief A caption is text; a known authored activation is a button, never inferred from focus.
 bool configure_accessibility(ui::input_session& input, ui::element_handle target,
-                             const element& node)
+                             const element& node, std::shared_ptr<const std::string> font)
 {
+    if (node.text_box)
+    {
+        auto metadata = node.accessible.value_or(ui::accessible_element{});
+        if (metadata.name.empty() && metadata.name_key.empty())
+        {
+            metadata.name = node.name.empty() ? node.text_box->options.placeholder : node.name;
+        }
+
+        metadata.role = accessibility::role::edit;
+        return input.configure_text_box(target, node.text_box->options, std::move(font)) &&
+               input.configure_accessibility(target, std::move(metadata));
+    }
+
     if (node.decorative)
     {
         return true;

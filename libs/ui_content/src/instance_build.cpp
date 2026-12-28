@@ -188,6 +188,11 @@ bool instance::impl::bind_widget(const document& source, const construction& opt
 bool instance::impl::bind_material(const element& node, ui::element_handle target,
                                    detail::material_sources& materials, const construction& options)
 {
+    if (node.text_box && node.text_box->font && !materials.depend_on(*node.text_box->font))
+    {
+        return false;
+    }
+
     auto texture = node.texture;
     if (node.material)
     {
@@ -266,9 +271,9 @@ bool instance::impl::bind_elements(const document& source, const construction& o
         }
 
         if (!(node.generation && node.generation->policy.virtualization) &&
-            (node.drag_source || node.drop_target || node.accessible || node.focus ||
-             node.interaction || !node.actions.empty() || !node.events.empty() || node.script ||
-             navigation.contains(node.id)))
+            (node.text_box || node.drag_source || node.drop_target || node.accessible ||
+             node.focus || node.interaction || !node.actions.empty() || !node.events.empty() ||
+             node.script || navigation.contains(node.id)))
         {
             const auto event_bindings =
                 std::span<const event_action>{events}.last(node.events.size());
@@ -286,7 +291,7 @@ bool instance::impl::bind_elements(const document& source, const construction& o
             }
         }
 
-        if (!detail::configure_accessibility(input, target, node) ||
+        if (!detail::configure_accessibility(input, target, node, materials.font(node)) ||
             !detail::configure_drag(input, target, node))
         {
             return false;

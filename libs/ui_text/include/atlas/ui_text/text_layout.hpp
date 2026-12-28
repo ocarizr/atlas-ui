@@ -5,6 +5,8 @@
 #pragma once
 #include <atlas/result/result.hpp>
 #include <atlas/ui/layout_types.hpp>
+#include <atlas/ui/text_box.hpp>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -22,6 +24,16 @@ struct text_request
     bool wrap = true;                     ///< Wrap using native line break opportunities.
     bool right_to_left = false; ///< Base paragraph direction; mixed runs are shaped natively.
     bool ellipsis = false;      ///< Mark visually trimmed text at the layout's horizontal boundary.
+    std::string_view fallback = "Segoe UI"; ///< Installed fallback before the system default.
+    std::uint32_t weight = 400;             ///< OpenType weight.
+    bool italic = false;                    ///< Slanted face.
+    bool underline = false;                 ///< Underline paragraphs.
+    bool strike = false;                    ///< Strike through paragraphs.
+    ui::paragraph_alignment alignment{};    ///< Logical line alignment.
+    std::string_view font_bytes{};          ///< Optional immutable streamed font during shaping.
+    std::optional<std::size_t> caret{};     ///< UTF-8 insertion point when focused.
+    std::size_t selection_start = 0;        ///< UTF-8 selection start.
+    std::size_t selection_size = 0;         ///< UTF-8 selection length.
 };
 
 /// @brief One reusable grayscale glyph mask.
@@ -48,7 +60,9 @@ struct text_layout
     std::size_t missing_glyphs = 0;    ///< Unmapped glyphs emitted by native fallback.
     bool family_substituted = false;   ///< Requested family was absent from the system collection.
     std::vector<glyph_bitmap> bitmaps; ///< Rasterized masks reused within this layout.
-    std::vector<glyph_placement> glyphs; ///< Native run order, with empty masks omitted.
+    std::vector<glyph_placement> glyphs;      ///< Native run order, with empty masks omitted.
+    std::optional<ui::layout_rect> caret{};   ///< Native insertion rectangle.
+    std::vector<ui::layout_rect> selection{}; ///< One rectangle per visual segment.
 };
 
 /// @brief Stable reasons for rejecting a text request before publication.
@@ -82,4 +96,6 @@ using shaped_text = result<text_layout, text_error>; ///< Only complete glyph la
 /// @brief Shape and rasterize one bounded label synchronously using the installed font collection.
 [[nodiscard]] shaped_text shape(const text_request& request,
                                 const diagnostics::services& sinks = {}) noexcept;
+/// @brief Shape a live field using the same policy in any host.
+shaped_text shape_text_box(const ui::text_box& field, float width, float dpi, bool focused);
 } // namespace atlas::ui_text

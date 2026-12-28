@@ -302,7 +302,7 @@ std::uint32_t read_schema(std::string_view& error, cursor& data, assets::asset_t
     }
 
     const auto supported =
-        assets::is_ui(type)                ? schema >= 2 && schema <= 15
+        assets::is_ui(type)                ? schema >= 2 && schema <= 19
         : type == assets::asset_type::flow ? schema >= 1 && schema <= 2
         : type == assets::asset_type::view_model || type == assets::asset_type::palette
             ? schema == 1

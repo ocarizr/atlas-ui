@@ -15,7 +15,8 @@ Physical gamepad support is a future adapter, not a current supported device.
 
 Committed `text_input` packets carry one Unicode scalar in `event::control`. They are raw text,
 not held controls or action bindings. The Windows adapter combines UTF-16 `WM_CHAR` surrogate
-pairs and discards incomplete pairs on focus loss. `text_entry` provides bounded single-line
+pairs and discards incomplete pairs on focus loss. During IME composition the system
+handles candidate confirmation. `text_entry` provides bounded single-line and multiline
 UTF-8 drafts with scalar-safe backspace. Check `text_entry::begin` for `text_status::ok`
 before focusing a new draft. Consumers own confirmation, cancellation and focus.
-IME composition UI, caret selection and clipboard behavior are separate capabilities.
+The [Text Box](../../docs/ui_text.md) uses this draft and the reusable Unicode clipboard transport.

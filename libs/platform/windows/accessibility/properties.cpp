@@ -108,7 +108,7 @@ HRESULT provider::GetPropertyValue(PROPERTYID property, VARIANT* output)
                 UIA_GroupControlTypeId,  UIA_TextControlTypeId,     UIA_ImageControlTypeId,
                 UIA_ButtonControlTypeId, UIA_TabControlTypeId,      UIA_TabItemControlTypeId,
                 UIA_ListControlTypeId,   UIA_ListItemControlTypeId, UIA_CheckBoxControlTypeId,
-                UIA_SliderControlTypeId, UIA_PaneControlTypeId};
+                UIA_SliderControlTypeId, UIA_PaneControlTypeId,     UIA_EditControlTypeId};
             if (value && static_cast<std::size_t>(value->kind) >= types.size())
             {
                 return E_INVALIDARG;

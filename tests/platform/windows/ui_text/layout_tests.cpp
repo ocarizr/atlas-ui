@@ -88,3 +88,33 @@ TEST(native_text, RejectsInvalidUtf8AndHonorsExplicitLineBreaks)
     EXPECT_EQ(split.value_if()->lines, 2U);
 }
 } // namespace atlas::ui_text::tests
+
+/// @brief Styled text uses an available fallback and preserves paragraph alignment.
+TEST(text_box_layout, ShapesFallbackAndAlignment)
+{
+    atlas::ui_text::text_request request{
+        .text = "Atlas", .family = "Atlas absent family", .width = 300};
+    request.font_bytes = "invalid font";
+    request.fallback = "Arial";
+    request.weight = 700;
+    request.italic = true;
+    request.underline = true;
+    request.alignment = atlas::ui::paragraph_alignment::end;
+    auto result = atlas::ui_text::shape(request);
+    ASSERT_TRUE(result.has_value());
+    EXPECT_TRUE(result.value_if()->family_substituted);
+    ASSERT_FALSE(result.value_if()->glyphs.empty());
+    EXPECT_GT(result.value_if()->glyphs.front().bounds.x, 100);
+}
+
+/// @brief DirectWrite resolves UTF-8 selection offsets against wrapped UTF-16 layout.
+TEST(text_box_layout, PositionsSelectionAndCaret)
+{
+    atlas::ui::text_box field{{.value = "A🙂\ntext", .multiline = true, .wrap = true}};
+    field.key(atlas::input::key::a, false, true);
+    const auto layout = atlas::ui_text::shape_text_box(field, 100, 96, true);
+    ASSERT_TRUE(layout.has_value());
+    EXPECT_GE(layout.value_if()->lines, 2U);
+    EXPECT_TRUE(layout.value_if()->caret);
+    EXPECT_GE(layout.value_if()->selection.size(), 2U);
+}

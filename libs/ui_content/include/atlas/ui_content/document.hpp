@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <atlas/assets/catalog.hpp>
+#include <atlas/ui/text_box.hpp>
 #include <atlas/ui_content/animation.hpp>
 #include <atlas/ui_content/generation_document.hpp>
 #include <atlas/ui_mvvm/action_handler.hpp>
@@ -121,6 +122,13 @@ struct drag_source_definition
     float threshold = 4; ///< Logical pointer travel before lifting.
 };
 
+/// @brief A plain text leaf with an optional catalog font.
+struct text_box_definition
+{
+    ui::text_box_options options{};          ///< Initial value, behavior and uniform style.
+    std::optional<assets::asset_ref> font{}; ///< Streamed font identity.
+};
+
 /// @brief Serializable element data without live handles or registry identities.
 struct element
 {
@@ -157,6 +165,7 @@ struct element
     std::vector<item_property_binding>
         item_properties{}; ///< Scoped collection-item/presence bindings.
     std::string name{};    ///< Optional authoring label; local references always use id.
+    std::optional<text_box_definition> text_box{}; ///< Editable leaf metadata.
     std::optional<assets::asset_ref> widget{}; ///< Exclusive instance of a standalone widget asset.
 };
 

@@ -27,6 +27,32 @@ TEST_F(native_accessibility_test, ExposesNamesAndAdvertisesOnlySupportedPatterns
     EXPECT_EQ(action.Get(), nullptr);
 }
 
+/// @brief Empty text still exposes Value and reflects policy changes in later snapshots.
+TEST_F(native_accessibility_test, TextBoxPublishesValueAndReadOnlyState)
+{
+    button.kind = accessibility::role::edit;
+    button.invoke = false;
+    button.read_only = false;
+    ASSERT_TRUE(channel->publish({button}).has_value());
+    Microsoft::WRL::ComPtr<detail::provider> field;
+    field.Attach(new detail::provider{endpoint, button.id});
+    Microsoft::WRL::ComPtr<IUnknown> pattern;
+    ASSERT_EQ(field->GetPatternProvider(UIA_ValuePatternId, &pattern), S_OK);
+    ASSERT_NE(pattern.Get(), nullptr);
+    BOOL policy = TRUE;
+    ASSERT_EQ(field->get_IsReadOnly(&policy), S_OK);
+    EXPECT_EQ(policy, FALSE);
+    button.enabled = false;
+    button.value = "東京🙂";
+    ASSERT_TRUE(channel->publish({button}).has_value());
+    ASSERT_EQ(field->get_IsReadOnly(&policy), S_OK);
+    EXPECT_EQ(policy, TRUE);
+    BSTR value = nullptr;
+    ASSERT_EQ(field->get_Value(&value), S_OK);
+    EXPECT_STREQ(value, L"東京🙂");
+    SysFreeString(value);
+}
+
 /// @brief Verify native invoke queues and old providers cannot hit recycled controls.
 TEST_F(native_accessibility_test, NativeInvokeQueuesAndOldProvidersCannotHitRecycledControls)
 {

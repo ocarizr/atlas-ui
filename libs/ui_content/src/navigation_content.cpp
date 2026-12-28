@@ -65,7 +65,7 @@ bool validate_navigation(const document& source)
             continue;
         }
 
-        if (!node.interaction || !node.interaction->focusable)
+        if (!node.text_box && (!node.interaction || !node.interaction->focusable))
         {
             return false;
         }
@@ -85,7 +85,7 @@ bool validate_navigation(const document& source)
             }
 
             const auto& interaction = found->second->interaction;
-            if (!interaction || !interaction->focusable)
+            if (!found->second->text_box && (!interaction || !interaction->focusable))
             {
                 return false;
             }

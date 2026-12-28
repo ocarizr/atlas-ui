@@ -122,10 +122,11 @@ bool configure_element(ui::element_tree& tree, ui::element_handle target, const 
         return false;
     }
 
-    if (!source.caption.empty())
+    const auto& caption = source.text_box ? source.text_box->options.value : source.caption;
+    if (!caption.empty())
     {
         if (!tree.commands().set(target, ui::property::text,
-                                 std::make_shared<const std::string>(source.caption), 1))
+                                 std::make_shared<const std::string>(caption), 1))
         {
             return false;
         }

@@ -1,4 +1,5 @@
 /** @file @brief Plain bundle compatibility and rejection cases. */
+#include "../streaming/temporary_assets.hpp"
 #include "plain_v1.hpp"
 #include <algorithm>
 #include <atlas/asset_bundles/writer.hpp>
@@ -226,6 +227,63 @@ TEST_F(plain_bundle, prepared_view_checks_identity_revision_and_envelope)
 
     inputs.front().bytes = *encoded;
     EXPECT_FALSE(attempt().has_value());
+}
+
+/// @brief Mount a v19 field and acquire its project font through the same catalog.
+TEST_F(plain_bundle, text_box_bundle_loads_project_font)
+{
+    const asset_ref view{{space, 4}, asset_type::ui};
+    const asset_ref font{{space, 5}, asset_type::font};
+    draft.next_local = 6;
+    draft.records.push_back({view, {"content", "field.xml"}, 1, 100, "raw", 1, 1, {font}});
+    draft.records.push_back({font, {"content", "demo.ttf"}, 1, 4});
+    roots = {view};
+    ui_content::prepared_view source{view, {}, {{view, 1}, {font, 1}}, {}, {}};
+    auto& field = source.view.elements.emplace_back();
+    field.id = "field";
+    field.panel = ui::leaf_layout{};
+    field.text_box.emplace().font = font;
+    const auto encoded = ui_content::try_encode_prepared(source);
+    if (!encoded)
+    {
+        FAIL() << "expected prepared field";
+        return;
+    }
+
+    inputs = {{view, 1, *encoded, "", representation::prepared}, {font, 1, bytes("font")}};
+    profile = {};
+    const auto package = build();
+    streaming::tests::temporary_assets files;
+    const auto root = files.path().parent_path();
+    const auto publish = [&](std::string_view name, std::span<const std::byte> data)
+    {
+        std::ofstream file{root / name, std::ios::binary};
+        file.write(reinterpret_cast<const char*>(data.data()),
+                   static_cast<std::streamsize>(data.size()));
+        ASSERT_TRUE(file);
+    };
+    publish("manifest.atlas", package.manifest);
+    for (const auto& member : package.members)
+    {
+        publish(member.name, member.bytes);
+    }
+
+    jobs::job_system workers{2};
+    streaming::catalog_streamer mount{
+        workers, streaming::bundle_mount{.directory = root, .manifest = "manifest.atlas"}};
+    ASSERT_TRUE(mount.valid());
+    auto loaded = ui_content::load_prepared(view, {mount});
+    if (!loaded)
+    {
+        FAIL() << "expected mounted field";
+        return;
+    }
+
+    auto instance = ui_content::build_prepared(*loaded, {mount});
+    ASSERT_TRUE(instance);
+    const auto* box = instance->input().find_text_box(instance->find("field"));
+    ASSERT_NE(box, nullptr);
+    EXPECT_EQ(box->font(), "font");
 }
 
 /// @brief Exercise the exact member-count boundary.

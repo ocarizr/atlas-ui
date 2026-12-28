@@ -171,8 +171,9 @@ reset and ignores further packets until drain. The host logs this condition.
 
 Coordinates are signed physical client pixels. Semantic keys include ASCII
 letters/digits and explicit navigation/control identifiers; native SDK constants
-stay private. Repeated key messages retain message order. This is not text/IME,
-modifier/chord, wheel, touch, multi-pointer, gamepad or accessibility support.
+stay private. Repeated key messages retain message order. Committed Unicode
+scalars use separate text packets. The focused [Text Box](ui_text.md)
+handles editing shortcuts and sends edit and commit notifications.
 Hosts map packets into the portable UI API. The demonstration uses one logical UI
 unit per physical pixel consistently for viewport and input, retains main-thread
 handlers, coalesces highlight demands at late tick and shares the same backend

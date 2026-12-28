@@ -10,6 +10,32 @@ namespace atlas::ui_content::detail
 {
 namespace
 {
+/// @brief Absent attributes retain the shared text defaults.
+void text_box_fields(fields& xml, text_box_definition& data)
+{
+    auto& options = data.options;
+    auto& style = options.style;
+    xml.value("value", options.value);
+    xml.value("placeholder", options.placeholder);
+    xml.value("multiline", options.multiline);
+    xml.value("wrap", options.wrap);
+    xml.value("read-only", options.read_only);
+    xml.value("disabled", options.disabled);
+    xml.value("family", style.family);
+    xml.value("fallback", style.fallback);
+    xml.reference("font", data.font, assets::asset_type::font);
+    xml.value("size", style.size);
+    xml.value("weight", style.weight);
+    xml.value("italic", style.italic);
+    xml.value("underline", style.underline);
+    xml.value("strike", style.strike);
+    xml.choice("alignment", style.alignment, std::array{"start", "center", "end"});
+    xml.value("red", style.color[0]);
+    xml.value("green", style.color[1]);
+    xml.value("blue", style.color[2]);
+    xml.value("alpha", style.color[3]);
+}
+
 /// @brief A placement stores the exact typed widget asset ID.
 void widget_fields(fields& xml, assets::asset_ref& widget)
 {
@@ -48,6 +74,11 @@ bool write_section(pugi::xml_node node, const char* name, const T& source, Codec
 bool read_metadata(pugi::xml_node node, element& target)
 {
     const std::string_view kind = node.name();
+    if (kind == "text-box")
+    {
+        return read_section(node, target.text_box.emplace(), text_box_fields);
+    }
+
     if (kind == "generate")
     {
         return read_section(node, target.generation.emplace(), generation_fields);
@@ -275,6 +306,11 @@ bool write_element(pugi::xml_node node, const element& source)
     fields xml{node, false};
     element_fields(xml, attributes);
     if (!xml.finish())
+    {
+        return false;
+    }
+
+    if (source.text_box && !write_section(node, "text-box", *source.text_box, text_box_fields))
     {
         return false;
     }

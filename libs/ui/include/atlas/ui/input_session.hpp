@@ -8,6 +8,7 @@
 #include <atlas/ui/drag_drop.hpp>
 #include <atlas/ui/element_tree.hpp>
 #include <atlas/ui/focus_navigation.hpp>
+#include <atlas/ui/text_box.hpp>
 
 namespace atlas::ui
 {
@@ -27,6 +28,7 @@ enum class input_kind : std::uint8_t
     key_up,         ///< Semantic key release, routed to focus.
     action,         ///< Semantic action routed to focus.
     window_blur,    ///< Release capture, hover and focus after activation/input loss.
+    text_input,     ///< Committed Unicode scalar in key.
     pointer_scroll  ///< Signed wheel notches at position; positive values advance toward the end.
 };
 
@@ -180,6 +182,13 @@ class input_session
     ~input_session(); ///< Owner-only, no implicit callbacks; explicit shutdown delivers cleanup.
     input_session(const input_session&) = delete;            ///< One serial interaction owner.
     input_session& operator=(const input_session&) = delete; ///< Never alias mutable state.
+    /// @brief Observe each accepted change and transaction commit during owner routing.
+    frame_status observe_text(std::function<void(element_handle, std::string_view, bool)> observer);
+    frame_status configure_text_box(
+        element_handle target, const text_box_options& options,
+        std::shared_ptr<const std::string> font = {}); ///< Attach to a registered leaf.
+    const text_box*
+    find_text_box(element_handle target) const; ///< Borrow live presentation and notifications.
     frame_status
     bind(element_handle target, std::shared_ptr<input_handler> handler,
          interaction_options options = {}); ///< Between frames; retain handler ownership.

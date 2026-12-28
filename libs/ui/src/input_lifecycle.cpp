@@ -218,6 +218,7 @@ void input_session::impl::fail() noexcept
 {
     activation_target = {};
     activation_key = 0;
+    text_control = false;
     focus_shift = false;
     stats.failed = true;
     if (stats.status)

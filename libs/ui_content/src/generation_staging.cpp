@@ -196,7 +196,7 @@ stage_generation(generation_candidate& candidate, ui::subtree_transaction& edit,
             }
         }
 
-        detail::entry_draft draft{edit, candidate.source, entry, limits, creating};
+        detail::entry_draft draft{edit, candidate.source, entry, limits, creating, host.placement};
         entry_context context{draft};
         if (!configure_entry(host, draft, context))
         {

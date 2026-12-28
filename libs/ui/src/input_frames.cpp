@@ -207,7 +207,10 @@ frame_status validate_input_events(std::span<const input_event> events)
 {
     for (const auto& value : events)
     {
-        if (value.kind > input_kind::pointer_scroll || !std::isfinite(value.position.x) ||
+        if ((value.kind == input_kind::text_input &&
+             (value.key < 32 || (value.key >= 127 && value.key <= 159) || value.key > 0x10ffff ||
+              (value.key >= 0xd800 && value.key <= 0xdfff))) ||
+            value.kind > input_kind::pointer_scroll || !std::isfinite(value.position.x) ||
             !std::isfinite(value.position.y) || !std::isfinite(value.scroll.x) ||
             !std::isfinite(value.scroll.y) ||
             (value.kind != input_kind::pointer_scroll && value.scroll != layout_point{}) ||

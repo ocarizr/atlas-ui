@@ -22,14 +22,103 @@ constexpr mvvm_content::detail::signature magic{std::byte{'A'}, std::byte{'U'}, 
                                                 std::byte{'P'}};
 constexpr std::uint16_t wire_version = 2; ///< Add the embedded ViewModel definition table.
 
-/// @brief Include text bindings on both the root and its prepared widget dependencies.
+/// @brief Append optional fields in the same order as each document's elements.
+template <bool Reading>
+void serialize_text_boxes(detail::binary<Reading>& archive, prepared_view& source)
+{
+    const auto write = [&](document& view)
+    {
+        for (auto& node : view.elements)
+        {
+            archive.optional(node.text_box,
+                             [](auto& format, text_box_definition& box)
+                             {
+                                 auto& options = box.options;
+                                 auto& style = options.style;
+                                 format.fields(options.value, options.placeholder,
+                                               options.multiline, options.wrap, options.read_only,
+                                               options.disabled, style.family, style.fallback,
+                                               style.size, style.weight, style.italic,
+                                               style.underline, style.strike);
+                                 for (auto& channel : style.color)
+                                 {
+                                     format.field(channel);
+                                 }
+
+                                 format.choice(style.alignment, ui::paragraph_alignment::end);
+                                 format.optional(box.font, detail::reference);
+                             });
+        }
+    };
+    write(source.view);
+    for (auto& widget : source.widgets)
+    {
+        write(widget.value);
+    }
+}
+
+/// @brief Check extensions across the root and every reusable widget definition.
+template <class Predicate> bool any_document(const prepared_view& source, Predicate predicate)
+{
+    return predicate(source.view) || std::ranges::any_of(source.widgets,
+                                                         [&](const auto& widget)
+                                                         {
+                                                             return predicate(widget.value);
+                                                         });
+}
+
+/// @brief Animation and script extensions include the preceding wire tables.
+bool has_animations(const prepared_view& source)
+{
+    return any_document(source,
+                        [](const auto& view)
+                        {
+                            return !view.animations.empty();
+                        });
+}
+
+/// @brief A script inside a widget requires the behavior table.
+bool has_scripts(const prepared_view& source)
+{
+    return any_document(source,
+                        [](const auto& view)
+                        {
+                            return view.script.has_value();
+                        });
+}
+
+/// @brief Include fields in both direct views and prepared widget tables.
+bool has_text_boxes(const prepared_view& source)
+{
+    return any_document(source,
+                        [](const document& view)
+                        {
+                            return std::ranges::any_of(view.elements,
+                                                       [](const auto& node)
+                                                       {
+                                                           return node.text_box.has_value();
+                                                       });
+                        });
+}
+
+/// @brief Include text bindings on the root and widgets.
 bool has_text_bindings(const prepared_view& source)
 {
-    return detail::has_text_bindings(source.view) ||
-           std::ranges::any_of(source.widgets,
-                               [](const auto& widget)
+    return any_document(source,
+                        [](const auto& view)
+                        {
+                            return detail::has_text_bindings(view);
+                        });
+}
+
+/// @brief Preserve literal paint overrides and semantic palette keys.
+bool has_palette_keys(const document& view)
+{
+    return std::ranges::any_of(view.elements,
+                               [](const element& node)
                                {
-                                   return detail::has_text_bindings(widget.value);
+                                   return !node.color_key.empty() ||
+                                          !node.material_color_key.empty();
                                });
 }
 
@@ -414,31 +503,16 @@ std::optional<std::vector<std::byte>> try_encode_prepared(const prepared_view& s
     const bool scroll = base >= 5;
     const bool scrollbars = base >= 6;
     const bool grids = base >= 7;
-    const bool animations = !source.view.animations.empty() ||
-                            std::ranges::any_of(source.widgets,
-                                                [](const auto& widget)
-                                                {
-                                                    return !widget.value.animations.empty();
-                                                });
+    const bool boxes = has_text_boxes(source);
+    const bool animations = boxes || has_animations(source);
     const bool text = has_text_bindings(source);
-    const bool behavior = animations || text || source.view.script ||
-                          std::ranges::any_of(source.widgets,
-                                              [](const auto& widget)
-                                              {
-                                                  return widget.value.script.has_value();
-                                              });
+    const bool behavior = animations || text || has_scripts(source);
     const bool placements = behavior || detail::has_widget_instances(source.view);
     const bool generation =
         behavior || detail::has_generation(source.view) || !source.widgets.empty();
     const bool virtualized = detail::has_virtual_generation(source.view);
     const bool collections = generation || has_collection_models(source);
-    const bool palettes =
-        collections || std::ranges::any_of(source.view.elements,
-                                           [](const auto& node)
-                                           {
-                                               return !node.color_key.empty() ||
-                                                      !node.material_color_key.empty();
-                                           });
+    const bool palettes = collections || has_palette_keys(source.view);
     const bool drag = palettes || has_drag_routes(source.view);
     const bool accessibility = drag || has_accessibility_routes(source.view);
     const bool navigation =
@@ -483,11 +557,16 @@ std::optional<std::vector<std::byte>> try_encode_prepared(const prepared_view& s
         serialize_animations(payload, copy);
     }
 
+    if (boxes)
+    {
+        serialize_text_boxes(payload, copy);
+    }
+
     // The extensions were introduced in this order, starting with wire version 3.
-    const std::array extensions{presentation, events,      scroll,        scrollbars,
-                                grids,        navigation,  accessibility, drag,
-                                palettes,     collections, generation,    virtualized,
-                                placements,   behavior,    text,          animations};
+    const std::array extensions{presentation, events,        scroll,     scrollbars, grids,
+                                navigation,   accessibility, drag,       palettes,   collections,
+                                generation,   virtualized,   placements, behavior,   text,
+                                animations,   boxes};
     const auto latest = std::ranges::find(extensions.rbegin(), extensions.rend(), true);
     const auto version =
         static_cast<std::uint16_t>(wire_version + (latest.base() - extensions.begin()));
@@ -503,7 +582,7 @@ std::optional<std::vector<std::byte>> try_encode_prepared(const prepared_view& s
 /// @brief Refuse incomplete, incompatible or corrupt envelopes before decoding any fields.
 std::optional<prepared_view> try_decode_prepared(std::span<const std::byte> bytes)
 {
-    const auto envelope = mvvm_content::detail::open_prepared(bytes, magic, wire_version, 18);
+    const auto envelope = mvvm_content::detail::open_prepared(bytes, magic, wire_version, 19);
     if (!envelope.has_value())
     {
         return std::nullopt;
@@ -543,6 +622,11 @@ std::optional<prepared_view> try_decode_prepared(std::span<const std::byte> byte
     if (version >= 18)
     {
         serialize_animations(archive, result);
+    }
+
+    if (version >= 19)
+    {
+        serialize_text_boxes(archive, result);
     }
 
     if (!archive.exhausted() || !validate_legacy_extensions(result, version) ||

@@ -171,6 +171,18 @@ bool collect_input(native_input_state& state, const native_input_message& packet
         return true;
     }
 
+    if (message == WM_IME_STARTCOMPOSITION || message == WM_IME_ENDCOMPOSITION)
+    {
+        state.composing = message == WM_IME_STARTCOMPOSITION;
+        return false;
+    }
+
+    if (state.composing && message == WM_KEYDOWN && native_key != VK_SHIFT &&
+        native_key != VK_CONTROL)
+    {
+        return false;
+    }
+
     if (message == WM_CHAR)
     {
         collect_text(state, static_cast<std::uint32_t>(native_key));
@@ -205,6 +217,7 @@ bool collect_input(native_input_state& state, const native_input_message& packet
 
     if (message == WM_KILLFOCUS || message == WM_CLOSE)
     {
+        state.composing = false;
         state.high_surrogate = 0;
         (void)queue.try_push({event_kind::focus_lost});
         if (GetCapture() == handle)

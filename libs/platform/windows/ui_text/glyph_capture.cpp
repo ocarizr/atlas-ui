@@ -46,18 +46,25 @@ HRESULT __stdcall glyph_capture::DrawGlyphRun(void*, FLOAT x, FLOAT y, DWRITE_ME
     return failure_ ? E_FAIL : S_OK;
 }
 
-/// @brief Text requests have no underline spans.
-HRESULT __stdcall glyph_capture::DrawUnderline(void*, FLOAT, FLOAT, const DWRITE_UNDERLINE*,
-                                               IUnknown*) noexcept
+/// @brief Stretch one opaque texel over the decoration supplied by DirectWrite.
+HRESULT __stdcall glyph_capture::DrawUnderline(void*, FLOAT x, FLOAT y,
+                                               const DWRITE_UNDERLINE* line, IUnknown*) noexcept
 {
-    return E_NOTIMPL;
+    result_.glyphs.push_back(
+        {{x, y + line->offset, line->width, line->thickness}, result_.bitmaps.size()});
+    result_.bitmaps.push_back({1, 1, {255}});
+    return S_OK;
 }
 
-/// @brief Text requests have no strikeout spans.
-HRESULT __stdcall glyph_capture::DrawStrikethrough(void*, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH*,
+/// @brief Strike geometry uses the same atlas as glyph coverage.
+HRESULT __stdcall glyph_capture::DrawStrikethrough(void*, FLOAT x, FLOAT y,
+                                                   const DWRITE_STRIKETHROUGH* line,
                                                    IUnknown*) noexcept
 {
-    return E_NOTIMPL;
+    result_.glyphs.push_back(
+        {{x, y + line->offset, line->width, line->thickness}, result_.bitmaps.size()});
+    result_.bitmaps.push_back({1, 1, {255}});
+    return S_OK;
 }
 
 /// @brief No embedded native drawing objects are accepted in a text request.

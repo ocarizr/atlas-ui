@@ -101,7 +101,7 @@ bool validate_bindings(const element& node, const model_names& models)
             (binding.binding.target > ui::property::visible &&
              binding.binding.target != ui::property::text) ||
             (binding.binding.target == ui::property::text &&
-             binding.binding.mode != ui_mvvm::binding_mode::one_way) ||
+             (node.text_box || binding.binding.mode != ui_mvvm::binding_mode::one_way)) ||
             binding.binding.mode > ui_mvvm::binding_mode::two_way ||
             !targets.insert(binding.binding.target).second)
         {
@@ -180,6 +180,14 @@ bool validate_boundaries(const document& source, const locations& seen)
 /// @brief Validate identity and parent order before creating any runtime handles.
 bool add_element(const element& node, locations& seen, const model_names& models)
 {
+    if (node.text_box &&
+        (!std::holds_alternative<ui::leaf_layout>(node.panel) || node.widget || node.generation ||
+         !node.caption.empty() || node.decorative || !ui::valid_text_box(node.text_box->options) ||
+         (node.text_box->font && !require_type(*node.text_box->font, assets::asset_type::font))))
+    {
+        return false;
+    }
+
     if (!mvvm::validate_text(node.caption, 256))
     {
         return false;
@@ -323,6 +331,11 @@ bool validate(const document& source)
 
     for (const auto& node : source.elements)
     {
+        if (!node.parent.empty() && seen.at(node.parent).source->text_box)
+        {
+            return false;
+        }
+
         if (!validate_drag(node))
         {
             return false;
@@ -353,32 +366,9 @@ bool validate(const document& source)
         }
     }
 
-    if (!validate_boundaries(source, seen))
-    {
-        return false;
-    }
-
-    if (!validate_grids(source))
-    {
-        return false;
-    }
-
-    if (!validate_navigation(source))
-    {
-        return false;
-    }
-
-    if (!validate_generation(source))
-    {
-        return false;
-    }
-
-    if (!validate_animations(source))
-    {
-        return false;
-    }
-
-    return true;
+    return validate_boundaries(source, seen) && validate_grids(source) &&
+           validate_navigation(source) && validate_generation(source) &&
+           validate_animations(source);
 }
 } // namespace atlas::ui_content::detail
 

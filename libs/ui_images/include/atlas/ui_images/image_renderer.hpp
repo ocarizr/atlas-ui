@@ -16,8 +16,9 @@ class frame_payload final
     {
     } ///< Retain immutable CPU values and decoded leases through render consumption.
 
-    frame_payload(ui::layout_rect viewport, std::vector<ui::paint_quad> quads)
-        : viewport_(viewport), quads_(std::move(quads)), custom_(true)
+    frame_payload(ui::layout_rect viewport, std::vector<ui::paint_quad> quads,
+                  image_frame pages = {})
+        : images(std::move(pages)), viewport_(viewport), quads_(std::move(quads)), custom_(true)
     {
     } ///< Retain geometry composed across several Flow regions.
 

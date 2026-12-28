@@ -3,7 +3,7 @@
 `atlas::ui_text` shapes UTF-8 labels, measures them in device-independent
 pixels (DIPs), and produces grayscale coverage for the ordered UI paint pass.
 Its public contracts use owned, SDK-free values.
-Windows uses DirectWrite and installed system fonts. The SDK-free profile can
+Windows uses DirectWrite with installed and streamed project fonts. The SDK-free profile can
 pack and prepare paint from existing masks and reports native shaping as
 unavailable.
 
@@ -16,7 +16,8 @@ the complete layout through `value_if()`. Failure carries a portable
 COM callbacks preserve the first rejected operation and discard incomplete
 output. DirectWrite shapes combining marks and mixed-direction runs,
 selects system fallback faces and wraps at the logical width. An unavailable
-requested family is replaced by Segoe UI, with that substitution visible in
+requested family falls back to the configured secondary family and then
+to Segoe UI, with the substitution visible in
 the result. The layout reports logical dimensions, line count, distinct
 native faces, and the count of unresolved glyphs. Use the measured
 dimensions as an intrinsic size when composing a UI element. Shape the
@@ -25,8 +26,63 @@ alignment. Font fallback and coverage depend on the installed font set.
 
 DPI changes mask resolution and pixel alignment without changing logical
 wrapping. Coverage uses grayscale glyphs with white RGB and alpha suitable
-for the renderer's straight-alpha pipeline. The current backend uses system
-font families and monochrome outlines.
+for the renderer's straight-alpha pipeline. The current backend uses monochrome outlines.
+
+## Plain text boxes
+
+Use one `text-box` child on a leaf. A field owns its text and cannot
+also have a caption, a text binding or child elements.
+
+```xml
+<ui version="1">
+  <element id="notes" panel="leaf" width="320" height="96">
+    <text-box value="First line&#10;Second line" placeholder="Add notes"
+              multiline="true" wrap="true" alignment="start"
+              family="Segoe UI" fallback="Arial" size="16" weight="400"
+              italic="false" underline="false" strike="false"
+              red="1" green="1" blue="1" alpha="1"/>
+    <accessibility name="Notes"/>
+  </element>
+</ui>
+```
+
+Every omitted attribute retains its `ui::text_box_options` default. The
+default value and hint are empty. A field starts enabled, editable,
+single-line and unwrapped. The default style uses Segoe UI at 16 DIPs,
+weight 400, upright, undecorated, opaque white and leading alignment.
+Explicit attributes override individual defaults. Alignment accepts
+`start`, `center` and `end`. Size is 1–256 DIPs, weight is 1–999 and
+RGBA channels are in [0, 1]. Wrapping requires multiline mode.
+
+An optional `font` attribute holds the persistent ID of a catalog asset of
+type `font`. The prepared dependency closure includes its revision. The
+streamer supplies binary data during composition, subject to the 16 MiB
+file limit and the aggregate Flow startup budget. DirectWrite tries the
+first family in the file before installed families. An unusable font
+falls back to the authored family, secondary family and Segoe UI in that
+order. Missing required catalog dependencies reject prepared construction.
+Prepared UI v19 appends field defaults for the view and each widget.
+Documents without text boxes retain their existing wire version.
+
+Each placement owns a bounded 4096-byte UTF-8 draft and 64 undo steps.
+Click or focus the field to type. Left, Right, Home and End move by scalar
+or to a document boundary. Shift extends selection. Ctrl+A/C/X/V select
+all, copy, cut and paste. Ctrl+Z and Ctrl+Y undo and redo. Enter commits
+a single line. In multiline mode Enter inserts LF and Ctrl+Enter commits.
+Leaving focus commits a changed value. Escape restores the previous commit.
+Windows owns IME candidates and delivers confirmed text via WM_CHAR.
+Hosts with their own preedit UI can use `text_box::compose` and `insert`.
+The hint never enters the selection, clipboard or accessible value.
+`read-only="true"` permits selection and copy. `disabled="true"` also
+removes input eligibility.
+
+Use `input_session::find_text_box` on the owner to inspect the current
+draft. Register `observe_text` between frames to receive the handle,
+borrowed UTF-8 value and a commit flag. A false flag signals an edit.
+Edits leave the serialized defaults unchanged. `shape_text_box` supplies
+glyphs, selection rectangles and caret geometry for shared presentation.
+The Windows accessibility provider exposes Edit, focus, enabled state,
+read-only policy and the current value through the snapshot.
 
 ## Painting and lifetime
 

@@ -22,6 +22,7 @@ struct input_binding
     element_handle target;                  ///< Retained identity, never a registry pointer.
     std::shared_ptr<input_handler> handler; ///< Lives through disable/end after removal.
     interaction_options options;            ///< Applied only between frames.
+    std::shared_ptr<text_box> field{};      ///< Retained through subtree staging.
     bool started = false;                   ///< Start has been attempted once.
     bool enabled = false;                   ///< Current active lifecycle state.
     bool retiring = false;                  ///< Explicit unbind waits for serial cleanup.
@@ -90,6 +91,11 @@ class input_session::impl
     bool move_focus(focus_direction direction,
                     element_handle scope = {});                  ///< Allocation-free search.
     bool focus_navigation_packet(input_event raw, bool execute); ///< Semantic/keyboard adapter.
+    bool process_text(input_event raw);                          ///< Target-local editing defaults.
+    std::function<void(element_handle, std::string_view, bool)>
+        text_observer{};       ///< Synchronous change and commit sink.
+    bool text_control = false; ///< Ordered shortcut modifier.
+    input::text_clipboard clipboard = input::native_text_clipboard(); ///< Owner-thread transport.
     void process_key(input_event raw); ///< User routing precedes optional default activation.
     bool keyboard_activation_packet(input_event raw); ///< Nonrepeating, focus-bound release policy.
     pending_scroll* scroll(element_handle target);    ///< Captured sparse viewport lookup.

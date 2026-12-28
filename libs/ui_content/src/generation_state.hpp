@@ -60,19 +60,21 @@ struct entry_draft
     const mvvm::collection_view& source;     ///< Candidate immutable source version.
     std::shared_ptr<generation_entry> entry; ///< Lease retained through handler retirement.
     const generation_limits& limits;         ///< Shared per-cell admission limits.
-    bool creating;   ///< Existing entry metadata is immutable during refresh.
-    bool rejected{}; ///< Discard the draft when any callback or mutation fails.
+    bool creating;    ///< Existing entry metadata is immutable during refresh.
+    bool placement{}; ///< Standalone widgets have no collection record.
+    bool rejected{};  ///< Discard the draft when any callback or mutation fails.
     bool require_local(ui::element_handle target) const; ///< Reject cross-entry mutation.
 };
 
 /// @brief One host retains one publication capture and at most one pending immutable replacement.
 struct generation_host
 {
-    ui::element_handle target;                    ///< Authored stack/grid host.
-    std::shared_ptr<mvvm::view_model> model;      ///< Null for immutable-only source.
-    mvvm::schema schema;                          ///< Immutable compiled field metadata.
-    mvvm::collection_handle collection;           ///< Resolved source slot.
-    mvvm::collection_view source;                 ///< Last successful captured publication.
+    bool placement{};                        ///< A direct widget mount owns one interactive slot.
+    ui::element_handle target;               ///< Authored stack/grid host.
+    std::shared_ptr<mvvm::view_model> model; ///< Null for immutable-only source.
+    mvvm::schema schema;                     ///< Immutable compiled field metadata.
+    mvvm::collection_handle collection;      ///< Resolved source slot.
+    mvvm::collection_view source;            ///< Last successful captured publication.
     std::optional<mvvm::collection_view> pending; ///< Read-only source replacement.
     entry_factory factory;    ///< Compiled native/template construction and refresh.
     generation_policy policy; ///< Authored logical capacity and absence rules.

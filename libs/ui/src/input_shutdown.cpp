@@ -40,6 +40,7 @@ frame_status input_session::close_lifecycle(std::uint64_t frame, bool terminal)
     const impl::guard closing{impl_->closing};
     impl_->terminal = terminal;
     impl_->stage = 0;
+    impl_->text_control = false;
     impl_->focus_shift = false;
     impl_->clear_capture();
     impl_->set_focus({});

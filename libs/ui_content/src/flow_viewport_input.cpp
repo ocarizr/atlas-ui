@@ -101,6 +101,20 @@ void flow_viewport::impl::route(const ui::input_event& event, std::uint32_t back
                       (event.kind == ui::input_kind::action && event.action && back_action &&
                        event.action->action == back_action &&
                        event.action->phase == input::action_phase::performed);
+    if (back && event.kind == ui::input_kind::key_down)
+    {
+        for (auto& layer : layers)
+        {
+            auto& input = layer.item.view->input();
+            if (layer.item.input && layer.item.screen == keyboard &&
+                input.find_text_box(input.focused()))
+            {
+                routed = static_cast<bool>(input.process_more({&event, 1}));
+                return;
+            }
+        }
+    }
+
     if (back)
     {
         for (auto it = layers.rbegin(); it != layers.rend(); ++it)

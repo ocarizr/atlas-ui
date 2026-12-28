@@ -127,7 +127,7 @@ channel_result<void> validate(std::span<const node> nodes, limits bounds)
         const auto& value = nodes[index];
         if (!value.id.session || !value.id.generation ||
             (value.parent != identity{} && position(value.parent) >= index) ||
-            value.kind > role::scroll_container)
+            value.kind > role::edit)
         {
             return channel_result<void>::failure(channel_error::invalid_hierarchy);
         }

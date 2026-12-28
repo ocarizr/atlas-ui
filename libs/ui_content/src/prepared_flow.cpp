@@ -40,6 +40,7 @@ bool view_dependency(assets::asset_ref screen, assets::asset_ref reference)
             return reference == screen;
         case assets::asset_type::view_model:
         case assets::asset_type::script:
+        case assets::asset_type::font:
         case assets::asset_type::texture:
         case assets::asset_type::shader:
         case assets::asset_type::material:

@@ -61,6 +61,8 @@ struct compiled_entry : std::enable_shared_from_this<compiled_entry>
     document value;                                 ///< Private copy with resolved material styles.
     std::vector<entry_model_spec> models;           ///< Authored model order.
     std::vector<compiled_item_property> properties; ///< Shared typed item/presence adapters.
+    std::map<std::string, std::shared_ptr<const std::string>>
+        fonts;                                              ///< Retained font files by authored ID.
     std::vector<std::optional<assets::asset_ref>> textures; ///< Typed image refs by element order.
     std::shared_ptr<generation_control> control; ///< Retained allocator/domain and weak owner gate.
     std::shared_ptr<mvvm::view_model>
