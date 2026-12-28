@@ -163,6 +163,7 @@ class asset_panel
     content_menu menu_ = content_menu::closed;           ///< Open dock menu.
     std::size_t content_page_ = 0;                       ///< Current results page.
     std::size_t filter_page_ = 0;                        ///< Current type checkbox page.
+    std::uint64_t displayed_bytes_{};                    ///< Last progress value sent to the view.
     std::string active_import_;                          ///< Destination of the accepted import.
     std::optional<assets::asset_ref> refreshing_shader_; ///< Pending shader revision.
     std::string status_;                                 ///< Preparation status and failures.

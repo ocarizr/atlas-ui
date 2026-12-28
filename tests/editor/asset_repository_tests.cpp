@@ -44,7 +44,7 @@ class controlled_asset_read final : public asset_read
 class memory_asset_store final : public asset_store
 {
   public:
-    std::unique_ptr<asset_read> read(const std::filesystem::path&, assets::asset_type) override
+    std::unique_ptr<asset_read> read(const asset_transfer&) override
     {
         return std::make_unique<controlled_asset_read>(delivery);
     } ///< Polling is controlled by the test.

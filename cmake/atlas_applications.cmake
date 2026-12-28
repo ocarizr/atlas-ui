@@ -310,6 +310,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
             apps/editor/tool_panel.cpp apps/editor/editor_commands.cpp tests/platform/windows/editor/tool_tests.cpp
             tests/platform/windows/editor/tool_command_tests.cpp
             tests/platform/windows/editor/recovery_tests.cpp tests/platform/windows/editor/asset_tests.cpp
+            tests/platform/windows/editor/import_tests.cpp
             tests/platform/windows/editor/shader_authoring_tests.cpp)
         target_sources(atlas_editor_tests PRIVATE apps/editor/asset_panel.cpp apps/editor/asset_panel_commands.cpp
             apps/editor/material_inspector.cpp apps/editor/material_inspector_commands.cpp apps/editor/material_inspector_view.cpp apps/editor/material_preview.cpp apps/editor/editor_document_images.cpp
@@ -335,7 +336,7 @@ if(BUILD_TESTING AND editor IN_LIST atlas_requested_components)
         target_sources(atlas_editor_tests PRIVATE apps/editor/theme_panel.cpp apps/editor/palette_panel.cpp
             apps/editor/palette_panel_commands.cpp apps/editor/panel_theme.cpp
             apps/editor/editor_theme_view.cpp apps/editor/color_inspector.cpp tests/platform/windows/editor/theme_tests.cpp)
-        target_link_libraries(atlas_editor_tests PRIVATE bcrypt comdlg32 shell32 ole32)
+        target_link_libraries(atlas_editor_tests PRIVATE atlas::memory bcrypt comdlg32 shell32 ole32)
         add_dependencies(atlas_editor_tests atlas_editor_tools)
         target_sources(atlas_editor_tests PRIVATE tests/platform/windows/editor/graphics_tests.cpp
             apps/editor/editor_graphics.cpp)

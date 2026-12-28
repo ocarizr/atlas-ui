@@ -11,6 +11,8 @@ enum class inspection_issue : std::uint8_t
 {
     none,                  ///< Inspection accepted the source.
     acquisition_failed,    ///< The source was unavailable before inspection.
+    budget_exhausted,      ///< No admissible input buffer.
+    write_failed,          ///< Destination could not be staged or published.
     source_changed,        ///< Snapshot changed before owner publication.
     invalid_content,       ///< Source failed its format contract.
     presentation_mismatch, ///< Authored UI role differs from the catalog role.
@@ -19,13 +21,41 @@ enum class inspection_issue : std::uint8_t
     invalid_localization   ///< Authored localization contents failed validation.
 };
 
+/// @brief Per-transfer limits for raw ranges and retained document input.
+struct import_limits
+{
+    std::size_t chunk_bytes = std::size_t{1024} * 1024;       ///< Maximum raw range.
+    std::size_t buffer_bytes = std::size_t{16} * 1024 * 1024; ///< Total admitted input.
+};
+
+/// @brief Import-only counters, independent of OS cache and parser allocations.
+struct import_progress
+{
+    std::uint64_t completed{}; ///< Exact bytes processed.
+    std::uint64_t total{};     ///< Snapshot extent.
+    std::size_t peak_bytes{};  ///< Peak streamer admission.
+    std::uint64_t buffers{};   ///< Successful input buffer allocations.
+    double seconds{};          ///< Wall time through acquisition.
+};
+
+/// @brief Private copy retained through the durable catalog commit.
+class staged_source
+{
+  public:
+    virtual ~staged_source() = default;                            ///< Discard unless committed.
+    virtual bool publish(const std::filesystem::path& target) = 0; ///< Exclusive rename.
+    virtual void commit() noexcept = 0; ///< Keep the file after catalog publication.
+};
+
 /// @brief Worker-prepared input for a private owner transaction.
 struct asset_payload
 {
     std::shared_ptr<const streaming::asset_bytes> bytes; ///< Bounded acquired bytes.
     std::vector<assets::asset_ref> dependencies;         ///< Validated typed references.
     std::string digest;                                  ///< SHA-256 of acquired source bytes.
-    inspection_issue issue = inspection_issue::none;     ///< Owner must reject before publication.
+    std::uint64_t streamed_size{};           ///< Extent when raw bytes are no longer resident.
+    std::shared_ptr<staged_source> staged{}; ///< Optional private destination.
+    inspection_issue issue = inspection_issue::none; ///< Owner must reject before publication.
 };
 
 /// @brief An acquisition owns all callback state and drains before destruction.
@@ -37,6 +67,12 @@ class asset_read
     virtual asset_payload take() = 0;   ///< Consume only after readiness.
     virtual void cancel() noexcept = 0; ///< Request cooperative cancellation.
 
+    /// @brief Snapshot of admitted work.
+    virtual import_progress progress() const
+    {
+        return {};
+    }
+
     /// @brief Recheck a mutable source after owner-side validation.
     virtual bool verify_source() const
     {
@@ -44,13 +80,16 @@ class asset_read
     }
 };
 
+/// @brief Import parameters passed to the storage adapter before admission.
+struct asset_transfer;
+
 /// @brief Infrastructure has exclusive file access; catalog mutations remain owner-only.
 class asset_store
 {
   public:
     virtual ~asset_store() = default; ///< Store outlives accepted reads.
-    virtual std::unique_ptr<asset_read> read(const std::filesystem::path& source,
-                                             assets::asset_type type) = 0; ///< Stream ready jobs.
+    virtual std::unique_ptr<asset_read>
+    read(const asset_transfer& request) = 0; ///< Stream ready jobs.
     /// @brief Reject unauthorized roots, traversal and links that escape the workspace.
     virtual std::filesystem::path locate(const assets::source_locator& source) const = 0;
 
@@ -79,6 +118,7 @@ struct asset_transfer
     bool copy = true;                         ///< False registers bytes already at the target.
     /// @brief Optional validation of changed bytes before admitting a revision.
     std::function<bool(std::span<const std::uint8_t>)> validate_candidate{};
+    import_limits limits{}; ///< Storage admission policy.
 };
 
 /// @brief Per-record rows remain bounded by the catalog size.
@@ -132,6 +172,8 @@ class asset_repository
                    const authored_publication& publish = {});
     bool poll(inspection_issue* issue = nullptr); ///< Publish a current successful result, or
                                                   ///< propagate failure without mutation.
+    /// @brief Current or most recently collected import.
+    [[nodiscard]] import_progress progress() const;
     void cancel(); ///< Invalidate the pending generation before requesting cancellation.
     [[nodiscard]] bool busy() const noexcept; ///< Ready acquisition still needs owner polling.
     bool remove(assets::asset_ref asset);     ///< Reject referenced assets before persistence.
@@ -159,11 +201,15 @@ class asset_repository
     bool restore(bool forward, const std::function<bool(assets::asset_ref)>& referenced);
     /// @brief Require a live identity of the expected type.
     assets::asset_record* record(assets::catalog_document& draft, assets::asset_ref ref);
+    /// @brief Commit an already validated candidate while retaining rollback ownership.
+    bool persist_import(const asset_transfer& request, const asset_payload& payload,
+                        assets::catalog_document draft, inspection_issue* issue);
     /// @brief Validate and publish a complete acquisition after the generation check.
     bool publish_candidate(pending& accepted, asset_payload payload, inspection_issue* issue);
     assets::catalog current_;                  ///< Published read-only metadata.
     std::shared_ptr<asset_store> storage_;     ///< Infrastructure retained through pending reads.
     diagnostics::services sinks_;              ///< Optional logging and CPU profiling.
+    import_progress last_import_{};            ///< Final counters after collection.
     std::optional<pending> pending_;           ///< Bounded single in-flight preparation.
     std::vector<assets::catalog> undo_, redo_; ///< At most 16 immutable snapshots per direction.
     std::uint64_t watermark_;                  ///< Never reuse an ID exposed before undo.

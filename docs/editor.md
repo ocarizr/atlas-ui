@@ -514,22 +514,72 @@ and open document histories do not reference it. **Undo** and **Redo** retain
 also rejects removal of identities referenced by open documents or their undo
 and redo stacks.
 
-Source writes are copy-on-write and never overwrite an existing destination.
-Move, relink, unregister and undo preserve old source files so catalog recovery
-cannot destroy their bytes. The catalog is atomically replaced only after a
-complete source write. A failed catalog replacement rolls back the newly owned
-source. A process interruption can leave an unregistered source or temporary
-file; reopening uses only the committed catalog. No automatic disk garbage
-collection runs. Undo history is session-local; committed metadata survives
-restart. Do not edit sources concurrently with import or undo operations.
+### Import memory and recovery
 
-The workspace accepts at most 1,024 records, 4 MiB of catalog XML, and nonempty
-source reads up to 16 MiB. These limits bound import buffers and retained
-metadata. Large media acquisition and thumbnail caches require their own
-incremental import implementation. Catalog writes are synchronous on the
-owner, outside event callbacks; slow storage can pause publication. Loading
-and acquisition errors appear in the panel, with diagnostics for failures and
-profile scopes for opening, preparation, inspection and publication.
+The workspace accepts 1,024 records and 4 MiB of catalog XML. Raw sources
+must be nonempty. Their size can exceed the import buffer budget. Set
+`asset_transfer::limits` per request. The default raw chunk is 1 MiB and
+the input budget is 16 MiB. The smaller value bounds a single exact range,
+including the final partial range. Zero capacity rejects the transfer.
+Typed XML and explicit whole-source validators such as shader refresh require
+one contiguous input of at most 16 MiB that must fit the budget. Registering
+media never invokes a decoder.
+
+One coordinator per active transfer waits for each streamer ticket. The ready
+job checks the range and updates SHA-256. The coordinator writes that same
+buffer and releases it before admitting another range. Registration and
+refresh skip the copy. The owner polls completed bytes and checks both the
+catalog generation and source snapshot before publication. Cancellation or
+shutdown stops admission, drains accepted work and discards the private copy.
+
+Source writes preserve old files for move, relink, unregister and undo.
+Reopening always reads the last committed catalog. The publication boundaries
+for a copied source are as follows.
+
+1. During writes, the exclusive temporary file is marked for deletion on
+   close. A failed write or flush leaves the original catalog intact.
+2. After flushing, the owner clears deletion and renames the open file
+   without replacement. If catalog replacement fails, rollback marks that
+   same handle for deletion. Interruption in this interval can leave a
+   temporary file or a complete unregistered source. Neither is adopted or
+   deleted automatically on reopen.
+3. After atomic catalog replacement the complete new file is committed.
+   Undo history remains session-local. Concurrent external edits during
+   import or undo are unsupported.
+
+Catalog replacement remains synchronous on the owner. Slow storage can
+pause publication. The panel reports progress and failures. Diagnostic
+scopes cover opening, preparation, inspection and publication.
+`asset_repository::progress()` exposes the current or last transfer's
+processed bytes, extent, acquisition seconds, peak streamer reservation
+and successful payload allocation count. These counters exclude parser
+objects, job metadata, filesystem cache and other process memory.
+
+The Windows editor test filter `Ranges/import_size_test.*` records elapsed
+time, throughput, allocation count, peak bytes and longest owner call in
+GoogleTest XML. Owner calls cover begin and polling through publication.
+They do not measure a rendered frame. The tests verify bytes and budget
+limits independently of timing.
+
+Local Windows x64 Debug measurements below are medians of three isolated
+runs with two workers, including the catalog commit. The previous whole-file
+path took 22.3 ms for 1 MiB in a single baseline run and rejected 16 MiB
+plus one byte. The new single-range 1 MiB case took 17.0 ms. These samples
+guide the default and are not performance guarantees.
+
+| Source | Peak input | Allocations | MiB/s | Longest owner call (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 MiB | 64 KiB | 16 | 46.3 | 4.14 |
+| 1 MiB | 1 MiB | 1 | 58.7 | 3.67 |
+| 16 MiB + 1 B | 64 KiB | 257 | 74.9 | 4.96 |
+| 16 MiB + 1 B | 1 MiB | 17 | 114.2 | 3.57 |
+| 16 MiB + 1 B | 4 MiB | 5 | 115.8 | 3.59 |
+
+Each range incurs one streamer admission, I/O completion and ready job.
+The 1 MiB default kept throughput close to 4 MiB with a quarter of the
+peak input. The 64 KiB runs illustrate the combined cost of more frequent
+reads, writes and scheduling. Use streamer lifetime and inspection profile
+events to investigate individual transfers.
 
 See [Flow graph documents](editor_flow.md) for the independent graph-document,
 history, runtime-candidate and recovery contracts.

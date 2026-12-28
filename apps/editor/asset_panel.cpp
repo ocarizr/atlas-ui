@@ -217,7 +217,10 @@ void asset_panel::append(panel_plan& plan)
     button(334, 232, 62, "Assign", control_kind::assets_assign);
     button(4, 258, 62, "Open UI", control_kind::assets_open);
     button(70, 258, 90, "Settings +", control_kind::assets_settings);
-    label(284, repository_.busy() ? "Loading source..." : status_);
+    const auto progress = repository_.progress();
+    label(284, repository_.busy() ? "Loading source " + std::to_string(progress.completed) + " / " +
+                                        std::to_string(progress.total) + " bytes"
+                                  : status_);
     if (selected_)
     {
         const auto& records = repository_.snapshot().document().records;
@@ -293,6 +296,13 @@ bool asset_panel::poll(document_workspace* documents, jobs::job_system& jobs,
         diagnostics::write(sinks, diagnostics::log_level::warning, "editor.assets", status_);
     }
 
+    if (issue == inspection_issue::budget_exhausted || issue == inspection_issue::write_failed)
+    {
+        refreshing_shader_.reset();
+        status_ = issue == inspection_issue::budget_exhausted ? "Import buffer budget exhausted"
+                                                              : "Import write failed";
+    }
+
     if (issue == inspection_issue::acquisition_failed)
     {
         status_ = "Asset source acquisition failed";
@@ -327,6 +337,8 @@ bool asset_panel::poll(document_workspace* documents, jobs::job_system& jobs,
         status_ = "Shader source unchanged";
     }
 
-    return image_changed || !repository_.busy();
+    const auto completed = repository_.busy() ? repository_.progress().completed : 0;
+    const auto previous = std::exchange(displayed_bytes_, completed);
+    return image_changed || !repository_.busy() || previous != completed;
 }
 } // namespace atlas::editor

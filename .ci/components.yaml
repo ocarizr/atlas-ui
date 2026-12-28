@@ -469,6 +469,7 @@ components:
     - apps/common/input_adapter.hpp
     depends_on:
     - result
+    - memory
     - accessibility-host
     - application
     - renderer-jobs
@@ -491,6 +492,7 @@ components:
     - editor
     build_requires:
     - result
+    - memory
     - accessibility-host
     - application
     - renderer-jobs
