@@ -180,7 +180,7 @@ bool asset_repository::begin(asset_transfer request)
         request.source = target;
     }
 
-    auto read = storage_->read(request.source, request.type);
+    auto read = storage_->read(request);
     if (!read)
     {
         scope.fail();
@@ -218,6 +218,12 @@ bool asset_repository::busy() const noexcept
     return pending_.has_value();
 }
 
+/// @brief No synchronization with storage beyond atomic progress counters.
+import_progress asset_repository::progress() const
+{
+    return pending_ ? pending_->read->progress() : last_import_;
+}
+
 /// @brief Validate complete worker output before persisting a source and its metadata.
 bool asset_repository::poll(inspection_issue* issue)
 {
@@ -231,6 +237,7 @@ bool asset_repository::poll(inspection_issue* issue)
         return false;
     }
 
+    last_import_ = progress();
     auto accepted = std::move(*pending_);
     pending_.reset();
     if (accepted.generation != generation_)
@@ -248,7 +255,15 @@ bool asset_repository::poll(inspection_issue* issue)
         }
 
         auto message = "Asset source acquisition failed";
-        if (payload.issue == inspection_issue::presentation_mismatch)
+        if (payload.issue == inspection_issue::budget_exhausted)
+        {
+            message = "Import buffer budget exhausted";
+        }
+        else if (payload.issue == inspection_issue::write_failed)
+        {
+            message = "Import staging failed";
+        }
+        else if (payload.issue == inspection_issue::presentation_mismatch)
         {
             message = "UI presentation kind differs from its catalog type";
         }
@@ -279,7 +294,8 @@ bool asset_repository::poll(inspection_issue* issue)
 bool asset_repository::publish_candidate(pending& accepted, asset_payload payload,
                                          inspection_issue* issue)
 {
-    if (!payload.bytes || payload.bytes->size() > std::size_t{16} * 1024 * 1024)
+    const auto size = payload.bytes ? payload.bytes->size() : payload.streamed_size;
+    if (!size || (!payload.bytes && accepted.request.validate_candidate))
     {
         return false;
     }
@@ -313,7 +329,7 @@ bool asset_repository::publish_candidate(pending& accepted, asset_payload payloa
         }
 
         const auto& previous = *found;
-        if (previous.source_hash != payload.digest || previous.byte_size != payload.bytes->size() ||
+        if (previous.source_hash != payload.digest || previous.byte_size != size ||
             previous.dependencies != payload.dependencies)
         {
             if (!invalidate(draft, *ref))
@@ -327,22 +343,14 @@ bool asset_repository::publish_candidate(pending& accepted, asset_payload payloa
         }
     }
 
-    if (accepted.request.validate_candidate)
+    if (accepted.request.validate_candidate && !accepted.request.validate_candidate(*payload.bytes))
     {
-        if (!accepted.request.validate_candidate(*payload.bytes))
+        if (issue)
         {
-            if (issue)
-            {
-                *issue = inspection_issue::invalid_shader;
-            }
-
-            return false;
+            *issue = inspection_issue::invalid_shader;
         }
 
-        if (!accepted.read->verify_source())
-        {
-            return false;
-        }
+        return false;
     }
 
     auto* found = record(draft, *ref);
@@ -353,7 +361,7 @@ bool asset_repository::publish_candidate(pending& accepted, asset_payload payloa
 
     auto& item = *found;
     item.source = accepted.request.target;
-    item.byte_size = payload.bytes->size();
+    item.byte_size = size;
     item.source_hash = std::move(payload.digest);
     item.dependencies = std::move(payload.dependencies);
     if (!assets::try_compile(draft, sinks_).has_value())
@@ -361,17 +369,55 @@ bool asset_repository::publish_candidate(pending& accepted, asset_payload payloa
         return false;
     }
 
-    if (accepted.request.copy && !storage_->create(item.source, *payload.bytes))
+    if (accepted.generation != generation_ || !accepted.read->verify_source())
     {
+        if (issue)
+        {
+            *issue = inspection_issue::source_changed;
+        }
         return false;
+    }
+
+    return persist_import(accepted.request, payload, std::move(draft), issue);
+}
+
+/// @brief Keep private source ownership through the catalog replacement.
+bool asset_repository::persist_import(const asset_transfer& request, const asset_payload& payload,
+                                      assets::catalog_document draft, inspection_issue* issue)
+{
+    if (request.copy)
+    {
+        const bool created =
+            payload.staged ? payload.staged->publish(storage_->locate(request.target))
+                           : payload.bytes && storage_->create(request.target, *payload.bytes);
+        if (!created)
+        {
+            if (issue)
+            {
+                *issue = inspection_issue::write_failed;
+            }
+            diagnostics::write(sinks_, diagnostics::log_level::error, "editor.assets",
+                               "Source publication failed");
+            return false;
+        }
     }
 
     if (commit(std::move(draft)))
     {
+        if (payload.staged)
+        {
+            payload.staged->commit();
+        }
         return true;
     }
 
-    if (accepted.request.copy && !storage_->rollback(accepted.request.target))
+    if (issue)
+    {
+        *issue = inspection_issue::write_failed;
+    }
+    diagnostics::write(sinks_, diagnostics::log_level::error, "editor.assets",
+                       "Catalog publication failed");
+    if (request.copy && !payload.staged && !storage_->rollback(request.target))
     {
         diagnostics::write(sinks_, diagnostics::log_level::error, "editor.assets",
                            "Failed to remove staged source");

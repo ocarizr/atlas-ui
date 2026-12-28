@@ -144,10 +144,26 @@ class native_asset_store final : public asset_store
     {
     } ///< Composition services outlive accepted reads.
 
-    std::unique_ptr<asset_read> read(const std::filesystem::path& source,
-                                     assets::asset_type type) override
+    std::unique_ptr<asset_read> read(const asset_transfer& request) override
     {
-        return acquire_editor_asset(source, type, jobs_, sinks_);
+        std::filesystem::path destination;
+        if (request.copy)
+        {
+            destination = locate(request.target);
+            if (destination.empty())
+            {
+                return {};
+            }
+            std::error_code error;
+            std::filesystem::create_directories(destination.parent_path(), error);
+            if (error || locate(request.target) != destination)
+            {
+                return {};
+            }
+        }
+        return acquire_editor_asset(request.source, request.type, jobs_, sinks_, request.limits,
+                                    std::move(destination),
+                                    static_cast<bool>(request.validate_candidate));
     } ///< Explicit external selection grants source acquisition only.
 
     std::filesystem::path locate(const assets::source_locator& source) const override
