@@ -53,8 +53,11 @@ If Ninja reports a single failed executable output with a Windows sharing
 violation, the coverage profile retries the incremental build once with one
 build worker. Visual Studio PR builds (MSVC, ASan and analysis) use the same
 retry when MSBuild reports a single access denial during executable DLL
-deployment by `vcpkg z-applocal` (MSB3075, exit code 5). Other build errors
-and mixed failures stop immediately. The original diagnostic stays in the log.
+deployment by `vcpkg z-applocal` (MSB3075, exit code 5). Portable PR builds
+also retry once serially when Ninja reports a single access denial on an
+executable link command ending in `vcpkg z-applocal` for that same output.
+Other build errors and mixed failures stop immediately. The original
+diagnostic stays in the log.
 Configuration and tests run once. A failed retry stops validation before CTest.
 
 For a global change the current map schedules 38 jobs for each static analyzer,

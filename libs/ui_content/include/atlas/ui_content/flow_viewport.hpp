@@ -17,6 +17,8 @@ struct flow_frame_options
     ui::accessibility_frame* accessibility =
         nullptr;                           ///< Borrow active-window composition this frame.
     ui::accessible_text accessible_text{}; ///< Owner resolver; no native query invokes it.
+    std::function<void(instance&, const ui::layout_snapshot&, ui::layout_rect, float, std::size_t)>
+        collect_text{}; ///< Host glyph insertion at each layer boundary.
 };
 
 /// @brief Owner-only presentation adapter; the manager and shared engines outlive this object.

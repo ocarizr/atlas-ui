@@ -55,6 +55,10 @@ class ui_input_batch final : public input::input_listener
         ui::input_event packet;
         switch (event.kind)
         {
+            case input::event_kind::text_input:
+                packet.kind = ui::input_kind::text_input;
+                packet.key = event.control;
+                break;
             case input::event_kind::pointer_scroll:
                 packet.kind = ui::input_kind::pointer_scroll;
                 packet.position = {event.position.x, event.position.y};

@@ -400,6 +400,7 @@ jobs:
     - vendor-testing
     - ui-content
     - ui-images
+    - ui-text
     - ui-renderer
     - plan
     - vendor-ipc

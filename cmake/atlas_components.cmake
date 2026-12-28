@@ -34,7 +34,7 @@ set(atlas_requires_renderer-content renderer streaming result)
 set(atlas_requires_application memory jobs-diagnostics ipc asset-crypto asset-catalog streaming)
 set(atlas_requires_memory result)
 set(atlas_requires_memory-integration memory diagnostics jobs streaming renderer jobs-diagnostics)
-set(atlas_requires_game accessibility-host application renderer renderer-jobs renderer-content render-host ui-renderer ui-images streaming ui-content)
+set(atlas_requires_game accessibility-host application renderer renderer-jobs renderer-content render-host ui-renderer ui-images ui-text streaming ui-content)
 set(atlas_requires_editor result memory accessibility-host application renderer-jobs render-host editor-flow localization ui-content mvvm-content ui-text ui-renderer ui-images streaming asset-bundles)
 set(atlas_requires_tools result application asset-bundles streaming ui-content mvvm-content)
 

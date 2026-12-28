@@ -34,6 +34,9 @@ class image_frame_data; ///< Shared PMR storage with no live cache or native own
 class image_frame
 {
   public:
+    /// @brief Assign stable texture identities to an immutable set of generated RGBA pages.
+    static image_frame
+    generated(std::span<const std::shared_ptr<const renderer_content::image_data>> pages);
     image_frame() = default;                                   ///< Empty frame.
     std::span<const image_entry> entries() const noexcept;     ///< Stable snapshot values.
     const image_entry* find(std::uint64_t key) const noexcept; ///< Null for absent keys.

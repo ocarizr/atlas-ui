@@ -234,6 +234,12 @@ flow_viewport::frame(std::uint64_t frame, ui::layout_rect bounds,
 
             result.push_back(quad);
         }
+
+        if (options.collect_text)
+        {
+            options.collect_text(*layer.item.view, layer.geometry, layer.bounds, layer.opacity,
+                                 result.size());
+        }
     }
 
     impl_->layers.clear();

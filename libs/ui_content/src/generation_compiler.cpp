@@ -339,6 +339,16 @@ bool generation_compiler::prepare(compiled_entry& output, const document& source
     for (std::size_t i = 0; i < source.elements.size(); ++i)
     {
         auto& node = output.value.elements[i];
+        if (node.text_box && node.text_box->font)
+        {
+            if (!materials.depend_on(*node.text_box->font))
+            {
+                return false;
+            }
+
+            output.fonts.emplace(node.id, materials.font(node));
+        }
+
         auto texture = node.texture;
         if (node.material)
         {

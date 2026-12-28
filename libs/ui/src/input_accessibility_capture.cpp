@@ -118,6 +118,13 @@ input_session::try_accessibility_nodes(accessibility_view view,
         auto node = make_accessible_node(region, inherited, metadata, view, resolve);
         node.enabled = impl_->eligible(region.target);
         const auto* binding = impl_->find(region.target);
+        if (binding && binding->field)
+        {
+            node.kind = accessibility::role::edit;
+            node.value = binding->field->entry().value();
+            node.read_only = binding->field->options().read_only;
+        }
+
         node.focusable = binding && binding->options.focusable;
         node.focused = node.enabled && impl_->focus_target == region.target;
         node.invoke = binding && !binding->retiring && !binding->ended &&

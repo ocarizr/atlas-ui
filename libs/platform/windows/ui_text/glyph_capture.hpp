@@ -41,10 +41,10 @@ class glyph_capture final
     HRESULT __stdcall DrawGlyphRun(void*, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE mode,
                                    const DWRITE_GLYPH_RUN* run, const DWRITE_GLYPH_RUN_DESCRIPTION*,
                                    IUnknown*) noexcept override;
-    /// @brief The current request has no underline ranges.
+    /// @brief Capture underline decoration geometry.
     HRESULT __stdcall DrawUnderline(void*, FLOAT, FLOAT, const DWRITE_UNDERLINE*,
                                     IUnknown*) noexcept override;
-    /// @brief The current request has no strikeout ranges.
+    /// @brief Capture strikeout decoration geometry.
     HRESULT __stdcall DrawStrikethrough(void*, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH*,
                                         IUnknown*) noexcept override;
     /// @brief Inline objects are outside the text label contract.

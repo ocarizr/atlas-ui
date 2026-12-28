@@ -62,6 +62,16 @@ void input_session::impl::set_focus(element_handle target)
     const auto previous = std::exchange(focus_target, {});
     if (previous.generation != 0)
     {
+        if (auto* binding = find(previous); binding && binding->field)
+        {
+            const auto commits = binding->field->commits();
+            binding->field->commit();
+            if (text_observer && commits != binding->field->commits())
+            {
+                text_observer(previous, binding->field->committed(), true);
+            }
+        }
+
         (void)send(previous, event_kind::focus_lost, route_phase::direct, previous);
     }
 
@@ -235,6 +245,18 @@ void input_session::impl::process_one(input_event raw)
             const auto kind = raw.kind == input_kind::pointer_move   ? event_kind::pointer_move
                               : raw.kind == input_kind::pointer_down ? event_kind::pointer_down
                                                                      : event_kind::pointer_up;
+            if (raw.kind == input_kind::pointer_down)
+            {
+                if (const auto* binding = find(target); binding && binding->field)
+                {
+                    set_focus(target);
+                }
+                else if (const auto* active = find(focus_target); active && active->field)
+                {
+                    set_focus({});
+                }
+            }
+
             route(raw, target, kind);
             if (raw.kind == input_kind::pointer_up)
             {
@@ -257,6 +279,9 @@ void input_session::impl::process_one(input_event raw)
         case input_kind::pointer_leave:
             set_hover({}, raw);
             break;
+        case input_kind::text_input:
+            (void)process_text(raw);
+            break;
         case input_kind::key_down:
         case input_kind::key_up:
             process_key(raw);
@@ -268,6 +293,7 @@ void input_session::impl::process_one(input_event raw)
             }
             break;
         case input_kind::window_blur:
+            text_control = false;
             focus_shift = false;
             route(raw, capture_target, event_kind::pointer_cancel);
             clear_capture();

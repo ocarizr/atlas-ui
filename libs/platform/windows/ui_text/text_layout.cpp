@@ -38,6 +38,105 @@ std::optional<text_error> factory(ComPtr<IDWriteFactory4>& value) noexcept
                  "create DirectWrite factory");
 }
 
+/// @brief Keep a per-call memory loader registered until all derived layouts are gone.
+struct project_font
+{
+    ComPtr<IDWriteFactory5> factory;              ///< Native in-memory font API.
+    ComPtr<IDWriteInMemoryFontFileLoader> loader; ///< Registered during one shape.
+    ComPtr<IDWriteFontCollection1> collection;    ///< Isolated from installed fonts.
+
+    /// @brief Discard registration even on invalid project data.
+    ~project_font()
+    {
+        collection.Reset();
+        if (loader && factory)
+        {
+            factory->UnregisterFontFileLoader(loader.Get());
+        }
+    }
+
+    /// @brief Prefer the first family in the referenced project file.
+    bool open(IDWriteFactory4& source, std::string_view bytes, std::wstring& name)
+    {
+        ComPtr<IDWriteFontFile> file;
+        ComPtr<IDWriteFontSetBuilder1> builder;
+        ComPtr<IDWriteFontSet> set;
+        ComPtr<IDWriteFontFamily> family;
+        ComPtr<IDWriteLocalizedStrings> names;
+        UINT32 size = 0;
+        if (bytes.empty() || FAILED(source.QueryInterface(IID_PPV_ARGS(&factory))) ||
+            FAILED(factory->CreateInMemoryFontFileLoader(&loader)) ||
+            FAILED(factory->RegisterFontFileLoader(loader.Get())) ||
+            FAILED(loader->CreateInMemoryFontFileReference(
+                factory.Get(), bytes.data(), static_cast<UINT32>(bytes.size()), nullptr, &file)) ||
+            FAILED(factory->CreateFontSetBuilder(&builder)) ||
+            FAILED(builder->AddFontFile(file.Get())) || FAILED(builder->CreateFontSet(&set)) ||
+            FAILED(factory->CreateFontCollectionFromFontSet(set.Get(), &collection)) ||
+            !collection->GetFontFamilyCount() || FAILED(collection->GetFontFamily(0, &family)) ||
+            FAILED(family->GetFamilyNames(&names)) || FAILED(names->GetStringLength(0, &size)) ||
+            size > 256)
+        {
+            return false;
+        }
+
+        std::wstring actual(size + 1, L'\0');
+        if (FAILED(names->GetString(0, actual.data(), size + 1)))
+        {
+            return false;
+        }
+
+        actual.resize(size);
+        name = std::move(actual);
+        return true;
+    }
+};
+
+/// @brief Resolve byte offsets using the same UTF-16 conversion as the native layout.
+bool editing_geometry(IDWriteTextLayout& layout, const text_request& request, text_layout& output)
+{
+    const auto units = [](std::string_view text)
+    {
+        return text.empty() ? 0U
+                            : static_cast<UINT32>(
+                                  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+                                                      static_cast<int>(text.size()), nullptr, 0));
+    };
+    if (request.caret)
+    {
+        FLOAT x = 0, y = 0;
+        DWRITE_HIT_TEST_METRICS metrics{};
+        if (FAILED(layout.HitTestTextPosition(units(request.text.substr(0, *request.caret)), FALSE,
+                                              &x, &y, &metrics)))
+        {
+            return false;
+        }
+
+        output.caret = ui::layout_rect{x, y, 1, metrics.height};
+    }
+
+    if (request.selection_size)
+    {
+        const auto start = units(request.text.substr(0, request.selection_start));
+        const auto length =
+            units(request.text.substr(request.selection_start, request.selection_size));
+        UINT32 count = 0;
+        layout.HitTestTextRange(start, length, 0, 0, nullptr, 0, &count);
+        std::vector<DWRITE_HIT_TEST_METRICS> runs;
+        runs.resize(count);
+        if (FAILED(layout.HitTestTextRange(start, length, 0, 0, runs.data(), count, &count)))
+        {
+            return false;
+        }
+
+        for (const auto& run : runs)
+        {
+            output.selection.push_back({run.left, run.top, run.width, run.height});
+        }
+    }
+
+    return true;
+}
+
 /// @brief Replace an unavailable requested family with the tool UI's default family.
 std::optional<text_error> font_family(IDWriteFactory4& source, std::wstring& name,
                                       text_layout& output) noexcept
@@ -80,6 +179,75 @@ std::optional<text_error> apply_ellipsis(IDWriteFactory4& source, IDWriteTextFor
 
     return check(layout.SetTrimming(&options, sign.Get()), "trim UI text");
 }
+
+/// @brief Resolve the project collection and installed fallback before creating a layout.
+std::optional<text_error> create_format(IDWriteFactory4& source, const text_request& request,
+                                        project_font& project, text_layout& result,
+                                        ComPtr<IDWriteTextFormat>& format)
+{
+    const auto locale = utf16(request.locale);
+    auto family = utf16(request.family);
+    if (!locale || !family)
+    {
+        return text_error{text_errc::encoding, "convert font name"};
+    }
+
+    const bool loaded = project.open(source, request.font_bytes, *family);
+    if (!loaded)
+    {
+        if (const auto error = font_family(source, *family, result))
+        {
+            return error;
+        }
+
+        if (result.family_substituted)
+        {
+            family = utf16(request.fallback);
+            if (!family)
+            {
+                return text_error{text_errc::encoding, "convert fallback"};
+            }
+
+            if (const auto error = font_family(source, *family, result))
+            {
+                return error;
+            }
+        }
+
+        result.family_substituted |= !request.font_bytes.empty();
+    }
+
+    if (const auto error = check(
+            source.CreateTextFormat(
+                family->c_str(), loaded ? project.collection.Get() : nullptr,
+                static_cast<DWRITE_FONT_WEIGHT>(request.weight),
+                request.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, request.size, locale->c_str(), format.GetAddressOf()),
+            "create text format"))
+    {
+        return error;
+    }
+
+    if (const auto error =
+            check(format->SetWordWrapping(request.wrap ? DWRITE_WORD_WRAPPING_WRAP
+                                                       : DWRITE_WORD_WRAPPING_NO_WRAP),
+                  "set text wrapping"))
+    {
+        return error;
+    }
+
+    if (request.right_to_left)
+    {
+        if (const auto error =
+                check(format->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT),
+                      "set paragraph direction"))
+        {
+            return error;
+        }
+    }
+
+    return std::nullopt;
+}
 } // namespace
 
 /// @brief The selected Windows build supports native shaping.
@@ -92,9 +260,7 @@ bool backend_available() noexcept
 shaped_text shape_native(const text_request& request) noexcept
 {
     const auto text = utf16(request.text);
-    const auto locale = utf16(request.locale);
-    auto family = utf16(request.family);
-    if (!text || !locale || !family)
+    if (!text)
     {
         return shaped_text::failure(text_error{text_errc::encoding, "convert UTF-8 text"});
     }
@@ -107,37 +273,11 @@ shaped_text shape_native(const text_request& request) noexcept
 
     auto& source = *shared.Get();
     text_layout result;
-    if (const auto error = font_family(source, *family, result))
-    {
-        return shaped_text::failure(*error);
-    }
-
+    project_font project;
     ComPtr<IDWriteTextFormat> format;
-    if (const auto error =
-            check(source.CreateTextFormat(family->c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                                          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                          request.size, locale->c_str(), format.GetAddressOf()),
-                  "create text format"))
+    if (const auto error = create_format(source, request, project, result, format))
     {
         return shaped_text::failure(*error);
-    }
-
-    if (const auto error =
-            check(format->SetWordWrapping(request.wrap ? DWRITE_WORD_WRAPPING_WRAP
-                                                       : DWRITE_WORD_WRAPPING_NO_WRAP),
-                  "set text wrapping"))
-    {
-        return shaped_text::failure(*error);
-    }
-
-    if (request.right_to_left)
-    {
-        if (const auto error =
-                check(format->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT),
-                      "set paragraph direction"))
-        {
-            return shaped_text::failure(*error);
-        }
     }
 
     ComPtr<IDWriteTextLayout> layout;
@@ -147,6 +287,18 @@ shaped_text shape_native(const text_request& request) noexcept
             "shape UI text"))
     {
         return shaped_text::failure(*error);
+    }
+
+    const DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(text->size())};
+    if ((request.underline && FAILED(layout->SetUnderline(TRUE, range))) ||
+        (request.strike && FAILED(layout->SetStrikethrough(TRUE, range))) ||
+        FAILED(layout->SetTextAlignment(
+            request.alignment == ui::paragraph_alignment::center ? DWRITE_TEXT_ALIGNMENT_CENTER
+            : request.alignment == ui::paragraph_alignment::end  ? DWRITE_TEXT_ALIGNMENT_TRAILING
+                                                                : DWRITE_TEXT_ALIGNMENT_LEADING)) ||
+        !editing_geometry(*layout.Get(), request, result))
+    {
+        return shaped_text::failure(text_error{text_errc::backend, "style text layout"});
     }
 
     if (request.ellipsis)

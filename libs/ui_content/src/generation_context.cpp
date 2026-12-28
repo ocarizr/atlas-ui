@@ -169,7 +169,7 @@ void entry_context::bind(ui::element_handle target, std::shared_ptr<ui::input_ha
         return;
     }
 
-    if (!item())
+    if (!item() && !state_.placement)
     {
         return;
     }

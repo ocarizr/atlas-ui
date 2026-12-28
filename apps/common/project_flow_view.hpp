@@ -1,6 +1,7 @@
 /** @file @brief Owner-thread presentation of a packaged Flow Manager graph. */
 #pragma once
 #include "input_adapter.hpp"
+#include "project_text.hpp"
 #include <atlas/ui_content/flow_viewport.hpp>
 #include <atlas/ui_content/prepared.hpp>
 #include <atlas/ui_images/image_renderer.hpp>
@@ -71,15 +72,23 @@ class project_flow_view
         tick_ = now;
         const ui::layout_rect bounds{0, 0, static_cast<float>(state.width) / density,
                                      static_cast<float>(state.height) / density};
-        auto quads = viewport_->frame(frame_, bounds, input_.values(),
-                                      {.delta_seconds = seconds, .accessibility = accessibility});
+        text_.begin(density);
+        auto quads = viewport_->frame(
+            frame_, bounds, input_.values(),
+            {.delta_seconds = seconds,
+             .accessibility = accessibility,
+             .collect_text = [this](auto& view, const auto& geometry, auto clip, float opacity,
+                                    std::size_t position)
+             {
+                 text_.collect(view.tree(), view.input(), geometry, opacity, clip, position);
+             }});
         if (!quads)
         {
             failed_ = true;
             return {};
         }
 
-        return std::make_shared<const ui_images::frame_payload>(bounds, std::move(*quads));
+        return text_.finish(bounds, std::move(*quads));
     }
 
     bool shutdown()
@@ -99,6 +108,7 @@ class project_flow_view
     }
 
   private:
+    project_text text_; ///< Runtime text atlas and layer placements.
     input::input_status input_status_{input::input_status::ok}; ///< Latest physical batch outcome.
     std::unique_ptr<ui_content::flow_manager> flow_; ///< Own active and pending compositions.
     ui::layout_engine layout_;                       ///< Shared layout policy.

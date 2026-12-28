@@ -1,6 +1,7 @@
 /** @file @brief Main-thread composition of a project's typed startup UI. */
 #pragma once
 #include "input_adapter.hpp"
+#include "project_text.hpp"
 #include <atlas/ui/accessibility_frame.hpp>
 #include <atlas/ui_content/instance.hpp>
 #include <atlas/ui_content/prepared.hpp>
@@ -115,8 +116,9 @@ class project_view
             return {};
         }
 
-        return std::make_shared<const ui_images::frame_payload>(std::move(paint),
-                                                                ui_images::image_frame{});
+        text_.begin(density);
+        text_.collect(tree, input, geometry, 1, viewport, paint.quads().size());
+        return text_.finish(viewport, {paint.quads().begin(), paint.quads().end()});
     }
 
     /// @brief Deliver final input lifecycle before releasing the mounted sources.
@@ -140,6 +142,7 @@ class project_view
     }
 
   private:
+    project_text text_; ///< Runtime text atlas and layer placements.
     input::input_status input_status_{input::input_status::ok}; ///< Latest physical batch outcome.
     bool failed_ = false;      ///< A failed UI frame must never publish its partial result.
     ui::layout_engine layout_; ///< Calculate viewport geometry on the coordinator.

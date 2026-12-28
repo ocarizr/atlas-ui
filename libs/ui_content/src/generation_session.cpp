@@ -106,6 +106,7 @@ std::size_t generation_session::impl::add(ui::element_handle target, const mvvm:
 
     auto host = std::make_unique<detail::generation_host>(target, schema, collection, source,
                                                           std::move(factory), policy, memory.get());
+    host->placement = widget;
     if (policy.virtualization)
     {
         host->virtualized = detail::make_generation_virtual(schema, collection, policy, limits);

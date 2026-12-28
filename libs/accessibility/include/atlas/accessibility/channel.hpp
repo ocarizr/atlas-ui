@@ -25,17 +25,18 @@ struct identity
 /// @brief Semantic meaning, independent of geometry, painting and physical input.
 enum class role : std::uint8_t
 {
-    group,           ///< Meaningful container.
-    text,            ///< Readable static content.
-    image,           ///< Meaningful image; decorative images are omitted.
-    button,          ///< Invokable control.
-    tab_group,       ///< Selection container.
-    tab,             ///< Selectable tab.
-    list,            ///< Item container.
-    list_item,       ///< Selectable item.
-    checkbox,        ///< Checked-state control.
-    slider,          ///< Numeric value control.
-    scroll_container ///< Scrollable viewport.
+    group,            ///< Meaningful container.
+    text,             ///< Readable static content.
+    image,            ///< Meaningful image; decorative images are omitted.
+    button,           ///< Invokable control.
+    tab_group,        ///< Selection container.
+    tab,              ///< Selectable tab.
+    list,             ///< Item container.
+    list_item,        ///< Selectable item.
+    checkbox,         ///< Checked-state control.
+    slider,           ///< Numeric value control.
+    scroll_container, ///< Scrollable viewport.
+    edit              ///< Editable plain text.
 };
 
 /// @brief Physical screen-pixel bounds, including negative monitor coordinates.
@@ -72,6 +73,7 @@ struct node
     double maximum = 1;                           ///< Finite upper bound.
     rectangle clip{};                             ///< Optional physical clip for point queries.
     bool clipped = false;                         ///< Whether a clipping rectangle is supplied.
+    bool read_only = true;                        ///< Editing policy exposed by the value provider.
     bool operator==(const node&) const = default; ///< Complete change detection.
 };
 /// @brief Only advertised actions can enter the owner queue.

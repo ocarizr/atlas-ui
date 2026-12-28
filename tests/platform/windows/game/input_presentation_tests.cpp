@@ -1,6 +1,7 @@
 /** @file @brief Replay window input through the game bridge, UI and software graphics. */
 #include "graphics_handler.hpp"
 #include "input_adapter.hpp"
+#include "project_text.hpp"
 #include <Windows.h>
 #include <atlas/ui/element_tree.hpp>
 #include <atlas/ui_renderer/paint_renderer.hpp>
@@ -101,6 +102,76 @@ class game_input_presentation : public ::testing::Test
         SendMessageW(handle, WM_KEYUP, VK_RETURN, 0);
     }
 };
+
+/// @brief Windows commits UTF-16 pairs as one scalar before forwarding BMP input.
+TEST_F(game_input_presentation, RoutesCommittedUnicodeToTextBox)
+{
+    SendMessageW(handle, WM_CHAR, 0xd83d, 0);
+    SendMessageW(handle, WM_CHAR, 0xde42, 0);
+    SendMessageW(handle, WM_CHAR, 0x65e5, 0);
+    const auto native = window.take_input();
+    ASSERT_TRUE(native.has_value());
+    ui_input_batch bridge{nullptr};
+    ASSERT_EQ(bridge.collect(native.value_if()->values(), 1), input::input_status::ok);
+    ui::text_box field{{}};
+    for (const auto& packet : bridge.values())
+    {
+        if (packet.kind == ui::input_kind::text_input)
+        {
+            ASSERT_TRUE(field.append(packet.key));
+        }
+    }
+
+    EXPECT_EQ(field.entry().value(), "🙂日");
+}
+
+/// @brief Candidate confirmation belongs to the native IME and must not commit the field.
+TEST_F(game_input_presentation, TextBoxImeOwnsConfirmation)
+{
+    SendMessageW(handle, WM_IME_STARTCOMPOSITION, 0, 0);
+    SendMessageW(handle, WM_KEYDOWN, VK_RETURN, 0);
+    SendMessageW(handle, WM_IME_ENDCOMPOSITION, 0, 0);
+    const auto native = window.take_input();
+    ASSERT_TRUE(native.has_value());
+    for (const auto& packet : native.value_if()->values())
+    {
+        EXPECT_FALSE(packet.kind == input::event_kind::control_changed &&
+                     packet.control == VK_RETURN);
+    }
+}
+
+/// @brief A runtime field emits visible atlas-backed text and a clipped caret on focus.
+TEST_F(game_input_presentation, TextBoxProducesResidentGlyphsAndCaret)
+{
+    ui::element_tree tree;
+    const auto target = tree.create();
+    ASSERT_TRUE(tree.set_panel(target, ui::leaf_layout{}));
+    ui::input_session session{tree};
+    ASSERT_TRUE(session.bind(target, std::make_shared<button>()));
+    ASSERT_TRUE(session.configure_text_box(target, {.value = "Entry"}));
+    ui::layout_engine layout{workers.dispatcher()};
+    const ui::layout_rect bounds{0, 0, 160, 40};
+    const auto geometry = layout.update(tree, bounds);
+    ASSERT_TRUE(session.begin_frame(1, tree.snapshot(), geometry));
+    ASSERT_TRUE(session.focus(target));
+    project_text text;
+    const auto render = [&]
+    {
+        text.begin(1);
+        text.collect(tree, session, geometry, 1, bounds, 0);
+        return text.finish(bounds, {});
+    };
+    const auto first = render();
+    ASSERT_TRUE(first);
+    const auto quads = first->geometry().quads;
+    ASSERT_GT(quads.size(), 1U);
+    EXPECT_NE(first->images.find(quads.front().texture), nullptr);
+    EXPECT_EQ(quads.back().texture, 0U);
+    const auto next = render();
+    ASSERT_TRUE(next);
+    ASSERT_FALSE(next->geometry().quads.empty());
+    EXPECT_EQ(next->geometry().quads.front().texture, quads.front().texture);
+}
 
 /// @brief The same physical action must agree across focus, deferred commands and GPU pixels.
 TEST_F(game_input_presentation, KeyboardActivationMatchesScaledPixelsAndSemantics)

@@ -5,8 +5,9 @@
 namespace atlas::ui_content::detail
 {
 void accessibility_fields(fields& xml, ui::accessible_element& data); ///< Attribute-only schema.
-bool configure_accessibility(ui::input_session& input, ui::element_handle target,
-                             const element& node); ///< Known defaults and overrides.
+bool configure_accessibility(
+    ui::input_session& input, ui::element_handle target, const element& node,
+    std::shared_ptr<const std::string> font = {}); ///< Known defaults and overrides.
 
 /// @brief Append v9 metadata without serializing live identities or resolved localized strings.
 template <class Archive> void prepared_accessibility(Archive& format, document& source)

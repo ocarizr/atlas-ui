@@ -184,7 +184,13 @@ Cpp.targets(166,5): error MSB3075: if %errorlevel% neq 0 goto :cmEnd [ui.vcxproj
 Cpp.targets(166,5): error MSB3075: :VCEnd" exited with code 5. Please verify permissions. [ui.vcxproj]
 """
 
+PORTABLE_DENIED = r"""FAILED: tests/jobs/Debug/jobs.exe
+cmd.exe /C "cd . && cmake.exe -E vs_link_exe -- lld-link.exe && cmd.exe /C "cd /D D:\build\tests\jobs && D:\tools\vcpkg.exe z-applocal --target-binary=D:/build/tests/jobs/Debug/jobs.exe --installed-bin-dir=D:/installed/debug/bin""
+Access is denied.
+"""
+
 RETRY_CASES = [
+    pytest.param("windows-portable", PORTABLE_DENIED, id="portable-applocal"),
     pytest.param("windows-coverage", LOCKED_LINK, id="ninja-sharing-violation"),
     pytest.param("windows-asan", DEPLOYMENT_DENIED, id="asan-applocal"),
     pytest.param("windows-analysis", DEPLOYMENT_DENIED, id="analysis-applocal"),
@@ -224,6 +230,31 @@ def test_retry_keeps_target_and_runs_tests_once(scripted_build, capsys, diagnost
             LOCKED_LINK + "FAILED: another.obj\nerror: compile failed\n",
             id="mixed-ninja",
         ),
+        pytest.param(
+            "windows-portable", PORTABLE_DENIED.replace("jobs.exe", "jobs.obj"), id="object"
+        ),
+        pytest.param(
+            "windows-portable", PORTABLE_DENIED.replace("vcpkg.exe", "other.exe"), id="other-tool"
+        ),
+        pytest.param(
+            "windows-portable",
+            PORTABLE_DENIED.replace("D:/build/tests", "D:/other"),
+            id="wrong-target",
+        ),
+        pytest.param(
+            "windows-portable",
+            PORTABLE_DENIED.replace('/bin"', '/bin && other.exe"'),
+            id="extra-step",
+        ),
+        pytest.param(
+            "windows-portable",
+            PORTABLE_DENIED + "lld-link: error: missing symbol\n",
+            id="mixed-link",
+        ),
+        pytest.param(
+            "windows-portable", PORTABLE_DENIED.replace("cd /D", "other.exe /D"), id="other-step"
+        ),
+        pytest.param("windows-portable", PORTABLE_DENIED * 2, id="multiple-outputs"),
         pytest.param("windows-asan", "Access is denied.\n", id="unrelated-access-denied"),
         pytest.param(
             "windows-asan", DEPLOYMENT_DENIED.replace("vcpkg.exe", "other.exe"), id="other-command"

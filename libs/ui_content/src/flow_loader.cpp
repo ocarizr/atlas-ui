@@ -40,6 +40,8 @@ std::size_t limit(assets::asset_type type)
             return mvvm_content::content_limits{}.max_bytes;
         case assets::asset_type::script:
             return scripting::session_limits{}.max_source_bytes;
+        case assets::asset_type::font:
+            return max_bootstrap_bytes;
         case assets::asset_type::shader:
             return std::size_t{1024} * 1024;
         default:
@@ -194,6 +196,7 @@ class stream_load final : public flow_load
         for (const auto& asset : view.dependencies)
         {
             if (asset.source.type == assets::asset_type::script ||
+                asset.source.type == assets::asset_type::font ||
                 asset.source.type == assets::asset_type::shader)
             {
                 enqueue(asset.source);
@@ -315,6 +318,11 @@ class stream_load final : public flow_load
 
         for (const auto& element : authored.elements)
         {
+            if (element.text_box && element.text_box->font)
+            {
+                enqueue(*element.text_box->font);
+            }
+
             if (element.script)
             {
                 enqueue(element.script->source);

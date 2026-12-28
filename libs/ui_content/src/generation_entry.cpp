@@ -73,8 +73,8 @@ void bind_entry_metadata(entry_context& context, const elements& ids,
         std::ranges::any_of(compiled.value.elements,
                             [](const auto& node)
                             {
-                                return node.accessible || node.focus || node.focus_scope ||
-                                       node.drag_source || node.drop_target ||
+                                return node.text_box || node.accessible || node.focus ||
+                                       node.focus_scope || node.drag_source || node.drop_target ||
                                        !node.caption.empty() || !node.actions.empty() ||
                                        !node.events.empty();
                             });
@@ -83,7 +83,9 @@ void bind_entry_metadata(entry_context& context, const elements& ids,
         auto& input = context.input();
         for (const auto& node : compiled.value.elements)
         {
-            if (!configure_accessibility(input, ids.at(node.id), node) ||
+            if (!configure_accessibility(
+                    input, ids.at(node.id), node,
+                    compiled.fonts.contains(node.id) ? compiled.fonts.at(node.id) : nullptr) ||
                 !configure_drag(input, ids.at(node.id), node))
             {
                 context.reject();
@@ -98,12 +100,42 @@ void bind_entry_metadata(entry_context& context, const elements& ids,
     }
 }
 
+/// @brief Standalone text fields own input even without a collection item.
+bool bind_placement_fields(entry_context& context, const compiled_entry& compiled,
+                           const elements& ids)
+{
+    for (const auto& node : compiled.value.elements)
+    {
+        if (!node.text_box)
+        {
+            continue;
+        }
+
+        const auto target = ids.at(node.id);
+        context.bind(target, {}, node.interaction.value_or(ui::interaction_options{}));
+        if (!configure_accessibility(context.input(), target, node,
+                                     compiled.fonts.contains(node.id) ? compiled.fonts.at(node.id)
+                                                                      : nullptr))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 /// @brief Each native/Lua handler captures the entry's full association for scoped host delivery.
 void bind_entry_nodes(entry_context& context, const std::shared_ptr<local_entry>& state,
                       const elements& ids)
 {
     const auto& compiled = *state->compiled;
     const bool has_item = context.item().has_value();
+    if (!has_item && compiled.standalone && !bind_placement_fields(context, compiled, ids))
+    {
+        context.reject();
+        return;
+    }
+
     if (!has_item && !(compiled.standalone && compiled.value.script))
     {
         return;
@@ -153,8 +185,8 @@ void bind_entry_nodes(entry_context& context, const std::shared_ptr<local_entry>
             script = *result.value_if();
         }
 
-        if (node.interaction || node.focus || node.script || node.accessible || node.drag_source ||
-            node.drop_target || !node.actions.empty() || !node.events.empty())
+        if (node.text_box || node.interaction || node.focus || node.script || node.accessible ||
+            node.drag_source || node.drop_target || !node.actions.empty() || !node.events.empty())
         {
             const auto dispatch = [scoped = compiled.dispatch_entry, plain = compiled.dispatch,
                                    ticket = state->ticket](const event_action& event)

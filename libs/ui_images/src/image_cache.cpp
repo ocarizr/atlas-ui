@@ -40,6 +40,52 @@ std::uint64_t next_key()
 }
 } // namespace
 
+/// @brief Use the same process-wide identities for streamed and generated pages.
+image_frame
+image_frame::generated(std::span<const std::shared_ptr<const renderer_content::image_data>> pages)
+{
+    if (pages.size() > 64)
+    {
+        return {};
+    }
+
+    image_frame result;
+    for (const auto& page : pages)
+    {
+        if (!page || !page->try_validate().has_value())
+        {
+            return {};
+        }
+    }
+
+    if (!pages.empty())
+    {
+        auto memory = pages.front()->memory;
+        if (!memory)
+        {
+            memory = {std::pmr::new_delete_resource(), [](std::pmr::memory_resource*)
+                      {
+                      }};
+        }
+
+        auto data = std::make_shared<detail::image_frame_data>(std::move(memory));
+        for (const auto& page : pages)
+        {
+            const auto key = next_key();
+            if (!key)
+            {
+                return {};
+            }
+
+            data->values.push_back({key, image_status::decoded, page, {}});
+        }
+
+        result.data_ = std::move(data);
+    }
+
+    return result;
+}
+
 /// @brief Reserve metadata before any callback can complete on a worker.
 image_cache::impl::impl(streaming::asset_streamer& source,
                         std::shared_ptr<const renderer_content::image_decoder> codec,

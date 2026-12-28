@@ -22,6 +22,16 @@ frame_status input_session::configure_keyboard_activation(bool enabled)
 /// @brief Clear a consumed key's default press so a later release cannot activate it.
 void input_session::impl::process_key(input_event raw)
 {
+    if (raw.key == static_cast<unsigned>(input::key::control))
+    {
+        text_control = raw.kind == input_kind::key_down;
+    }
+
+    if (process_text(raw))
+    {
+        return;
+    }
+
     const bool activates =
         keyboard_activation && (raw.key == static_cast<unsigned>(input::key::enter) ||
                                 raw.key == static_cast<unsigned>(input::key::space));

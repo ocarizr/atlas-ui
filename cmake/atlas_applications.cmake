@@ -70,7 +70,7 @@ function(atlas_add_application target source output label argument)
     if(label STREQUAL "game")
         target_sources(${target} PRIVATE apps/common/renderer_host.cpp apps/common/package_launch.cpp)
         target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/apps/common")
-        target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::ui_images atlas::ui_renderer atlas::renderer_jobs atlas::renderer_content atlas::render_host atlas::memory atlas::diagnostics atlas::ui_content)
+        target_link_libraries(${target} PRIVATE atlas::accessibility_host atlas::ui_images atlas::ui_text atlas::ui_renderer atlas::renderer_jobs atlas::renderer_content atlas::render_host atlas::memory atlas::diagnostics atlas::ui_content)
         if(ATLAS_BUILD_WINDOWS_INTEGRATION)
             target_sources(${target} PRIVATE libs/platform/windows/application/game_directory.cpp)
             target_compile_definitions(${target} PRIVATE ATLAS_NATIVE_GAME_PATH WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -249,7 +249,7 @@ endif()
 if(BUILD_TESTING AND game IN_LIST atlas_requested_components)
     add_executable(atlas_game_tests tests/game/frame_tests.cpp)
     target_include_directories(atlas_game_tests PRIVATE apps/common)
-    target_link_libraries(atlas_game_tests PRIVATE atlas::render_host atlas::ui_images
+    target_link_libraries(atlas_game_tests PRIVATE atlas::render_host atlas::ui_images atlas::ui_text
         atlas::renderer_jobs GTest::gtest_main)
     if(ATLAS_BUILD_WINDOWS_INTEGRATION)
         target_sources(atlas_game_tests PRIVATE tests/platform/windows/game/graphics_tests.cpp

@@ -90,6 +90,11 @@ bool collect_element(dependency_set& closure, const element& node, const Lookup&
         closure.insert(node.script->source);
     }
 
+    if (node.text_box && node.text_box->font)
+    {
+        closure.insert(*node.text_box->font);
+    }
+
     if (node.texture)
     {
         closure.insert(*node.texture);

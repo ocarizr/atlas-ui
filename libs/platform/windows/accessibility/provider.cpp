@@ -152,7 +152,8 @@ HRESULT provider::GetPatternProvider(PATTERNID id, IUnknown** output)
     {
         *output = static_cast<IRangeValueProvider*>(this);
     }
-    else if (id == UIA_ValuePatternId && !value->value.empty())
+    else if (id == UIA_ValuePatternId &&
+             (value->kind == accessibility::role::edit || !value->value.empty()))
     {
         *output = static_cast<IValueProvider*>(this);
     }
@@ -235,7 +236,7 @@ HRESULT provider::SetValue(LPCWSTR)
     return UIA_E_INVALIDOPERATION;
 } ///< Editing is outside this adapter.
 
-/// @brief Read-only reporting is consistent with unsupported SetValue.
+/// @brief Report the live field policy from the immutable owner snapshot.
 HRESULT provider::get_IsReadOnly(BOOL* output)
 {
     if (!output)
@@ -243,8 +244,15 @@ HRESULT provider::get_IsReadOnly(BOOL* output)
         return E_POINTER;
     }
 
-    *output = TRUE;
-    return read() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+    const auto data = read();
+    const auto* value = data ? data->find(id_) : nullptr;
+    if (!value)
+    {
+        return UIA_E_ELEMENTNOTAVAILABLE;
+    }
+
+    *output = value->read_only || !value->enabled;
+    return S_OK;
 }
 
 /// @brief Return an owned BSTR without holding mutable UI pointers.

@@ -20,6 +20,8 @@ class material_sources
     /// @brief Resolve one template or sparse override and its mounted dependencies.
     [[nodiscard]] const resolved_material* resolve(assets::asset_ref source);
 
+    bool depend_on(assets::asset_ref source); ///< Track a live typed dependency.
+    std::shared_ptr<const std::string> font(const element& node); ///< Resolve a bounded font once.
     std::map<assets::asset_ref, streaming::read_stamp> dependencies; ///< Exact mount stamps.
     std::vector<material_shader_source> shaders; ///< Owned source for the graphics coordinator.
 
@@ -34,8 +36,9 @@ class material_sources
     using shader_binding = std::pair<std::uint64_t, std::shared_ptr<const std::string>>;
     /// @brief Acquire the source and shared runtime binding for a shader/ABI pair.
     [[nodiscard]] const shader_binding* shader(assets::asset_ref source, ui::material_kind kind);
-    bool depend_on(assets::asset_ref source); ///< Track a live typed dependency.
-    const construction& options_;             ///< Borrowed owner services during composition only.
+    std::map<assets::asset_ref, std::shared_ptr<const std::string>>
+        fonts_;                   ///< Shared immutable files.
+    const construction& options_; ///< Borrowed owner services during composition only.
     std::map<assets::asset_ref, prepared_material> prepared_; ///< Revision-checked native values.
     std::map<assets::asset_ref, material_document> descriptors_; ///< Parsed document cache.
     std::map<assets::asset_ref, resolved_material> instances_;   ///< Inherited authored defaults.

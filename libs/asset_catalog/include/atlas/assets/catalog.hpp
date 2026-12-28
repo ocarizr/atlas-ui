@@ -97,7 +97,8 @@ enum class asset_type : std::uint8_t
     submenu,      ///< Content mounted in a menu-owned region.
     popup,        ///< Overlay presentation with input and dismissal policy.
     widget,       ///< Reusable UI composition, not a Flow destination.
-    palette       ///< Complete semantic color palette.
+    palette,      ///< Complete semantic color palette.
+    font          ///< Binary project font.
 };
 
 /// @brief Recognize legacy UI and explicit presentation assets without treating media as UI.

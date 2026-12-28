@@ -252,4 +252,29 @@ const resolved_material* material_sources::resolve(assets::asset_ref source)
 
     return &instances_.emplace(source, result).first->second;
 }
+
+/// @brief Missing or rejected font data falls back to installed families.
+std::shared_ptr<const std::string> material_sources::font(const element& node)
+{
+    if (!node.text_box || !node.text_box->font)
+    {
+        return {};
+    }
+
+    const auto ref = *node.text_box->font;
+    auto [entry, added] = fonts_.try_emplace(ref);
+    if (added)
+    {
+        const auto info = options_.storage.try_describe(ref);
+        if (info.has_value())
+        {
+            if (auto data = acquire(*info.value_if(), std::size_t{16} * 1024 * 1024, options_))
+            {
+                entry->second = std::make_shared<const std::string>(std::move(*data));
+            }
+        }
+    }
+
+    return entry->second;
+}
 } // namespace atlas::ui_content::detail
