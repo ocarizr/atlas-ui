@@ -375,6 +375,7 @@ bool asset_repository::publish_candidate(pending& accepted, asset_payload payloa
         {
             *issue = inspection_issue::source_changed;
         }
+
         return false;
     }
 
@@ -396,6 +397,7 @@ bool asset_repository::persist_import(const asset_transfer& request, const asset
             {
                 *issue = inspection_issue::write_failed;
             }
+
             diagnostics::write(sinks_, diagnostics::log_level::error, "editor.assets",
                                "Source publication failed");
             return false;
@@ -408,6 +410,7 @@ bool asset_repository::persist_import(const asset_transfer& request, const asset
         {
             payload.staged->commit();
         }
+
         return true;
     }
 
@@ -415,6 +418,7 @@ bool asset_repository::persist_import(const asset_transfer& request, const asset
     {
         *issue = inspection_issue::write_failed;
     }
+
     diagnostics::write(sinks_, diagnostics::log_level::error, "editor.assets",
                        "Catalog publication failed");
     if (request.copy && !payload.staged && !storage_->rollback(request.target))

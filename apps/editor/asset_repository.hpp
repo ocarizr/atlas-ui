@@ -80,6 +80,7 @@ class asset_read
     }
 };
 
+/// @brief Import parameters passed to the storage adapter before admission.
 struct asset_transfer;
 
 /// @brief Infrastructure has exclusive file access; catalog mutations remain owner-only.

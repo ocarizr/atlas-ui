@@ -17,11 +17,13 @@ namespace
 class fingerprint
 {
   public:
+    /// @brief Start a SHA-256 digest for a single source generation.
     fingerprint()
     {
         BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash_, nullptr, 0, nullptr, 0, 0);
     }
 
+    /// @brief Release the provider state even after cancellation.
     ~fingerprint()
     {
         if (hash_)
@@ -30,8 +32,8 @@ class fingerprint
         }
     }
 
-    fingerprint(const fingerprint&) = delete;
-    fingerprint& operator=(const fingerprint&) = delete;
+    fingerprint(const fingerprint&) = delete; ///< Keep a single owner of the native hash.
+    fingerprint& operator=(const fingerprint&) = delete; ///< Prevent aliasing a live digest.
 
     /// @brief BCrypt's input is read-only despite the mutable ABI.
     bool append(std::span<const std::uint8_t> bytes)
@@ -41,6 +43,7 @@ class fingerprint
                               static_cast<ULONG>(bytes.size()), 0) >= 0;
     }
 
+    /// @brief Encode the final digest as lowercase catalog text.
     std::string finish()
     {
         std::array<UCHAR, 32> digest{};
@@ -49,6 +52,7 @@ class fingerprint
         {
             return {};
         }
+
         constexpr std::string_view hex = "0123456789abcdef";
         std::string output;
         output.reserve(64);
@@ -57,11 +61,12 @@ class fingerprint
             output.push_back(hex[value >> 4]);
             output.push_back(hex[value & 15]);
         }
+
         return output;
     }
 
   private:
-    BCRYPT_HASH_HANDLE hash_{};
+    BCRYPT_HASH_HANDLE hash_{}; ///< Incremental state shared by successive ordered updates.
 };
 
 /// @brief Raw media, scripts and unvalidated shader bytes need no whole-document parser.
@@ -81,14 +86,17 @@ inspection_issue inspect(asset_payload& output, assets::asset_type type)
         output.dependencies = std::move(*dependencies);
         return inspection_issue::none;
     }
+
     if (type == assets::asset_type::view_model)
     {
         return inspection_issue::invalid_view_model;
     }
+
     if (type == assets::asset_type::localization)
     {
         return inspection_issue::invalid_localization;
     }
+
     return assets::is_ui(type) ? inspection_issue::presentation_mismatch
                                : inspection_issue::invalid_content;
 }
@@ -96,9 +104,10 @@ inspection_issue inspect(asset_payload& output, assets::asset_type type)
 /// @brief One coordinator owns the streamer. Only it waits for delivery and writes output.
 class source_read final : public asset_read
 {
-    using clock = std::chrono::steady_clock;
+    using clock = std::chrono::steady_clock; ///< Monotonic acquisition timer.
 
   public:
+    /// @brief Capture the source generation before starting asynchronous work.
     source_read(const std::filesystem::path& path, assets::asset_type type, jobs::job_system& jobs,
                 const diagnostics::services& sinks, import_limits limits,
                 std::filesystem::path destination, bool retain)
@@ -124,6 +133,7 @@ class source_read final : public asset_read
         }
     }
 
+    /// @brief Drain callbacks and writes before releasing the mailbox.
     ~source_read() override
     {
         cancel();
@@ -133,21 +143,25 @@ class source_read final : public asset_read
         }
     }
 
+    /// @brief Check whether the coordinator has published the final outcome.
     bool ready() const override
     {
         return done_.load();
     }
 
+    /// @brief Request cancellation without waiting for the pending transfer.
     void cancel() noexcept override
     {
         stop_.request_stop();
     }
 
+    /// @brief Reject replacement or changes since the initial snapshot.
     bool verify_source() const override
     {
         return source_.validate();
     }
 
+    /// @brief Sample live counters or return the final acquisition duration.
     import_progress progress() const override
     {
         const auto seconds =
@@ -156,16 +170,19 @@ class source_read final : public asset_read
                 memory_->statistics().allocation_calls, seconds};
     }
 
+    /// @brief Collect the prepared payload after the completion signal.
     asset_payload take() override
     {
         if (output_.issue == inspection_issue::none && !verify_source())
         {
             output_.issue = inspection_issue::source_changed;
         }
+
         return std::move(output_);
     }
 
   private:
+    /// @brief Admit one range at a time and flush any staged copy before delivery.
     inspection_issue run()
     {
         constexpr std::size_t parser_limit = std::size_t{16} * 1024 * 1024;
@@ -174,10 +191,12 @@ class source_read final : public asset_read
         {
             return inspection_issue::acquisition_failed;
         }
+
         if (document_ && size > parser_limit)
         {
             return inspection_issue::invalid_content;
         }
+
         const auto chunk =
             document_
                 ? static_cast<std::size_t>(size)
@@ -197,6 +216,7 @@ class source_read final : public asset_read
         {
             return inspection_issue::acquisition_failed;
         }
+
         fingerprint hash;
         auto copy = destination_.empty() ? nullptr : std::make_shared<import_copy>(destination_);
         import_cursor cursor{size};
@@ -206,31 +226,38 @@ class source_read final : public asset_read
             {
                 return inspection_issue::acquisition_failed;
             }
+
             const auto issue = acquire(reader, hash, cursor, cursor.next(chunk));
             peak_ = reader.statistics().peak_resident_bytes;
             if (issue != inspection_issue::none)
             {
                 return issue;
             }
+
             if (copy && !copy->append(*output_.bytes))
             {
                 return inspection_issue::write_failed;
             }
+
             if (!document_)
             {
                 output_.bytes.reset();
             }
+
             completed_ = cursor.offset;
         }
+
         if (copy && !copy->flush())
         {
             return inspection_issue::write_failed;
         }
+
         output_.digest = hash.finish();
         if (output_.digest.empty() || stop_.stop_requested())
         {
             return inspection_issue::acquisition_failed;
         }
+
         output_.streamed_size = size;
         output_.staged = std::move(copy);
         return inspection_issue::none;
@@ -254,9 +281,11 @@ class source_read final : public asset_read
                     {
                         issue = inspection_issue::source_changed;
                     }
+
                     scope.fail();
                     return;
                 }
+
                 output_.bytes =
                     std::get<std::shared_ptr<const streaming::asset_bytes>>(std::move(result));
                 if (!stop_.stop_requested() && output_.bytes &&
@@ -264,6 +293,7 @@ class source_read final : public asset_read
                 {
                     issue = document_ ? inspect(output_, type_) : inspection_issue::none;
                 }
+
                 if (issue != inspection_issue::none)
                 {
                     scope.fail();
@@ -273,33 +303,36 @@ class source_read final : public asset_read
         return ticket.get().delivered() ? issue : inspection_issue::acquisition_failed;
     }
 
-    streaming::file_snapshot source_;
-    assets::asset_type type_;
-    jobs::job_system& jobs_;
-    diagnostics::services sinks_;
-    import_limits limits_;
-    std::filesystem::path destination_;
-    bool document_;
-    std::stop_source stop_;
-    asset_payload output_;
-    clock::time_point start_{clock::now()};
-    double seconds_{};
-    std::atomic_uint64_t completed_{};
+    streaming::file_snapshot source_;       ///< Original identity and extent for every range.
+    assets::asset_type type_;               ///< Catalog type used for inspection.
+    jobs::job_system& jobs_;                ///< Application pool retained by the host.
+    diagnostics::services sinks_;           ///< Optional logging and profiling destinations.
+    import_limits limits_;                  ///< Per-transfer admission limits.
+    std::filesystem::path destination_;     ///< Empty for in-place registration and refresh.
+    bool document_;                         ///< Retain contiguous bytes for parsing or validation.
+    std::stop_source stop_;                 ///< Cancellation shared with the active read.
+    asset_payload output_;                  ///< Consumed by the owner only after completion.
+    clock::time_point start_{clock::now()}; ///< Start of asynchronous preparation.
+    double seconds_{};                      ///< Final duration published by the coordinator.
+    std::atomic_uint64_t completed_{};      ///< Bytes processed and written when copying.
+    /// @brief Count allocations for this transfer's streamer buffers only.
     std::shared_ptr<memory::runtime_resource> memory_ =
         memory::make_runtime_resource({.collect_statistics = true});
-    std::atomic_size_t peak_{};
-    std::atomic_bool done_{};
-    thrd_t thread_{};
-    bool started_{};
+    std::atomic_size_t peak_{}; ///< Highest simultaneous input reservation.
+    std::atomic_bool done_{};   ///< Publishes the mailbox and elapsed time.
+    thrd_t thread_{};           ///< Coordinator for blocking persistence and ticket waits.
+    bool started_{};            ///< Join only after successful thread creation.
 };
 } // namespace
 
+/// @brief Fingerprint an already resident authored source using the import digest format.
 std::string asset_source_hash(std::span<const std::uint8_t> bytes)
 {
     fingerprint hash;
     return hash.append(bytes) ? hash.finish() : std::string{};
 }
 
+/// @brief Create a cancelable import that owns all asynchronous state.
 std::unique_ptr<asset_read> acquire_editor_asset(const std::filesystem::path& path,
                                                  assets::asset_type type, jobs::job_system& jobs,
                                                  const diagnostics::services& sinks,

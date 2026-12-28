@@ -26,6 +26,7 @@ struct import_cursor
         {
             return false;
         }
+
         offset += actual;
         return true;
     }

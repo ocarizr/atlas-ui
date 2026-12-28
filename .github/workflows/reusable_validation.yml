@@ -423,6 +423,7 @@ jobs:
   editor:
     needs:
     - result
+    - memory
     - accessibility-host
     - plan
     - vendor-testing

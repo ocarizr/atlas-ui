@@ -9,7 +9,8 @@ namespace atlas::editor::tests
 {
 namespace
 {
-constexpr std::size_t mib = std::size_t{1024} * 1024;
+constexpr std::size_t mib =
+    std::size_t{1024} * 1024; ///< Bytes per mebibyte for source and buffer sizes.
 
 /// @brief Include temporary entries when checking rollback and shutdown.
 bool empty_directory(const std::filesystem::path& path)
@@ -26,10 +27,11 @@ std::string digest(const std::string& data)
 /// @brief Exercise differently sized buffers with identical source bytes.
 struct import_case
 {
-    std::size_t size;
-    std::size_t budget;
+    std::size_t size;   ///< Source extent in bytes.
+    std::size_t budget; ///< Maximum admitted buffer bytes.
 };
 
+/// @brief Measure each size and budget in isolated storage.
 class import_size_test : public native_assets_test, public testing::WithParamInterface<import_case>
 {
 };
@@ -43,13 +45,14 @@ TEST_P(import_size_test, CopiesExactBytes)
     {
         data[i] = static_cast<char>(i % 251);
     }
+
     data.back() = 'z';
     std::ofstream{files.path(), std::ios::binary} << data;
     auto repository = open_asset_repository(root, workers, {});
     ASSERT_TRUE(repository);
     asset_transfer request{files.path(), {"texture", "large.bin"}, assets::asset_type::texture};
     request.limits = {std::max(budget, mib), budget};
-    using clock = std::chrono::steady_clock;
+    using clock = std::chrono::steady_clock; ///< Monotonic owner latency measurements.
     const auto start = clock::now();
     ASSERT_TRUE(repository->begin(request));
     auto longest = clock::now() - start;
@@ -60,6 +63,7 @@ TEST_P(import_size_test, CopiesExactBytes)
         longest = std::max(longest, clock::now() - before);
         std::this_thread::yield();
     }
+
     const auto elapsed = std::chrono::duration<double>(clock::now() - start).count();
     ASSERT_FALSE(repository->busy());
     const auto stats = repository->progress();
@@ -81,6 +85,7 @@ TEST_P(import_size_test, CopiesExactBytes)
     EXPECT_TRUE((std::string{std::istreambuf_iterator<char>{copy}, {}} == data));
 }
 
+/// @brief Cover exact and partial ranges across three buffer budgets.
 constexpr import_case cases[] = {{1, 1},
                                  {mib, mib},
                                  {mib, mib / 16},
@@ -89,6 +94,7 @@ constexpr import_case cases[] = {{1, 1},
                                  {16 * mib + 1, 4 * mib}};
 INSTANTIATE_TEST_SUITE_P(Ranges, import_size_test, testing::ValuesIn(cases));
 
+/// @brief Preserve identity across a same-size edit, relink and reopen.
 TEST_F(native_assets_test, RegistersRefreshesAndRelinksLargeMedia)
 {
     auto repository = open_asset_repository(root, workers, {});
@@ -124,6 +130,7 @@ TEST_F(native_assets_test, RegistersRefreshesAndRelinksLargeMedia)
     EXPECT_EQ(std::filesystem::file_size(path), data.size());
 }
 
+/// @brief Verify that rejected inputs allocate no buffers and leave no files.
 TEST_F(native_assets_test, RejectsEmptyMissingAndUnfundedSourcesBeforeCopy)
 {
     auto repository = open_asset_repository(root, workers, {});
@@ -153,6 +160,7 @@ TEST_F(native_assets_test, RejectsEmptyMissingAndUnfundedSourcesBeforeCopy)
     reject(inspection_issue::invalid_content);
 }
 
+/// @brief Protect a competing destination and drain a subsequent import on shutdown.
 TEST_F(native_assets_test, LateDestinationCollisionAndShutdownDiscardPrivateBytes)
 {
     files.write();
@@ -174,6 +182,7 @@ TEST_F(native_assets_test, LateDestinationCollisionAndShutdownDiscardPrivateByte
     EXPECT_TRUE(empty_directory(root / "audio"));
 }
 
+/// @brief Reject a source truncated after the private copy was flushed.
 TEST_F(native_assets_test, TruncationDuringOwnerValidationDiscardsFlushedCopy)
 {
     files.write();
@@ -243,6 +252,7 @@ TEST_F(native_assets_test, ReopenIgnoresPartialAndUncommittedCopies)
     reopen();
 }
 
+/// @brief Check exact delivery and subtraction before advancing large offsets.
 TEST(import_range_test, RejectsShortDeliveryAndNeverWrapsAtTheMaximumExtent)
 {
     constexpr auto end = std::numeric_limits<std::uint64_t>::max();

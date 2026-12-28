@@ -154,6 +154,7 @@ class native_asset_store final : public asset_store
             {
                 return {};
             }
+
             std::error_code error;
             std::filesystem::create_directories(destination.parent_path(), error);
             if (error || locate(request.target) != destination)
@@ -161,6 +162,7 @@ class native_asset_store final : public asset_store
                 return {};
             }
         }
+
         return acquire_editor_asset(request.source, request.type, jobs_, sinks_, request.limits,
                                     std::move(destination),
                                     static_cast<bool>(request.validate_candidate));
