@@ -20,7 +20,10 @@ class fingerprint
     /// @brief Start a SHA-256 digest for a single source generation.
     fingerprint()
     {
-        BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash_, nullptr, 0, nullptr, 0, 0);
+        if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash_, nullptr, 0, nullptr, 0, 0) < 0)
+        {
+            hash_ = nullptr;
+        }
     }
 
     /// @brief Release the provider state even after cancellation.
