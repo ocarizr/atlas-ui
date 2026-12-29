@@ -175,6 +175,7 @@ bool set_color(IDWriteTextLayout& layout, DWRITE_TEXT_RANGE range, std::array<fl
     {
         return false;
     }
+
     effect->value = color;
     return SUCCEEDED(layout.SetDrawingEffect(effect.Get(), range));
 }
@@ -188,6 +189,7 @@ bool apply_runs(IDWriteFactory4& source, IDWriteTextLayout& layout, const text_r
     {
         return false;
     }
+
     std::size_t cursor = 0;
     UINT32 position = 0;
     for (const auto& run : runs)
@@ -203,6 +205,7 @@ bool apply_runs(IDWriteFactory4& source, IDWriteTextLayout& layout, const text_r
         {
             return false;
         }
+
         if (resolution.family_substituted)
         {
             result.family_substituted = true;
@@ -212,6 +215,7 @@ bool apply_runs(IDWriteFactory4& source, IDWriteTextLayout& layout, const text_r
                 return false;
             }
         }
+
         if (FAILED(layout.SetFontCollection(system.Get(), range)) ||
             FAILED(layout.SetFontFamilyName(family->c_str(), range)) ||
             FAILED(layout.SetFontSize(style.size, range)) ||
@@ -225,6 +229,7 @@ bool apply_runs(IDWriteFactory4& source, IDWriteTextLayout& layout, const text_r
             return false;
         }
     }
+
     return true;
 }
 

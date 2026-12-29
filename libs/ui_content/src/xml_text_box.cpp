@@ -62,10 +62,12 @@ bool read_text_box(pugi::xml_node node, text_box_definition& data, bool rich)
     {
         return false;
     }
+
     if (!rich)
     {
         return expect_empty(node);
     }
+
     auto& format = data.options.rich.emplace();
     for (auto child : node.children())
     {
@@ -73,10 +75,12 @@ bool read_text_box(pugi::xml_node node, text_box_definition& data, bool rich)
         {
             continue;
         }
+
         if (child.type() != pugi::node_element || !expect_empty(child))
         {
             return false;
         }
+
         fields attributes{child, true};
         const std::string_view name = child.name();
         if (name == "run" && format.runs.size() < 4096)
@@ -95,11 +99,13 @@ bool read_text_box(pugi::xml_node node, text_box_definition& data, bool rich)
         {
             return false;
         }
+
         if (!attributes.finish())
         {
             return false;
         }
     }
+
     return true;
 }
 
@@ -115,6 +121,7 @@ bool write_text_box(pugi::xml_node parent, const text_box_definition& source)
     {
         return false;
     }
+
     if (rich)
     {
         for (auto& run : rich->runs)
@@ -126,6 +133,7 @@ bool write_text_box(pugi::xml_node parent, const text_box_definition& source)
                 return false;
             }
         }
+
         for (auto& paragraph : rich->paragraphs)
         {
             fields attributes{node.append_child("paragraph"), false};
@@ -136,6 +144,7 @@ bool write_text_box(pugi::xml_node parent, const text_box_definition& source)
             }
         }
     }
+
     return true;
 }
 } // namespace atlas::ui_content::detail

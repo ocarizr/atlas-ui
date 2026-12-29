@@ -58,22 +58,26 @@ frame_status input_session::impl::apply_format(element_handle target, const text
     {
         return status;
     }
+
     const guard lock{busy};
     auto* binding = find(target);
     if (!binding || !binding->field || !eligible(target))
     {
         return {frame_errc::invalid_request};
     }
+
     auto field = binding->field;
     const auto edits = field->edits();
     if (!(style ? field->format(*style) : field->format_paragraph(paragraph)))
     {
         return {frame_errc::invalid_request};
     }
+
     if (text_observer && edits != field->edits())
     {
         text_observer(target, field->entry().value(), false);
     }
+
     return {};
 }
 

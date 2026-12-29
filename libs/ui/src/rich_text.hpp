@@ -27,6 +27,7 @@ inline std::vector<paragraph_style> paragraphs(const rich_text& rich, std::strin
     {
         return rich.paragraphs;
     }
+
     return std::vector<paragraph_style>(paragraph(text, text.size()) + 1, {style.alignment, 0});
 }
 

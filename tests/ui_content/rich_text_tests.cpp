@@ -39,6 +39,7 @@ TEST(rich_text, ValidatesBeforePublication)
         FAIL() << "missing sample formatting";
         return;
     }
+
     auto& rich = *options.rich;
     rich.runs.front().length = 2;
     EXPECT_FALSE(ui::valid_text_box(options));
@@ -242,12 +243,14 @@ TEST_F(composition_fixture, rich_text_round_trip)
         FAIL() << "missing text field";
         return;
     }
+
     auto& rich = box->options.rich;
     if (!rich)
     {
         FAIL() << "missing formatting";
         return;
     }
+
     ASSERT_EQ(rich->runs.size(), 1U);
     EXPECT_EQ(rich->runs.front().style.size, 19);
     EXPECT_EQ(rich->runs.front().style.color[0], 0);

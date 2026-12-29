@@ -67,6 +67,7 @@ painted_glyphs glyph_quads(const glyph_atlas& atlas, const paint_label& label) n
             {
                 tint[i] *= glyph.color[i];
             }
+
             output.push_back({{},
                               bounds,
                               label.clip,

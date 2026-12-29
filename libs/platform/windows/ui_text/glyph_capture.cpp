@@ -65,6 +65,7 @@ HRESULT __stdcall glyph_capture::DrawUnderline(void*, FLOAT x, FLOAT y,
     {
         result_.glyphs.back().color = static_cast<glyph_color*>(effect)->value;
     }
+
     result_.bitmaps.push_back({1, 1, {255}});
     return S_OK;
 }
@@ -80,6 +81,7 @@ HRESULT __stdcall glyph_capture::DrawStrikethrough(void*, FLOAT x, FLOAT y,
     {
         result_.glyphs.back().color = static_cast<glyph_color*>(effect)->value;
     }
+
     result_.bitmaps.push_back({1, 1, {255}});
     return S_OK;
 }

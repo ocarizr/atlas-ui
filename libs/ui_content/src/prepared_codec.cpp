@@ -31,6 +31,7 @@ template <class Archive> void style_fields(Archive& format, ui::text_box_style& 
     {
         format.field(channel);
     }
+
     format.choice(style.alignment, ui::paragraph_alignment::end);
 }
 

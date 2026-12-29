@@ -40,10 +40,12 @@ bool valid_text_box(const text_box_options& options)
     {
         return false;
     }
+
     if (!options.rich)
     {
         return true;
     }
+
     const auto text = probe.value();
     const auto boundary = [&](std::size_t at)
     {
@@ -59,8 +61,10 @@ bool valid_text_box(const text_box_options& options)
         {
             return false;
         }
+
         end = run.start + run.length;
     }
+
     const auto& paragraphs = options.rich->paragraphs;
     return paragraphs.empty() || (paragraphs.size() == detail::paragraph(text, text.size()) + 1 &&
                                   std::ranges::all_of(paragraphs, valid_paragraph));
@@ -76,6 +80,7 @@ style_map expand(const rich_text& rich, std::size_t size, const text_box_style& 
     {
         std::fill_n(result.begin() + run.start, run.length, &run.style);
     }
+
     return result;
 }
 
@@ -90,11 +95,13 @@ std::vector<text_run> compress(const style_map& styles, const text_box_style& ba
         {
             ++i;
         }
+
         if (*styles[start] != base)
         {
             result.push_back({start, i - start, *styles[start]});
         }
     }
+
     return result;
 }
 } // namespace detail
@@ -108,6 +115,7 @@ text_box::snapshot text_box::replacement(input::text_entry next,
     {
         return result;
     }
+
     const auto before = draft_.entry.value();
     const auto after = result.entry.value();
     const auto start = std::min(detail::selection_start(draft_.entry), result.entry.caret());
@@ -117,6 +125,7 @@ text_box::snapshot text_box::replacement(input::text_entry next,
     {
         return draft_;
     }
+
     auto& rich = result.rich.emplace();
     const auto& base = options_.style;
     auto styles = detail::expand(*draft_.rich, before.size(), base);
@@ -125,10 +134,12 @@ text_box::snapshot text_box::replacement(input::text_entry next,
     {
         typing = styles[start && draft_.entry.selection().empty() ? start - 1 : start];
     }
+
     if (draft_.typing)
     {
         typing = &*draft_.typing;
     }
+
     const auto inserted = pasted ? detail::expand(*pasted->rich, added, pasted->style)
                                  : detail::style_map(added, typing);
     styles.erase(styles.begin() + static_cast<std::ptrdiff_t>(start),
@@ -140,6 +151,7 @@ text_box::snapshot text_box::replacement(input::text_entry next,
     {
         result.typing = draft_.typing;
     }
+
     if (!draft_.rich->paragraphs.empty() || pasted)
     {
         auto paragraphs = detail::paragraphs(*draft_.rich, before, base);
@@ -153,6 +165,7 @@ text_box::snapshot text_box::replacement(input::text_entry next,
         paragraphs.insert(at, middle.begin(), middle.end());
         rich.paragraphs = std::move(paragraphs);
     }
+
     return result;
 }
 
@@ -163,6 +176,7 @@ bool text_box::format(const text_box_style& style)
     {
         return false;
     }
+
     auto appearance = style;
     appearance.alignment = options_.style.alignment;
     if (draft_.entry.selection().empty())
@@ -170,6 +184,7 @@ bool text_box::format(const text_box_style& style)
         draft_.typing = appearance;
         return true;
     }
+
     auto next = draft_;
     auto styles = detail::expand(*draft_.rich, draft_.entry.value().size(), options_.style);
     std::fill_n(styles.begin() + static_cast<std::ptrdiff_t>(detail::selection_start(draft_.entry)),
@@ -186,6 +201,7 @@ bool text_box::format_paragraph(paragraph_style style)
     {
         return false;
     }
+
     auto next = draft_;
     const auto text = draft_.entry.value();
     auto& paragraphs = next.rich->paragraphs;
@@ -197,6 +213,7 @@ bool text_box::format_paragraph(paragraph_style style)
     {
         paragraphs[i] = style;
     }
+
     return publish(std::move(next));
 }
 } // namespace atlas::ui

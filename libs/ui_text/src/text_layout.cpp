@@ -80,6 +80,7 @@ bool append_paragraph(text_layout& output, text_layout& part, float gap, std::si
         glyph.bounds.y += top;
         output.glyphs.push_back(glyph);
     }
+
     for (auto& bitmap : part.bitmaps)
     {
         bytes += bitmap.coverage.size();
@@ -87,18 +88,22 @@ bool append_paragraph(text_layout& output, text_layout& part, float gap, std::si
         {
             return false;
         }
+
         output.bitmaps.push_back(std::move(bitmap));
     }
+
     for (auto rect : part.selection)
     {
         rect.y += top;
         output.selection.push_back(rect);
     }
+
     if (part.caret)
     {
         output.caret = part.caret;
         output.caret->y += top;
     }
+
     output.size.width = std::max(output.size.width, part.size.width);
     output.size.height += part.size.height + gap;
     output.lines += part.lines;
@@ -131,6 +136,7 @@ shaped_text shape_rich(const text_request& request, const ui::rich_text& rich,
         {
             part.caret.reset();
         }
+
         const auto left = std::clamp(request.selection_start, start, end);
         const auto right = std::clamp(request.selection_start + request.selection_size, start, end);
         part.selection_start = left - start;
@@ -141,6 +147,7 @@ shaped_text shape_rich(const text_request& request, const ui::rich_text& rich,
         {
             ++first_run;
         }
+
         for (auto i = first_run; i < rich.runs.size() && rich.runs[i].start < end; ++i)
         {
             const auto& run = rich.runs[i];
@@ -152,6 +159,7 @@ shaped_text shape_rich(const text_request& request, const ui::rich_text& rich,
                                 static_cast<std::uint32_t>(limit - begin), run.style});
             }
         }
+
         const bool selected_break = end < text.size() && request.selection_start <= end &&
                                     request.selection_start + request.selection_size > end;
         const auto caret = part.caret;
@@ -159,17 +167,20 @@ shaped_text shape_rich(const text_request& request, const ui::rich_text& rich,
         {
             part.caret = part.text.size();
         }
+
         auto result = shape_line(part, {}, runs);
         if (!result.has_value())
         {
             return result;
         }
+
         auto& layout = *result.value_if();
         if (part.text.empty())
         {
             layout.lines = 1;
             layout.size.height = base.size;
         }
+
         if (selected_break && layout.caret)
         {
             layout.selection.push_back(*layout.caret);
@@ -185,19 +196,24 @@ shaped_text shape_rich(const text_request& request, const ui::rich_text& rich,
                 {
                     return actual;
                 }
+
                 layout.caret = actual.value_if()->caret;
             }
         }
+
         if (!append_paragraph(output, layout, end == text.size() ? 0 : paragraph.spacing, bytes))
         {
             return shaped_text::failure(text_error{text_errc::glyph_limit, "combine paragraphs"});
         }
+
         if (end == text.size())
         {
             break;
         }
+
         start = end + 1;
     }
+
     return shaped_text::success(std::move(output));
 }
 } // namespace
@@ -245,11 +261,13 @@ shaped_text shape_text_box(const ui::text_box& field, float width, float dpi, bo
         {
             return shape_rich(request, *rich, style);
         }
+
         if (!rich->paragraphs.empty())
         {
             request.alignment = rich->paragraphs.front().alignment;
         }
     }
+
     return shape(request);
 }
 } // namespace atlas::ui_text

@@ -39,7 +39,8 @@ std::optional<text_box_options> decode(std::string_view text, const std::string&
     {
         return {};
     }
-    std::istringstream in(payload);
+
+    std::istringstream in{payload};
     in.imbue(std::locale::classic());
     std::string version;
     text_box_options options{.multiline = true};
@@ -48,6 +49,7 @@ std::optional<text_box_options> decode(std::string_view text, const std::string&
     {
         return {};
     }
+
     read_style(in, options.style);
     auto& rich = options.rich.emplace();
     std::size_t count = 0;
@@ -55,6 +57,7 @@ std::optional<text_box_options> decode(std::string_view text, const std::string&
     {
         return {};
     }
+
     rich.runs.resize(count);
     for (auto& run : rich.runs)
     {
@@ -65,10 +68,12 @@ std::optional<text_box_options> decode(std::string_view text, const std::string&
             return {};
         }
     }
+
     if (!(in >> count) || count != detail::paragraph(text, text.size()) + 1)
     {
         return {};
     }
+
     rich.paragraphs.resize(count);
     for (auto& paragraph : rich.paragraphs)
     {
@@ -77,12 +82,15 @@ std::optional<text_box_options> decode(std::string_view text, const std::string&
         {
             return {};
         }
+
         paragraph.alignment = static_cast<paragraph_alignment>(alignment);
     }
+
     if (!(in >> std::ws).eof() || !valid_text_box(options))
     {
         return {};
     }
+
     return options;
 }
 } // namespace
@@ -95,6 +103,7 @@ bool text_box::copy(const input::text_clipboard& clipboard) const
     {
         return false;
     }
+
     if (draft_.rich && clipboard.write_formatted)
     {
         const auto start = detail::selection_start(draft_.entry);
@@ -117,17 +126,20 @@ bool text_box::copy(const input::text_clipboard& clipboard) const
             out << run.start << ' ' << run.length << ' ';
             write_style(out, run.style);
         }
+
         out << count << ' ';
         for (std::size_t i = index; i < index + count; ++i)
         {
             out << static_cast<unsigned>(paragraphs[i].alignment) << ' ' << paragraphs[i].spacing
                 << ' ';
         }
+
         if (out && clipboard.write_formatted(selected, out.str()))
         {
             return true;
         }
     }
+
     return clipboard.write && clipboard.write(selected);
 }
 
@@ -139,11 +151,13 @@ bool text_box::paste(const input::text_clipboard& clipboard)
     {
         return false;
     }
+
     auto next = draft_.entry;
     if (!next.replace_selection(*text))
     {
         return false;
     }
+
     if (draft_.rich && clipboard.read_formatted)
     {
         if (const auto data = clipboard.read_formatted())
@@ -154,6 +168,7 @@ bool text_box::paste(const input::text_clipboard& clipboard)
             }
         }
     }
+
     return publish(replacement(std::move(next)));
 }
 } // namespace atlas::ui

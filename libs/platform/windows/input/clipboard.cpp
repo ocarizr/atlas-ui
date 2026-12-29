@@ -112,18 +112,21 @@ std::optional<std::string> read_formatted()
     {
         return {};
     }
+
     const auto size = std::min(GlobalSize(memory), formatted_clipboard_limit + 1);
     const auto* bytes = static_cast<const char*>(GlobalLock(memory));
     if (!bytes)
     {
         return {};
     }
+
     const auto* end = std::find(bytes, bytes + size, '\0');
     std::optional<std::string> result;
     if (end != bytes + size)
     {
         result.emplace(bytes, end);
     }
+
     GlobalUnlock(memory);
     return result;
 }
@@ -195,6 +198,7 @@ bool write_clipboard(std::string_view text, std::string_view rich)
             }
         }
     }
+
     return true;
 }
 } // namespace

@@ -22,6 +22,7 @@ text_box::text_box(text_box_options options, std::shared_ptr<const std::string> 
     {
         options_ = {.disabled = true};
     }
+
     (void)begin(draft_.entry, options_.value, options_.multiline);
     draft_.rich = options_.rich;
     saved_ = draft_;
