@@ -32,6 +32,7 @@ TEST(text_style_preset, PreservesSparseOverrides)
         ADD_FAILURE() << "Missing box.preset";
         return;
     }
+
     EXPECT_EQ(box.preset->source, style);
     text_style_preset preset{
         "Title",
@@ -42,11 +43,13 @@ TEST(text_style_preset, PreservesSparseOverrides)
         ADD_FAILURE() << "Missing initial";
         return;
     }
+
     if (!initial->rich)
     {
         ADD_FAILURE() << "Missing initial->rich";
         return;
     }
+
     ASSERT_EQ(initial->rich->runs.size(), 1U);
     EXPECT_EQ(initial->rich->runs.front().style.size, 29);
     auto updated = preset.style;
@@ -62,6 +65,7 @@ TEST(text_style_preset, PreservesSparseOverrides)
         ADD_FAILURE() << "Missing box.options.rich";
         return;
     }
+
     const auto& rich = *box.options.rich;
     ASSERT_EQ(rich.runs.size(), 1U);
     EXPECT_EQ(rich.runs.front().style.weight, 400U);
@@ -83,12 +87,14 @@ TEST(text_style_preset, UpdatesUntilDetached)
         ADD_FAILURE() << "Missing preset";
         return;
     }
+
     auto restored = parse_text_style_xml(write_text_style_xml(*preset));
     if (!restored)
     {
         ADD_FAILURE() << "Missing restored";
         return;
     }
+
     EXPECT_EQ(restored->style, preset->style);
     EXPECT_EQ(restored->name, preset->name);
     const assets::asset_ref ref{{assets::parse_namespace("018d0b95cf2673c6a0d7dd8ce5d29b23"), 1},
@@ -103,6 +109,7 @@ TEST(text_style_preset, UpdatesUntilDetached)
         ADD_FAILURE() << "Missing original";
         return;
     }
+
     EXPECT_TRUE(original->style.underline);
     preset->name = "Hero";
     ASSERT_TRUE(update_text_style(*preset, {.size = 48, .underline = true}));
@@ -112,6 +119,7 @@ TEST(text_style_preset, UpdatesUntilDetached)
         ADD_FAILURE() << "Missing changed";
         return;
     }
+
     EXPECT_EQ(changed->style.size, 48);
     ASSERT_TRUE(detach_text_style(second, *preset));
     EXPECT_FALSE(second.options.style.underline);
@@ -126,6 +134,7 @@ TEST(text_style_preset, UpdatesUntilDetached)
         ADD_FAILURE() << "Missing first.preset";
         return;
     }
+
     EXPECT_EQ(first.preset->source, ref);
     first.preset->runs.push_back(0);
     EXPECT_FALSE(detach_text_style(first, *preset));
@@ -163,16 +172,19 @@ struct typography_log final : diagnostics::log_output
     bool style{}; ///< Missing preset warning.
     bool font{};  ///< Missing project font warning.
 
+    /// @brief Ignore unstructured text in this structured warning probe.
     bool append(std::string_view) noexcept override
     {
         return true;
     }
 
+    /// @brief Synchronous capture keeps no pending records.
     bool flush() noexcept override
     {
         return true;
     }
 
+    /// @brief Match each missing asset by its persistent ordinal.
     bool record(const diagnostics::log_record& entry) noexcept override
     {
         if (entry.category == "ui.text" && entry.level == diagnostics::log_level::warning)
@@ -180,6 +192,7 @@ struct typography_log final : diagnostics::log_output
             style |= entry.message.ends_with(":0000000000000012");
             font |= entry.message.ends_with(":0000000000000013");
         }
+
         return true;
     }
 };

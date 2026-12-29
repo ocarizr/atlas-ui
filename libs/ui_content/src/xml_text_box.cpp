@@ -7,6 +7,7 @@ namespace atlas::ui_content::detail
 {
 namespace
 {
+/// @brief Map XML attribute presence to the shared override bits.
 using binding = text_style_binding;
 
 /// @brief Record presence on input and omit inherited values on output.
@@ -16,10 +17,12 @@ bool present(fields& xml, const char* name, std::uint32_t* mask, std::uint32_t b
     {
         return true;
     }
+
     if (xml.reading() && xml.node().attribute(name))
     {
         *mask |= bit;
     }
+
     return xml.reading() || (*mask & bit);
 }
 
@@ -69,11 +72,13 @@ void text_box_fields(fields& xml, text_box_definition& data)
     {
         source = data.preset->source;
     }
+
     xml.reference("preset", source, assets::asset_type::text_style);
     if (source && xml.reading())
     {
         data.preset.emplace().source = *source;
     }
+
     auto* mask = data.preset ? &data.preset->field : nullptr;
     alignment(xml, style.alignment, mask);
     inline_fields(xml, style, mask);
@@ -211,6 +216,7 @@ bool preset_fields(detail::fields& xml, text_style_preset& preset)
 }
 } // namespace
 
+/// @brief Require a single bounded, attribute-only style definition.
 std::optional<text_style_preset> parse_text_style_xml(std::string_view bytes)
 {
     pugi::xml_document xml;
@@ -219,15 +225,18 @@ std::optional<text_style_preset> parse_text_style_xml(std::string_view bytes)
     {
         return {};
     }
+
     detail::fields attributes{*root, true};
     text_style_preset preset;
     if (!preset_fields(attributes, preset))
     {
         return {};
     }
+
     return create_text_style(std::move(preset.name), preset.style);
 }
 
+/// @brief Serialize validated defaults with the current schema version.
 std::string write_text_style_xml(const text_style_preset& preset)
 {
     auto copy = create_text_style(preset.name, preset.style);
@@ -237,6 +246,7 @@ std::string write_text_style_xml(const text_style_preset& preset)
     {
         return {};
     }
+
     std::ostringstream output;
     xml.save(output, "  ", pugi::format_default, pugi::encoding_utf8);
     return output.str();

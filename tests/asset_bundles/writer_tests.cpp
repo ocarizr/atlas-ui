@@ -257,6 +257,7 @@ TEST_P(text_box_bundle, loads_project_typography)
     {
         box_data.options.rich.emplace();
     }
+
     if (GetParam() == 21)
     {
         draft.next_local = 7;
@@ -265,6 +266,7 @@ TEST_P(text_box_bundle, loads_project_typography)
         source.dependencies.push_back({style, 1});
         box_data.preset.emplace().source = style;
     }
+
     const auto encoded = ui_content::try_encode_prepared(source);
     if (!encoded)
     {
@@ -277,6 +279,7 @@ TEST_P(text_box_bundle, loads_project_typography)
     {
         inputs.push_back({style, 1, bytes(xml)});
     }
+
     ASSERT_GT(encoded->size(), 4U);
     EXPECT_EQ(std::to_integer<unsigned>((*encoded)[4]), GetParam());
     profile = {};

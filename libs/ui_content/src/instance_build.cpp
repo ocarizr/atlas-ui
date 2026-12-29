@@ -295,6 +295,7 @@ bool instance::impl::bind_elements(const document& source, const construction& o
                 return false;
             }
         }
+
         if (!detail::configure_accessibility(input, target, node, materials.font(node),
                                              styled ? &*styled : nullptr) ||
             !detail::configure_drag(input, target, node))

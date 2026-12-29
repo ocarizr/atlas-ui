@@ -92,6 +92,7 @@ void serialize_text_boxes(detail::binary<Reading>& archive, prepared_view& sourc
                                                          binding_fields(record, link);
                                                      });
                                  }
+
                                  if (rich)
                                  {
                                      format.optional(options.rich,
@@ -160,6 +161,7 @@ unsigned text_box_version(const prepared_view& source)
     {
         inspect(widget.value);
     }
+
     return version;
 }
 

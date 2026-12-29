@@ -260,6 +260,7 @@ std::optional<ui::text_box_options> material_sources::typography(const text_box_
     {
         return {};
     }
+
     const auto ref = box.preset->source;
     auto [entry, added] = typography_.try_emplace(ref);
     if (added)
@@ -273,13 +274,16 @@ std::optional<ui::text_box_options> material_sources::typography(const text_box_
                 parsed = parse_text_style_xml(*data);
             }
         }
+
         if (!parsed)
         {
             diagnostics::write(options_.diagnostics, diagnostics::log_level::warning, "ui.text",
                                "Missing or invalid text style " + assets::format_id(ref.id));
         }
+
         entry->second = parsed.value_or(text_style_preset{"Default", {}});
     }
+
     return resolve_text_style(box, entry->second);
 }
 
@@ -310,6 +314,7 @@ std::shared_ptr<const std::string> material_sources::font(const element& node)
         diagnostics::write(options_.diagnostics, diagnostics::log_level::warning, "ui.text",
                            "Missing project font " + assets::format_id(ref.id));
     }
+
     return entry->second;
 }
 } // namespace atlas::ui_content::detail

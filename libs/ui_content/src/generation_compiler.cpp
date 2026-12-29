@@ -301,6 +301,7 @@ bool prepare_typography(element& node, compiled_entry& output, material_sources&
         {
             return false;
         }
+
         node.text_box->options = std::move(*styled);
         node.text_box->preset.reset();
     }

@@ -1,4 +1,7 @@
-/** @file @brief Named project typography and authoring operations. */
+/**
+ * @file
+ * @brief Named project typography and authoring operations.
+ */
 #pragma once
 #include <atlas/ui_content/document.hpp>
 
