@@ -184,6 +184,10 @@ class input_session
     input_session& operator=(const input_session&) = delete; ///< Never alias mutable state.
     /// @brief Observe each accepted change and transaction commit during owner routing.
     frame_status observe_text(std::function<void(element_handle, std::string_view, bool)> observer);
+    frame_status format_text(element_handle target,
+                             const text_box_style& style); ///< Style selection or typing.
+    frame_status format_paragraph(element_handle target,
+                                  paragraph_style style); ///< Style selected paragraphs.
     frame_status configure_text_box(
         element_handle target, const text_box_options& options,
         std::shared_ptr<const std::string> font = {}); ///< Attach to a registered leaf.

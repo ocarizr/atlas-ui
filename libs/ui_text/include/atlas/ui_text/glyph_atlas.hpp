@@ -22,6 +22,7 @@ struct atlas_glyph
     ui::layout_rect bounds; ///< Label-relative DIPs.
     ui::layout_rect uv;     ///< Normalized source region excluding its transparent border.
     std::size_t page = 0;   ///< Atlas page index.
+    std::array<float, 4> color{1, 1, 1, 1}; ///< Placement color independent of mask reuse.
 };
 
 /// @brief One tight RGBA8 page, white RGB and grayscale coverage in alpha.

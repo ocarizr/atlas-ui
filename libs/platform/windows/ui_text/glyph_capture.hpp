@@ -22,6 +22,14 @@ result<rasterized_glyph, text_error> rasterize(IDWriteFactory4& factory,
                                                std::vector<glyph_bitmap>& bitmaps,
                                                std::size_t& coverage_bytes) noexcept;
 
+/// @brief Private drawing effect attached only by the native layout owner.
+struct glyph_color final
+    : Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+                                   IUnknown>
+{
+    std::array<float, 4> value{}; ///< Straight RGBA.
+};
+
 /// @brief Native layout callbacks run synchronously on the calling CPU thread.
 class glyph_capture final
     : public Microsoft::WRL::RuntimeClass<

@@ -15,7 +15,7 @@ target_sources(atlas_ui PRIVATE src/tree_snapshot.cpp src/frame_executor.cpp src
 target_sources(atlas_ui PRIVATE src/input_navigation_config.cpp src/input_navigation_select.cpp src/input_navigation_packets.cpp)
 target_sources(atlas_ui PRIVATE src/input_accessibility.cpp src/input_accessibility_capture.cpp)
 target_sources(atlas_ui PRIVATE src/accessibility_frame.cpp)
-target_sources(atlas_ui PRIVATE src/input_keyboard_activation.cpp src/text_box.cpp src/input_text_box.cpp)
+target_sources(atlas_ui PRIVATE src/input_keyboard_activation.cpp src/text_box.cpp src/rich_text.cpp src/rich_clipboard.cpp src/input_text_box.cpp)
 add_library(atlas::ui ALIAS atlas_ui)
 target_sources(atlas_ui PRIVATE src/layout_scroll.cpp)
 target_sources(atlas_ui PRIVATE src/scrollbar.cpp src/tree_scrollbar.cpp src/layout_scrollbar.cpp)

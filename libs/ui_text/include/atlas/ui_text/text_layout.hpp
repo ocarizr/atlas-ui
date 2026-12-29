@@ -34,6 +34,7 @@ struct text_request
     std::optional<std::size_t> caret{};     ///< UTF-8 insertion point when focused.
     std::size_t selection_start = 0;        ///< UTF-8 selection start.
     std::size_t selection_size = 0;         ///< UTF-8 selection length.
+    std::array<float, 4> color{1, 1, 1, 1}; ///< Base glyph color before label tint.
 };
 
 /// @brief One reusable grayscale glyph mask.
@@ -47,8 +48,9 @@ struct glyph_bitmap
 /// @brief Position of a rasterized glyph after native layout and shaping.
 struct glyph_placement
 {
-    ui::layout_rect bounds; ///< Ink bounds relative to the label origin in DIPs.
-    std::size_t bitmap = 0; ///< Index into the layout's reusable masks.
+    ui::layout_rect bounds;                 ///< Ink bounds relative to the label origin in DIPs.
+    std::size_t bitmap = 0;                 ///< Index into the layout's reusable masks.
+    std::array<float, 4> color{1, 1, 1, 1}; ///< Straight RGBA before label tint.
 };
 
 /// @brief Owned value-only measurement and coverage, safe to pass between owner phases.

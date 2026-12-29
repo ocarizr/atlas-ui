@@ -84,6 +84,64 @@ glyphs, selection rectangles and caret geometry for shared presentation.
 The Windows accessibility provider exposes Edit, focus, enabled state,
 read-only policy and the current value through the snapshot.
 
+## Rich text boxes
+
+A leaf can use one `rich-text-box` in place of `text-box`. Both support
+the same attributes, input commands, accessibility value and edit limits.
+The example styles the four bytes of the emoji and adds a gap before the
+second paragraph.
+
+```xml
+<ui version="1">
+  <element id="message" panel="leaf" width="320" height="120">
+    <rich-text-box value="A🙂B&#10;Next" multiline="true" wrap="true" size="18">
+      <run start="1" length="4" family="Segoe UI Emoji" fallback="Segoe UI"
+           size="28" weight="600" italic="false" underline="true"
+           red="1" green="0.7" blue="0.3" alpha="1"/>
+      <paragraph alignment="center" spacing="8"/>
+      <paragraph alignment="start"/>
+    </rich-text-box>
+  </element>
+</ui>
+```
+
+- `start` and `length` count UTF-8 bytes after CRLF and CR normalize to LF.
+  Runs must be ordered, nonempty, disjoint, inside the draft and aligned
+  to Unicode scalar boundaries. Gaps use the field style. Run attributes
+  inherit the field's inline defaults, including strikeout. Runs request
+  installed families. An unavailable family uses its fallback and then
+  Segoe UI without changing the authored name. The optional project font
+  supplies the field default.
+- Omit the paragraph table to inherit field alignment and zero spacing.
+  Otherwise supply one record per paragraph, including empty paragraphs
+  and the one after a trailing LF. Spacing adds 0–4096 DIPs before the
+  next paragraph. A split copies the original paragraph style. A join
+  keeps the leading paragraph's style.
+- XML, prepared UI and input registration reject invalid data before
+  publication. Prepared UI v20 stores the optional formatting for each
+  field in the view and reusable widgets. Plain fields alone still use v19.
+
+During an open frame, call `input_session::format_text` with a complete
+inline style or `format_paragraph` with alignment and spacing. Standalone
+fields expose `text_box::format` and `format_paragraph`. Formatting a
+selection replaces the selected styles in one undo step. With no selection,
+an inline style applies to subsequent typing until navigation. Otherwise
+typing inherits the preceding scalar at a boundary, or the first scalar
+at the start of the field or selection. Paragraph formatting includes
+the caret paragraph or all paragraphs touched by the selected bytes.
+Read-only fields and active preedit reject formatting. Inspect `formatting()`
+and `committed_formatting()` alongside the draft and committed strings.
+Style-only changes participate in notifications, commit, Escape and history.
+Preedit uses transient ranges and caret geometry.
+
+Windows copies Unicode text together with a private `Atlas.UI.RichText.v1`
+companion. The versioned UTF-8 record includes the same text, default
+appearance, rebased runs and selected paragraphs. Pasting into a rich field
+applies the copied paragraphs to the affected lines. Missing, malformed,
+oversized (over 4 MiB) or mismatched companions fall back to plain text.
+Plain fields always use the Unicode representation. Invalid text leaves
+the existing selection and history intact.
+
 ## Painting and lifetime
 
 Pack one or more shaped labels with `glyph_atlas::pack`. Check its result

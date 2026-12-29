@@ -91,7 +91,9 @@ class input_session::impl
     bool move_focus(focus_direction direction,
                     element_handle scope = {});                  ///< Allocation-free search.
     bool focus_navigation_packet(input_event raw, bool execute); ///< Semantic/keyboard adapter.
-    bool process_text(input_event raw);                          ///< Target-local editing defaults.
+    frame_status apply_format(element_handle target, const text_box_style* style,
+                              paragraph_style paragraph); ///< Format a live field.
+    bool process_text(input_event raw);                   ///< Target-local editing defaults.
     std::function<void(element_handle, std::string_view, bool)>
         text_observer{};       ///< Synchronous change and commit sink.
     bool text_control = false; ///< Ordered shortcut modifier.

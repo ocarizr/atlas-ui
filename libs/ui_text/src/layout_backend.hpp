@@ -6,5 +6,6 @@ namespace atlas::ui_text::detail
 {
 [[nodiscard]] bool backend_available() noexcept; ///< Whether the selected backend can shape.
 [[nodiscard]] shaped_text
-shape_native(const text_request& request) noexcept; ///< Produce owned masks and geometry.
+shape_native(const text_request& request,
+             std::span<const ui::text_run> runs) noexcept; ///< Produce owned masks and geometry.
 } // namespace atlas::ui_text::detail

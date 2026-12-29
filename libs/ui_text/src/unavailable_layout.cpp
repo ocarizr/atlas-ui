@@ -11,7 +11,7 @@ bool backend_available() noexcept
 }
 
 /// @brief Fail explicitly for a nonempty request requiring native shaping.
-shaped_text shape_native(const text_request&) noexcept
+shaped_text shape_native(const text_request&, std::span<const ui::text_run>) noexcept
 {
     return shaped_text::failure(text_error{text_errc::unavailable, "select text backend"});
 }
