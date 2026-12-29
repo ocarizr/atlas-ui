@@ -2,6 +2,7 @@
 #include "../streaming/temporary_assets.hpp"
 #include "plain_v1.hpp"
 #include <algorithm>
+#include <array>
 #include <atlas/asset_bundles/writer.hpp>
 #include <atlas/ui_content/prepared.hpp>
 #include <gtest/gtest.h>
@@ -229,12 +230,18 @@ TEST_F(plain_bundle, prepared_view_checks_identity_revision_and_envelope)
     EXPECT_FALSE(attempt().has_value());
 }
 
-/// @brief Mount a v19 field and acquire its project font through the same catalog.
-TEST_F(plain_bundle, text_box_bundle_loads_project_font)
+/// @brief Exercise each prepared text extension against a mounted bundle.
+struct text_box_bundle : plain_bundle, testing::WithParamInterface<unsigned>
+{
+};
+
+/// @brief Mount plain, rich and preset fields with their catalog resources.
+TEST_P(text_box_bundle, loads_project_typography)
 {
     const asset_ref view{{space, 4}, asset_type::ui};
     const asset_ref font{{space, 5}, asset_type::font};
     draft.next_local = 6;
+    const auto view_index = draft.records.size();
     draft.records.push_back({view, {"content", "field.xml"}, 1, 100, "raw", 1, 1, {font}});
     draft.records.push_back({font, {"content", "demo.ttf"}, 1, 4});
     roots = {view};
@@ -242,7 +249,22 @@ TEST_F(plain_bundle, text_box_bundle_loads_project_font)
     auto& field = source.view.elements.emplace_back();
     field.id = "field";
     field.panel = ui::leaf_layout{};
-    field.text_box.emplace().font = font;
+    auto& box_data = field.text_box.emplace();
+    box_data.font = font;
+    const asset_ref style{{space, 6}, asset_type::text_style};
+    constexpr std::string_view xml = R"(<text-style version="1" name="Title" size="30"/>)";
+    if (GetParam() >= 20)
+    {
+        box_data.options.rich.emplace();
+    }
+    if (GetParam() == 21)
+    {
+        draft.next_local = 7;
+        draft.records[view_index].dependencies.push_back(style);
+        draft.records.push_back({style, {"content", "title.xml"}, 1, xml.size()});
+        source.dependencies.push_back({style, 1});
+        box_data.preset.emplace().source = style;
+    }
     const auto encoded = ui_content::try_encode_prepared(source);
     if (!encoded)
     {
@@ -251,6 +273,12 @@ TEST_F(plain_bundle, text_box_bundle_loads_project_font)
     }
 
     inputs = {{view, 1, *encoded, "", representation::prepared}, {font, 1, bytes("font")}};
+    if (GetParam() == 21)
+    {
+        inputs.push_back({style, 1, bytes(xml)});
+    }
+    ASSERT_GT(encoded->size(), 4U);
+    EXPECT_EQ(std::to_integer<unsigned>((*encoded)[4]), GetParam());
     profile = {};
     const auto package = build();
     streaming::tests::temporary_assets files;
@@ -284,7 +312,11 @@ TEST_F(plain_bundle, text_box_bundle_loads_project_font)
     const auto* box = instance->input().find_text_box(instance->find("field"));
     ASSERT_NE(box, nullptr);
     EXPECT_EQ(box->font(), "font");
+    EXPECT_EQ(box->options().style.size, GetParam() == 21 ? 30 : 16);
 }
+
+INSTANTIATE_TEST_SUITE_P(prepared_ui, text_box_bundle,
+                         testing::ValuesIn(std::array{19U, 20U, 21U}));
 
 /// @brief Exercise the exact member-count boundary.
 TEST_F(plain_bundle, accepts_member_limit_then_rejects_one_more)

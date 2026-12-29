@@ -188,11 +188,6 @@ bool instance::impl::bind_widget(const document& source, const construction& opt
 bool instance::impl::bind_material(const element& node, ui::element_handle target,
                                    detail::material_sources& materials, const construction& options)
 {
-    if (node.text_box && node.text_box->font && !materials.depend_on(*node.text_box->font))
-    {
-        return false;
-    }
-
     auto texture = node.texture;
     if (node.material)
     {
@@ -291,7 +286,17 @@ bool instance::impl::bind_elements(const document& source, const construction& o
             }
         }
 
-        if (!detail::configure_accessibility(input, target, node, materials.font(node)) ||
+        std::optional<ui::text_box_options> styled;
+        if (node.text_box && node.text_box->preset)
+        {
+            styled = materials.typography(*node.text_box);
+            if (!styled)
+            {
+                return false;
+            }
+        }
+        if (!detail::configure_accessibility(input, target, node, materials.font(node),
+                                             styled ? &*styled : nullptr) ||
             !detail::configure_drag(input, target, node))
         {
             return false;

@@ -122,11 +122,35 @@ struct drag_source_definition
     float threshold = 4; ///< Logical pointer travel before lifting.
 };
 
-/// @brief A plain text leaf with an optional catalog font.
+/// @brief Stable presence bits distinguish explicit defaults from inheritance.
+struct text_style_binding
+{
+    static constexpr std::uint32_t family = 1U << 0;              ///< Local family value.
+    static constexpr std::uint32_t fallback = 1U << 1;            ///< Local fallback value.
+    static constexpr std::uint32_t size = 1U << 2;                ///< Local size value.
+    static constexpr std::uint32_t weight = 1U << 3;              ///< Local weight value.
+    static constexpr std::uint32_t italic = 1U << 4;              ///< Local italic value.
+    static constexpr std::uint32_t underline = 1U << 5;           ///< Local underline value.
+    static constexpr std::uint32_t strike = 1U << 6;              ///< Local strike value.
+    static constexpr std::uint32_t red = 1U << 7;                 ///< Local red value.
+    static constexpr std::uint32_t green = 1U << 8;               ///< Local green value.
+    static constexpr std::uint32_t blue = 1U << 9;                ///< Local blue value.
+    static constexpr std::uint32_t alpha = 1U << 10;              ///< Local alpha value.
+    static constexpr std::uint32_t alignment = 1U << 11;          ///< Local alignment value.
+    static constexpr std::uint32_t inline_mask = alignment - 1;   ///< Run properties.
+    static constexpr std::uint32_t all = inline_mask | alignment; ///< Field properties.
+    assets::asset_ref source{};                                   ///< Stable catalog identity.
+    std::uint32_t field{};                                        ///< Explicit element attributes.
+    std::vector<std::uint32_t> runs{};                            ///< One presence mask per run.
+    std::vector<std::uint32_t> paragraphs{}; ///< Explicit alignments in document order.
+};
+
+/// @brief An editable text leaf with optional project typography.
 struct text_box_definition
 {
-    ui::text_box_options options{};          ///< Initial value, behavior and uniform style.
-    std::optional<assets::asset_ref> font{}; ///< Streamed font identity.
+    ui::text_box_options options{};             ///< Initial value, behavior and uniform style.
+    std::optional<assets::asset_ref> font{};    ///< Streamed font identity.
+    std::optional<text_style_binding> preset{}; ///< Sparse typography overrides.
 };
 
 /// @brief Serializable element data without live handles or registry identities.

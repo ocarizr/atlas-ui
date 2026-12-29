@@ -1,6 +1,7 @@
 /** @file @brief Build-local resolution of material defaults, overrides and dependencies. */
 #pragma once
 #include <atlas/ui_content/instance.hpp>
+#include <atlas/ui_content/text_style.hpp>
 #include <map>
 
 namespace atlas::ui_content::detail
@@ -20,6 +21,8 @@ class material_sources
     /// @brief Resolve one template or sparse override and its mounted dependencies.
     [[nodiscard]] const resolved_material* resolve(assets::asset_ref source);
 
+    /// @brief Resolve a bound field against the candidate's shared preset cache.
+    std::optional<ui::text_box_options> typography(const text_box_definition& box);
     bool depend_on(assets::asset_ref source); ///< Track a live typed dependency.
     std::shared_ptr<const std::string> font(const element& node); ///< Resolve a bounded font once.
     std::map<assets::asset_ref, streaming::read_stamp> dependencies; ///< Exact mount stamps.
@@ -36,6 +39,8 @@ class material_sources
     using shader_binding = std::pair<std::uint64_t, std::shared_ptr<const std::string>>;
     /// @brief Acquire the source and shared runtime binding for a shader/ABI pair.
     [[nodiscard]] const shader_binding* shader(assets::asset_ref source, ui::material_kind kind);
+    /// @brief Parse each mounted preset once per candidate, including fallback results.
+    std::map<assets::asset_ref, text_style_preset> typography_;
     std::map<assets::asset_ref, std::shared_ptr<const std::string>>
         fonts_;                   ///< Shared immutable files.
     const construction& options_; ///< Borrowed owner services during composition only.

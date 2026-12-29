@@ -6,6 +6,7 @@
 #include "generation_xml.hpp"
 #include "navigation_content.hpp"
 #include <atlas/ui/palette.hpp>
+#include <atlas/ui_content/text_style.hpp>
 #include <cmath>
 #include <map>
 #include <set>
@@ -183,6 +184,7 @@ bool add_element(const element& node, locations& seen, const model_names& models
     if (node.text_box &&
         (!std::holds_alternative<ui::leaf_layout>(node.panel) || node.widget || node.generation ||
          !node.caption.empty() || node.decorative || !ui::valid_text_box(node.text_box->options) ||
+         !valid_text_binding(*node.text_box) ||
          (node.text_box->font && !require_type(*node.text_box->font, assets::asset_type::font))))
     {
         return false;
