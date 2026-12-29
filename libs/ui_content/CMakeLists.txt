@@ -1,5 +1,5 @@
 add_library(atlas_ui_content STATIC src/xml_document.cpp src/xml_fields.cpp src/xml_bindings.cpp
-    src/xml_layout.cpp src/xml_element.cpp src/xml_text_box.cpp src/document_validation.cpp src/document_links.cpp src/storage.cpp
+    src/xml_layout.cpp src/xml_element.cpp src/xml_text_box.cpp src/text_style.cpp src/document_validation.cpp src/document_links.cpp src/storage.cpp
     src/model_sources.cpp src/tree_build.cpp src/routes.cpp src/instance_build.cpp src/instance.cpp
     src/animation.cpp src/animation_document.cpp src/animation_values.cpp src/animation_players.cpp
     src/animation_clock.cpp src/animation_composition.cpp src/animation_states.cpp

@@ -290,6 +290,29 @@ bool valid_entry_routes(const compiled_entry& output, const element& node)
 
     return true;
 }
+
+/// @brief Materialize shared defaults once for all placements of this widget.
+bool prepare_typography(element& node, compiled_entry& output, material_sources& materials)
+{
+    if (node.text_box && node.text_box->preset)
+    {
+        auto styled = materials.typography(*node.text_box);
+        if (!styled)
+        {
+            return false;
+        }
+
+        node.text_box->options = std::move(*styled);
+        node.text_box->preset.reset();
+    }
+
+    if (node.text_box && node.text_box->font)
+    {
+        output.fonts.emplace(node.id, materials.font(node));
+    }
+
+    return true;
+}
 } // namespace
 
 /// @brief Prepare the model schemas and only accept matching factory revisions.
@@ -339,14 +362,9 @@ bool generation_compiler::prepare(compiled_entry& output, const document& source
     for (std::size_t i = 0; i < source.elements.size(); ++i)
     {
         auto& node = output.value.elements[i];
-        if (node.text_box && node.text_box->font)
+        if (!prepare_typography(node, output, materials))
         {
-            if (!materials.depend_on(*node.text_box->font))
-            {
-                return false;
-            }
-
-            output.fonts.emplace(node.id, materials.font(node));
+            return false;
         }
 
         auto texture = node.texture;

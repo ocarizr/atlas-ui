@@ -119,7 +119,7 @@ second paragraph.
   keeps the leading paragraph's style.
 - XML, prepared UI and input registration reject invalid data before
   publication. Prepared UI v20 stores the optional formatting for each
-  field in the view and reusable widgets. Plain fields alone still use v19.
+  field in the view and reusable widgets. Plain fields alone still use v19 when no preset is bound.
 
 During an open frame, call `input_session::format_text` with a complete
 inline style or `format_paragraph` with alignment and spacing. Standalone
@@ -141,6 +141,56 @@ applies the copied paragraphs to the affected lines. Missing, malformed,
 oversized (over 4 MiB) or mismatched companions fall back to plain text.
 Plain fields always use the Unicode representation. Invalid text leaves
 the existing selection and history intact.
+
+## Project text style presets
+
+Register a UTF-8 XML asset (up to 16 KiB) with catalog type `text_style`.
+The name is a nonblank display label. Renaming the label or moving the
+file preserves the catalog ID used by every consumer.
+
+```xml
+<text-style version="1" name="Heading" family="Arial" fallback="Segoe UI"
+            size="28" weight="700" italic="true" underline="false"
+            strike="false" red="1" green="0.8" blue="0.2" alpha="1"
+            alignment="center"/>
+```
+
+Use the same ID on plain and rich fields. Declare the typed dependency in
+the project catalog so the bundle includes the original style XML.
+
+```xml
+<rich-text-box preset="018d0b95cf2673c6a0d7dd8ce5d29b23:0000000000000002"
+               value="Hello" italic="false">
+  <run start="0" length="1" weight="400"/>
+</rich-text-box>
+```
+
+Resolution starts with the ordinary field defaults, then applies the
+preset, explicit field attributes and finally explicit run attributes.
+Each color channel inherits independently. Here the first letter stays
+at weight 400 and all letters stay upright even if the preset changes.
+Alignment inherits through the field to each paragraph. Paragraph spacing
+remains local. The optional project `font` belongs to the element and
+takes priority over the installed families. A missing or invalid preset
+uses ordinary defaults under the local attributes. During XML composition
+a missing project font uses installed families. Both emit a `ui.text`
+warning with the asset ID. Native font substitution is reported by
+`text_layout::family_substituted`.
+
+Use `create_text_style` with a configured style, then save the result with
+`write_text_style_xml`. Read it with `parse_text_style_xml`. Bind its typed
+ID with `apply_text_style`, passing the `text_style_binding` bits to keep
+local field properties. When first binding a literal rich field, differences
+from the field become run and paragraph overrides. For an explicit equal
+value, set its presence bit in the corresponding mask. Keep masks in the
+same order as their ranges. Use `resolve_text_style` for a preview and
+`detach_text_style` to freeze that appearance without the reference.
+
+Use `update_text_style` and save a new revision under the same ID.
+Recompose consumers to see the new defaults. Existing input sessions keep
+their snapshots. Prepared UI v21 preserves the typed reference and override
+masks in the view and widgets. Rebuild prepared views after a revision
+change. Missing or stale dependencies still fail prepared mount validation.
 
 ## Painting and lifetime
 

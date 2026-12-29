@@ -98,7 +98,8 @@ enum class asset_type : std::uint8_t
     popup,        ///< Overlay presentation with input and dismissal policy.
     widget,       ///< Reusable UI composition, not a Flow destination.
     palette,      ///< Complete semantic color palette.
-    font          ///< Binary project font.
+    font,         ///< Binary project font.
+    text_style    ///< Named typography defaults.
 };
 
 /// @brief Recognize legacy UI and explicit presentation assets without treating media as UI.

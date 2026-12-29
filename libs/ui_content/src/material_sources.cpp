@@ -253,6 +253,40 @@ const resolved_material* material_sources::resolve(assets::asset_ref source)
     return &instances_.emplace(source, result).first->second;
 }
 
+/// @brief Missing assets inherit the ordinary field defaults under the same local masks.
+std::optional<ui::text_box_options> material_sources::typography(const text_box_definition& box)
+{
+    if (!box.preset)
+    {
+        return {};
+    }
+
+    const auto ref = box.preset->source;
+    auto [entry, added] = typography_.try_emplace(ref);
+    if (added)
+    {
+        std::optional<text_style_preset> parsed;
+        const auto info = options_.storage.try_describe(ref);
+        if (info.has_value() && depend_on(ref))
+        {
+            if (auto data = acquire(*info.value_if(), max_text_style_bytes, options_))
+            {
+                parsed = parse_text_style_xml(*data);
+            }
+        }
+
+        if (!parsed)
+        {
+            diagnostics::write(options_.diagnostics, diagnostics::log_level::warning, "ui.text",
+                               "Missing or invalid text style " + assets::format_id(ref.id));
+        }
+
+        entry->second = parsed.value_or(text_style_preset{"Default", {}});
+    }
+
+    return resolve_text_style(box, entry->second);
+}
+
 /// @brief Missing or rejected font data falls back to installed families.
 std::shared_ptr<const std::string> material_sources::font(const element& node)
 {
@@ -266,13 +300,19 @@ std::shared_ptr<const std::string> material_sources::font(const element& node)
     if (added)
     {
         const auto info = options_.storage.try_describe(ref);
-        if (info.has_value())
+        if (info.has_value() && depend_on(ref))
         {
             if (auto data = acquire(*info.value_if(), std::size_t{16} * 1024 * 1024, options_))
             {
                 entry->second = std::make_shared<const std::string>(std::move(*data));
             }
         }
+    }
+
+    if (added && !entry->second)
+    {
+        diagnostics::write(options_.diagnostics, diagnostics::log_level::warning, "ui.text",
+                           "Missing project font " + assets::format_id(ref.id));
     }
 
     return entry->second;

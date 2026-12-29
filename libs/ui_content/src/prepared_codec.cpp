@@ -52,16 +52,30 @@ template <class Archive> void rich_fields(Archive& format, ui::rich_text& rich)
                     });
 }
 
+/// @brief Version 21 keeps override presence separate from the literal values.
+template <class Archive> void binding_fields(Archive& format, text_style_binding& link)
+{
+    detail::reference(format, link.source);
+    format.field(link.field);
+    const auto mask = [](auto& record, std::uint32_t& bits)
+    {
+        record.field(bits);
+    };
+    format.sequence(link.runs, 4096, mask);
+    format.sequence(link.paragraphs, 4097, mask);
+}
+
 /// @brief Append optional fields in the same order as each document's elements.
 template <bool Reading>
-void serialize_text_boxes(detail::binary<Reading>& archive, prepared_view& source, bool rich)
+void serialize_text_boxes(detail::binary<Reading>& archive, prepared_view& source, bool rich,
+                          bool presets)
 {
     const auto write = [&](document& view)
     {
         for (auto& node : view.elements)
         {
             archive.optional(node.text_box,
-                             [rich](auto& format, text_box_definition& box)
+                             [rich, presets](auto& format, text_box_definition& box)
                              {
                                  auto& options = box.options;
                                  auto& style = options.style;
@@ -70,6 +84,15 @@ void serialize_text_boxes(detail::binary<Reading>& archive, prepared_view& sourc
                                                options.disabled);
                                  style_fields(format, style);
                                  format.optional(box.font, detail::reference);
+                                 if (presets)
+                                 {
+                                     format.optional(box.preset,
+                                                     [](auto& record, text_style_binding& link)
+                                                     {
+                                                         binding_fields(record, link);
+                                                     });
+                                 }
+
                                  if (rich)
                                  {
                                      format.optional(options.rich,
@@ -119,17 +142,27 @@ bool has_scripts(const prepared_view& source)
 }
 
 /// @brief Include fields in both direct views and prepared widget tables.
-bool has_text_boxes(const prepared_view& source)
+unsigned text_box_version(const prepared_view& source)
 {
-    return any_document(source,
-                        [](const document& view)
-                        {
-                            return std::ranges::any_of(view.elements,
-                                                       [](const auto& node)
-                                                       {
-                                                           return node.text_box.has_value();
-                                                       });
-                        });
+    unsigned version = 0;
+    const auto inspect = [&](const document& view)
+    {
+        for (const auto& node : view.elements)
+        {
+            if (node.text_box)
+            {
+                const auto& box = *node.text_box;
+                version = std::max(version, box.preset ? 21U : box.options.rich ? 20U : 19U);
+            }
+        }
+    };
+    inspect(source.view);
+    for (const auto& widget : source.widgets)
+    {
+        inspect(widget.value);
+    }
+
+    return version;
 }
 
 /// @brief Include text bindings on the root and widgets.
@@ -534,18 +567,10 @@ std::optional<std::vector<std::byte>> try_encode_prepared(const prepared_view& s
     const bool scroll = base >= 5;
     const bool scrollbars = base >= 6;
     const bool grids = base >= 7;
-    const bool boxes = has_text_boxes(source);
-    const bool rich =
-        boxes && any_document(source,
-                              [](const auto& view)
-                              {
-                                  return std::ranges::any_of(view.elements,
-                                                             [](const auto& node)
-                                                             {
-                                                                 return node.text_box &&
-                                                                        node.text_box->options.rich;
-                                                             });
-                              });
+    const auto text_version = text_box_version(source);
+    const bool boxes = text_version >= 19;
+    const bool rich = text_version >= 20;
+    const bool presets = text_version >= 21;
     const bool animations = boxes || has_animations(source);
     const bool text = has_text_bindings(source);
     const bool behavior = animations || text || has_scripts(source);
@@ -601,14 +626,14 @@ std::optional<std::vector<std::byte>> try_encode_prepared(const prepared_view& s
 
     if (boxes)
     {
-        serialize_text_boxes(payload, copy, rich);
+        serialize_text_boxes(payload, copy, rich, presets);
     }
 
     // The extensions were introduced in this order, starting with wire version 3.
     const std::array extensions{presentation, events,        scroll,     scrollbars, grids,
                                 navigation,   accessibility, drag,       palettes,   collections,
                                 generation,   virtualized,   placements, behavior,   text,
-                                animations,   boxes,         rich};
+                                animations,   boxes,         rich,       presets};
     const auto latest = std::ranges::find(extensions.rbegin(), extensions.rend(), true);
     const auto version =
         static_cast<std::uint16_t>(wire_version + (latest.base() - extensions.begin()));
@@ -624,7 +649,7 @@ std::optional<std::vector<std::byte>> try_encode_prepared(const prepared_view& s
 /// @brief Refuse incomplete, incompatible or corrupt envelopes before decoding any fields.
 std::optional<prepared_view> try_decode_prepared(std::span<const std::byte> bytes)
 {
-    const auto envelope = mvvm_content::detail::open_prepared(bytes, magic, wire_version, 20);
+    const auto envelope = mvvm_content::detail::open_prepared(bytes, magic, wire_version, 21);
     if (!envelope.has_value())
     {
         return std::nullopt;
@@ -668,7 +693,7 @@ std::optional<prepared_view> try_decode_prepared(std::span<const std::byte> byte
 
     if (version >= 19)
     {
-        serialize_text_boxes(archive, result, version >= 20);
+        serialize_text_boxes(archive, result, version >= 20, version >= 21);
     }
 
     if (!archive.exhausted() || !validate_legacy_extensions(result, version) ||
