@@ -91,16 +91,18 @@ struct project_font
     }
 };
 
+/// @brief Count native positions only after validating the entire UTF-8 paragraph.
+UINT32 units(std::string_view text)
+{
+    return text.empty() ? 0U
+                        : static_cast<UINT32>(
+                              MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+                                                  static_cast<int>(text.size()), nullptr, 0));
+}
+
 /// @brief Resolve byte offsets using the same UTF-16 conversion as the native layout.
 bool editing_geometry(IDWriteTextLayout& layout, const text_request& request, text_layout& output)
 {
-    const auto units = [](std::string_view text)
-    {
-        return text.empty() ? 0U
-                            : static_cast<UINT32>(
-                                  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
-                                                      static_cast<int>(text.size()), nullptr, 0));
-    };
     if (request.caret)
     {
         FLOAT x = 0, y = 0;
@@ -163,6 +165,67 @@ std::optional<text_error> font_family(IDWriteFactory4& source, std::wstring& nam
     }
 
     return std::nullopt;
+}
+
+/// @brief DirectWrite keeps the effect alive for every glyph and decoration callback.
+bool set_color(IDWriteTextLayout& layout, DWRITE_TEXT_RANGE range, std::array<float, 4> color)
+{
+    const auto effect = Microsoft::WRL::Make<glyph_color>();
+    if (!effect)
+    {
+        return false;
+    }
+    effect->value = color;
+    return SUCCEEDED(layout.SetDrawingEffect(effect.Get(), range));
+}
+
+/// @brief Apply a complete run to one native paragraph without breaking wrapping or bidi.
+bool apply_runs(IDWriteFactory4& source, IDWriteTextLayout& layout, const text_request& request,
+                std::span<const ui::text_run> runs, text_layout& result)
+{
+    ComPtr<IDWriteFontCollection> system;
+    if (!runs.empty() && FAILED(source.GetSystemFontCollection(&system)))
+    {
+        return false;
+    }
+    std::size_t cursor = 0;
+    UINT32 position = 0;
+    for (const auto& run : runs)
+    {
+        position += units(request.text.substr(cursor, run.start - cursor));
+        const DWRITE_TEXT_RANGE range{position, units(request.text.substr(run.start, run.length))};
+        cursor = run.start + run.length;
+        position += range.length;
+        const auto& style = run.style;
+        auto family = utf16(style.family);
+        text_layout resolution;
+        if (!family || font_family(source, *family, resolution))
+        {
+            return false;
+        }
+        if (resolution.family_substituted)
+        {
+            result.family_substituted = true;
+            family = utf16(style.fallback);
+            if (!family || font_family(source, *family, resolution))
+            {
+                return false;
+            }
+        }
+        if (FAILED(layout.SetFontCollection(system.Get(), range)) ||
+            FAILED(layout.SetFontFamilyName(family->c_str(), range)) ||
+            FAILED(layout.SetFontSize(style.size, range)) ||
+            FAILED(layout.SetFontWeight(static_cast<DWRITE_FONT_WEIGHT>(style.weight), range)) ||
+            FAILED(layout.SetFontStyle(
+                style.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, range)) ||
+            FAILED(layout.SetUnderline(style.underline, range)) ||
+            FAILED(layout.SetStrikethrough(style.strike, range)) ||
+            !set_color(layout, range, style.color))
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 /// @brief Configure a native ellipsis only for explicitly trimmed labels.
@@ -257,7 +320,7 @@ bool backend_available() noexcept
 }
 
 /// @brief DirectWrite chooses runs, fallback, wrapping and base-direction positioning.
-shaped_text shape_native(const text_request& request) noexcept
+shaped_text shape_native(const text_request& request, std::span<const ui::text_run> runs) noexcept
 {
     const auto text = utf16(request.text);
     if (!text)
@@ -296,6 +359,9 @@ shaped_text shape_native(const text_request& request) noexcept
             request.alignment == ui::paragraph_alignment::center ? DWRITE_TEXT_ALIGNMENT_CENTER
             : request.alignment == ui::paragraph_alignment::end  ? DWRITE_TEXT_ALIGNMENT_TRAILING
                                                                 : DWRITE_TEXT_ALIGNMENT_LEADING)) ||
+        (request.color != std::array<float, 4>{1, 1, 1, 1} &&
+         !set_color(*layout.Get(), range, request.color)) ||
+        !apply_runs(source, *layout.Get(), request, runs, result) ||
         !editing_geometry(*layout.Get(), request, result))
     {
         return shaped_text::failure(text_error{text_errc::backend, "style text layout"});

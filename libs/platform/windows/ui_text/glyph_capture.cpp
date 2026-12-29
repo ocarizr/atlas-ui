@@ -36,11 +36,19 @@ HRESULT __stdcall glyph_capture::GetPixelsPerDip(void*, FLOAT* density) noexcept
 HRESULT __stdcall glyph_capture::DrawGlyphRun(void*, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE mode,
                                               const DWRITE_GLYPH_RUN* run,
                                               const DWRITE_GLYPH_RUN_DESCRIPTION*,
-                                              IUnknown*) noexcept
+                                              IUnknown* effect) noexcept
 {
     if (!failure_)
     {
+        const auto first = result_.glyphs.size();
         failure_ = capture({x, y}, mode, *run);
+        if (effect)
+        {
+            for (auto i = first; i < result_.glyphs.size(); ++i)
+            {
+                result_.glyphs[i].color = static_cast<glyph_color*>(effect)->value;
+            }
+        }
     }
 
     return failure_ ? E_FAIL : S_OK;
@@ -48,10 +56,15 @@ HRESULT __stdcall glyph_capture::DrawGlyphRun(void*, FLOAT x, FLOAT y, DWRITE_ME
 
 /// @brief Stretch one opaque texel over the decoration supplied by DirectWrite.
 HRESULT __stdcall glyph_capture::DrawUnderline(void*, FLOAT x, FLOAT y,
-                                               const DWRITE_UNDERLINE* line, IUnknown*) noexcept
+                                               const DWRITE_UNDERLINE* line,
+                                               IUnknown* effect) noexcept
 {
     result_.glyphs.push_back(
         {{x, y + line->offset, line->width, line->thickness}, result_.bitmaps.size()});
+    if (effect)
+    {
+        result_.glyphs.back().color = static_cast<glyph_color*>(effect)->value;
+    }
     result_.bitmaps.push_back({1, 1, {255}});
     return S_OK;
 }
@@ -59,10 +72,14 @@ HRESULT __stdcall glyph_capture::DrawUnderline(void*, FLOAT x, FLOAT y,
 /// @brief Strike geometry uses the same atlas as glyph coverage.
 HRESULT __stdcall glyph_capture::DrawStrikethrough(void*, FLOAT x, FLOAT y,
                                                    const DWRITE_STRIKETHROUGH* line,
-                                                   IUnknown*) noexcept
+                                                   IUnknown* effect) noexcept
 {
     result_.glyphs.push_back(
         {{x, y + line->offset, line->width, line->thickness}, result_.bitmaps.size()});
+    if (effect)
+    {
+        result_.glyphs.back().color = static_cast<glyph_color*>(effect)->value;
+    }
     result_.bitmaps.push_back({1, 1, {255}});
     return S_OK;
 }

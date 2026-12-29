@@ -147,7 +147,12 @@ result<packed_mask, text_error> reuse_or_place(const glyph_bitmap& mask, atlas_l
 bool valid_placement(const glyph_placement& glyph, std::size_t bitmaps)
 {
     const auto& bounds = glyph.bounds;
-    if (glyph.bitmap >= bitmaps || !std::isfinite(bounds.x) || !std::isfinite(bounds.y) ||
+    if (!std::ranges::all_of(glyph.color,
+                             [](float channel)
+                             {
+                                 return channel >= 0 && channel <= 1;
+                             }) ||
+        glyph.bitmap >= bitmaps || !std::isfinite(bounds.x) || !std::isfinite(bounds.y) ||
         !std::isfinite(bounds.width) || !std::isfinite(bounds.height) || bounds.width <= 0 ||
         bounds.height <= 0)
     {
@@ -212,7 +217,7 @@ glyph_atlas::packed glyph_atlas::pack(std::span<const text_layout> labels, atlas
                 location = *placed.value_if();
             }
 
-            output.push_back({glyph.bounds, location->uv, location->page});
+            output.push_back({glyph.bounds, location->uv, location->page, glyph.color});
         }
     }
 

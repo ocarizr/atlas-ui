@@ -35,7 +35,8 @@ class project_text
 
             auto bounds = item.geometry.bounds;
             auto visible = ui::intersect_clip(bounds, clip);
-            auto color = field->options().style.color;
+            auto color = field->options().rich ? std::array<float, 4>{1, 1, 1, 1}
+                                               : field->options().style.color;
             color[3] *= opacity;
             for (auto node = item.target; node.generation; node = tree.parent(node))
             {

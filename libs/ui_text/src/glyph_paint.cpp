@@ -62,11 +62,16 @@ painted_glyphs glyph_quads(const glyph_atlas& atlas, const paint_label& label) n
 
         if (visible->width > 0 && visible->height > 0)
         {
+            auto tint = label.color;
+            for (std::size_t i = 0; i < tint.size(); ++i)
+            {
+                tint[i] *= glyph.color[i];
+            }
             output.push_back({{},
                               bounds,
                               label.clip,
                               label.first_texture_key + glyph.page,
-                              vertices(bounds, glyph.uv, label.color)});
+                              vertices(bounds, glyph.uv, tint)});
         }
     }
 

@@ -50,6 +50,45 @@ const text_box* input_session::find_text_box(element_handle target) const
     return binding && !binding->retiring && !binding->ended ? binding->field.get() : nullptr;
 }
 
+/// @brief Only a live, eligible field can receive formatting during an open frame.
+frame_status input_session::impl::apply_format(element_handle target, const text_box_style* style,
+                                               paragraph_style paragraph)
+{
+    if (const auto status = open(); !status)
+    {
+        return status;
+    }
+    const guard lock{busy};
+    auto* binding = find(target);
+    if (!binding || !binding->field || !eligible(target))
+    {
+        return {frame_errc::invalid_request};
+    }
+    auto field = binding->field;
+    const auto edits = field->edits();
+    if (!(style ? field->format(*style) : field->format_paragraph(paragraph)))
+    {
+        return {frame_errc::invalid_request};
+    }
+    if (text_observer && edits != field->edits())
+    {
+        text_observer(target, field->entry().value(), false);
+    }
+    return {};
+}
+
+/// @brief Inline styles are independent of paragraph geometry.
+frame_status input_session::format_text(element_handle target, const text_box_style& style)
+{
+    return impl_ ? impl_->apply_format(target, &style, {}) : initialization_;
+}
+
+/// @brief Preserve inline appearance while changing paragraph layout.
+frame_status input_session::format_paragraph(element_handle target, paragraph_style style)
+{
+    return impl_ ? impl_->apply_format(target, nullptr, style) : initialization_;
+}
+
 /// @brief Stage text commands before publishing their corresponding selection and history.
 bool input_session::impl::process_text(input_event raw)
 {

@@ -2,6 +2,7 @@
 #include <Windows.h>
 #include <algorithm>
 #include <atlas/input/text_clipboard.hpp>
+#include <cstring>
 #include <memory>
 
 namespace atlas::input
@@ -95,8 +96,40 @@ std::optional<std::string> read_clipboard()
     return result;
 }
 
+/// @brief Register an application-specific companion to CF_UNICODETEXT.
+UINT rich_format()
+{
+    return RegisterClipboardFormatW(L"Atlas.UI.RichText.v1");
+}
+
+/// @brief Require a terminator inside the locked allocation.
+std::optional<std::string> read_formatted()
+{
+    const clipboard_lock access{GetActiveWindow()};
+    const auto format = rich_format();
+    const auto memory = access && format ? GetClipboardData(format) : nullptr;
+    if (!memory)
+    {
+        return {};
+    }
+    const auto size = std::min(GlobalSize(memory), formatted_clipboard_limit + 1);
+    const auto* bytes = static_cast<const char*>(GlobalLock(memory));
+    if (!bytes)
+    {
+        return {};
+    }
+    const auto* end = std::find(bytes, bytes + size, '\0');
+    std::optional<std::string> result;
+    if (end != bytes + size)
+    {
+        result.emplace(bytes, end);
+    }
+    GlobalUnlock(memory);
+    return result;
+}
+
 /// @brief Prepare the UTF-16 clip before taking ownership of the system clipboard.
-bool write_clipboard(std::string_view text)
+bool write_clipboard(std::string_view text, std::string_view rich)
 {
     const auto window = GetActiveWindow();
     if (!window || text.empty() || text.size() > draft_limit)
@@ -144,6 +177,24 @@ bool write_clipboard(std::string_view text)
     }
 
     [[maybe_unused]] const auto transferred = memory.release();
+    const auto format = rich.empty() ? 0U : rich_format();
+    if (format && rich.size() <= formatted_clipboard_limit)
+    {
+        std::unique_ptr<void, decltype(free)> payload{
+            GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, rich.size() + 1), free};
+        if (payload)
+        {
+            if (auto* bytes = GlobalLock(payload.get()))
+            {
+                std::memcpy(bytes, rich.data(), rich.size());
+                GlobalUnlock(payload.get());
+                if (SetClipboardData(format, payload.get()))
+                {
+                    [[maybe_unused]] const auto companion = payload.release();
+                }
+            }
+        }
+    }
     return true;
 }
 } // namespace
@@ -151,6 +202,11 @@ bool write_clipboard(std::string_view text)
 /// @brief Return owner-thread Unicode transport without exposing HWND or allocation handles.
 text_clipboard native_text_clipboard()
 {
-    return {read_clipboard, write_clipboard};
+    return {read_clipboard,
+            [](std::string_view text)
+            {
+                return write_clipboard(text, {});
+            },
+            read_formatted, write_clipboard};
 }
 } // namespace atlas::input

@@ -1,5 +1,6 @@
 /** @file @brief Windows DirectWrite layout reference behavior without image goldens. */
 #include <algorithm>
+#include <atlas/ui_text/paint.hpp>
 #include <atlas/ui_text/text_layout.hpp>
 #include <gtest/gtest.h>
 
@@ -117,4 +118,66 @@ TEST(text_box_layout, PositionsSelectionAndCaret)
     EXPECT_GE(layout.value_if()->lines, 2U);
     EXPECT_TRUE(layout.value_if()->caret);
     EXPECT_GE(layout.value_if()->selection.size(), 2U);
+}
+
+/// @brief Mixed runs share native wrapping and preserve individual colors in the atlas.
+TEST(text_box_layout, MeasuresAndPaintsRichRuns)
+{
+    using namespace atlas;
+    ui::text_box_options options{.value = "AA\nB", .multiline = true, .wrap = true};
+    auto& rich = options.rich.emplace();
+    rich.runs.push_back({1,
+                         1,
+                         {.family = "Absent Atlas family",
+                          .fallback = "Arial",
+                          .size = 44,
+                          .underline = true,
+                          .color = {1, 0, 0, 1}}});
+    rich.paragraphs = {{ui::paragraph_alignment::start, 16}, {ui::paragraph_alignment::end, 0}};
+    ui::text_box field{options};
+    field.key(input::key::a, false, true);
+    auto result = ui_text::shape_text_box(field, 200, 96, true);
+    ASSERT_TRUE(result.has_value());
+    const auto& label = *result.value_if();
+    EXPECT_GT(label.size.height, 65);
+    EXPECT_TRUE(label.family_substituted);
+    ASSERT_TRUE(label.caret);
+    EXPECT_GT(label.caret.value_or(ui::layout_rect{}).y, 50);
+    EXPECT_GT(label.caret.value_or(ui::layout_rect{}).x, 180);
+    EXPECT_GE(label.selection.size(), 2U);
+    const auto atlas = ui_text::glyph_atlas::pack({&label, 1});
+    ASSERT_TRUE(atlas.has_value());
+    const auto painted = ui_text::glyph_quads(**atlas.value_if(), {0, {}, {0, 0, 200, 200}});
+    ASSERT_TRUE(painted.has_value());
+    const auto& quads = *painted.value_if();
+    ASSERT_GE(quads.size(), 4U);
+    EXPECT_EQ(quads.front().vertices.front().color[1], 1);
+    EXPECT_EQ(quads[1].vertices.front().color[1], 0);
+    EXPECT_GT(quads[1].bounds.height, quads.front().bounds.height);
+}
+
+/// @brief Hard breaks include blank lines and preedit uses the transient caret.
+TEST(text_box_layout, WrapsRichTextAndPlacesTransientCaret)
+{
+    using namespace atlas;
+    ui::text_box_options options{.value = "Hello world\n\n", .multiline = true, .wrap = true};
+    auto& rich = options.rich.emplace();
+    rich.runs.push_back({3, 5, {.size = 24, .italic = true}});
+    rich.paragraphs = {
+        {}, {ui::paragraph_alignment::start, 8}, {ui::paragraph_alignment::center, 0}};
+    ui::text_box field{options};
+    const auto wrapped = ui_text::shape_text_box(field, 50, 96, true);
+    ASSERT_TRUE(wrapped.has_value());
+    EXPECT_GT(wrapped.value_if()->lines, 3U);
+    ASSERT_TRUE(wrapped.value_if()->caret);
+    EXPECT_EQ(wrapped.value_if()->caret.value_or(ui::layout_rect{}).x, 25);
+    field.key(input::key::a, false, true);
+    ASSERT_TRUE(field.compose("日"));
+    const auto composing = ui_text::shape_text_box(field, 100, 96, true);
+    ASSERT_TRUE(composing.has_value());
+    EXPECT_EQ(composing.value_if()->lines, 1U);
+    EXPECT_TRUE(composing.value_if()->selection.empty());
+    ASSERT_TRUE(composing.value_if()->caret);
+    EXPECT_GT(composing.value_if()->caret.value_or(ui::layout_rect{}).x, 0);
+    EXPECT_EQ(field.entry().value(), options.value);
 }
