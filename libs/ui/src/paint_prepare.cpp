@@ -119,12 +119,13 @@ void paint_background(paint_preparation& output, const element_record& node, lay
         return;
     }
 
-    auto style = node.paint;
+    tessellation_style style{node.paint.color, node.paint.uv, node.paint.texture,
+                             node.paint.material};
     style.color[3] *= alpha;
     auto fitted_hull = hull;
-    if (style.image)
+    if (node.paint.image)
     {
-        const auto fitted = fit_image(bounds, *style.image, style.uv);
+        const auto fitted = fit_image(bounds, *node.paint.image, style.uv);
         bounds = fitted.bounds;
         style.uv = fitted.uv;
         fitted_hull = transform.bounds(bounds, output.geometry);
@@ -149,9 +150,7 @@ void paint_thumb(paint_preparation& output, const scrollbar_geometry& bar,
         return;
     }
 
-    paint_style style;
-    style.fill = true;
-    style.color = bar.color;
+    tessellation_style style{bar.color};
     style.color[3] *= alpha;
     output.inputs.push_back({target, bar.thumb, hull, clip, style, transform});
 }
