@@ -172,6 +172,11 @@ checks usable storage and checksums. A refusal releases the partial batch and
 exits with status 1. There is no timing threshold. This is allocation churn,
 not disk throughput, full-buffer initialization or a fragmentation/working-set study.
 
+`--accounted` runs the full configured backend with counters enabled. It
+checks cumulative calls and releases (including warmup), zero live bytes
+after each size and a peak of sixteen blocks. See the [memory audit](../../docs/memory_audit.md)
+for measurements with and without counters and retained streamer outputs.
+
 ```powershell
 cmake --build --preset windows-release --target atlas_memory_benchmark
 ./build/windows-msvc/benchmarks/memory/Release/atlas_memory_benchmark.exe
