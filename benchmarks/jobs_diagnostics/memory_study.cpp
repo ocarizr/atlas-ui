@@ -64,7 +64,8 @@ bool verify_counter()
     array.reset();
     ordinary.reset();
     if (read_memory_census(first).live || read_memory_census(second).live ||
-        read_memory_census(first).calls != 1 || read_memory_census(second).calls != 2)
+        read_memory_census(first).calls != 1 || read_memory_census(second).calls != 2 ||
+        read_memory_census(first).frees != 1 || read_memory_census(second).frees != 2)
     {
         std::fputs("Memory observer lost late ownership release\n", stderr);
         return false;
