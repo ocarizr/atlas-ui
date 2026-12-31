@@ -167,6 +167,7 @@ components:
     - content
   jobs-diagnostics:
     paths:
+    - docs/jobs_memory_audit.md
     - libs/jobs_diagnostics/**
     - tests/jobs_diagnostics/**
     - benchmarks/jobs_diagnostics/**
@@ -182,6 +183,8 @@ components:
     - atlas_jobs_diagnostics_tests
     - atlas_jobs_overhead_benchmark
     - atlas_jobs_memory_benchmark
+    - atlas_jobs_ownership_benchmark
+    - atlas_jobs_latency_benchmark
     test_labels:
     - jobs-diagnostics
     build_requires:

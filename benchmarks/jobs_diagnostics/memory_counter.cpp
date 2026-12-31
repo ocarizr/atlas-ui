@@ -15,6 +15,7 @@ namespace
 struct census
 {
     std::atomic<std::size_t> calls{0}, requested{0}, live{0}, peak{0}; ///< Independent counters.
+    std::atomic<std::size_t> frees{0}; ///< Count releases against the original allocation window.
 };
 
 /// @brief Alignment and original runtime pointer are private to this diagnostic executable.
@@ -75,6 +76,7 @@ void deallocate(void* pointer) noexcept
     if (header->generation)
     {
         generations[header->generation].live.fetch_sub(header->bytes, std::memory_order_relaxed);
+        generations[header->generation].frees.fetch_add(1, std::memory_order_relaxed);
     }
 
     atlas::benchmarks::allocation_runtime::release(header->allocation, header->alignment);
@@ -112,7 +114,8 @@ memory_snapshot read_memory_census(std::size_t generation) noexcept
     }
 
     const auto& state = generations[generation];
-    return {state.calls.load(), state.requested.load(), state.live.load(), state.peak.load()};
+    return {state.calls.load(), state.requested.load(), state.live.load(), state.peak.load(),
+            state.frees.load()};
 }
 
 /// @brief The observer's private prefix is excluded from requested scheduler bytes.

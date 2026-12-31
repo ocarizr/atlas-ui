@@ -11,6 +11,7 @@ struct memory_snapshot
     std::size_t requested; ///< Cumulative requested bytes, not live memory.
     std::size_t live;      ///< Requested bytes whose matching delete has not run.
     std::size_t peak;      ///< Highest simultaneous requested-byte ownership.
+    std::size_t frees{};   ///< Matching deletes, including late and zero-size releases.
 };
 
 /// @brief Start a distinct census, returning zero on exhaustion. Late frees retain their
