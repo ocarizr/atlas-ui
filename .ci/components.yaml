@@ -342,6 +342,9 @@ components:
     - content
   ui-renderer:
     paths:
+    - benchmarks/presentation/**
+    - benchmarks/jobs_diagnostics/memory_counter.*
+    - docs/presentation_memory_audit.md
     - benchmarks/ui_renderer/**
     - libs/ui_renderer/**
     - tests/ui_renderer/**
@@ -354,6 +357,7 @@ components:
     - atlas_ui_renderer
     - atlas_ui_renderer_tests
     - atlas_ui_material_benchmark
+    - atlas_ui_renderer_memory_benchmark
     test_labels:
     - ui-renderer
     build_requires:
@@ -366,17 +370,24 @@ components:
     - graphics
   ui-text:
     paths:
+    - benchmarks/presentation/**
+    - benchmarks/jobs_diagnostics/memory_counter.*
+    - docs/presentation_memory_audit.md
     - libs/ui_text/**
     - libs/platform/windows/ui_text/**
     - tests/ui_text/**
     - tests/platform/windows/ui_text/**
     depends_on: [ui-renderer, localization]
-    build_targets: [atlas_ui_text, atlas_ui_text_tests]
+    build_targets: [atlas_ui_text, atlas_ui_text_tests, atlas_ui_text_memory_benchmark]
     test_labels: [ui-text]
     build_requires: [ui-renderer, localization]
     vendors: [testing, content, graphics]
   ui-images:
     paths:
+    - benchmarks/presentation/**
+    - benchmarks/jobs_diagnostics/memory_counter.*
+    - benchmarks/consumer_support/probe_resource.hpp
+    - docs/presentation_memory_audit.md
     - libs/ui_images/**
     - tests/ui_images/**
     - tests/platform/windows/ui_images/**
@@ -386,6 +397,7 @@ components:
     build_targets:
     - atlas_ui_images
     - atlas_ui_images_tests
+    - atlas_ui_images_memory_benchmark
     test_labels:
     - ui-images
     build_requires:
