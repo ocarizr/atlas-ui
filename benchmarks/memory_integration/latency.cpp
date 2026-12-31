@@ -10,7 +10,7 @@ namespace
 /// @brief Time only submission through complete worker retirement, before checking the bytes.
 bool measure(workload shape, const diagnostics::services& sinks)
 {
-    using clock = std::chrono::steady_clock;
+    using clock = std::chrono::steady_clock; ///< Monotonic time for each complete batch.
     session value{shape, false, sinks};
     constexpr std::size_t warmups = 5;
     std::array<double, 100> samples{};
@@ -23,11 +23,13 @@ bool measure(workload shape, const diagnostics::services& sinks)
         {
             return false;
         }
+
         if (i >= warmups)
         {
             samples[i - warmups] = std::chrono::duration<double, std::micro>(elapsed).count();
         }
     }
+
     std::ranges::sort(samples);
     std::printf("%zu,%zu,%zu,%d,%.2f,%.2f,%.2f\n", shape.bytes, shape.width, shape.workers,
                 static_cast<int>(!!sinks.profile), samples[49], samples[94], samples[98]);

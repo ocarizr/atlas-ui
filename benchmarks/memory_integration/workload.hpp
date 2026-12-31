@@ -8,6 +8,7 @@
 
 namespace atlas::memory::benchmarks
 {
+/// @brief Fixed read size, retained batch depth and worker count for one measurement.
 struct workload
 {
     std::size_t bytes;   ///< One immutable source and the size of each independent copy.
@@ -88,6 +89,7 @@ class session
                 return false;
             }
         }
+
         return true;
     }
 
@@ -174,6 +176,7 @@ template <class Run> int run_cases(Run run)
                              shape.bytes, shape.width, static_cast<int>(capture));
                 return 1;
             }
+
             if (sinks.profile)
             {
                 const auto stats = sinks.profile->statistics();
@@ -185,6 +188,7 @@ template <class Run> int run_cases(Run run)
             }
         }
     }
+
     return 0;
 }
 } // namespace atlas::memory::benchmarks

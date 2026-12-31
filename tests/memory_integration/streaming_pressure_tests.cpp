@@ -31,6 +31,7 @@ struct pressure_resource
         {
             stop.request_stop();
         }
+
         return data;
     }
 
@@ -41,6 +42,7 @@ struct pressure_resource
     }
 };
 
+/// @brief Exercise the same retry contract after cancellation or allocation refusal.
 class streaming_pressure_tests : public testing::TestWithParam<read_errc>
 {
 };

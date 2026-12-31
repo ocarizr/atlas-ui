@@ -121,6 +121,7 @@ bool report(std::string_view name, const Allocate& allocate, bool smoke,
                 return false;
             }
         }
+
         std::putchar('\n');
     }
 

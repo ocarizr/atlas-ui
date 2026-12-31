@@ -37,6 +37,7 @@ bool census(workload shape, const diagnostics::services& sinks)
         {
             return false;
         }
+
         first = read_memory_census(cold.id);
         if (!value.release())
         {
@@ -49,6 +50,7 @@ bool census(workload shape, const diagnostics::services& sinks)
         {
             return false;
         }
+
         held = read_memory_census(generation);
         checked = value.statistics();
         if (!held.calls || checked.live_requested_bytes != budget ||
@@ -57,35 +59,41 @@ bool census(workload shape, const diagnostics::services& sinks)
         {
             return false;
         }
+
         pause_memory_census();
         const auto denial = begin_memory_census();
         if (!denial || !value.reject_extra())
         {
             return false;
         }
+
         pause_memory_census();
         rejected = read_memory_census(denial);
         if (!value.release())
         {
             return false;
         }
+
         idle = read_memory_census(generation);
         const auto cancellation = begin_memory_census();
         if (!cancellation || !value.cancel())
         {
             return false;
         }
+
         pause_memory_census();
         cancelled = read_memory_census(cancellation);
         if (value.statistics().allocation_calls != checked.allocation_calls)
         {
             return false;
         }
+
         if (!value.read_batch() || !value.drain() ||
             value.statistics().live_requested_bytes != budget || !value.release())
         {
             return false;
         }
+
         const auto final = value.statistics();
         if (final.allocation_calls != 3 * shape.width ||
             final.deallocation_calls != final.allocation_calls ||
