@@ -241,6 +241,14 @@ inline benchmark_status census(const document& source, construction options,
             std::string{"Readiness frame leaked host PMR allocations"});
     }
 
+    // The Release reference excludes checked STL iterator storage.
+    constexpr std::size_t peak_budget = 5U * 1024U * 1024U;
+    if (std::string_view{ATLAS_READINESS_BUILD} == "Release" && memory->peak.load() > peak_budget)
+    {
+        return benchmark_status::failure(std::format("{} PMR peak {} exceeds {} bytes", config.name,
+                                                     memory->peak.load(), peak_budget));
+    }
+
     return benchmark_status::success();
 }
 } // namespace atlas::ui_content::readiness

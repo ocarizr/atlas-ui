@@ -26,13 +26,22 @@ void order_paint(std::span<const element_record> nodes, std::size_t slots,
                  std::pmr::memory_resource* memory,
                  paint_links& links); ///< Resolve sibling order in place.
 
+/// @brief Only values consumed after traversal, image fitting and transform resolution.
+struct tessellation_style
+{
+    std::array<float, 4> color;               ///< Includes inherited opacity.
+    layout_rect uv{0, 0, 1, 1};               ///< Fitted texture coordinates.
+    std::uint64_t texture = 0;                ///< Zero for solid primitives.
+    std::optional<material_style> material{}; ///< Owned through joined execution.
+};
+
 struct paint_input
 {
     element_handle target;     ///< Captured immutable identity.
     layout_rect bounds;        ///< Fitted rectangle before transform.
     layout_rect hull;          ///< Axis-aligned transformed geometry bounds.
     layout_rect clip;          ///< Effective inherited mask.
-    paint_style style;         ///< Resolved alpha and local texture region.
+    tessellation_style style;  ///< Resolved alpha and local texture region.
     paint_transform transform; ///< Captured affine map for tessellation.
 }; ///< One independent tessellation input; no mutable registry references.
 

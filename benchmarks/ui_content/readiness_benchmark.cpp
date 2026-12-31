@@ -227,10 +227,12 @@ benchmark_status check_mode(std::string_view mode, int argc, bool one_worker)
 {
     if (argc > 3 || (argc == 3 && !one_worker) ||
         (argc >= 2 && mode != "--smoke" && mode != "--trace" && mode != "--load" &&
-         mode != "--load-smoke" && mode != "--profile" && mode != "--workers=1"))
+         mode != "--load-smoke" && mode != "--dense-smoke" && mode != "--profile" &&
+         mode != "--workers=1"))
     {
-        return benchmark_status::failure(std::string{
-            "use --smoke, --trace, --profile, --load or --load-smoke; optional --workers=1"});
+        return benchmark_status::failure(
+            std::string{"use --smoke, --dense-smoke, --trace, --profile, --load or --load-smoke; "
+                        "optional --workers=1"});
     }
 
     if constexpr (!diagnostics::instrumentation_enabled)
@@ -273,8 +275,9 @@ int main(int argc, char** argv)
     const bool full = mode.empty() || mode == "--load" || mode == "--workers=1" || profile;
     const bool loaded = mode == "--load" || mode == "--load-smoke";
     const std::size_t count = full ? 100 : 3;
-    const std::size_t panels = full ? 24 : 4;
-    const std::size_t rows = full ? 96 : 36;
+    const bool dense = full || mode == "--dense-smoke";
+    const std::size_t panels = dense ? 24 : 4;
+    const std::size_t rows = dense ? 96 : 36;
     if (!trace)
     {
         std::cout << "compiler=" << ATLAS_READINESS_COMPILER << " config=" << ATLAS_READINESS_BUILD

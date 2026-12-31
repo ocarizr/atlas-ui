@@ -8,11 +8,9 @@ within the [local p95 references](ui_frames.md) of 25 µs for the menu and
 2,500 µs for dense previews. **Dense PMR peak exceeded 5 MiB by 32,245 bytes.**
 Do not raise the reference or expand the dense working set on this evidence.
 
-- [UI workload validation](https://github.com/ocarizr/atlas-ui/issues/81)
-  and [memory accounting](https://github.com/ocarizr/atlas-ui/issues/116)
-  should reproduce the dense peak, identify the growing buffers and bring
-  the peak within 5 MiB or document a justified replacement budget before
-  increasing scene density. Include representative authored content.
+- The [dense frame follow-up](#dense-frame-follow-up) restored the 5 MiB
+  limit for this fixture. [UI workload validation](https://github.com/ocarizr/atlas-ui/issues/81)
+  still needs representative product content before increasing scene density.
 - [Scheduler policy](https://github.com/ocarizr/atlas-ui/issues/36) needs
   repeated tail measurements before enabling parallel preparation by default.
   At four workers under stream load, the candidate menu p95 reached 27.8 µs
@@ -21,6 +19,65 @@ Do not raise the reference or expand the dense working set on this evidence.
 - [Hardware rendering](https://github.com/ocarizr/atlas-ui/issues/57)
   needs device measurements through presentation. CPU preparation and WARP
   correctness tests provide no hardware frame-time guarantee.
+
+## Dense frame follow-up
+
+The migration introduced a validity flag in `grid_layout`. Substituting the
+`b3a6134` grid header in an isolated x64 size probe reduced the grid from
+24 to 16 bytes and its enclosing `panel_layout` variant from 32 to 24.
+This explains both growing requests. Each of 2,329 cached `layout_node`
+entries grew from 136 to 144 bytes and each captured `element_record` from
+400 to 408. The two buffers overlap during paint. After migration, the
+text field added to `input_binding` increased reserved storage from 40 to
+64 bytes per slot including alignment, another 55,896 bytes by `4c19577`.
+
+An isolated PMR trace located the serial peak at allocation of the replacement
+packet. The retained instance already includes the old packet and layout cache.
+
+| Simultaneous requested bytes | 4c19577 | Compact paint inputs |
+| --- | ---: | ---: |
+| Retained instance | 3,050,157 | 3,050,157 |
+| Captured records | 950,232 | 950,232 |
+| Tessellation inputs | 745,280 | 633,488 |
+| Root endpoints | 18,632 | 18,632 |
+| Replacement packet | 565,248 | 565,248 |
+| Serial peak | 5,331,021 | 5,219,229 |
+| Peak with worker ranges | 5,331,149 | 5,219,357 |
+
+Traversal now copies only resolved color, UV, texture and material into
+each worker style. Image fitting, layer ordering, clipping and local transform
+resolution have already consumed the other fields. Each input shrank from
+320 to 272 bytes, saving 111,792 bytes without borrowing from the tree.
+The largest peak leaves 23,523 bytes under 5 MiB. This budget applies to
+the [readiness fixture](ui_frames.md) and its injected resource. Other scenes,
+non-PMR heaps and GPU storage remain outside this check and the broader
+[memory audit](https://github.com/ocarizr/atlas-ui/issues/116) remains open.
+
+Run `atlas_ui_readiness_benchmark --dense-smoke` for the regression check.
+Only Release enforces the absolute cap. MSVC 19.44 Debug with ASan and
+checked iterators retained 3,154,861 bytes and peaked at 5,324,221 with
+workers. Of the 104,864 additional bytes versus Release, 104,704 were
+already live before the measured frame. Debug still checks output parity
+and complete PMR retirement.
+
+For the comparison above, run the UI commands below with clang-cl 19.1.5
+on Windows x64 Release, profiling and jobs checker disabled. Compare
+`4c19577` with compact inputs using three alternating pairs, five warmups
+and 100 samples per policy. All 43,200 timed frames passed parity checks.
+Each dense census reproduced the corresponding peak above across all five
+scenarios. The table shows median serial p95 in µs before / after.
+
+| Workers | Stream load | Idle preview | Resize | Glow | Drawer | Reflow |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Off | 1719 / 1600 | 1857 / 1779 | 1098 / 1189 | 1166 / 1076 | 1349 / 1287 |
+| 1 | On | 2022 / 1967 | 1777 / 1892 | 1243 / 1085 | 1100 / 1000 | 1309 / 1266 |
+| 4 | Off | 1756 / 1716 | 1885 / 1922 | 1145 / 1208 | 1086 / 1000 | 1361 / 1453 |
+| 4 | On | 2002 / 2014 | 1881 / 1863 | 1183 / 1212 | 1046 / 1121 | 1233 / 1443 |
+
+All median serial p95 values stayed within the local references, including
+the menu (at most 14.7 µs after the change). Results varied by workload.
+Loaded four-worker reflow rose by 210 µs. These runs establish a memory
+reduction without establishing a consistent latency improvement.
 
 ## Measurement
 

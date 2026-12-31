@@ -141,6 +141,13 @@ and a candidate with eight chunks, layout admission at 256 nodes and a subtree
 grain of 128, and paint admission at 128 surviving quads. It uses four workers
 at 1920×1080 logical units and reports the actual number of admitted jobs.
 `--smoke` runs the same assertions on smaller documents without timing gates.
+`--dense-smoke` keeps the 24 panels and 96 rows per panel with three timed
+samples after five warmups. CTest runs it as `ui_readiness_dense_memory`.
+Each unprofiled census warms a fresh instance once, resets the high-water
+counter with one prior packet still live, then measures the next frame.
+Release fails above 5 MiB of simultaneous requested PMR per policy.
+Every build checks for outstanding bytes after destruction. See the
+[peak breakdown](migration_costs.md#dense-frame-follow-up).
 
 Each scenario serializes and reopens an authored document, then builds separate
 runtime instances with rounded SDF panels, a Lua tick and a ViewModel loaded
