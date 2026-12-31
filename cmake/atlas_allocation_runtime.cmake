@@ -1,6 +1,7 @@
 # Keep this test and benchmark support local even when using a prebuilt jobs library.
 if((BUILD_TESTING AND (jobs IN_LIST atlas_requested_components OR memory-integration IN_LIST atlas_requested_components))
-   OR (ATLAS_BUILD_BENCHMARKS AND (jobs-benchmark IN_LIST atlas_requested_components
+   OR (ATLAS_BUILD_BENCHMARKS AND (memory-integration IN_LIST atlas_requested_components
+       OR jobs-benchmark IN_LIST atlas_requested_components
        OR jobs-diagnostics IN_LIST atlas_requested_components OR renderer-jobs IN_LIST atlas_requested_components
        OR ui IN_LIST atlas_requested_components OR ui-content IN_LIST atlas_requested_components)))
     add_subdirectory(benchmarks/allocation_runtime)

@@ -77,15 +77,19 @@ atlas::result<double, const char*> sample(const Allocate& allocate, sample_optio
 
 /// @brief Report the median after warmup only when every sample succeeds.
 template <class Slot, class Allocate>
-bool report(std::string_view name, const Allocate& allocate, bool smoke)
+bool report(std::string_view name, const Allocate& allocate, bool smoke,
+            const atlas::memory::checked_resource* observed = nullptr)
 {
+    constexpr auto warmup_rounds = 2U;
+    const auto measured_rounds = smoke ? 1U : 64U;
+    std::size_t expected_calls = 0;
     for (const auto size :
          {std::size_t{64}, std::size_t{4096}, std::size_t{65536}, std::size_t{4} * 1024 * 1024})
     {
         std::array<double, 5> samples{};
         for (std::size_t index = 0; index <= samples.size(); ++index)
         {
-            const auto rounds = index == 0 ? 2U : (smoke ? 1U : 64U);
+            const auto rounds = index == 0 ? warmup_rounds : measured_rounds;
             const auto timing = sample<Slot>(allocate, {.bytes = size, .rounds = rounds});
             if (const auto* error = timing.error_if())
             {
@@ -101,8 +105,23 @@ bool report(std::string_view name, const Allocate& allocate, bool smoke)
         }
 
         std::sort(samples.begin(), samples.end());
-        std::printf("%.*s,%zu,%.1f\n", static_cast<int>(name.size()), name.data(), size,
-                    samples[2]);
+        std::printf("%.*s,%zu,%.1f", static_cast<int>(name.size()), name.data(), size, samples[2]);
+        if (observed)
+        {
+            // Sizes increase, so this batch must set the cumulative high-water mark.
+            const auto stats = observed->statistics();
+            expected_calls += batch_size * (warmup_rounds + samples.size() * measured_rounds);
+            std::printf(",%zu,%zu,%zu,%zu", stats.allocation_calls, stats.deallocation_calls,
+                        stats.live_requested_bytes, stats.peak_requested_bytes);
+            if (stats.allocation_calls != expected_calls ||
+                stats.deallocation_calls != expected_calls || stats.live_requested_bytes ||
+                stats.peak_requested_bytes != size * batch_size)
+            {
+                std::fprintf(stderr, "Unexpected checked ownership at %zu bytes\n", size);
+                return false;
+            }
+        }
+        std::putchar('\n');
     }
 
     return true;
@@ -113,12 +132,13 @@ bool report(std::string_view name, const Allocate& allocate, bool smoke)
 int main(int argc, char** argv)
 {
     const bool smoke = argc == 2 && std::string_view{argv[1]} == "--smoke";
-    if (argc != 1 && !smoke)
+    const bool accounted = argc == 2 && std::string_view{argv[1]} == "--accounted";
+    if (argc != 1 && !smoke && !accounted)
     {
         return 2;
     }
 
-    atlas::memory::checked_resource configured;
+    atlas::memory::checked_resource configured{{accounted}};
     const auto baseline = [](system_slot& slot, std::size_t bytes)
     {
         slot.reset(static_cast<std::byte*>(
@@ -135,6 +155,14 @@ int main(int argc, char** argv)
 
         return slot.emplace(std::move(*attempt.value_if())).bytes().data();
     };
+
+    if (accounted)
+    {
+        std::puts(
+            "backend,bytes,median_ns_per_allocation_and_free,total_calls,total_frees,live,peak");
+        return report<configured_slot>(configured.backend_name(), checked, false, &configured) ? 0
+                                                                                               : 1;
+    }
 
     std::puts("backend,bytes,median_ns_per_allocation_and_free");
     return report<system_slot>("system", baseline, smoke) &&

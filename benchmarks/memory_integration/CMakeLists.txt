@@ -1,0 +1,13 @@
+atlas_exception_free_directory()
+# Keep replacement new/delete and observer headers out of the latency process.
+add_executable(atlas_streaming_memory_benchmark census.cpp ../jobs_diagnostics/memory_counter.cpp)
+atlas_link_allocation_runtime(atlas_streaming_memory_benchmark)
+add_executable(atlas_streaming_latency_benchmark latency.cpp)
+foreach(target atlas_streaming_memory_benchmark atlas_streaming_latency_benchmark)
+    target_link_libraries(${target} PRIVATE atlas::memory atlas::streaming atlas::jobs)
+    atlas_configure_target(${target})
+    if(BUILD_TESTING)
+        add_test(NAME ${target}.smoke COMMAND ${target})
+        set_tests_properties(${target}.smoke PROPERTIES LABELS memory-integration TIMEOUT 60)
+    endif()
+endforeach()

@@ -119,6 +119,8 @@ components:
     - memory
   memory-integration:
     paths:
+    - benchmarks/memory_integration/**
+    - docs/memory_audit.md
     - tests/memory_integration/**
     - tests/platform/windows/memory_integration/**
     depends_on:
@@ -132,6 +134,8 @@ components:
     build_targets:
     - atlas_memory_integration_tests
     - atlas_memory_failure_tests
+    - atlas_streaming_memory_benchmark
+    - atlas_streaming_latency_benchmark
     test_labels:
     - memory-integration
     build_requires:
