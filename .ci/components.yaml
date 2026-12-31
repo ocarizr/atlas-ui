@@ -803,6 +803,11 @@ components:
     - content
   renderer-readiness:
     paths:
+    - docs/rendering_memory_audit.md
+    - benchmarks/renderer/memory_*.cpp
+    - benchmarks/renderer/recording_workload.hpp
+    - benchmarks/renderer/CMakeLists.txt
+    - benchmarks/jobs_diagnostics/memory_counter.*
     - tests/renderer_readiness/**
     - tests/platform/windows/renderer_readiness/**
     - benchmarks/renderer/readiness_benchmark.cpp
@@ -815,6 +820,7 @@ components:
     build_targets:
     - atlas_renderer_readiness_tests
     - atlas_renderer_readiness_benchmark
+    - atlas_rendering_memory_benchmark
     test_labels:
     - renderer-readiness
     build_requires:
