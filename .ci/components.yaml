@@ -79,10 +79,17 @@ components:
     vendors: [testing, content]
   ui-scripting:
     paths:
+    - docs/data_behavior_memory_audit.md
+    - benchmarks/data_behavior/CMakeLists.txt
+    - benchmarks/data_behavior/sample.hpp
+    - benchmarks/data_behavior/script.cpp
+    - benchmarks/jobs_diagnostics/memory_counter.*
+    - benchmarks/presentation/census.hpp
+    - benchmarks/consumer_support/probe_resource.hpp
     - libs/ui_scripting/**
     - tests/ui_scripting/**
     depends_on: [scripting, ui]
-    build_targets: [atlas_ui_scripting, atlas_ui_scripting_tests]
+    build_targets: [atlas_ui_scripting, atlas_ui_scripting_tests, atlas_script_memory_benchmark]
     test_labels: [ui-scripting]
     build_requires: [scripting, ui]
     vendors: [testing, content]
@@ -95,6 +102,10 @@ components:
     vendors: [testing, content, ipc]
   ui-content:
     paths:
+    - docs/data_behavior_memory_audit.md
+    - benchmarks/data_behavior/CMakeLists.txt
+    - benchmarks/data_behavior/sample.hpp
+    - benchmarks/data_behavior/model.cpp
     - docs/interactive_memory_audit.md
     - benchmarks/interactive/CMakeLists.txt
     - benchmarks/interactive/ui_content.cpp
@@ -114,6 +125,7 @@ components:
     - atlas_ui_readiness_benchmark
     - atlas_ui_generation_benchmark
     - atlas_ui_content_memory_benchmark
+    - atlas_model_memory_benchmark
     test_labels: [ui-content]
     build_requires: [streaming, mvvm-content, ui-mvvm, ui-scripting, result]
     vendors: [testing, content, ipc]
@@ -393,6 +405,10 @@ components:
     - graphics
   ui-text:
     paths:
+    - docs/data_behavior_memory_audit.md
+    - benchmarks/data_behavior/CMakeLists.txt
+    - benchmarks/data_behavior/sample.hpp
+    - benchmarks/data_behavior/catalog.cpp
     - benchmarks/presentation/**
     - benchmarks/jobs_diagnostics/memory_counter.*
     - docs/presentation_memory_audit.md
@@ -401,7 +417,7 @@ components:
     - tests/ui_text/**
     - tests/platform/windows/ui_text/**
     depends_on: [ui-renderer, localization]
-    build_targets: [atlas_ui_text, atlas_ui_text_tests, atlas_ui_text_memory_benchmark]
+    build_targets: [atlas_ui_text, atlas_ui_text_tests, atlas_ui_text_memory_benchmark, atlas_catalog_memory_benchmark]
     test_labels: [ui-text]
     build_requires: [ui-renderer, localization]
     vendors: [testing, content, graphics]
