@@ -22,6 +22,16 @@ def test_accessibility_imports_result_for_checked_publications(configuration):
     assert plan["prerequisites"]["accessibility"] == ["diagnostics", "result"]
 
 
+def test_accessibility_host_benchmark_tracks_allocation_runtime(configuration):
+    """The host benchmark uses the allocation runtime owned by the jobs component."""
+    plan = plan_components(configuration, {"accessibility-host"})
+    assert "jobs" in plan["prerequisites"]["accessibility-host"]
+    affected = select_components(
+        configuration, ["benchmarks/allocation_runtime/allocation_runtime.cpp"]
+    )
+    assert "accessibility-host" in affected
+
+
 def test_asset_crypto_restores_the_result_kit(configuration):
     """The public cipher API needs the installed result headers in isolated builds."""
     plan = plan_components(configuration, {"asset-crypto"})

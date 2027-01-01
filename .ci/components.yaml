@@ -12,10 +12,11 @@ components:
     - benchmarks/interactive/accessibility_host.cpp
     - benchmarks/presentation/census.hpp
     - benchmarks/jobs_diagnostics/memory_counter.*
-    depends_on: [accessibility, window]
+    # The host memory benchmark links the allocation runtime owned by jobs.
+    depends_on: [accessibility, window, jobs]
     build_targets: [atlas_accessibility_host, atlas_accessibility_host_tests, atlas_accessibility_walkthrough, atlas_accessibility_host_memory_benchmark]
     test_labels: [accessibility-host]
-    build_requires: [accessibility, window]
+    build_requires: [accessibility, window, jobs]
     vendors: [testing, content]
   accessibility:
     paths: [libs/accessibility/**, tests/accessibility/**]

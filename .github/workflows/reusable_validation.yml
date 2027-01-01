@@ -21,7 +21,7 @@ jobs:
       keys: ${{ needs.plan.outputs.keys }}
       upstream: ${{ toJSON(needs) }}
   accessibility-host:
-    needs: [plan, vendor-testing, vendor-content, accessibility, window]
+    needs: [plan, vendor-testing, vendor-content, accessibility, window, jobs]
     if: ${{ success() && contains(fromJSON(needs.plan.outputs.components), 'accessibility-host') }}
     uses: ./.github/workflows/reusable_build.yml
     with:
