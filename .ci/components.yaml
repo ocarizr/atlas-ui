@@ -2,11 +2,21 @@
 pr_build_target: atlas_validation
 components:
   accessibility-host:
-    paths: [libs/accessibility_host/**, libs/platform/windows/accessibility/**, tests/accessibility_host/**, tests/platform/windows/accessibility/**]
-    depends_on: [accessibility, window]
-    build_targets: [atlas_accessibility_host, atlas_accessibility_host_tests, atlas_accessibility_walkthrough]
+    paths:
+    - libs/accessibility_host/**
+    - libs/platform/windows/accessibility/**
+    - tests/accessibility_host/**
+    - tests/platform/windows/accessibility/**
+    - docs/interactive_memory_audit.md
+    - benchmarks/interactive/CMakeLists.txt
+    - benchmarks/interactive/accessibility_host.cpp
+    - benchmarks/presentation/census.hpp
+    - benchmarks/jobs_diagnostics/memory_counter.*
+    # The host memory benchmark links the allocation runtime owned by jobs.
+    depends_on: [accessibility, window, jobs]
+    build_targets: [atlas_accessibility_host, atlas_accessibility_host_tests, atlas_accessibility_walkthrough, atlas_accessibility_host_memory_benchmark]
     test_labels: [accessibility-host]
-    build_requires: [accessibility, window]
+    build_requires: [accessibility, window, jobs]
     vendors: [testing, content]
   accessibility:
     paths: [libs/accessibility/**, tests/accessibility/**]
@@ -85,6 +95,12 @@ components:
     vendors: [testing, content, ipc]
   ui-content:
     paths:
+    - docs/interactive_memory_audit.md
+    - benchmarks/interactive/CMakeLists.txt
+    - benchmarks/interactive/ui_content.cpp
+    - benchmarks/presentation/census.hpp
+    - benchmarks/jobs_diagnostics/memory_counter.*
+    - benchmarks/ui/layout_probe.hpp
     - libs/ui_content/**
     - tests/ui_content/**
     - benchmarks/ui_content/**
@@ -97,6 +113,7 @@ components:
     - atlas_ui_prepared_benchmark
     - atlas_ui_readiness_benchmark
     - atlas_ui_generation_benchmark
+    - atlas_ui_content_memory_benchmark
     test_labels: [ui-content]
     build_requires: [streaming, mvvm-content, ui-mvvm, ui-scripting, result]
     vendors: [testing, content, ipc]
@@ -315,6 +332,11 @@ components:
     - apps/common/demo_interaction.hpp
     - tests/ui/**
     - benchmarks/ui/**
+    - docs/interactive_memory_audit.md
+    - benchmarks/interactive/CMakeLists.txt
+    - benchmarks/interactive/ui.cpp
+    - benchmarks/presentation/census.hpp
+    - benchmarks/jobs_diagnostics/memory_counter.*
     - benchmarks/consumer_support/probe_resource.hpp
     # UI probes reuse the jobs benchmark's allocation census, not its workload library.
     - benchmarks/jobs/allocation_counter.cpp
@@ -330,6 +352,7 @@ components:
     - atlas_ui_tests
     - atlas_ui_benchmark
     - atlas_ui_paint_benchmark
+    - atlas_ui_interaction_memory_benchmark
     test_labels:
     - ui
     build_requires:
