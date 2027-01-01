@@ -3,6 +3,8 @@ if((BUILD_TESTING AND (jobs IN_LIST atlas_requested_components OR memory-integra
    OR (ATLAS_BUILD_BENCHMARKS AND (memory-integration IN_LIST atlas_requested_components
        OR jobs-benchmark IN_LIST atlas_requested_components
        OR jobs-diagnostics IN_LIST atlas_requested_components OR renderer-jobs IN_LIST atlas_requested_components
+       OR ui-renderer IN_LIST atlas_requested_components OR ui-images IN_LIST atlas_requested_components
+       OR ui-text IN_LIST atlas_requested_components
        OR ui IN_LIST atlas_requested_components OR ui-content IN_LIST atlas_requested_components)))
     add_subdirectory(benchmarks/allocation_runtime)
 endif()
