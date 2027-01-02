@@ -1,4 +1,8 @@
-/** @file @brief Preview admission, connection fencing and wire compatibility. */
+/**
+ * @file
+ * @brief Preview admission, connection fencing and wire compatibility.
+ */
+
 #include <atlas/ipc/preview_session.hpp>
 #include <gtest/gtest.h>
 #include <limits>

@@ -1,4 +1,8 @@
-/** @file @brief Admission state for one serialized preview endpoint. */
+/**
+ * @file
+ * @brief Admission state for one serialized preview endpoint.
+ */
+
 #pragma once
 
 #include <chrono>

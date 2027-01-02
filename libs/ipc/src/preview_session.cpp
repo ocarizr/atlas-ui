@@ -1,4 +1,8 @@
-/** @file @brief Validate wire requests before admitting preview traffic. */
+/**
+ * @file
+ * @brief Validate wire requests before admitting preview traffic.
+ */
+
 #include <atlas/ipc/preview_session.hpp>
 
 #include <algorithm>
