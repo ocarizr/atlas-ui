@@ -17,6 +17,10 @@ if(ui IN_LIST atlas_requested_components OR ui-content IN_LIST atlas_requested_c
    OR accessibility-host IN_LIST atlas_requested_components)
     add_subdirectory(benchmarks/interactive)
 endif()
+if(ui-content IN_LIST atlas_requested_components OR ui-scripting IN_LIST atlas_requested_components
+   OR ui-text IN_LIST atlas_requested_components)
+    add_subdirectory(benchmarks/data_behavior)
+endif()
 if(ui-content IN_LIST atlas_requested_components)
     add_subdirectory(benchmarks/ui_content)
 endif()
