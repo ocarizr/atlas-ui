@@ -1,3 +1,7 @@
+if(asset-bundles IN_LIST atlas_requested_components OR application IN_LIST atlas_requested_components
+   OR editor-flow IN_LIST atlas_requested_components OR ipc IN_LIST atlas_requested_components)
+    add_subdirectory(benchmarks/host_memory)
+endif()
 if(localization IN_LIST atlas_requested_components)
     add_subdirectory(benchmarks/localization)
 endif()

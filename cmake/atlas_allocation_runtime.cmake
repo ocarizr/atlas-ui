@@ -6,6 +6,8 @@ if((BUILD_TESTING AND (jobs IN_LIST atlas_requested_components OR memory-integra
        OR ui-renderer IN_LIST atlas_requested_components OR ui-images IN_LIST atlas_requested_components
        OR ui-text IN_LIST atlas_requested_components
        OR ui-scripting IN_LIST atlas_requested_components
+       OR asset-bundles IN_LIST atlas_requested_components OR application IN_LIST atlas_requested_components
+       OR editor-flow IN_LIST atlas_requested_components
        OR accessibility-host IN_LIST atlas_requested_components
        OR ui IN_LIST atlas_requested_components OR ui-content IN_LIST atlas_requested_components)))
     add_subdirectory(benchmarks/allocation_runtime)
