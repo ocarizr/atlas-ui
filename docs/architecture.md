@@ -42,7 +42,7 @@ requirements.
 | `ui` | Element state/snapshots, immutable commands, joined phases and constrained measure/arrange |
 | `ui_content` | XML documents, prepared views, instance construction and screen transitions |
 | `editor_flow` | Flow graph authoring, validation, persistence and preview |
-| `ipc` / `protocol` | Session bootstrap and generated gRPC/Protobuf contracts |
+| `ipc` / `protocol`, `preview_session` | Generated gRPC/Protobuf contracts and isolated preview admission |
 | `application` | Common executable bootstrap and service composition |
 
 ## Authoring, preview and playback
@@ -56,7 +56,34 @@ Preview runs **in the editor process**. Applying a snapshot builds a candidate
 runtime instance. Failed replacement leaves the previous preview usable.
 The [Flow workspace](editor_flow.md) applies the same separation between graph
 edits and live navigation. A retired screen cannot direct its successor.
-Generated session messages and the gRPC stub provide a wire contract.
+The optional [preview protocol](../protocols/session.proto) keeps the v1
+`PreviewControl.Handshake` and its original field numbers. Local authoring
+and preview APIs run without a channel. The v2 `PreviewSession` service uses
+the following rules implemented by [preview_session](../libs/ipc/include/atlas/ipc/preview_session.hpp).
+
+- One owner serializes calls and dispatch for an endpoint. `Open` requires
+  version 2 and a nonempty editor session ID. It echoes recognized capabilities
+  once, ignores unknown offers and refuses to evict an active connection.
+- Each successful open assigns a new generation and starts at revision zero.
+  Use a fresh session ID after restarting the endpoint. Submit the exact
+  acknowledged ID, generation and revision with each operation. Clients
+  should wait for acknowledgement before sending dependent operations.
+- An accepted XML replacement advances the revision even if the host later
+  reports validation errors. The revision identifies the submitted document.
+  Commands, logical input and selection leave it unchanged. Selection uses
+  document IDs and an empty ID clears it. Negotiated diagnostics attach only
+  to an accepted reply for the current document. No ECS handles cross the wire.
+- Set a finite deadline on each RPC. The adapter must translate the remaining
+  budget into a steady-clock deadline and signal the stop token on cancellation.
+  Admission checks both before changing state. Cancellation after admission
+  cannot undo dispatch. If the outcome is unknown, reconnect and resubmit
+  the document before continuing. Avoid replaying commands automatically.
+- Explicit disconnect requires the current base. On transport loss the owner
+  retires the affected generation with `transport_lost`. Late notifications
+  cannot close a replacement connection. Reopen and negotiate again.
+
+The generated service and admission library leave RPC hosting, transport
+notifications, XML validation and operation execution to the composition root.
 Launching a separate preview process, transporting frames and recovering that
 process remain future work.
 

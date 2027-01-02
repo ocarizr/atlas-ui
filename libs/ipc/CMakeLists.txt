@@ -21,6 +21,24 @@ target_include_directories(atlas_protocol PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 target_compile_features(atlas_protocol PUBLIC cxx_std_20)
 target_link_libraries(atlas_protocol PUBLIC protobuf::libprotobuf gRPC::grpc++)
+if(ATLAS_ENABLE_ASAN)
+    # Match the message globals ABI of the uninstrumented vcpkg runtime.
+    target_compile_definitions(atlas_protocol PUBLIC PROTOBUF_MESSAGE_GLOBALS_TEMPORARY_OPTOUT)
+    # Load the compatibility header before any direct or transitive Protobuf include.
+    if(MSVC)
+        target_compile_options(atlas_protocol INTERFACE /FIatlas/ipc/protobuf_asan.hpp)
+    else()
+        target_compile_options(atlas_protocol INTERFACE "SHELL:-include atlas/ipc/protobuf_asan.hpp")
+    endif()
+endif()
 target_compile_options(atlas_protocol PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/wd4996>")
 
 atlas_export_library(atlas_protocol ipc protocol)
+
+atlas_exception_free_directory()
+add_library(atlas_preview_session STATIC src/preview_session.cpp)
+add_library(atlas::preview_session ALIAS atlas_preview_session)
+target_link_libraries(atlas_preview_session PUBLIC atlas::protocol)
+atlas_configure_target(atlas_preview_session)
+set_target_properties(atlas_preview_session PROPERTIES EXPORT_NAME preview_session)
+install(TARGETS atlas_preview_session EXPORT atlas_ipc_exports ARCHIVE DESTINATION lib)

@@ -16,3 +16,129 @@ service PreviewControl {
   /// Exchange protocol compatibility and session identity before further control traffic.
   rpc Handshake(SessionInfo) returns (SessionInfo);
 }
+
+/// V2 negotiation. Unknown offers are ignored and only accepted features may be used.
+enum Capability {
+  CAPABILITY_UNSPECIFIED = 0;
+  EDITS = 1;
+  COMMANDS = 2;
+  INPUT = 3;
+  SELECTION = 4;
+  DIAGNOSTICS = 5;
+}
+
+/// Propose version two and an editor-owned identity.
+message OpenRequest {
+  /// The original v1 fields retain their wire numbers.
+  SessionInfo info = 1;
+  /// Only recognized offers are echoed once.
+  repeated Capability capabilities = 2;
+}
+
+/// The endpoint assigns a fresh generation on each successful open.
+message SessionRevision {
+  /// Stable name supplied by the editor.
+  string session_id = 1;
+  /// Nonzero connection number assigned by the endpoint.
+  uint64 generation = 2;
+  /// Accepted document edits since Open, initially zero.
+  uint64 revision = 3;
+}
+
+/// Replace the preview document as one operation.
+message Edit {
+  /// Serialized authoring content without runtime handles.
+  string document_xml = 1;
+}
+
+/// Invoke a named preview action without changing the document.
+message Command {
+  /// Host-defined action identifier.
+  string name = 1;
+  /// Optional action parameter.
+  string argument = 2;
+}
+
+/// Forward a logical input event in preview coordinates.
+message Input {
+  /// Input binding identifier.
+  string action = 1;
+  /// Horizontal position in logical units.
+  float x = 2;
+  /// Vertical position in logical units.
+  float y = 3;
+}
+
+/// Identify a document element independently of ECS storage.
+message Selection {
+  /// Empty clears the selection.
+  string element_id = 1;
+}
+
+/// Explicitly retire the current connection.
+message Disconnect {}
+
+/// Submit exactly one operation against an acknowledged base.
+message ControlRequest {
+  /// All three identity fields must match.
+  SessionRevision base = 1;
+  /// Unknown or missing operations are rejected.
+  oneof operation {
+    /// Reserve the next document revision.
+    Edit edit = 2;
+    /// Invoke a preview command.
+    Command command = 3;
+    /// Route logical input.
+    Input input = 4;
+    /// Update the selected element.
+    Selection selection = 5;
+    /// Close even if no features were negotiated.
+    Disconnect disconnect = 6;
+  }
+}
+
+/// Application admission result independent of RPC transport status.
+enum Admission {
+  ADMISSION_UNSPECIFIED = 0;
+  ACCEPTED = 1;
+  INCOMPATIBLE = 2;
+  INVALID_REQUEST = 3;
+  ALREADY_CONNECTED = 4;
+  DISCONNECTED = 5;
+  STALE_SESSION = 6;
+  STALE_REVISION = 7;
+  UNSUPPORTED = 8;
+  CANCELLED = 9;
+  DEADLINE_EXCEEDED = 10;
+  EXHAUSTED = 11;
+}
+
+/// A host finding associated with the acknowledged revision.
+message Diagnostic {
+  /// Stable diagnostic identifier.
+  string code = 1;
+  /// Human-readable description.
+  string message = 2;
+  /// Optional source element.
+  string element_id = 3;
+}
+
+/// Acknowledge admission independently of document validation.
+message ControlReply {
+  /// Only ACCEPTED authorizes dispatch.
+  Admission status = 1;
+  /// Present on success while connected.
+  SessionRevision current = 2;
+  /// Negotiated subset returned by Open.
+  repeated Capability capabilities = 3;
+  /// Host findings when DIAGNOSTICS was negotiated.
+  repeated Diagnostic diagnostics = 4;
+}
+
+/// V2 callers set a finite gRPC deadline on both methods.
+service PreviewSession {
+  /// Establish a fresh generation without replacing an active owner.
+  rpc Open(OpenRequest) returns (ControlReply);
+  /// Admit one operation on the current generation.
+  rpc Submit(ControlRequest) returns (ControlReply);
+}
