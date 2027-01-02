@@ -47,9 +47,24 @@ components:
     build_requires: [result]
     vendors: [testing, ipc]
   asset-bundles:
-    paths: [libs/asset_bundles/**, tests/asset_bundles/**, tests/streaming/temporary_assets.hpp, tests/streaming/temporary_directory.hpp, docs/asset_bundle_compression.md, docs/asset_bundle_wire.md]
+    paths:
+    - docs/host_memory_audit.md
+    - benchmarks/host_memory/CMakeLists.txt
+    - benchmarks/host_memory/assets.cpp
+    - benchmarks/data_behavior/sample.hpp
+    - benchmarks/presentation/census.hpp
+    - benchmarks/jobs_diagnostics/memory_counter.*
+    - libs/asset_bundles/**
+    - tests/asset_bundles/**
+    - tests/streaming/temporary_assets.hpp
+    - tests/streaming/temporary_directory.hpp
+    - docs/asset_bundle_compression.md
+    - docs/asset_bundle_wire.md
     depends_on: [result, asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
-    build_targets: [atlas_asset_bundles, atlas_asset_bundles_tests]
+    build_targets:
+    - atlas_asset_bundles
+    - atlas_asset_bundles_tests
+    - atlas_assets_memory_benchmark
     test_labels: [asset-bundles]
     build_requires: [result, asset-crypto, asset-catalog, ui-content, mvvm-content, streaming]
     vendors: [testing, content, ipc]
@@ -94,9 +109,20 @@ components:
     build_requires: [scripting, ui]
     vendors: [testing, content]
   editor-flow:
-    paths: [libs/editor_flow/**, tests/editor_flow/**]
+    paths:
+    - docs/host_memory_audit.md
+    - benchmarks/host_memory/CMakeLists.txt
+    - benchmarks/host_memory/history.cpp
+    - benchmarks/data_behavior/sample.hpp
+    - benchmarks/presentation/census.hpp
+    - benchmarks/jobs_diagnostics/memory_counter.*
+    - libs/editor_flow/**
+    - tests/editor_flow/**
     depends_on: [ui-content]
-    build_targets: [atlas_editor_flow, atlas_editor_flow_tests]
+    build_targets:
+    - atlas_editor_flow
+    - atlas_editor_flow_tests
+    - atlas_history_memory_benchmark
     test_labels: [editor-flow]
     build_requires: [ui-content]
     vendors: [testing, content, ipc]
@@ -449,6 +475,9 @@ components:
     - graphics
   ipc:
     paths:
+    - docs/host_memory_audit.md
+    - benchmarks/host_memory/CMakeLists.txt
+    - benchmarks/host_memory/handshake.cpp
     - protocols/**
     - libs/ipc/**
     - tests/ipc/**
@@ -457,6 +486,7 @@ components:
     build_targets:
     - atlas_protocol
     - atlas_protocol_tests
+    - atlas_handshake_memory_benchmark
     test_labels:
     - ipc
     - compatibility-ipc
@@ -692,6 +722,12 @@ components:
     - graphics
   application:
     paths:
+    - docs/host_memory_audit.md
+    - benchmarks/host_memory/CMakeLists.txt
+    - benchmarks/host_memory/bootstrap.cpp
+    - benchmarks/data_behavior/sample.hpp
+    - benchmarks/presentation/census.hpp
+    - benchmarks/jobs_diagnostics/memory_counter.*
     - libs/application/**
     - libs/platform/windows/application/**
     - tests/application/**
@@ -707,6 +743,7 @@ components:
     build_targets:
     - atlas_application
     - atlas_application_tests
+    - atlas_bootstrap_memory_benchmark
     test_labels:
     - application
     build_requires:

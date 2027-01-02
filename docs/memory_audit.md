@@ -6,6 +6,11 @@ does not establish its own peak. The inventory covers the 33 library targets
 declared under `libs` at `5801d37`. Names omit the `atlas_` prefix. Native
 Windows implementations count with their owning target.
 
+The seven stages now cover each implementation in this inventory. The last
+column records remaining limits on attribution. The studies use different
+workloads and lifetimes, so summing their peaks would overstate what they
+establish about any one process.
+
 | Boundary | Targets and available evidence | Attribution gaps |
 | --- | --- | --- |
 | Allocator and reads | `memory`, `streaming` measured [below](#retained-streaming-outputs). [File reads](streaming_file_read_study.md) and [bundle reservations](asset_bundle_compression.md) have separate studies. | Native I/O, codec heaps, allocator caches and process commit. |
@@ -14,7 +19,7 @@ Windows implementations count with their owning target.
 | Presentation | `ui_renderer`, `ui_images` and `ui_text` have [paint, image residency and glyph memory measurements](presentation_memory_audit.md) and [paint](ui_paint.md), [image](ui_images.md) and [text](ui_text.md) contracts. | Private font and codec heaps, physical GPU residency and application-specific mixed content. |
 | Interactive UI | `ui`, `ui_content`, `input`, `window`, `accessibility` and `accessibility_host` have [interactive memory measurements](interactive_memory_audit.md), [layout](ui_layout_execution.md) and [dense frame](migration_costs.md#dense-frame-follow-up) studies. | Final release timing of disconnected native providers, private OS allocations and application-specific scenes. |
 | Data and behavior | `mvvm`, `mvvm_content`, `ui_mvvm`, `scripting`, `ui_scripting`, `localization` and `catalog_validation` have [ingestion, adapter and reload measurements](data_behavior_memory_audit.md), [model](mvvm.md), [Lua](../benchmarks/scripting/domain_benchmark.cpp) and [publication](localization.md) studies. | Private XML heaps, long-running Lua collection cycles and application-specific mixes of models, scripts and locales. |
-| Assets and host processes | `asset_catalog`, `asset_bundles`, `asset_crypto`, `application`, `editor_flow`, `protocol` (IPC) lack a common per-owner census. | Catalog construction, packing buffers, application startup, document history and generated message lifetimes. |
+| Assets and host processes | `asset_catalog`, `asset_bundles`, `asset_crypto`, `application`, `editor_flow` and `protocol` (IPC) have [package, bootstrap, history and message measurements](host_memory_audit.md). | Private provider and codec heaps, full interactive processes, gRPC transport and concurrent preview sessions. |
 | Interfaces | `result` and `windows_dependencies` are interface targets. | Attribute inline values and imported runtime costs to their consumers. |
 
 ## Retained streaming outputs
