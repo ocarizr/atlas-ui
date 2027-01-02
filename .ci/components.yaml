@@ -485,6 +485,7 @@ components:
     - core
     build_targets:
     - atlas_protocol
+    - atlas_preview_session
     - atlas_protocol_tests
     - atlas_handshake_memory_benchmark
     test_labels:

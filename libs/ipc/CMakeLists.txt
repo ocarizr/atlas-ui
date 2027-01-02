@@ -24,3 +24,11 @@ target_link_libraries(atlas_protocol PUBLIC protobuf::libprotobuf gRPC::grpc++)
 target_compile_options(atlas_protocol PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/wd4996>")
 
 atlas_export_library(atlas_protocol ipc protocol)
+
+atlas_exception_free_directory()
+add_library(atlas_preview_session STATIC src/preview_session.cpp)
+add_library(atlas::preview_session ALIAS atlas_preview_session)
+target_link_libraries(atlas_preview_session PUBLIC atlas::protocol)
+atlas_configure_target(atlas_preview_session)
+set_target_properties(atlas_preview_session PROPERTIES EXPORT_NAME preview_session)
+install(TARGETS atlas_preview_session EXPORT atlas_ipc_exports ARCHIVE DESTINATION lib)
