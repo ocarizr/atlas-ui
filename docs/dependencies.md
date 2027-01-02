@@ -57,6 +57,14 @@ The pinned libwebm port needs its nested header root exposed by the video wrappe
 
 The maintained [Protobuf overlay](../dependencies/vcpkg-ports/README.md) fixes an exported empty-string ABI mismatch between the package's C++17 runtime and C++20 MSVC Release consumers. The patch uses consistent dynamic initialization in the library and installed headers; it does not modify generated project sources. Overlay changes invalidate the CI dependency cache.
 
+In ASan builds, `atlas::protocol` uses the message globals ABI of the uninstrumented
+vcpkg Protobuf runtime. Its parser can grow packed fields without updating ASan
+container bounds. The [compatibility header](../libs/ipc/include/atlas/ipc/protobuf_asan.hpp)
+disables contiguous-container annotations while including `RepeatedField` and
+then restores the Abseil macro. Ordinary address checks remain active, but
+accesses within allocated capacity beyond the logical field size can go undetected.
+Recheck this boundary with the v2 offer fixture when upgrading Protobuf.
+
 ## Media integration status
 
 The public media stack is AV1/dav1d and Opus/libopus in WebM/libwebm.
