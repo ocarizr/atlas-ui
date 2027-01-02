@@ -32,7 +32,7 @@ class preview_session_tests : public ::testing::Test
         request.mutable_info()->set_protocol_version(2);
         request.add_capabilities(EDITS);
         request.add_capabilities(COMMANDS);
-        request.add_capabilities(static_cast<Capability>(99));
+        request.mutable_capabilities()->Add(99);
         control.mutable_edit()->set_document_xml("<screen/>");
     }
 

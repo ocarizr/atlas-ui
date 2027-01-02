@@ -33,10 +33,10 @@ class preview_session final
     preview_session& operator=(const preview_session&) = delete;
 
     /// @brief Negotiate a new connection starting at revision zero.
-    [[nodiscard]] ControlReply open(const OpenRequest& request, call_limits limits);
+    [[nodiscard]] ControlReply open(const OpenRequest& request, const call_limits& limits);
 
     /// @brief Admit one operation. An accepted edit reserves its new revision.
-    [[nodiscard]] ControlReply submit(const ControlRequest& request, call_limits limits);
+    [[nodiscard]] ControlReply submit(const ControlRequest& request, const call_limits& limits);
 
     /// @brief Append a finding only while the acknowledged document is current.
     [[nodiscard]] bool attach_diagnostic(ControlReply& reply, const Diagnostic& finding) const;

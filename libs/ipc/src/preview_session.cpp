@@ -60,7 +60,7 @@ Capability required_capability(const ControlRequest& request)
 } // namespace
 
 /// @brief Filter offers and allocate a generation only after validation.
-ControlReply preview_session::open(const OpenRequest& request, call_limits limits)
+ControlReply preview_session::open(const OpenRequest& request, const call_limits& limits)
 {
     if (const auto status = check_limits(limits); status != ACCEPTED)
     {
@@ -111,7 +111,7 @@ ControlReply preview_session::open(const OpenRequest& request, call_limits limit
 }
 
 /// @brief Check the complete base before any operation, including disconnect.
-ControlReply preview_session::submit(const ControlRequest& request, call_limits limits)
+ControlReply preview_session::submit(const ControlRequest& request, const call_limits& limits)
 {
     if (const auto status = check_limits(limits); status != ACCEPTED)
     {
